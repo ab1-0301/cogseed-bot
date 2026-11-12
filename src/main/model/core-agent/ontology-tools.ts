@@ -22,9 +22,28 @@ const log = createLogger('ontology-query');
 export interface OntologyToolsOptions extends Partial<CognitionEditHost> {
   userId: string;
   turnId?: string;
+  /** 读取/空查询回执的记账 id；优先用当前 KSTAR 任务 id，缺省回退 turnId。 */
+  receiptRunId?: string | (() => Promise<string | undefined>);
   context?: ResolvePersonalFieldsRequest['context'];
 }
 type ToolInput = Record<string, unknown>;
+
+async function resolveReceiptRunId(options: OntologyToolsOptions): Promise<string | undefined> {
+  if (typeof options.receiptRunId === 'string') return options.receiptRunId;
+  if (typeof options.receiptRunId === 'function') {
+    try { return await options.receiptRunId() || options.turnId; } catch { return options.turnId; }
+  }
+  if (options.cid) {
+    try {
+      const { readKstarTaskLifecycle } = await import('../../features/kstar/lifecycle-adapter');
+      const lifecycle = await readKstarTaskLifecycle(options.userId, options.cid);
+      if (lifecycle.task?.id) return lifecycle.task.id;
+    } catch {
+      // 无任务或任务不可读时按回合记账。
+    }
+  }
+  return options.turnId;
+}
 export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] {
   const tool: AgentTool = {
     name: 'cognition_ontology_query',
@@ -98,16 +117,17 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
         const empty = !result.modules.length && !result.records.length && !result.facts.length
           && !result.uncertainFacts.length && !result.rules.length && !result.searchTruncated
           && Object.values(result.truncated).every((count) => count === 0);
+        const receiptRunId = await resolveReceiptRunId(options);
         let queryAttemptId: string | undefined;
-        if (empty && options.turnId && input.contentCursor === undefined) {
+        if (empty && receiptRunId && input.contentCursor === undefined) {
           try {
-            const attempt = await recordOntologyQueryEmptyResult(options.userId, options.turnId, {
+            const attempt = await recordOntologyQueryEmptyResult(options.userId, receiptRunId, {
               query, scopeExcludedCount: excludedCount,
             });
             queryAttemptId = attempt?.id;
           } catch (error) {
             log.warn('ontology empty query attempt receipt failed', {
-              userId: maskId(options.userId), turnId: maskId(options.turnId), error: logErrorRef(error as Error),
+              userId: maskId(options.userId), turnId: maskId(receiptRunId), error: logErrorRef(error as Error),
             });
           }
         }
@@ -138,14 +158,14 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
         let readReceiptId: string | undefined;
         let readReceiptStatus: 'recorded' | 'unavailable' | 'no_turn_id' | 'no_result_refs' | 'not_repeated' = 'no_turn_id';
         const firstChunk = input.contentCursor === 0 || input.contentCursor === '0';
-        if (options.turnId && (input.contentCursor === undefined || firstChunk)) {
+        if (receiptRunId && (input.contentCursor === undefined || firstChunk)) {
           try {
-            const receipt = await recordOntologyQueryReadReceipt(options.userId, options.turnId, result.readRefs);
+            const receipt = await recordOntologyQueryReadReceipt(options.userId, receiptRunId, result.readRefs);
             readReceiptId = receipt?.id;
             readReceiptStatus = receipt ? 'recorded' : 'no_result_refs';
           } catch (error) {
             readReceiptStatus = 'unavailable';
-            log.warn('ontology query read receipt failed', { userId: maskId(options.userId), turnId: maskId(options.turnId), error: logErrorRef(error as Error) });
+            log.warn('ontology query read receipt failed', { userId: maskId(options.userId), turnId: maskId(receiptRunId), error: logErrorRef(error as Error) });
           }
         } else if (input.contentCursor !== undefined) {
           readReceiptStatus = 'not_repeated';

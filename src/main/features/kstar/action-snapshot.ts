@@ -136,6 +136,35 @@ export async function listActionSnapshots(userId: string, runtimeSessionId: stri
   return out.sort((a, b) => a.seq - b.seq);
 }
 
+/** 按任务引用找跨 session 的预测快照：群聊里模型回合 id 与收口任务
+ *  run id 不同，只有预测里留下的 taskRef 能把两边接上。时间窗用于
+ * 隔离同一任务的其他回合。 */
+export async function listActionSnapshotsByTaskRef(
+  userId: string,
+  taskRef: string,
+  since?: string,
+  until?: string,
+): Promise<KstarActionSnapshot[]> {
+  if (!safeId(userId) || !taskRef) return [];
+  let names: string[];
+  try {
+    names = await fs.readdir(path.join(userCloudRoot(userId), 'kstar', 'action-snapshots'));
+  } catch {
+    return [];
+  }
+  const out: KstarActionSnapshot[] = [];
+  for (const name of names.filter((entry) => entry.endsWith('.jsonl')).sort()) {
+    const snapshots = await listActionSnapshots(userId, name.slice(0, -'.jsonl'.length));
+    for (const snapshot of snapshots) {
+      if (snapshot.knowledgePin.taskRef !== taskRef && snapshot.instance.traceId !== taskRef) continue;
+      if (since && snapshot.frozenAt < since) continue;
+      if (until && snapshot.frozenAt > until) continue;
+      out.push(snapshot);
+    }
+  }
+  return out.sort((left, right) => left.frozenAt.localeCompare(right.frozenAt) || left.seq - right.seq);
+}
+
 /** 把行动前快照合并为世界模型复盘输入。
  *
  *  一个任务可以有多步行动，每步各自冻结预期。只取首条会让后续行动的

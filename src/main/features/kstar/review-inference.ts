@@ -330,9 +330,12 @@ export async function inferKstarReview(
     }
     const conversationId = episode.sessionId.startsWith('gconv-') ? episode.sessionId.slice('gconv-'.length) : undefined;
     try {
+      const auditRunIds = [...new Set([episode.taskRunId, ...(episode.reuseTurnIds || []),
+        ...(episode.taskId ? [episode.taskId] : []), ...(episode.logicalRunId ? [episode.logicalRunId] : [])]
+        .filter((id): id is string => Boolean(id)))];
       knowledgeAudit = await auditKstarKnowledge(
         userId,
-        [episode.taskRunId, ...(episode.reuseTurnIds || [])].filter((id): id is string => Boolean(id)),
+        auditRunIds,
         forecast.knowledge,
         {
           ...(conversationId ? { conversationId } : {}),

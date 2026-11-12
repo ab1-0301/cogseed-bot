@@ -43,13 +43,24 @@ export function buildKstarForecastTool(input: KstarForecastToolInput): AgentTool
         };
       }
       try {
+        // 预测工具在开任务前就挂好，静态 traceId 是旧的；执行时再读当前
+        // 任务，才能把同一回合的预测和收口用的任务 id 接上。
+        let taskRef = input.traceId;
+        if (input.cid) {
+          try {
+            const { readKstarTaskLifecycle } = await import('../kstar/lifecycle-adapter');
+            taskRef = (await readKstarTaskLifecycle(input.uid, input.cid)).task?.id || taskRef;
+          } catch {
+            // 任务读不到时保留旧引用，不阻断预测落盘。
+          }
+        }
         await appendActionSnapshots(input.uid, {
           runtimeSessionId: groupRunSessionId(input.runId),
           // 同一轮里 Commander 与各代理各自冻结预期：requestId 带执行体，
           // 快照才能分清是谁的预期，比对时不互相覆盖。
           requestId: `${input.cid}:${input.runId}${input.actorId ? `:${input.actorId}` : ''}`,
           skillVersionPins: input.skillVersionPins ?? [],
-          ...(input.traceId ? { traceId: input.traceId } : {}),
+          ...(taskRef ? { traceId: taskRef } : {}),
         }, parsed.envelope);
         return { content: `Forecast recorded for ${parsed.envelope.actions.length} action(s). Continue with the planned work.` };
       } catch {

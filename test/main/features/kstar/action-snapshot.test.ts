@@ -55,6 +55,22 @@ describe('kstar/action-snapshot — 行动前快照 append-only', () => {
     expect(fs.readFileSync(actionSnapshotPath(uid, 'mruntime-snap'), 'utf8').trim().split('\n')).toHaveLength(2);
   });
 
+  it('按任务引用和时间窗找到跨 session 的预测，不串其他任务', async () => {
+    const { appendActionSnapshots, listActionSnapshotsByTaskRef } = await import('../../../../src/main/features/kstar/action-snapshot');
+    const envelope = {
+      schemaVersion: 1 as const,
+      actions: [{ sequence: 0, action: '交付', expectedTools: [], expectedActors: [], expectedResult: '交付物', acceptanceSignals: ['存在'] }],
+      knowledge: { basis: 'not_applicable' as const, refs: [] },
+    };
+    await appendActionSnapshots(uid, { runtimeSessionId: 'run-a', requestId: 'req-a', traceId: 'kst-task-1' }, envelope, { frozenAt: '2026-11-12T07:00:00.000Z' });
+    await appendActionSnapshots(uid, { runtimeSessionId: 'run-b', requestId: 'req-b', traceId: 'kst-task-2' }, envelope, { frozenAt: '2026-11-12T07:00:30.000Z' });
+    await appendActionSnapshots(uid, { runtimeSessionId: 'run-c', requestId: 'req-c', traceId: 'kst-task-1' }, envelope, { frozenAt: '2026-11-12T07:01:00.000Z' });
+    const found = await listActionSnapshotsByTaskRef(uid, 'kst-task-1', '2026-11-12T06:59:00.000Z', '2026-11-12T07:00:45.000Z');
+    expect(found.map((snapshot) => snapshot.instance.runtimeSessionId)).toEqual(['run-a']);
+    const both = await listActionSnapshotsByTaskRef(uid, 'kst-task-1', '2026-11-12T06:59:00.000Z', '2026-11-12T07:02:00.000Z');
+    expect(both.map((snapshot) => snapshot.instance.runtimeSessionId)).toEqual(['run-a', 'run-c']);
+  });
+
   it('只写处理引用，不落 finalText 正文', async () => {
     const { appendRuntimeObservationRef, listRuntimeObservationRefs } = await import('../../../../src/main/features/kstar/action-snapshot');
     await appendRuntimeObservationRef(uid, {

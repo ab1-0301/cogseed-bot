@@ -23,7 +23,7 @@ import { createInitialKstarReview, readKstarReview, saveKstarReview, saveKstarRe
 import { inferKstarReview, type KstarReviewInferenceOptions, type KstarReviewInferenceResult } from './review-inference';
 import { postKstarReviewCard } from './review-card';
 import { recordKstarImprovementOutcome } from './improvement-outcome';
-import { forecastFromSnapshot, forecastFromSnapshots, listActionSnapshots } from './action-snapshot';
+import { forecastFromSnapshot, forecastFromSnapshots, listActionSnapshots, listActionSnapshotsByTaskRef } from './action-snapshot';
 import type { KstarEpisodeRecord, KstarExtractionRunRecord, KstarReviewRecord } from './types';
 import type { WorldModelForecast } from '../recall/world-model-types';
 import type { KstarEvidenceItem, KstarForecastCheck, KstarRequirementRecord } from './requirement-types';
@@ -157,6 +157,22 @@ async function finishClosure(
       }
     } catch {
       // 快照读失败不阻断收口；复盘回落为任务文本预期。
+    }
+  }
+  if (!derivedForecast) {
+    // 群聊终态的 run id 与模型回合 id 不同；预测里落的 taskRef 是两边的
+    // 桥。时间窗隔离同一任务的其他回合，避免把旧预测算进本轮。
+    const taskRef = episode.taskId || episode.logicalRunId;
+    if (taskRef) {
+      try {
+        const snapshots = await listActionSnapshotsByTaskRef(userId, taskRef, episode.createdAt, episode.updatedAt);
+        if (snapshots.length) {
+          derivedForecast = forecastFromSnapshots(snapshots)!;
+          if (!episode.forecastId) episode = { ...episode, forecastId: snapshots[0].id };
+        }
+      } catch {
+        // 任务引用查找失败同样不阻断收口。
+      }
     }
   }
   await writeKstarEpisode(userId, episode);

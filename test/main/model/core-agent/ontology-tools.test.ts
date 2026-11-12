@@ -100,4 +100,21 @@ describe('cognition_ontology_query', () => {
       kind: 'assertion' as const, sourceKind: 'user' as const }));
     await expect(recordOntologyQueryReadReceipt(userId, 'turn-ontology-cap', refs)).rejects.toThrow(/exceeds result limit/);
   });
+
+  it('records an empty query under the KSTAR task id so the closing audit verifies checked_empty', async () => {
+    const [{ createOntologyTools }, { listRecallJsonlRecords }, { auditKstarKnowledge }] = await Promise.all([
+      import('../../../../src/main/model/core-agent/ontology-tools'),
+      import('../../../../src/main/features/recall/store'),
+      import('../../../../src/main/features/kstar/knowledge-audit'),
+    ]);
+    const [tool] = createOntologyTools({ userId, turnId: 'turn-receipt-key', receiptRunId: 'kst-receipt-task', context: { projectId: 'project-a' } });
+    const result = JSON.parse((await tool.execute({ query: '不存在的主题', at: '2026-10-05' })).content);
+    expect(result.emptyResult).toBe(true);
+    const attempts = await listRecallJsonlRecords(userId, 'ontology-query-attempts', 'events', 0);
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0].taskRunId).toBe('kst-receipt-task');
+    await expect(auditKstarKnowledge(userId, ['kst-receipt-task'], {
+      basis: 'checked_empty', refs: [], query: '不存在的主题', returned: 0,
+    })).resolves.toMatchObject({ status: 'complete', checkedEmptyVerified: true });
+  });
 });
