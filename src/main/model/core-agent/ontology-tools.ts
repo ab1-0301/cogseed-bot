@@ -13,6 +13,7 @@ import { createLogger } from '../../logger';
 import { t } from '../../i18n';
 import { MANAGEMENT_PAGE_TOKENS, managementContentChunk, managementReadVersion } from '../../features/cognition/management-read';
 import { readOntologyInventory, readOntologyManagementRecord } from '../../features/cognition/ontology/inventory';
+import { resolveOntologyRecordRefForUser } from '../../features/cognition/ontology/record-ref';
 import { esticogseedToolResultTokens } from '../../util/tool-result-cap';
 import { logErrorRef, maskId } from '../../util/log-redact';
 import { cognitionQueryFailure, queryModuleId } from './cognition-query-error';
@@ -84,7 +85,7 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
       type: 'object',
       properties: {
         query: { type: 'string', maxLength: 200, description: '要查询的人物、项目、关系或主题；例如 CogSeed、负责人、周报接收人。' },
-        recordId: { type: 'string', maxLength: 160, description: '读取该条完整内容的管理合同；正式本体记录 ID，先用主题查询或全量分页拿到。' },
+        recordId: { type: 'string', maxLength: 160, description: '读取该条完整内容的管理合同；正式本体记录 ID，也接受 mod-<模块>/<记录> 引用和旧资产 ID（先用主题查询或全量分页拿到）。' },
         limit: { type: 'integer', minimum: 1, maximum: 50, description: '全量分页每页条数，默认25。' },
         cursor: { type: 'string', description: '全量分页上页 nextCursor；仅分页一致性，不是授权。' },
         expectedRevision: { type: 'integer', minimum: 0, description: '延续分页或单条读取时要求的主档 revision；变化拒绝，不能拼接新旧版本。' },
@@ -102,7 +103,8 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
     async execute(input: ToolInput) {
       try {
         if (input.recordId !== undefined) {
-          const recordId = validateOntologyId(String(input.recordId));
+          const resolved = await resolveOntologyRecordRefForUser(options.userId, String(input.recordId));
+          const recordId = validateOntologyId(resolved.recordId);
           const result = await readOntologyManagementRecord(options.userId, recordId, input.contentCursor, input.expectedRevision);
           if (input.contentCursor === undefined && esticogseedToolResultTokens(JSON.stringify(result.content)) > MANAGEMENT_PAGE_TOKENS)
             return { content: JSON.stringify({ mode: 'manage', id: recordId, contentState: 'requires_chunk_read', managementRead: { mode: 'manage', recordId, contentCursor: 0, expectedRevision: result.doc.revision }, useBoundary: t('cognition.read.use_boundary') }) };

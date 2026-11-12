@@ -4,6 +4,7 @@ import { isCalendarDate, OntologyError, validateOntologyId, type OntologyDocumen
 import { readOntologyView } from './service';
 import { assessOntologySources, ontologyWithAdmittedSources, type OntologySourceContext } from './source-admission';
 import { ontologyModuleVisibleToTask, queryOntologyFacts, queryOntologyRules, searchOntologyRecordsWithMeta } from './query';
+import { matchesOntologySearch } from './search-text';
 import { resolveOntologyRecordForModule } from './commands';
 import type { OntologyQueryReadRef } from './query-receipt';
 
@@ -113,10 +114,6 @@ function normalizedLimits(input: Partial<OntologyTaskQueryLimits> = {}): Ontolog
 
 function citation(moduleId: string, recordId: string, version: number): string {
   return `[[ontology:${moduleId}/${recordId}@${version}]]`;
-}
-
-function contains(value: unknown, needle: string): boolean {
-  return String(value ?? '').toLowerCase().includes(needle.toLowerCase());
 }
 
 function compareText(left: string, right: string): number {
@@ -243,7 +240,7 @@ export async function runOntologyTaskQuery(
   const facts: OntologyQueryFactRow[] = [];
   const uncertain: OntologyQueryFactRow[] = [];
   const rules: OntologyQueryRuleRow[] = [];
-  const visible = (value: unknown) => queries.some(query => contains(value, query));
+  const visible = (value: unknown) => queries.some(query => matchesOntologySearch([typeof value === 'string' || typeof value === 'number' ? value : String(value ?? '')], query));
   const resolvedRecords = new Map<string, ReturnType<typeof resolveOntologyRecordForModule>>();
   const resolveRecord = (targetModuleId: string, recordId: string) => {
     const key = `${targetModuleId}\0${recordId}`;

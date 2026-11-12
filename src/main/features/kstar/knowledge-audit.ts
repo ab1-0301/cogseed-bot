@@ -15,6 +15,7 @@ import {
   listOntologyQueryReadReceipts,
 } from '../cognition/ontology/query-receipt';
 import { querySignals } from '../expert_signals';
+import { resolveOntologyRecordRefForUser, stripOntologyModulePrefix } from '../cognition/ontology/record-ref';
 
 const log = createLogger('kstar.knowledge-audit');
 
@@ -140,7 +141,16 @@ export async function auditKstarKnowledge(
       declaredSkills.add(ref.id);
       continue;
     }
-    const versions = versionsByRecord.get(ref.id);
+    const directId = stripOntologyModulePrefix(ref.id);
+    let versions = versionsByRecord.get(directId) || versionsByRecord.get(ref.id);
+    if (!versions) {
+      try {
+        const resolved = await resolveOntologyRecordRefForUser(userId, ref.id);
+        versions = versionsByRecord.get(resolved.recordId);
+      } catch {
+        // A declaration that cannot be resolved is still audited as missing.
+      }
+    }
     if (!versions || (ref.version && !versions.has(ref.version))) {
       ontologyMissing.push({ id: ref.id, ...(ref.version ? { version: ref.version } : {}) });
     }
