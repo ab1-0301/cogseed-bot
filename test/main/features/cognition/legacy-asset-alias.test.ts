@@ -123,8 +123,8 @@ describe('旧资产壳退役为别名', () => {
     expect(doc.compatibility?.assetShellRetirement?.aliasIds.slice().sort()).toEqual(['aa-assert', 'aa-rule']);
 
     const assets = await import('../../../../src/main/features/recall/asset-service');
-    const guidance = await import('../../../../src/main/features/recall/standing-preference-guidance');
-    expect(guidance.hasLegacyAssetShellRetirement(uid)).toBe(true);
+    const bridge = await import('../../../../src/main/features/cognition_bridge');
+    expect(bridge.cognitionAbilityAssetsRetired(uid)).toBe(true);
     await expect(assets.listAbilityAssets(uid)).resolves.toEqual([]);
     const list = await assets.listAbilityAssets(uid, { includeLegacyAliases: true });
     expect(list).toHaveLength(2);
