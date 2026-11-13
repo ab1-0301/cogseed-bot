@@ -23676,6 +23676,24 @@ body:has(#panel-settings.active) .main-top-actions {
   font-size: 12px;
 }
 
+/* 普通会话 create_cognition 写入反馈（chat-cognition-write-feedback）：
+ * 成功复用上面的回执卡；失败行给醒目状态，用户无需追问"存没存进"。 */
+.chat-cognition-write-feedback {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.chat-cognition-write-failed {
+  padding: 10px 12px;
+  border: 1px solid var(--color-danger-line, rgba(163, 58, 43, 0.28));
+  border-radius: 6px;
+  background: var(--color-danger-soft, #F8EBE8);
+  color: var(--color-danger, #A33A2B);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
 /* ── merged from dev/zhangh: personal ontology + memory group styles ── */
 /* 本体 tab 层级：模板标题行（可折叠，不可选中）+ 预置组缩进 */
 .skill-picker-template-header {

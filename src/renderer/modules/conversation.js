@@ -5741,12 +5741,114 @@ function _renderCognitionSaveReceiptsHtml(receipts) {
       className: 'chat-cognition-save-open',
       attrs: receipt.target === 'ontology'
         ? { 'data-ontology-citation': receipt.id, 'data-ontology-module': receipt.moduleId || receipt.id, 'data-ontology-version': String(receipt.version || 1) }
+        : receipt.home === 'skill'
+        ? { 'data-asset-citation': receipt.id, 'data-citation-home': 'skill' }
         : receipt.target === 'asset'
         ? { 'data-asset-citation': receipt.id }
         : { 'data-candidate-citation': receipt.id },
     });
     return `<section class="chat-cognition-save-receipt"><div><strong>${escapeHtml(receipt.summary || '')}</strong><span>${escapeHtml(copy(outcomeKey, outcomeFallback))}</span></div>${action}</section>`;
   }).join('')}</div>`;
+}
+
+// ── create_cognition 写入回执（普通会话可见性）──────────────────────────
+// 群聊链路由 bus 收集 cognition_save_receipts 落在消息上；普通会话的
+// create_cognition 此前没有任何持久可见反馈，用户无法判断"存没存进"。
+// 这里直接解析工具 end 事件（流式）与持久化 process 条目（历史重放）里的
+// 回执 JSON：成功复用群聊同款回执卡（document 级委托获得跳转），失败给
+// 一条醒目状态行。propose 模式的 pending_confirmation 走审批面板，不重复出卡。
+function _cognitionWriteOutcomeFromToolEnd(data) {
+  if (!data || typeof data !== 'object') return null;
+  const name = String(data.name || data.toolName || data.tool || '');
+  if (name !== 'create_cognition') return null;
+  const raw = typeof data.output === 'string' && data.output
+    ? data.output
+    : (typeof data.result_preview === 'string' ? data.result_preview : '');
+  let parsed = null;
+  try { parsed = JSON.parse(raw); } catch { parsed = null; }
+  if (parsed && typeof parsed === 'object' && typeof parsed.status === 'string') {
+    if (parsed.status === 'applied') return { ok: true, result: parsed };
+    if (parsed.status === 'pending_confirmation') return null;
+    return { ok: false, reason: String(parsed.reason || parsed.code || 'blocked').slice(0, 200) };
+  }
+  if (data.isError === true) return { ok: false, reason: String(data.errorCode || raw || 'tool_error').slice(0, 200) };
+  return null;
+}
+
+function _receiptsFromCognitionApplied(result) {
+  const out = [];
+  if (Array.isArray(result.recordIds) && result.recordIds.length) {
+    out.push({
+      target: 'ontology',
+      id: String(result.recordIds[0]),
+      moduleId: String(result.recordIds[0]),
+      outcome: 'ontology-saved',
+      ...(Number.isFinite(Number(result.ontologyRevision)) ? { version: Number(result.ontologyRevision) } : {}),
+      summary: t('chat.cognition_write.ontology_summary'),
+    });
+  }
+  if (typeof result.skillId === 'string' && result.skillId) {
+    out.push({ target: 'asset', id: result.skillId, outcome: 'created', home: 'skill',
+      summary: t('chat.cognition_write.skill_summary') });
+  } else if (typeof result.assetId === 'string' && result.assetId) {
+    out.push({ target: 'asset', id: result.assetId, outcome: 'created',
+      summary: t('chat.cognition_write.asset_summary') });
+  }
+  return out;
+}
+
+/** 历史 process 条目双轨扫描：老格式原始事件（type event/progress 的
+ *  item.event.stream==='tool'）与新格式投影条目（type chatItem 的
+ *  kind==='toolExecution'）都留了 create_cognition 回执，逐条聚合。 */
+function _scanCognitionWriteOutcomes(processItems) {
+  const receipts = [];
+  const failures = [];
+  for (const item of Array.isArray(processItems) ? processItems : []) {
+    if (!item || typeof item !== 'object') continue;
+    const evt = (item.type === 'event' || item.type === 'progress') && item.event && typeof item.event === 'object'
+      ? item.event : null;
+    if (evt && evt.stream === 'tool') {
+      const outcome = _cognitionWriteOutcomeFromToolEnd(evt.data);
+      if (!outcome) continue;
+      if (outcome.ok) receipts.push(..._receiptsFromCognitionApplied(outcome.result));
+      else failures.push(outcome.reason);
+      continue;
+    }
+    if (item.type === 'chatItem' && item.item && typeof item.item === 'object'
+      && item.item.kind === 'toolExecution') {
+      const payload = item.item.payload && typeof item.item.payload === 'object' ? item.item.payload : {};
+      if (String(payload.toolName || '') !== 'create_cognition') continue;
+      let parsed = null;
+      try { parsed = JSON.parse(typeof payload.output === 'string' ? payload.output : ''); } catch { parsed = null; }
+      if (parsed && typeof parsed === 'object' && parsed.status === 'applied') {
+        receipts.push(..._receiptsFromCognitionApplied(parsed));
+      } else if (parsed && typeof parsed === 'object' && typeof parsed.status === 'string'
+        && parsed.status !== 'pending_confirmation') {
+        failures.push(String(parsed.reason || parsed.code || 'blocked').slice(0, 200));
+      } else if (item.item.status === 'failed') {
+        failures.push(String(payload.error || 'tool_error').slice(0, 200));
+      }
+    }
+  }
+  return { receipts, failures };
+}
+
+/** 流式与历史重放共用的挂载入口；幂等（feedback 块只挂一次）。 */
+function _mountCognitionWriteFeedback(msgOrBubble, outcomes) {
+  const bubble = msgOrBubble?.querySelector ? msgOrBubble.querySelector('.chat-bubble') : msgOrBubble;
+  if (!bubble || bubble.querySelector('.chat-cognition-write-feedback')) return;
+  if (!outcomes.receipts.length && !outcomes.failures.length) return;
+  const html = [
+    outcomes.receipts.length ? _renderCognitionSaveReceiptsHtml(outcomes.receipts) : '',
+    ...outcomes.failures.map(reason => `<div class="chat-cognition-write-failed" role="status">${escapeHtml(t('chat.cognition_write.failed'))}${reason ? ` · ${escapeHtml(reason)}` : ''}</div>`),
+  ].join('');
+  if (!html) return;
+  const template = document.createElement('template');
+  template.innerHTML = `<div class="chat-cognition-write-feedback">${html}</div>`;
+  const block = template.content.firstElementChild;
+  if (!block) return;
+  const finalEl = bubble.querySelector('[data-role="final"]');
+  bubble.insertBefore(block, finalEl && finalEl.parentElement === bubble ? finalEl : bubble.firstChild);
 }
 
 
@@ -11020,6 +11122,9 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
     // '(stopped)' in en, '（已中断）' in zh).
     const isAbortStub = bodyText === '（已中断）' || bodyText === '(stopped)' || bodyText === '';
     const expanded = isAbortStub || isHtmlSnippet;
+    // 普通会话的认知写入回执：历史消息从 process 双轨条目里扫描重建
+    // （与流式同一入口，_mountCognitionWriteFeedback 幂等防重）。
+    _mountCognitionWriteFeedback(msgDiv, _scanCognitionWriteOutcomes(message.process));
     // conv-core：chat-stream 面板接管完成态过程显示（统一过程 UI，老
     // details 折叠卡退役）；面板函数不可用时走老路径兜底。面板默认收起
     // （摘要行，点开看全程），仅空正文异常回合 expanded:true 展开。
@@ -19635,6 +19740,15 @@ function _renderAgentEvent(msg, evt) {
       && String(data?.type || '').toLowerCase() === 'tool-event'
       && data?.phase === 'result';
   const toolResult = stream === 'tool' && data?.phase === 'end';
+  if (toolResult) {
+    // 普通会话的认知写入成败卡片（见 _mountCognitionWriteFeedback 头注释）。
+    const cognitionOutcome = _cognitionWriteOutcomeFromToolEnd(data);
+    if (cognitionOutcome) {
+      _mountCognitionWriteFeedback(msg, cognitionOutcome.ok
+        ? { receipts: _receiptsFromCognitionApplied(cognitionOutcome.result), failures: [] }
+        : { receipts: [], failures: [cognitionOutcome.reason] });
+    }
+  }
   if (cliResult || toolResult) {
     const path = cliResult
       ? (typeof data?.outputPath === 'string' && data.outputPath ? data.outputPath : '')
