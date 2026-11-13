@@ -606,6 +606,8 @@
   "chat.preview_add_library_title": "Adicionar à biblioteca",
   "chat.preview_cancel": "Fechar",
   "chat.preview_close_title": "Fechar",
+  "chat.preview_office_pdf_failed": "Falha ao gerar PDF: {reason}",
+  "chat.preview_office_pdf_title": "Abrir como PDF",
   "chat.preview_read_failed_message": "Não foi possível ler “{name}”. Abrir a pasta que contém o arquivo?",
   "chat.preview_reveal_title": "Abrir na pasta",
   "chat.preview_too_large_message": "“{name}” tem {size} MB, acima do limite de visualização de {cap} MB. Abrir a pasta que contém?",
@@ -5101,13 +5103,6 @@
   "cognition.proof_rating_done": "Avaliação registrada",
   "cognition.inbox_processed_badge": "Registro de decisões",
   "cognition.inbox_processed_hint": "Mais recentes primeiro; apenas decisões concluídas",
-  "agents": {},
-  "agent_modal": {
-    "ext_cli_missing_label": "Agentes não encontrados nesta máquina"
-  },
-  "agent": {
-    "cli_missing_workbuddy": "CLI codebuddy não encontrada. Ela vem dentro do WorkBuddy.app ou em ~/.local/bin — nenhum registro de PATH é necessário; confirme que o WorkBuddy está instalado com o componente CLI ativado."
-  },
   "cognition.source_unavailable_label": "Registo de origem indisponível",
   "cognition.source_excerpt_expand": "Mostrar trecho",
   "cognition.source_more": "Ver todos os {n} registos",
@@ -9384,16 +9379,13 @@
   "auto.req_unknown_client": "Este modelo usa algo que este cliente não reconhece. Atualize o cliente e tente de novo.",
   "auto.need_online": "Esta etapa baixa os agentes ou habilidades que faltam. Conecte-se à rede primeiro.",
   "ws.need_online": "Esta etapa baixa os agentes ou habilidades que faltam. Conecte-se à rede primeiro.",
-  "cognition": {
-    "skill_creation_title": "Skills to create",
-    "skill_creation_hint": "Complete skill packages distilled by KSTAR from successful tasks; install only after confirmation.",
-    "skill_evolution_confirm": "Confirm creation",
-    "skill_evolution_confirm_message": "Create this skill package? Promotion is still required before install.",
-    "skill_evolution_confirm_failed": "Confirmation failed: {reason}",
-    "skill_evolution_confirmed": "Confirmed",
-    "skill_evolution_promote": "Promote",
-    "skill_evolution_promote_message": "Install the confirmed skill package on this machine? A version record will be created.",
-    "skill_evolution_promote_failed": "Promotion failed: {reason}",
-    "skill_evolution_promoted_toast": "Installed"
-  }
+  "cognition.skill_creation_title": "Skills a criar",
+  "cognition.skill_creation_hint": "Pacotes completos de habilidades extraídos pelo KSTAR de tarefas bem-sucedidas; instale somente após confirmação.",
+  "cognition.skill_evolution_confirm": "Confirmar criação",
+  "cognition.skill_evolution_confirm_message": "Criar este pacote de habilidades? A promoção ainda é necessária antes da instalação.",
+  "cognition.skill_evolution_confirm_failed": "Falha na confirmação: {reason}",
+  "cognition.skill_evolution_promote": "Promover",
+  "cognition.skill_evolution_promote_message": "Instalar o pacote confirmado neste computador? Um registro de versão será criado.",
+  "cognition.skill_evolution_promote_failed": "Falha na promoção: {reason}",
+  "cognition.skill_evolution_promoted_toast": "Instalado"
 }

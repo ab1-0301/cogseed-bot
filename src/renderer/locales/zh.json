@@ -730,6 +730,8 @@
   "chat.preview_add_library_title": "添加到资料库",
   "chat.preview_cancel": "关闭",
   "chat.preview_close_title": "关闭",
+  "chat.preview_office_pdf_failed": "生成 PDF 失败:{reason}",
+  "chat.preview_office_pdf_title": "打开 PDF",
   "chat.preview_read_failed_message": "读取文件「{name}」失败。是否打开所在文件夹?",
   "chat.preview_reveal_title": "打开文件夹",
   "chat.preview_too_large_message": "文件「{name}」体积 {size} MB,超过预览上限 {cap} MB。是否打开所在文件夹?",
@@ -5417,13 +5419,6 @@
   "cognition.proof_rating_done": "已记下这次评价",
   "cognition.inbox_processed_badge": "处理记录",
   "cognition.inbox_processed_hint": "按处理时间倒序，只显示已处理的决定",
-  "agents": {},
-  "agent_modal": {
-    "ext_cli_missing_label": "本机未找到的智能体"
-  },
-  "agent": {
-    "cli_missing_workbuddy": "未找到 codebuddy CLI。它通常随 WorkBuddy.app 内置或位于 ~/.local/bin（无需手动注册 PATH）；请确认已安装 WorkBuddy 并启用其 CLI 组件。"
-  },
   "cognition.source_unavailable_label": "来源记录不可用",
   "cognition.source_excerpt_expand": "展开摘录",
   "cognition.source_more": "查看全部 {n} 条",
@@ -12046,16 +12041,13 @@
   "auto.req_unknown_client": "这个模板用到当前客户端不认识的能力，请更新客户端后再试。",
   "auto.need_online": "这一步要下载缺少的智能体或技能，请先联网。",
   "ws.need_online": "这一步要下载缺少的智能体或技能，请先联网。",
-  "cognition": {
-    "skill_creation_title": "待创建技能",
-    "skill_creation_hint": "KSTAR 从成功任务里提炼的完整技能包；确认后才安装。",
-    "skill_evolution_confirm": "确认创建",
-    "skill_evolution_confirm_message": "确认创建这个技能包？确认后仍需晋升才安装。",
-    "skill_evolution_confirm_failed": "确认失败：{reason}",
-    "skill_evolution_confirmed": "已确认",
-    "skill_evolution_promote": "晋升",
-    "skill_evolution_promote_message": "把已确认的技能包安装到本机？会生成版本记录。",
-    "skill_evolution_promote_failed": "晋升失败：{reason}",
-    "skill_evolution_promoted_toast": "已安装"
-  }
+  "cognition.skill_creation_title": "待创建技能",
+  "cognition.skill_creation_hint": "KSTAR 从成功任务里提炼的完整技能包；确认后才安装。",
+  "cognition.skill_evolution_confirm": "确认创建",
+  "cognition.skill_evolution_confirm_message": "确认创建这个技能包？确认后仍需晋升才安装。",
+  "cognition.skill_evolution_confirm_failed": "确认失败：{reason}",
+  "cognition.skill_evolution_promote": "晋升",
+  "cognition.skill_evolution_promote_message": "把已确认的技能包安装到本机？会生成版本记录。",
+  "cognition.skill_evolution_promote_failed": "晋升失败：{reason}",
+  "cognition.skill_evolution_promoted_toast": "已安装"
 }

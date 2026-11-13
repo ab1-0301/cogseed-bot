@@ -730,6 +730,8 @@
   "chat.preview_add_library_title": "Add to Library",
   "chat.preview_cancel": "Close",
   "chat.preview_close_title": "Close",
+  "chat.preview_office_pdf_failed": "Failed to generate PDF: {reason}",
+  "chat.preview_office_pdf_title": "Open as PDF",
   "chat.preview_read_failed_message": "Could not read “{name}”. Open the containing folder?",
   "chat.preview_reveal_title": "Open in folder",
   "chat.preview_too_large_message": "“{name}” is {size} MB, over the {cap} MB preview cap. Open the containing folder?",
@@ -5417,13 +5419,6 @@
   "cognition.proof_rating_done": "Rating recorded",
   "cognition.inbox_processed_badge": "Decision log",
   "cognition.inbox_processed_hint": "Newest first; only settled decisions are shown",
-  "agents": {},
-  "agent_modal": {
-    "ext_cli_missing_label": "Agents not found on this machine"
-  },
-  "agent": {
-    "cli_missing_workbuddy": "codebuddy CLI not found. It ships inside WorkBuddy.app or under ~/.local/bin — no PATH registration needed; please confirm WorkBuddy is installed with its CLI component enabled."
-  },
   "cognition.source_unavailable_label": "Source record unavailable",
   "cognition.source_excerpt_expand": "Show excerpt",
   "cognition.source_more": "View all {n} sources",
@@ -12046,16 +12041,13 @@
   "auto.req_unknown_client": "This template uses something this client does not recognise. Update the client and try again.",
   "auto.need_online": "This step downloads the missing agents or skills. Connect to the network first.",
   "ws.need_online": "This step downloads the missing agents or skills. Connect to the network first.",
-  "cognition": {
-    "skill_creation_title": "Skills to create",
-    "skill_creation_hint": "Complete skill packages distilled by KSTAR from successful tasks; install only after confirmation.",
-    "skill_evolution_confirm": "Confirm creation",
-    "skill_evolution_confirm_message": "Create this skill package? Promotion is still required before install.",
-    "skill_evolution_confirm_failed": "Confirmation failed: {reason}",
-    "skill_evolution_confirmed": "Confirmed",
-    "skill_evolution_promote": "Promote",
-    "skill_evolution_promote_message": "Install the confirmed skill package on this machine? A version record will be created.",
-    "skill_evolution_promote_failed": "Promotion failed: {reason}",
-    "skill_evolution_promoted_toast": "Installed"
-  }
+  "cognition.skill_creation_title": "Skills to create",
+  "cognition.skill_creation_hint": "Complete skill packages distilled by KSTAR from successful tasks; install only after confirmation.",
+  "cognition.skill_evolution_confirm": "Confirm creation",
+  "cognition.skill_evolution_confirm_message": "Create this skill package? Promotion is still required before install.",
+  "cognition.skill_evolution_confirm_failed": "Confirmation failed: {reason}",
+  "cognition.skill_evolution_promote": "Promote",
+  "cognition.skill_evolution_promote_message": "Install the confirmed skill package on this machine? A version record will be created.",
+  "cognition.skill_evolution_promote_failed": "Promotion failed: {reason}",
+  "cognition.skill_evolution_promoted_toast": "Installed"
 }

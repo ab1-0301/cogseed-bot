@@ -606,6 +606,8 @@
   "chat.preview_add_library_title": "ライブラリに追加",
   "chat.preview_cancel": "閉じる",
   "chat.preview_close_title": "閉じる",
+  "chat.preview_office_pdf_failed": "PDF の生成に失敗しました: {reason}",
+  "chat.preview_office_pdf_title": "PDF で開く",
   "chat.preview_read_failed_message": "「{name}」を読み取れませんでした。保存先フォルダを開きますか？",
   "chat.preview_reveal_title": "フォルダで開く",
   "chat.preview_too_large_message": "「{name}」は {size} MB で、プレビュー上限の {cap} MB を超えています。保存先フォルダを開きますか？",
@@ -5101,13 +5103,6 @@
   "cognition.proof_rating_done": "評価を記録しました",
   "cognition.inbox_processed_badge": "処理記録",
   "cognition.inbox_processed_hint": "処理時刻の新しい順、確定した決定のみ表示",
-  "agents": {},
-  "agent_modal": {
-    "ext_cli_missing_label": "このマシンで見つからなかったエージェント"
-  },
-  "agent": {
-    "cli_missing_workbuddy": "codebuddy CLI が見つかりません。WorkBuddy.app 内または ~/.local/bin に同梱されています（PATH 登録は不要）。WorkBuddy が CLI コンポーネント有効の状態でインストールされているか確認してください。"
-  },
   "cognition.source_unavailable_label": "ソース記録を利用できません",
   "cognition.source_excerpt_expand": "抜粋を表示",
   "cognition.source_more": "全 {n} 件を表示",
@@ -9384,16 +9379,13 @@
   "auto.req_unknown_client": "このテンプレートは現在のクライアントが認識できない機能を使っています。更新してお試しください。",
   "auto.need_online": "この手順では不足しているエージェントやスキルをダウンロードします。先にネットワークに接続してください。",
   "ws.need_online": "この手順では不足しているエージェントやスキルをダウンロードします。先にネットワークに接続してください。",
-  "cognition": {
-    "skill_creation_title": "Skills to create",
-    "skill_creation_hint": "Complete skill packages distilled by KSTAR from successful tasks; install only after confirmation.",
-    "skill_evolution_confirm": "Confirm creation",
-    "skill_evolution_confirm_message": "Create this skill package? Promotion is still required before install.",
-    "skill_evolution_confirm_failed": "Confirmation failed: {reason}",
-    "skill_evolution_confirmed": "Confirmed",
-    "skill_evolution_promote": "Promote",
-    "skill_evolution_promote_message": "Install the confirmed skill package on this machine? A version record will be created.",
-    "skill_evolution_promote_failed": "Promotion failed: {reason}",
-    "skill_evolution_promoted_toast": "Installed"
-  }
+  "cognition.skill_creation_title": "作成待ちのスキル",
+  "cognition.skill_creation_hint": "KSTAR が成功タスクから抽出した完全なスキルパッケージ。確認後にのみインストールされます。",
+  "cognition.skill_evolution_confirm": "作成を確認",
+  "cognition.skill_evolution_confirm_message": "このスキルパッケージを作成しますか？インストールにはまだ昇格が必要です。",
+  "cognition.skill_evolution_confirm_failed": "確認失敗：{reason}",
+  "cognition.skill_evolution_promote": "昇格",
+  "cognition.skill_evolution_promote_message": "確認済みスキルパッケージをこの端末にインストールしますか？バージョン記録が作成されます。",
+  "cognition.skill_evolution_promote_failed": "昇格失敗：{reason}",
+  "cognition.skill_evolution_promoted_toast": "インストール済み"
 }
