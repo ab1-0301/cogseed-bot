@@ -37,6 +37,7 @@ export interface SkillEvolutionSignalOptions {
   propose?: typeof proposeSkillEvolution;
   /** 测试 seam；默认查本会话的 skill_invoked 专家信号。 */
   invokedSkillIds?: string[];
+  modelCandidates?: readonly { provider: string; model: string }[];
 }
 
 function patchDraftSystemPrompt(): string {
@@ -74,6 +75,7 @@ function parsePatchDraft(raw: string): { patch: SkillEvolutionPatch; rationale?:
 async function defaultRunModel(
   userId: string,
   requirementId: string,
+  modelCandidates?: readonly { provider: string; model: string }[],
 ): Promise<(input: { systemPrompt: string; message: string }) => Promise<string>> {
   return async (input) => {
     if (!hasConfiguredModel().configured) throw new Error('evolution model is not configured');
@@ -84,6 +86,7 @@ async function defaultRunModel(
       disableTools: true,
       ephemeralSession: true,
       skillList: [],
+      ...(modelCandidates?.length ? { modelCandidates } : {}),
     });
     const result = await runner.run({
       message: input.message,
@@ -144,7 +147,7 @@ export async function proposeSkillEvolutionFromRetrospective(
     return result;
   }
 
-  const runModel = options.runModel ?? await defaultRunModel(userId, requirement.id);
+  const runModel = options.runModel ?? await defaultRunModel(userId, requirement.id, options.modelCandidates);
   const propose = options.propose ?? proposeSkillEvolution;
   const lessonText = lessons
     .map((review) => `- ${String(review.reason).trim().slice(0, 600)}`)

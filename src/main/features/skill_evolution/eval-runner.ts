@@ -100,6 +100,7 @@ async function defaultEvalModel(
   userId: string,
   skillId: string,
   systemPrompt: string,
+  modelCandidates?: readonly { provider: string; model: string }[],
 ): Promise<SkillEvalRunModel> {
   let configured = false;
   try { configured = hasConfiguredModel().configured; } catch { configured = false; }
@@ -111,6 +112,7 @@ async function defaultEvalModel(
     disableTools: true,
     ephemeralSession: true,
     skillList: [],
+    ...(modelCandidates?.length ? { modelCandidates } : {}),
   });
   return async (input) => {
     const result = await runner.run({ message: input.message, thinkingLevel: 'off', cacheRetention: 'none' });
@@ -124,6 +126,7 @@ export async function runSkillEvals(input: {
   skillId: string;
   dir: string;
   runModel?: SkillEvalRunModel;
+  modelCandidates?: readonly { provider: string; model: string }[];
 }): Promise<SkillEvalResult> {
   const cases = readCases(input.dir);
   if (!cases.length) return { status: 'not_executable', cases: 0, reason: 'no executable cases' };
@@ -188,7 +191,7 @@ export async function runSkillEvals(input: {
   ].join('\n');
   const message = JSON.stringify({ cases: promptCases });
   try {
-    const runModel = input.runModel ?? await defaultEvalModel(input.userId, input.skillId, systemPrompt);
+    const runModel = input.runModel ?? await defaultEvalModel(input.userId, input.skillId, systemPrompt, input.modelCandidates);
     const verdict = parseVerdict(await withTimeout(runModel({ systemPrompt, message })));
     if (!verdict) return { status: 'failed', cases: cases.length, reason: 'eval verdict unavailable or timed out' };
     return {

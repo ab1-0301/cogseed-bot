@@ -39,6 +39,7 @@ export interface SkillEvolutionOptions {
   evalModel?: SkillEvalRunModel;
   invokedSkillIds?: string[];
   scan?: (dir: string) => Promise<{ blocked: boolean; detail?: string }>;
+  modelCandidates?: readonly { provider: string; model: string }[];
 }
 
 /** 复盘里记下的实际使用技能就是本次演进的范围；预测 pin 不算使用。 */
@@ -194,6 +195,7 @@ export async function evolveSkillsFromReview(
   const signal = await proposeSkillEvolutionFromRetrospective(userId, requirement, {
     ...(options.runModel ? { runModel: options.runModel } : {}),
     invokedSkillIds: skillIds,
+    ...(options.modelCandidates?.length ? { modelCandidates: options.modelCandidates } : {}),
   });
   if (!signal.staged.length) {
     const reasons = [...signal.rejected.flatMap((row) => row.reasons), ...signal.skipped];
@@ -207,6 +209,7 @@ export async function evolveSkillsFromReview(
     }, {
       ...(options.scan ? { scan: options.scan } : {}),
       ...(options.evalModel ? { evalModel: options.evalModel } : {}),
+      ...(options.modelCandidates?.length ? { modelCandidates: options.modelCandidates } : {}),
     });
     const proposal = readSkillEvolutionProposal(userId, staged.skillId, staged.proposalId);
     targets.push({

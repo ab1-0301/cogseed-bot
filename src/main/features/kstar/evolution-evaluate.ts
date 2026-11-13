@@ -37,6 +37,8 @@ export interface RunKstarEvolutionOptions {
   evalModel?: (input: { systemPrompt: string; message: string }) => Promise<string>;
   invokedSkillIds?: string[];
   scan?: (dir: string) => Promise<{ blocked: boolean; detail?: string }>;
+  /** 夜间控制台的模型顺序；空/缺省跟随系统默认组。 */
+  modelCandidates?: readonly { provider: string; model: string }[];
 }
 
 function reviewTarget(review: KstarReviewRecord): 'ontology' | 'skill' | 'skip' {
@@ -259,6 +261,7 @@ export async function runKstarEvolutionForRequirement(
         ...(options.evalModel ? { evalModel: options.evalModel } : {}),
         ...(options.invokedSkillIds ? { invokedSkillIds: options.invokedSkillIds } : {}),
         ...(options.scan ? { scan: options.scan } : {}),
+        ...(options.modelCandidates?.length ? { modelCandidates: options.modelCandidates } : {}),
       });
       const targets: KstarEvolutionTarget[] = [
         ...card.targets.filter((row) => row.kind !== 'skill'),
@@ -297,7 +300,10 @@ export async function runKstarEvolutionForRequirement(
       attempt: card.attempts.length + 1,
       review: pair.review,
       episode: pair.episode,
-    }, { runModel: options.runModel });
+    }, {
+      runModel: options.runModel,
+      ...(options.modelCandidates?.length ? { modelCandidates: options.modelCandidates } : {}),
+    });
     if (result.status === 'blocked') {
       log.warn('kstar ontology proposal blocked', {
         userId,

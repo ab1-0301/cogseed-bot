@@ -476,6 +476,7 @@ export interface SkillEvolutionPromoteOptions {
   scan?: (dir: string) => Promise<{ blocked: boolean; detail?: string }>;
   /** 测试/宿主注入；缺省用配置模型跑一次用例检查。 */
   evalModel?: SkillEvalRunModel;
+  modelCandidates?: readonly { provider: string; model: string }[];
 }
 
 /** 显式晋升：confirmed 的 staged 补丁经用户再次确认后落 live 正文。
@@ -510,6 +511,7 @@ export async function promoteConfirmedSkillEvolution(
   const evalResult = await runSkillEvals({
     userId, skillId, dir: confirmedDir,
     ...(options.evalModel ? { runModel: options.evalModel } : {}),
+    ...(options.modelCandidates?.length ? { modelCandidates: options.modelCandidates } : {}),
   });
   try {
     const snapshot = await captureSkillTree(confirmedDir);
@@ -613,6 +615,7 @@ export async function promoteSkillEvolutionForKstar(
     const evalResult = await runSkillEvals({
       userId, skillId, dir: proposal.stagedDir,
       ...(options.evalModel ? { runModel: options.evalModel } : {}),
+      ...(options.modelCandidates?.length ? { modelCandidates: options.modelCandidates } : {}),
     });
     if (evalResult.status !== 'passed') {
       writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'), {
@@ -662,6 +665,7 @@ export async function promoteSkillEvolutionForKstar(
   const evalResult = await runSkillEvals({
     userId, skillId, dir: proposal.stagedDir,
     ...(options.evalModel ? { runModel: options.evalModel } : {}),
+    ...(options.modelCandidates?.length ? { modelCandidates: options.modelCandidates } : {}),
   });
   if (evalResult.status !== 'passed') {
     const blocked: SkillEvolutionProposal = {

@@ -46,6 +46,7 @@ export interface OntologyEvolutionInput {
 
 export interface OntologyEvolutionOptions {
   runModel?: (input: { systemPrompt: string; message: string }) => Promise<string>;
+  modelCandidates?: readonly { provider: string; model: string }[];
 }
 
 function stableCandidateId(cardId: string, reviewId: string, attempt: number): string {
@@ -75,7 +76,12 @@ function systemPrompt(): string {
   ].join('\n\n');
 }
 
-async function defaultRunModel(userId: string, cardId: string, attempt: number): Promise<(input: { systemPrompt: string; message: string }) => Promise<string>> {
+async function defaultRunModel(
+  userId: string,
+  cardId: string,
+  attempt: number,
+  modelCandidates?: readonly { provider: string; model: string }[],
+): Promise<(input: { systemPrompt: string; message: string }) => Promise<string>> {
   return async (input) => {
     if (!hasConfiguredModel().configured) throw new Error('evolution model is not configured');
     const { runner } = await buildRunner({
@@ -85,6 +91,7 @@ async function defaultRunModel(userId: string, cardId: string, attempt: number):
       disableTools: true,
       ephemeralSession: true,
       skillList: [],
+      ...(modelCandidates?.length ? { modelCandidates } : {}),
     });
     const result = await runner.run({ message: input.message, thinkingLevel: 'off', cacheRetention: 'none' });
     if (result.meta.aborted || result.meta.error) throw new Error('evolution model unavailable');
@@ -114,7 +121,7 @@ export async function evolveOntologyFromReview(
   });
   const candidateId = stableCandidateId(input.card.id, input.review.id, input.attempt);
   const labels = evidenceLabels(input.review, input.episode);
-  const runModel = options.runModel ?? await defaultRunModel(userId, input.card.id, input.attempt);
+  const runModel = options.runModel ?? await defaultRunModel(userId, input.card.id, input.attempt, options.modelCandidates);
   let raw: unknown;
   try {
     raw = parseJson(await runModel({

@@ -19,6 +19,7 @@ import {
   readRecallCaptureSettings,
   type RecallCaptureSettingsRecord,
 } from '../recall/capture-settings';
+import { resolveRecallCaptureModelCandidates } from '../recall/capture-model-selection';
 import { notifyCognitionWrite } from '../recall/store-events';
 import { listKstarRequirements } from './requirement-store';
 import { readKstarJsonRecord, replaceKstarJsonRecord } from './episode-store';
@@ -397,7 +398,11 @@ export function stopKstarNightlyEvolution(): boolean {
   return true;
 }
 
-async function evaluateNightlyRequirement(userId: string, requirement: KstarRequirementRecord): Promise<NightlyRunItem> {
+async function evaluateNightlyRequirement(
+  userId: string,
+  requirement: KstarRequirementRecord,
+  modelCandidates?: readonly { provider: string; model: string }[],
+): Promise<NightlyRunItem> {
   const at = new Date().toISOString();
   const base = {
     requirementId: requirement.id,
@@ -435,7 +440,10 @@ async function evaluateNightlyRequirement(userId: string, requirement: KstarRequ
     return { ...base, cardId, outcome: 'blocked', reasons: ['retry_exhausted', ...lastReasons(card)], targets: mapTargets(card.targets) };
   }
   try {
-    const result = await runKstarEvolutionForRequirement(userId, requirement.id, { trigger: 'nightly_catchup' });
+    const result = await runKstarEvolutionForRequirement(userId, requirement.id, {
+      trigger: 'nightly_catchup',
+      ...(modelCandidates?.length ? { modelCandidates } : {}),
+    });
     if (!result) {
       return { ...base, cardId, outcome: 'skipped', reasons: ['no_episode'], targets: [] };
     }
@@ -527,6 +535,10 @@ async function runNightlyEvolutionPass(
   try {
     const now = new Date();
     const cutoff = now.getTime() - DAY_MS;
+    const settings = await readRecallCaptureSettings(userId);
+    const modelCandidates = settings.modelCandidates.length
+      ? await resolveRecallCaptureModelCandidates(userId, settings.modelCandidates)
+      : undefined;
     const requirements = await listKstarRequirements(userId);
     const candidates: KstarRequirementRecord[] = [];
     for (const requirement of requirements) {
@@ -562,7 +574,7 @@ async function runNightlyEvolutionPass(
         currentRequirementId: requirement.id,
         currentTitle: boundedTitle(requirement.title || requirement.goalText),
       })).catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
-      const item = await evaluateNightlyRequirement(userId, requirement);
+      const item = await evaluateNightlyRequirement(userId, requirement, modelCandidates);
       const items = [...record.items, item];
       record = { ...record, items, counts: deriveCounts(items) };
       try {
