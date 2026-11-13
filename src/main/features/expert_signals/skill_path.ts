@@ -42,11 +42,36 @@ export function isSkillMdPath(absPath: string, uid: string): boolean {
   return parseSkillPath(absPath, uid) !== null;
 }
 
+export interface ParsedSkillReference {
+  system: SkillSystem;
+  skill_id: string;
+  agent_id?: string;
+}
+
+/** Extract distinct skill packages referenced by a shell command. Pure text
+ *  scan: only literal package paths count (`cloud/skills/<id>`,
+ *  `local/marketplace/skills/<id>`, `cloud/agents/<aid>/skills/<id>`).
+ *  Variable indirection and bare `run-skill.cjs <id>` ids are invisible here
+ *  and are intentionally not guessed. */
+export function skillReferencesInText(text: string): ParsedSkillReference[] {
+  const found = new Map<string, ParsedSkillReference>();
+  const add = (row: ParsedSkillReference) => {
+    found.set(`${row.system}::${row.skill_id}`, row);
+  };
+  const source = String(text || '');
+  const custom = /(?:cloud)\/skills\/([A-Za-z0-9][A-Za-z0-9_-]*)/g;
+  for (const match of source.matchAll(custom)) add({ system: 'A.custom', skill_id: match[1] });
+  const platform = /(?:local\/marketplace)\/skills\/([A-Za-z0-9][A-Za-z0-9_-]*)/g;
+  for (const match of source.matchAll(platform)) add({ system: 'A.platform', skill_id: match[1] });
+  const agent = /cloud\/agents\/([A-Za-z0-9][A-Za-z0-9_-]*)\/skills\/([A-Za-z0-9][A-Za-z0-9_-]*)/g;
+  for (const match of source.matchAll(agent)) add({ system: 'B', skill_id: match[2], agent_id: match[1] });
+  return [...found.values()];
+}
+
 /** Parse a SKILL.md absolute path into `{ system, skill_id, agent_id? }`.
  *  Returns `null` if the path is not under any of the three roots, doesn't
  *  end in SKILL.md, or has an unexpected segment count. */
-export function parseSkillPath(absPath: string, uid: string): ParsedSkillPath | null {
-  if (!absPath || !uid) return null;
+export function parseSkillPath(absPath: string, uid: string): ParsedSkillPath | null {  if (!absPath || !uid) return null;
   const abs = path.resolve(absPath);
   if (path.basename(abs) !== 'SKILL.md') return null;
 

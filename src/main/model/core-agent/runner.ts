@@ -18,6 +18,7 @@
  */
 
 import type { AgentTool, HistoryResource, LLMProvider, ToolContext, ToolResult } from '#core-agent';
+import type { SkillInvokeTrigger } from '../../features/expert_signals/types';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -80,6 +81,7 @@ import { createRecallToolSuite } from './recall-tools';
 import type { OntologyAnswerEvidenceBundle } from '../../features/recall/ontology-answer-validation';
 import { createCognitionEditTools } from './cognition-edit-tools';
 import { createCognitionSkillEditTools } from './cognition-skill-edit-tools';
+import { createCognitionSkillProposalTools } from './cognition-skill-proposal-tools';
 import { createCognitionCreateTools } from './cognition-create-tools';
 import { createPersonalOntologyTools } from './personal-ontology-tools';
 import { createMeetingOntologyTools } from './meeting-ontology-tools';
@@ -378,8 +380,9 @@ export interface BuildRunnerParams {
    *  sees the prompt). Bus collects per turn for `skill_advertised`. */
   onSkillAdvertised?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B') => void;
   /** Fires when `read_file` resolves to a SKILL.md path inside any of the
-   *  three skill roots. Bus collects per turn for `skill_invoked`. */
-  onSkillInvoked?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B', trigger: 'read_file') => void;
+   *  three skill roots, or when a successful bash command references a
+   *  concrete skill package path. Bus collects per turn for `skill_invoked`. */
+  onSkillInvoked?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B', trigger: SkillInvokeTrigger) => void;
   /** Fires when the pi-ai onPayload hook injects a vendor native web search
    *  tool schema for this call. Used by client.ts to record a synthetic
    *  `progress/native_search/injected` event into the devtools archive.
@@ -1011,6 +1014,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}),
     ...(params.beforeWriteApproval ? { beforeWriteApproval: params.beforeWriteApproval } : {}),
     ...(params.beforeShellApproval ? { beforeShellApproval: params.beforeShellApproval } : {}),
+    ...(params.onSkillInvoked ? { onSkillInvoked: params.onSkillInvoked } : {}),
     ...(params.turnId ? { turnId: params.turnId } : {}),
     ...(agentId ? { agentId } : {}),
     ...(agentName ? { agentName } : {}),
@@ -1395,6 +1399,8 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
     ...(uid && !params.disableTools && !receptionMode ? createCognitionSkillEditTools({ userId: uid, cid: params.cid, turnId: params.turnId,
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
+    ...(uid && !params.disableTools && !receptionMode ? createCognitionSkillProposalTools({ userId: uid, cid: params.cid,
+      ...(params.projectId ? { projectId: params.projectId } : {}) }) : []),
     ...personalOntologyTools,
     ...cognitionKernelTools,
     ...meetingOntologyTools,
