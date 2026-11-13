@@ -35,7 +35,7 @@ export interface CognitionCreateInput {
   expectedOntologyRevision?: number; mode?: 'apply_if_authorized' | 'propose'; reason: string;
 }
 export interface CognitionCreateResult extends CognitionEditResult {
-  assetId?: string; candidateId?: string; skillId?: string; receiptId?: string; recordIds?: string[]; preview?: string;
+  assetId?: string; candidateId?: string; skillId?: string; receiptId?: string; recordIds?: string[]; moduleId?: string; preview?: string;
 }
 const text = (max: number) => z.string().trim().min(1).max(max);
 const boundaries = z.array(text(500)).max(32).optional();
@@ -194,9 +194,23 @@ async function finish(userId: string, candidate: RecallCandidateRecord, duplicat
   }
   if (candidate.proposalTarget === 'ontology') {
     const saved = await confirmRecallOntologyCandidate(userId, candidate.id, { actor: 'user' });
+    let moduleId: string | undefined;
+    for (const action of candidate.ontologyFormation?.actions ?? []) {
+      if (action.intent === 'create' && action.record?.kind === 'module' && action.recordId) {
+        moduleId = action.recordId;
+        break;
+      }
+    }
+    if (!moduleId) for (const action of candidate.ontologyFormation?.actions ?? []) {
+      if (action.intent === 'create' && typeof action.record?.moduleId === 'string' && action.record.moduleId) {
+        moduleId = action.record.moduleId;
+        break;
+      }
+    }
     return { status: 'applied', candidateId: candidate.id, decisionId: saved.candidate.reviewDecisionId,
       receiptId: saved.ontologyHandoff.commandId, ontologyRevision: saved.ontologyHandoff.ontologyRevision,
-      changedIds: saved.ontologyHandoff.recordIds, recordIds: saved.ontologyHandoff.recordIds, ...(duplicate ? { duplicate } : {}) };
+      changedIds: saved.ontologyHandoff.recordIds, recordIds: saved.ontologyHandoff.recordIds,
+      ...(moduleId ? { moduleId } : {}), ...(duplicate ? { duplicate } : {}) };
   }
   let saved;
   try { saved = await promoteRecallCandidate(userId, candidate.id, { actor: 'user' }); }
