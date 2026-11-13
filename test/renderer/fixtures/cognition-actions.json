@@ -401,20 +401,6 @@
       "pending": true
     },
     {
-      "act": "nightly-scan-now",
-      "module": "cognition-assets",
-      "ipc": "recall.captures.sweep.run",
-      "write": true,
-      "pending": true
-    },
-    {
-      "act": "nightly-scan-stop",
-      "module": "cognition-assets",
-      "ipc": "recall.captures.sweep.stop",
-      "write": true,
-      "pending": true
-    },
-    {
       "act": "nightly-model-add",
       "module": "cognition-assets",
       "ipc": null,
@@ -424,77 +410,49 @@
     {
       "act": "nightly-model-remove",
       "module": "cognition-assets",
-      "ipc": "recall.captures.settings.update",
+      "ipc": "kstar.nightly.settings.update",
       "write": true,
       "pending": true
     },
     {
       "act": "nightly-model-up",
       "module": "cognition-assets",
-      "ipc": "recall.captures.settings.update",
+      "ipc": "kstar.nightly.settings.update",
       "write": true,
       "pending": true
     },
     {
       "act": "nightly-model-down",
       "module": "cognition-assets",
-      "ipc": "recall.captures.settings.update",
+      "ipc": "kstar.nightly.settings.update",
       "write": true,
       "pending": true
     },
     {
       "act": "nightly-model-reset",
       "module": "cognition-assets",
-      "ipc": "recall.captures.settings.update",
+      "ipc": "kstar.nightly.settings.update",
       "write": true,
       "pending": true
     },
     {
       "act": "nightly-window-save",
       "module": "cognition-assets",
-      "ipc": "recall.captures.settings.update",
+      "ipc": "kstar.nightly.settings.update",
       "write": true,
       "pending": true
     },
     {
       "act": "nightly-window-reset",
       "module": "cognition-assets",
-      "ipc": "recall.captures.settings.update",
+      "ipc": "kstar.nightly.settings.update",
       "write": true,
       "pending": true
-    },
-    {
-      "act": "related-overflow-merge",
-      "module": "cognition-assets",
-      "ipc": "recall.captures.relatedOverflow.resolve",
-      "write": true,
-      "pending": true
-    },
-    {
-      "act": "related-overflow-keep",
-      "module": "cognition-assets",
-      "ipc": "recall.captures.relatedOverflow.resolve",
-      "write": true,
-      "pending": true
-    },
-    {
-      "act": "related-overflow-retry",
-      "module": "cognition-assets",
-      "ipc": "recall.captures.relatedOverflow.resolve",
-      "write": true,
-      "pending": true
-    },
-    {
-      "act": "related-overflow-reload",
-      "module": "cognition-assets",
-      "ipc": "recall.captures.relatedOverflow.list",
-      "write": false,
-      "pending": false
     },
     {
       "act": "nightly-toggle",
       "module": "cognition-assets",
-      "ipc": "recall.captures.settings.update",
+      "ipc": "kstar.nightly.settings.update",
       "write": true,
       "pending": false
     },
@@ -709,13 +667,6 @@
       "pending": true
     },
     {
-      "act": "auto-approval-toggle",
-      "module": "cognition-assets",
-      "ipc": "recall.captures.settings.update",
-      "write": true,
-      "pending": true
-    },
-    {
       "act": "formation-recheck",
       "module": "cognition-assets",
       "ipc": "recall.candidates.recheckOntologyFormation",
@@ -733,6 +684,41 @@
       "act": "skill-cognition-unmark",
       "module": "cognition-assets",
       "ipc": "cognition.skills.unmark",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "nightly-run-now",
+      "module": "cognition-assets",
+      "ipc": "kstar.nightly.run",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "nightly-run-stop",
+      "module": "cognition-assets",
+      "ipc": "kstar.nightly.stop",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "skill-evolution-confirm",
+      "module": "cognition-assets",
+      "ipc": "skills.evolution.confirm",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "skill-evolution-promote",
+      "module": "cognition-assets",
+      "ipc": "skills.evolution.promote",
+      "write": true,
+      "pending": true
+    },
+    {
+      "act": "skill-evolution-rollback",
+      "module": "cognition-assets",
+      "ipc": "skills.evolution.rollback",
       "write": true,
       "pending": true
     }

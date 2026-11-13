@@ -211,8 +211,6 @@
     ontologySnapshot: null,
     skillHome: null,
     skillCandidates: null,
-    skillDetail: null,
-    skillDetailLoading: false,
     ontologyError: '',
     candidates: [],
     assetApprovals: [],
@@ -2552,7 +2550,7 @@
       const result = await api.call('kstar.nightly.run', {});
       await loadBlocks(['nightly'], true);
       if (result && result.accepted === false && result.reason === 'already_running') {
-        toast(T('cognition.nightly_already_running', '夜间演进正在运行，无需重复启动。'));
+        toast(T('cognition.nightly_already_running', '夜间整理正在运行，无需重复启动。'));
       }
       return result;
     },

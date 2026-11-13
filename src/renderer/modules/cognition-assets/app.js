@@ -17,6 +17,36 @@
   const currentRun = () => S.route.name === 'activity' && S.route.activityRunId
     ? { activityRunId: S.route.activityRunId } : {};
 
+  const skillCandidateFilter = (skill) => skill
+    && skill.source === 'custom'
+    && skill.cognitionOwned !== true
+    && skill.category !== 'external'
+    && !skill.ownerAgent;
+
+  /** 认知技能页一次取齐四块：归属、技能列表、演进、使用。
+   *  演进与使用是次要数据，失败时降级为空，不阻塞归属列表。 */
+  async function loadSkillHomeState() {
+    const [homeResponse, listResponse, evolutionResponse, usageResponse] = await Promise.all([
+      window.cogseed.invoke('cognition.twoHomes.read', { home: 'skill' }).catch((error) => ({ error })),
+      window.cogseed.invoke('skills.list').catch(() => ({ skills: [] })),
+      window.cogseed.invoke('skills.evolution.list', {}).catch(() => ({ proposals: [] })),
+      window.cogseed.invoke('cognition.skillUsage', {}).catch(() => ({ report: null })),
+    ]);
+    if (homeResponse?.error) {
+      S.skillHome = { loaded: true, loading: false, items: [], error: String(homeResponse.error?.message || homeResponse.error) };
+    } else {
+      const payload = homeResponse && homeResponse.ok && homeResponse.result ? homeResponse.result : homeResponse;
+      S.skillHome = { ...(payload || {}), loaded: true, loading: false };
+    }
+    const all = Array.isArray(listResponse?.skills) ? listResponse.skills : [];
+    S.skillCandidates = { items: all.filter(skillCandidateFilter), loaded: true, loading: false };
+    S.skillEvolution = {
+      items: Array.isArray(evolutionResponse?.proposals) ? evolutionResponse.proposals : [],
+      loaded: true, loading: false,
+    };
+    S.skillUsage = { report: usageResponse?.report || null, loaded: true, loading: false };
+  }
+
   /** 写操作集合：点击后按钮进入 pending（禁用+变淡），完成或重画后还原。 */
   const WRITE_ACTIONS = new Set([
     'refresh', 'cand-adopt-with-form', 'cand-decide', 'formation-recheck',
@@ -112,42 +142,27 @@
   }
 
   function bindEvents(root) {
-    const skillCandidateFilter = (skill) => skill
-      && skill.source === 'custom'
-      && skill.cognitionOwned !== true
-      && skill.category !== 'external'
-      && !skill.ownerAgent;
     const fetchSkillHomeState = async () => {
-      try {
-        const [homeResponse, listResponse, evolutionResponse, usageResponse] = await Promise.all([
-          window.cogseed.invoke('cognition.twoHomes.read', { home: 'skill' }),
-          window.cogseed.invoke('skills.list'),
-          window.cogseed.invoke('skills.evolution.list', {}),
-          window.cogseed.invoke('cognition.skillUsage', {}),
-        ]);
-        const payload = homeResponse && homeResponse.ok && homeResponse.result ? homeResponse.result : homeResponse;
-        const all = listResponse && Array.isArray(listResponse.skills) ? listResponse.skills : [];
-        S.skillHome = { ...(payload || {}), loaded: true, loading: false };
-        S.skillCandidates = { items: all.filter(skillCandidateFilter), loaded: true, loading: false };
-        S.skillEvolution = {
-          items: evolutionResponse && Array.isArray(evolutionResponse.proposals) ? evolutionResponse.proposals : [],
-          loaded: true, loading: false,
-        };
-        S.skillUsage = { report: usageResponse?.report || null, loaded: true, loading: false };
-      } catch (error) {
-        S.skillHome = { loaded: true, loading: false, items: [], error: String(error?.message || error) };
-        S.skillCandidates = { loaded: true, loading: false, items: [], error: String(error?.message || error) };
-        S.skillEvolution = { items: [], loaded: true, loading: false };
-        S.skillUsage = { report: null, loaded: true, loading: false };
-      }
+      await loadSkillHomeState();
       NS.render();
     };
     const reloadSkillHomeState = async () => {
       S.skillHome = { ...(S.skillHome || {}), loaded: false, loading: true };
       S.skillCandidates = { ...(S.skillCandidates || {}), loaded: false, loading: true };
+      S.skillEvolution = { ...(S.skillEvolution || {}), loaded: false, loading: true };
+      S.skillUsage = { ...(S.skillUsage || {}), loaded: false, loading: true };
       NS.render();
       await fetchSkillHomeState();
     };
+    // 技能详情在窄屏从右侧栏变成抽屉；跨过断点时重画一次。媒体查询状态
+    // 可能在 change 回调之后才更新，延后一拍再读。
+    if (typeof window.matchMedia === 'function') {
+      const skillMedia = window.matchMedia('(max-width: 1100px), (max-height: 500px)');
+      skillMedia.addEventListener?.('change', () => {
+        if (S.route.name !== 'skill') return;
+        setTimeout(() => { if (S.route.name === 'skill') NS.render(); }, 60);
+      });
+    }
     // 技能库是懒加载特性：从认知技能页跳过去前先确保 skills.js 已装载。
     const openSkillLibrary = (skillId) => {
       if (!skillId) return;
@@ -338,7 +353,7 @@
           case 'go-review': router.go({ name: 'activity' }); break;
           case 'go-processed': router.go({ name: 'activity', activityView: 'done', activityDone: '1' }); break;
           case 'go-run-review': {
-            const runId = S.nightly?.lastRun?.runId;
+            const runId = id || S.nightly?.lastRun?.runId;
             if (runId) router.go({ name: 'activity', activityRunId: String(runId) });
             break;
           }
@@ -389,7 +404,7 @@
             // 自动运行总开关：只门控定时循环，手动运行不受影响。
             const on = !(S.nightly?.settings && S.nightly.settings.enabled !== false);
             if (on) {
-              const ok = await NS.confirmUser(T('cognition.nightly_enable_confirm', '开启自动运行？系统会在每日窗口内补跑已收口任务的演进卡，会消耗模型额度；结构变更仍需你确认。'));
+              const ok = await NS.confirmUser(T('cognition.nightly_enable_confirm', '开启自动运行？系统会在每日窗口内查看近期会话、巡检已有本体与认知技能，生成的建议和发现都先进入待确认，会消耗模型额度。'));
               if (!ok) break;
             }
             const previous = S.nightly;
@@ -760,32 +775,22 @@
     return panel.classList.contains('active') && !panel.hidden;
   }
 
-  // 夜间演进运行中：事件驱动即时刷新之外，页面可见时 5s 兜底轮询；
-  // 运行结束（running:true→false）时汇总提示一次。离开页面/隐藏即停。
-  let nightlyPollTimer = null;
+  // 夜间演进状态由 cognition:changed 事件驱动；运行结束（running:true→false）
+  // 时汇总提示一次。不做定时轮询。
   let nightlyWasRunning = false;
   let nightlyLastRunId = '';
-  function syncNightlyPoll() {
-    const runtime = S.nightly?.runtime;
-    const running = Boolean(runtime?.running);
-    const shouldPoll = panelVisible() && S.route.name === 'settings' && running;
-    if (shouldPoll && !nightlyPollTimer && typeof setInterval === 'function') {
-      nightlyPollTimer = setInterval(() => { void NS.loadBlocks(['nightly'], true); }, 5000);
-    }
-    if (!shouldPoll && nightlyPollTimer) {
-      clearInterval(nightlyPollTimer);
-      nightlyPollTimer = null;
-    }
+  function syncNightlyState() {
+    const running = Boolean(S.nightly?.runtime?.running);
     if (nightlyWasRunning && !running && S.nightly?.lastRun) {
       const run = S.nightly.lastRun;
       if (run.runId !== nightlyLastRunId) {
         nightlyLastRunId = run.runId;
         const c = run.counts || {};
-        NS.toast(T('cognition.nightly_done_toast', '夜间演进完成：执行 {executed}，待确认 {awaiting}，阻塞 {blocked}，失败 {failed}。', {
-          executed: String(Math.max(0, Number(c.evaluated) - Number(c.awaiting))),
+        NS.toast(T('cognition.nightly_done_toast', '夜间整理完成：查看 {conversations} 场对话，形成 {candidates} 条建议，巡检发现 {findings} 项，{awaiting} 条待确认。', {
+          conversations: String(Number(c.conversations) || 0),
+          candidates: String(Number(c.candidates) || 0),
+          findings: String(Number(c.findings) || 0),
           awaiting: String(Number(c.awaiting) || 0),
-          blocked: String(Number(c.blocked) || 0),
-          failed: String(Number(c.failed) || 0),
         }), Number(c.failed) > 0 ? 'warning' : 'success');
       }
     }
@@ -932,12 +937,14 @@
     if (onSkillRoute && !skillRouteActive) {
       S.skillHome = { ...(S.skillHome || {}), loaded: false };
       S.skillCandidates = { ...(S.skillCandidates || {}), loaded: false };
+      S.skillEvolution = { ...(S.skillEvolution || {}), loaded: false };
+      S.skillUsage = { ...(S.skillUsage || {}), loaded: false };
     }
     skillRouteActive = onSkillRoute;
     if (S.route.name === 'settings') {
       void NS.assetSettings.loadModels();
     }
-    syncNightlyPoll();
+    syncNightlyState();
     const captureId = String(S.route.captureId || '');
     if (captureId && (!S.captureContext || S.captureContext.captureId !== captureId)) {
       void NS.loadCaptureContext(captureId);
@@ -980,47 +987,14 @@
       if (!S.assetScopeOptions || S.assetScopeOptions.status === 'idle') void A.loadAssetScopeOptions();
       if (S.libraryView?.status === 'deleted' || S.libraryView?.status === 'all') void A.loadDeletedAssets();
     }
-    if (S.route.name === 'skill' && S.route.skillId && S.skillDetail?.skillId !== S.route.skillId && !S.skillDetailLoading) {
-      S.skillDetailLoading = true;
-      void window.cogseed.invoke('skills.read', { source: 'custom', id: S.route.skillId, file: 'SKILL.md' })
-        .then((result) => {
-          S.skillDetail = result?.ok
-            ? { skillId: S.route.skillId, content: String(result.content || '') }
-            : { skillId: S.route.skillId, error: String(result?.error || '') };
-        })
-        .catch((error) => { S.skillDetail = { skillId: S.route.skillId, error: String(error?.message || error) }; })
-        .finally(() => { S.skillDetailLoading = false; NS.render(); });
-    }
-    if (S.route.name === 'skill' && !S.skillHome?.loaded && !S.skillHome?.loading) {
+    if (S.route.name === 'skill'
+      && (!S.skillHome?.loaded || !S.skillEvolution?.loaded || !S.skillUsage?.loaded)
+      && !S.skillHome?.loading) {
       S.skillHome = { ...(S.skillHome || {}), loading: true };
-      void window.cogseed.invoke('cognition.twoHomes.read', { home: 'skill' })
-        .then((response) => {
-          const payload = response && response.ok && response.result ? response.result : response;
-          S.skillHome = { ...(payload || {}), loaded: true, loading: false };
-          NS.render();
-        })
-        .catch((error) => {
-          S.skillHome = { loaded: true, loading: false, items: [], error: String(error?.message || error) };
-          NS.render();
-        });
-    }
-    if (S.route.name === 'skill' && !S.skillCandidates?.loaded && !S.skillCandidates?.loading) {
       S.skillCandidates = { ...(S.skillCandidates || {}), loading: true };
-      void window.cogseed.invoke('skills.list')
-        .then((response) => {
-          const all = response && Array.isArray(response.skills) ? response.skills : [];
-          const items = all.filter((skill) => skill
-            && skill.source === 'custom'
-            && skill.cognitionOwned !== true
-            && skill.category !== 'external'
-            && !skill.ownerAgent);
-          S.skillCandidates = { items, loaded: true, loading: false };
-          NS.render();
-        })
-        .catch((error) => {
-          S.skillCandidates = { items: [], loaded: true, loading: false, error: String(error?.message || error) };
-          NS.render();
-        });
+      S.skillEvolution = { ...(S.skillEvolution || {}), loading: true };
+      S.skillUsage = { ...(S.skillUsage || {}), loading: true };
+      void loadSkillHomeState().finally(() => NS.render());
     }
     // 候选详情的 kse 证据 chip 也读取真实目标摘要，不能只覆盖资产详情。
     const candidateId = String(S.route.candidateId || '');

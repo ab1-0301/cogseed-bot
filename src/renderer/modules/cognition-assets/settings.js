@@ -143,7 +143,7 @@
     }).join('');
     const stateText = catalog.status === 'error' ? T('cognition.settings_nightly_model_error', '模型列表读取失败，已保存的顺序保持不变。')
       : catalog.status !== 'ready' ? T('cognition.settings_nightly_model_loading', '正在读取系统模型列表…')
-      : !models.length ? T('cognition.nightly_model_empty', '夜间演进需要已配置的模型；请先在「设置 → 配置」中添加。') : '';
+      : !models.length ? T('cognition.nightly_model_empty', '夜间整理需要已配置的模型；请先在「设置 → 配置」中添加。') : '';
     const add = window.uiButton({
       label: T('cognition.settings_nightly_model_add_row', '添加模型'), icon: 'plus', size: 'sm', className: 'ca-model-add',
       disabled: blocked || catalog.status !== 'ready' || !catalog.models.length || models.length >= 32,

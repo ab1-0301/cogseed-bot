@@ -9,13 +9,16 @@ describe('认知收敛后的单一治理入口', () => {
     ns.router.go({ name: 'review', candidateId: 'c1' });
     expect(ns.store.route).toMatchObject({ name: 'activity', candidateId: 'c1' });
   });
-  it('SKILL 页签呈现技能包描述与指针，不复制正文', () => {
+  it('认知技能页签呈现技能包描述与指针，不复制正文', () => {
     const { ns, render } = loadCognitionAssets({}, { name: 'skill' });
     ns.store.skillHome = { loaded: true, items: [{ id: 'rmb-uppercase', title: '人民币大写', description: '把金额转成中文大写。', version: '3', status: 'active' }] };
     const html = render();
     expect(html).toContain('人民币大写');
-    expect(html).toContain('SKILL');
+    expect(html).toContain('认知技能');
     expect(html).toContain('把金额转成中文大写');
+    expect(html).toContain('ca-layout-skill');
+    expect(html).toContain('<th>技能包</th><th>当前版本</th><th>最近演进</th><th>本体登记</th>');
+    expect(html).not.toContain('<th>状态</th>');
   });
   it('SKILL 页只呈现已纳入认知的技能，并给出纳入/移出与技能库入口', () => {
     const { ns, render } = loadCognitionAssets({}, { name: 'skill', skillId: 'cognition-asset-template' });
@@ -36,15 +39,62 @@ describe('认知收敛后的单一治理入口', () => {
       loaded: true,
       items: [{ id: 'rmb-uppercase', name: 'rmb-uppercase', description_zh: '把金额转成中文大写。' }],
     };
+    ns.store.skillEvolution = {
+      loaded: true,
+      items: [{ skillId: 'cognition-asset-template', status: 'promoted', promotedVersion: 8, baseRevisionId: 'rev-1', updatedAt: '2026-11-12T15:29:48.503Z' }],
+    };
+    ns.store.skillUsage = { loaded: true, report: { rows: [{ skill_id: 'cognition-asset-template', invoked: 3, ineffective: 1 }] } };
     const html = render();
     expect(html).toContain('认知资产内容模板');
     expect(html).toContain('ref-skill-cognition-asset-template');
-    expect(html).toContain('pinned v8');
+    expect(html).toContain('固定引用 v8');
+    expect(html).not.toContain('pinned v8');
     expect(html).toContain('未记录');
+    expect(html).toContain('技能库未记录当前版本');
+    expect(html).toContain('纳入方式');
+    expect(html).toContain('迁移');
+    expect(html).toContain('晋升 v8');
+    expect(html).toContain('最近 7 天：调用 3 次，出错 1 次。');
+    expect(html).toContain('ca-skill-main');
+    expect(html).toContain('ca-skill-section');
+    expect(html.indexOf('ca-skill-section')).toBeLessThan(html.indexOf('ca-skill-detail'));
+    expect(html).not.toContain('ca-skill-body');
+    expect(html).toContain('data-act="skill-evolution-rollback"');
     expect(html).toContain('data-act="skill-cognition-unmark"');
     expect(html).toContain('data-act="skill-cognition-manage"');
     expect(html).toContain('rmb-uppercase');
     expect(html).toContain('data-act="skill-cognition-mark"');
+  });
+  it('技能表默认不展示启用状态，本体登记用用户口径', () => {
+    const { ns, render } = loadCognitionAssets({}, { name: 'skill' });
+    ns.store.skillHome = {
+      loaded: true,
+      items: [
+        { id: 'active-skill', title: '正常技能', description: '', version: '1', status: 'active', reference: { id: 'ref-skill-active', versionPolicy: 'current' } },
+        { id: 'paused-skill', title: '暂停技能', description: '', version: '2', status: 'paused', reference: { id: 'ref-skill-paused', versionPolicy: 'pinned', targetVersion: 4 } },
+      ],
+    };
+    const html = render();
+    expect(html).toContain('<th>技能包</th><th>当前版本</th><th>最近演进</th><th>本体登记</th>');
+    expect(html).not.toContain('<th>状态</th>');
+    expect(html).toContain('跟随当前版本');
+    expect(html).toContain('固定引用 v4');
+    expect(html).toContain('已停用');
+    expect(html).not.toContain('ref-skill-active');
+    expect(html).not.toContain('ref-skill-paused');
+    expect(html).not.toContain('>启用<');
+  });
+  it('窄屏技能详情使用抽屉和遮罩', () => {
+    const { ns, render } = loadCognitionAssets({}, { name: 'skill', skillId: 'a' }, { matchMedia: () => ({ matches: true }) });
+    ns.store.skillHome = {
+      loaded: true,
+      items: [{ id: 'a', title: '技能A', description: '', version: '1', status: 'active', reference: { id: 'ref-skill-a', versionPolicy: 'current' } }],
+    };
+    const html = render();
+    expect(html).toContain('ca-skill-detail is-drawer-open');
+    expect(html).toContain('ca-library-scrim');
+    expect(html).toContain('data-act="close-skill"');
+    expect(html).toContain('role="dialog"');
   });
   it('我的认知使用新目录工作台，默认在库只含启用和暂停，授权范围显示真实目录名称', () => {
     const asset = { id: 'asset-active', type: 'rule', title: '交付核对规则', statement: '交付前核对真实来源与适用范围。', status: 'active', scope: 'review', version: '1', scopePolicy: { workspaceIds: ['space-private'] } };
@@ -89,12 +139,19 @@ describe('认知收敛后的单一治理入口', () => {
     expect(html).toContain('部分变化未能读取，请重试');
     expect(html).not.toContain('这条建议已不在');
   });
-  it('设置保留夜间发现主线，确认规则默认人工且能力未读到时禁用自动确认', () => {
-    const html = renderCognition({ name: 'settings' }, { captureSettings: { enabled: true, executionPolicy: 'nightly' }, captureModel: { configured: true } });
-    expect(html).toContain('夜间发现');
-    expect(html).toMatch(/aria-checked="false"[^>]*disabled[^>]*data-act="auto-approval-toggle"/);
-    expect(html).toContain('依据完整、范围明确且无冲突的更新可自动保存');
+  it('运行总控台保留夜间开关与模型顺序，旧自动确认入口下线', () => {
+    const html = renderCognition({ name: 'settings' }, { nightly: {
+      settings: { enabled: true, nightlyStart: '02:00', nightlyEnd: '06:00', modelCandidates: [] },
+      window: { state: 'scheduled', withinWindow: false, nextRunAt: '2026-01-02T02:00:00.000Z' },
+      runtime: { running: false, total: 0, done: 0, stopRequested: false },
+      lastRun: null, recentRuns: [], modelSelection: null, model: { configured: true },
+    } });
+    expect(html).toContain('夜间整理');
     expect(html).toContain('data-act="nightly-toggle"');
+    expect(html).toContain('data-act="nightly-run-now"');
+    expect(html).toContain('模型顺序');
+    expect(html).not.toContain('data-act="auto-approval-toggle"');
+    expect(html).not.toContain('依据完整、范围明确且无冲突的更新可自动保存');
     expect(html).not.toContain('data-act="nightly-time"');
     expect(html).not.toContain('KSTAR');
     expect(html).not.toContain('定期检查');

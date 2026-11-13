@@ -2431,6 +2431,8 @@
     const items = Array.isArray(state.items) ? state.items : [];
     const loading = !state.loaded && !state.error;
     const selectedId = String(route.skillId || '');
+    const narrow = typeof window.matchMedia === 'function'
+      && window.matchMedia('(max-width: 1100px), (max-height: 500px)').matches;
     const statusLabel = (status) => status === 'active'
       ? T('cognition.skill_status_active', '启用')
       : status === 'paused' ? T('cognition.skill_status_paused', '已停用') : String(status || '');
@@ -2442,12 +2444,17 @@
       ? `v${item.version}`
       : T('cognition.skill_version_unrecorded', '未记录');
     const pointerLabel = (item) => {
-      const pointer = item.reference?.id || T('cognition.skill_reference_missing', '未建立');
-      const policy = item.reference?.versionPolicy === 'pinned' && item.reference.targetVersion
-        ? ` · pinned v${item.reference.targetVersion}`
-        : item.reference?.versionPolicy ? ` · ${item.reference.versionPolicy}` : '';
-      return `${pointer}${policy}`;
+      const reference = item.reference;
+      if (!reference?.id) return T('cognition.skill_reference_missing', '未登记');
+      if (reference.versionPolicy === 'pinned' && reference.targetVersion) {
+        return T('cognition.skill_pointer_pinned', '固定引用 v{version}', { version: String(reference.targetVersion) });
+      }
+      if (reference.versionPolicy === 'current') return T('cognition.skill_pointer_follow', '跟随当前版本');
+      return T('cognition.skill_pointer_registered', '已登记');
     };
+    const pointerRecord = (item) => String(item.reference?.id || '');
+    const statusTag = (status) => status && status !== 'active'
+      ? chip(statusLabel(status), status === 'paused' ? 'amber' : 'line') : '';
     const nameLine = (item) => item.title && item.title !== item.id ? `${item.title} · ${item.id}` : String(item.id || '');
     const proposals = Array.isArray(S.skillEvolution?.items) ? S.skillEvolution.items : [];
     const usageReport = S.skillUsage?.report || null;
@@ -2490,14 +2497,18 @@
     };
     const rows = items.map((item) => {
       const title = item.displayTitle || item.title || item.id;
-      const source = sourceLabel(item.source);
-      return `<tr role="button" tabindex="0" data-act="open-skill" data-id="${esc(item.id)}" class="${String(item.id) === selectedId ? 'is-selected' : ''}" aria-pressed="${String(item.id) === selectedId}"><td><strong>${esc(title)}</strong><p class="note">${esc(nameLine(item))}</p><p>${esc(String(item.description || '').slice(0, 220))}</p>${source ? chip(source, 'line') : ''}</td><td>${esc(versionLabel(item))}</td><td>${esc(statusLabel(item.status))}</td><td class="note">${esc(latestEvolutionText(item.id))}</td><td class="note">${esc(pointerLabel(item))}</td></tr>`;
+      return `<tr role="button" tabindex="0" data-act="open-skill" data-id="${esc(item.id)}" class="${String(item.id) === selectedId ? 'is-selected' : ''}" aria-pressed="${String(item.id) === selectedId}"><td><div class="ca-skill-name"><strong>${esc(title)}</strong>${statusTag(item.status)}</div><p class="note">${esc(nameLine(item))}</p><p>${esc(String(item.description || '').slice(0, 220))}</p></td><td>${esc(versionLabel(item))}</td><td class="note">${esc(latestEvolutionText(item.id))}</td><td class="note">${esc(pointerLabel(item))}<span class="ca-row-chevron" aria-hidden="true">›</span></td></tr>`;
     }).join('');
     const table = rows
-      ? `<table class="ca-library-table"><thead><tr><th>${esc(T('cognition.skill_home_name', '技能包'))}</th><th>${esc(T('cognition.skill_home_version', '版本'))}</th><th>${esc(T('cognition.skill_home_status', '状态'))}</th><th>${esc(T('cognition.skill_last_change', '最近演进'))}</th><th>${esc(T('cognition.skill_home_pointer', '本体指针'))}</th></tr></thead><tbody>${rows}</tbody></table>`
+      ? `<table class="ca-library-table ca-skill-table"><thead><tr><th>${esc(T('cognition.skill_home_name', '技能包'))}</th><th>${esc(T('cognition.skill_home_version', '当前版本'))}</th><th>${esc(T('cognition.skill_last_change', '最近演进'))}</th><th>${esc(T('cognition.skill_home_pointer', '本体登记'))}</th></tr></thead><tbody>${rows}</tbody></table>`
       : empty(T('cognition.skill_home_empty', '还没有纳入认知的技能'), T('cognition.skill_home_empty_hint', '技能由技能库创建；这里只呈现已纳入认知的技能，正文留在技能目录。'));
     const selected = items.find((item) => String(item.id) === selectedId);
     const selectedSource = selected ? sourceLabel(selected.source) : '';
+    const drawer = Boolean(selected && narrow);
+    const selectedVersionHint = selected && !selected.version
+      && selected.reference?.versionPolicy === 'pinned' && selected.reference?.targetVersion
+      ? T('cognition.skill_version_pinned_hint', '技能库未记录当前版本；本体固定引用 v{version}。', { version: String(selected.reference.targetVersion) })
+      : '';
     const selectedProposals = selected ? proposalsFor(selected.id).slice(0, 10) : [];
     const selectedEvolutionRows = selectedProposals.map((proposal) => {
       const canRollback = proposal.status === 'promoted' && Boolean(proposal.baseRevisionId);
@@ -2506,19 +2517,27 @@
     }).join('');
     const selectedUsage = selected ? usageText(selected.id) : '';
     const skillDetail = selected
-      ? `<aside class="ca-detail-card ca-skill-detail"><header class="ca-detail-head"><div><h2>${esc(selected.displayTitle || selected.title || selected.id)}</h2><p class="note">${esc(nameLine(selected))}</p><p class="note">${esc(String(selected.description || ''))}</p></div>${btn(T('common.close', '关闭'), 'close-skill', { small: true })}</header>
-        <p class="note">${esc(T('cognition.skill_home_pointer', '本体指针'))}：${esc(pointerLabel(selected))}</p>
-        <p class="note">${esc(T('cognition.skill_home_version', '版本'))}：${esc(versionLabel(selected))} · ${esc(T('cognition.skill_home_status', '状态'))}：${esc(statusLabel(selected.status))}${selectedSource ? ` · ${esc(selectedSource)}` : ''}</p>
-        <div class="actions">${btn(T('cognition.skill_manage_library', '去技能库管理'), 'skill-cognition-manage', { id: selected.id, small: true })}${btn(T('cognition.skill_unmark', '移出认知技能'), 'skill-cognition-unmark', { id: selected.id, small: true, danger: true })}</div>
-        <pre class="ca-skill-body">${esc(S.skillDetail?.skillId === selected.id ? String(S.skillDetail.content || S.skillDetail.error || '') : T('common.loading', '加载中…'))}</pre>
-        <section class="ca-detail-section"><h3 class="ca-detail-section-title">${esc(T('cognition.skill_evolution_title', '演进记录'))}</h3>${selectedEvolutionRows || `<p class="note">${esc(T('cognition.skill_evolution_empty', '还没有演进记录'))}</p>`}</section>
+      ? `<aside class="ca-detail-card ca-skill-detail${drawer ? ' is-drawer-open' : ''}" role="${drawer ? 'dialog' : 'complementary'}"${drawer ? ' aria-modal="true"' : ''} aria-label="${esc(selected.displayTitle || selected.title || selected.id)}"><header class="ca-detail-head"><div><h2>${esc(selected.displayTitle || selected.title || selected.id)}</h2><p class="note">${esc(nameLine(selected))}</p><p class="note">${esc(String(selected.description || ''))}</p></div>${btn(T('common.close', '关闭'), 'close-skill', { small: true })}</header>
+        <p class="note">${esc(T('cognition.skill_home_pointer', '本体登记'))}：${esc(pointerLabel(selected))}</p>
+        ${pointerRecord(selected) ? `<p class="note">${esc(T('cognition.skill_ontology_record', '本体记录'))}：${esc(pointerRecord(selected))}</p>` : ''}
+        <p class="note">${esc(T('cognition.skill_home_version', '当前版本'))}：${esc(versionLabel(selected))} · ${esc(T('cognition.skill_home_status', '状态'))}：${esc(statusLabel(selected.status))}</p>
+        ${selectedSource ? `<p class="note">${esc(T('cognition.skill_inclusion_source', '纳入方式'))}：${esc(selectedSource)}</p>` : ''}
+        ${selectedVersionHint ? `<p class="note">${esc(selectedVersionHint)}</p>` : ''}
+        <div class="ca-skill-detail-actions">${btn(T('cognition.skill_manage_library', '去技能库管理'), 'skill-cognition-manage', { id: selected.id, small: true })}${btn(T('cognition.skill_unmark', '移出认知技能'), 'skill-cognition-unmark', { id: selected.id, small: true, danger: true })}</div>
         <section class="ca-detail-section"><h3 class="ca-detail-section-title">${esc(T('cognition.skill_usage_title', '用得怎么样'))}</h3><p class="note">${esc(selectedUsage)}</p></section>
-        <p class="note">${esc(T('cognition.skill_home_edit_hint', '正文与版本在「技能库」管理；这里只读呈现。'))}</p></aside>`
+        <section class="ca-detail-section"><h3 class="ca-detail-section-title">${esc(T('cognition.skill_evolution_title', '演进记录'))}</h3>${selectedEvolutionRows || `<p class="note">${esc(T('cognition.skill_evolution_empty', '还没有演进记录'))}</p>`}</section>
+        <p class="note">${esc(T('cognition.skill_home_edit_hint', '正文与安装在「技能库」管理；这里只看归属、本体登记、演进和使用情况。'))}</p></aside>`
+      : '';
+    const drawerScrim = drawer
+      ? window.uiButton({ label: T('common.close', '关闭'), role: 'ghost', className: 'ca-library-scrim', attrs: { 'data-act': 'close-skill', 'aria-hidden': 'true' } })
       : '';
     const candidates = Array.isArray(S.skillCandidates?.items) ? S.skillCandidates.items : [];
-    const candidateRows = candidates.map((skill) => `<div class="row"><div class="tw"><strong>${esc(skill.name || skill.id)}</strong><div class="mm">${esc(String(skill.description_zh || skill.description_en || ''))}</div></div>${btn(T('cognition.skill_mark', '纳入认知技能'), 'skill-cognition-mark', { id: skill.id, small: true })}</div>`).join('');
+    const candidateRows = candidates.map((skill) => {
+      const name = skill.name || skill.id;
+      return `<div class="row"><div class="tw"><strong>${esc(name)}</strong>${name !== skill.id ? `<div class="mm">${esc(skill.id)}</div>` : ''}<div class="mm">${esc(String(skill.description_zh || skill.description_en || ''))}</div></div>${btn(T('cognition.skill_mark', '纳入认知技能'), 'skill-cognition-mark', { id: skill.id, small: true })}</div>`;
+    }).join('');
     const candidateSection = candidates.length
-      ? `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_candidates_title', '技能库中未纳入的自建技能'), String(candidates.length))}<p class="note">${esc(T('cognition.skill_candidates_hint', '纳入只建立归属标记与本体指针，不复制技能正文。'))}</p><div >${candidateRows}</div></div></section>`
+      ? `<section class="ca-library-list ca-skill-section">${sectionHead(T('cognition.skill_candidates_title', '技能库中未纳入的自建技能'), String(candidates.length))}<p class="note">${esc(T('cognition.skill_candidates_hint', '纳入只建立归属标记与本体登记，不复制技能正文。'))}</p><div class="ca-skill-candidates">${candidateRows}</div></section>`
       : '';
     const installedIds = new Set(items.map((item) => String(item.id)));
     const createProposals = proposals.filter((proposal) => proposal.mode === 'create' && !installedIds.has(String(proposal.skillId)));
@@ -2532,13 +2551,13 @@
       return `<div class="row"><div class="tw"><strong>${esc(proposal.title || proposal.skillId)}</strong><div class="mm">${esc(String(proposal.skillId || ''))} · ${esc(evolutionLabel(proposal))}</div><div class="mm">${esc(String(proposal.rationale || '').slice(0, 240))}</div>${proposal.eval?.status ? `<div class="mm">${esc(evalLabel(proposal))}</div>` : ''}</div>${action}</div>`;
     }).join('');
     const createSection = createProposals.length
-      ? `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_creation_title', '待创建技能'), String(createProposals.length))}<p class="note">${esc(T('cognition.skill_creation_hint', 'KSTAR 从成功任务里提炼的完整技能包；确认后才安装。'))}</p><div >${createRows}</div></div></section>`
+      ? `<section class="ca-library-list ca-skill-section">${sectionHead(T('cognition.skill_creation_title', '待创建技能'), String(createProposals.length))}<p class="note">${esc(T('cognition.skill_creation_hint', 'KSTAR 从成功任务里提炼的完整技能包；确认后才安装。'))}</p><div class="ca-skill-candidates">${createRows}</div></section>`
       : '';
-    return `<div>${heroRow(T('cognition.tab_skill', '认知技能'), T('cognition.skill_home_intro_shared', '认知技能只管理「哪些技能属于你的知识」：正文、版本、安装和执行都在「技能库」；本体只存描述与指针。'), btn(T('cognition.skill_new', '新建认知技能'), 'skill-cognition-new', { small: true, primary: true }))}${loading
+    return `<div>${heroRow(T('cognition.tab_skill', '认知技能'), T('cognition.skill_home_intro_shared', '认知技能只管理「哪些技能属于你的知识」：正文、安装和执行在「技能库」；这里汇总归属、当前版本、最近演进和本体登记。'), btn(T('cognition.skill_new', '新建认知技能'), 'skill-cognition-new', { small: true, primary: true }))}${loading
       ? `<div class="ca-loading"><div class="ca-skel-row"></div><div class="ca-skel-row"></div></div>`
       : state.error
         ? `<div class="ca-banner" role="alert">${esc(state.error)}</div>`
-        : `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_home_list', '已纳入的技能包'), String(items.length))}${table}</div>${skillDetail}</section>${createSection}${candidateSection}`}</div>`;
+        : `<div class="ca-library-layout ca-skill-layout"><div class="ca-skill-main"><section class="ca-library-list">${sectionHead(T('cognition.skill_home_list', '已纳入的技能包'), String(items.length))}${table}</section>${createSection}${candidateSection}</div>${drawerScrim}${skillDetail}</div>`}</div>`;
   }
 
   function ontologyDirectorySection(activity = false) {
@@ -2767,10 +2786,27 @@
       failed: T('cognition.nightly_outcome_failed', '失败'),
       declined: T('cognition.nightly_outcome_declined', '模型放弃'),
       skipped: T('cognition.nightly_outcome_skipped', '跳过'),
+      deferred: T('cognition.nightly_outcome_deferred', '稍后处理'),
     };
     const outcomeTones = {
       applied: 'success', awaiting_confirmation: 'attention', no_change: 'neutral',
       blocked: 'critical', failed: 'critical', declined: 'attention', skipped: 'neutral',
+      deferred: 'attention',
+    };
+    const stageLabels = {
+      conversation: T('cognition.nightly_stage_conversation', '检查对话'),
+      inspection: T('cognition.nightly_stage_inspection', '巡检已有'),
+      evolution: T('cognition.nightly_stage_evolution', '演进补跑'),
+    };
+    const itemStage = (item) => item.stage || 'evolution';
+    const itemOutcomeLabel = (item) => {
+      if (itemStage(item) === 'conversation') {
+        if (item.outcome === 'awaiting_confirmation') return T('cognition.nightly_outcome_formed', '已形成建议');
+        if (item.outcome === 'no_change') return T('cognition.nightly_outcome_no_content', '无留存内容');
+      }
+      if (itemStage(item) === 'inspection' && item.outcome === 'awaiting_confirmation')
+        return T('cognition.nightly_outcome_inspection', '巡检发现 · 待处理');
+      return outcomeLabels[item.outcome] || item.outcome;
     };
     const reasonLabels = {
       model_not_configured: T('cognition.nightly_reason_model', '未配置模型'),
@@ -2787,6 +2823,37 @@
       no_review: T('cognition.nightly_reason_no_review', '没有复盘'),
       no_evolution_signal: T('cognition.nightly_reason_no_signal', '没有演进信号'),
       evolution_failed: T('cognition.nightly_reason_failed', '演进执行失败'),
+      low_reuse_value: T('cognition.nightly_reason_low_value', '没有值得留存的内容'),
+      candidate_unparsable: T('cognition.nightly_reason_unparsable', '模型结果无法识别'),
+      candidate_quality: T('cognition.nightly_reason_quality', '建议未通过质量检查'),
+      model_no_candidate: T('cognition.nightly_reason_no_candidate', '没有形成可留存内容'),
+      'unknown message': T('cognition.nightly_reason_unknown_message', '引用的消息不在本次对话中'),
+      source_paused: T('cognition.nightly_reason_source_paused', '来源已暂停'),
+      source_unavailable: T('cognition.nightly_reason_source_unavailable', '会话暂时无法读取'),
+      source_removed: T('cognition.nightly_reason_source_removed', '来源已移除'),
+      summary_failed: T('cognition.nightly_reason_summary_failed', '对话摘要未通过检查'),
+      summary_model_failed: T('cognition.nightly_reason_summary_model', '对话摘要未完成'),
+      summary_output_invalid: T('cognition.nightly_reason_summary_invalid', '对话摘要未通过检查'),
+      summary_budget_exhausted: T('cognition.nightly_reason_summary_budget', '对话摘要过长'),
+      'summary compression budget exhausted': T('cognition.nightly_reason_summary_budget', '对话摘要过长'),
+      'output too large': T('cognition.nightly_reason_summary_budget', '对话摘要过长'),
+      'compression input too large': T('cognition.nightly_reason_summary_budget', '对话摘要过长'),
+      'checkpoint summary exceeds budget': T('cognition.nightly_reason_summary_budget', '对话摘要过长'),
+      'checkpoint merge exceeds budget': T('cognition.nightly_reason_summary_budget', '对话摘要过长'),
+      value_judgment_failed: T('cognition.nightly_reason_value_failed', '价值判断未完成'),
+      extraction_context_too_large: T('cognition.nightly_reason_context_large', '对话内容过长'),
+      candidate_save_failed: T('cognition.nightly_reason_candidate_save', '建议未能保存'),
+      invalid_model_output: T('cognition.nightly_reason_invalid_output', '模型结果无法识别'),
+      model_timeout: T('cognition.nightly_reason_timeout', '模型超时'),
+      model_failed: T('cognition.nightly_reason_model_failed', '模型调用失败'),
+      model_auth_required: T('cognition.nightly_reason_auth', '模型授权已失效'),
+      inspection_baseline_stale: T('cognition.nightly_reason_baseline_stale', '检查期间内容发生变化'),
+      stock_model_unavailable: T('cognition.nightly_reason_stock_model', '模型暂不可用'),
+      stock_proposal_retired: T('cognition.nightly_reason_stock_retired', '独立本体改写提案已停用'),
+      candidate_support_unavailable: T('cognition.nightly_reason_support', '依据核对未完成'),
+      capture_task_failed: T('cognition.nightly_reason_task_failed', '会话处理失败'),
+      capture_unavailable: T('cognition.nightly_reason_capture_unavailable', '会话记录不可读取'),
+      extraction_failed: T('cognition.nightly_reason_extraction_failed', '夜间整理未能启动'),
     };
     const reasonText = (code) => reasonLabels[code]
       || (String(code || '').startsWith('model_declined:') ? T('cognition.nightly_reason_declined', '模型未给出可执行提案') : String(code || ''));
@@ -2814,15 +2881,31 @@
     const runLoading = !useLast && Boolean(S.nightlyRuns?.[selectedRunId]?.loading);
     const runError = !useLast ? String(S.nightlyRuns?.[selectedRunId]?.error || '') : '';
     const items = Array.isArray(runDetail?.items) ? runDetail.items : [];
-    const counts = runDetail?.counts || { scanned: 0, evaluated: 0, awaiting: 0, skipped: 0, blocked: 0, failed: 0, declined: 0 };
-    const executed = Math.max(0, Number(counts.evaluated) - Number(counts.awaiting));
+    const counts = runDetail?.counts || {
+      scanned: 0, evaluated: 0, awaiting: 0, skipped: 0, blocked: 0, failed: 0, declined: 0,
+      conversations: 0, candidates: 0, inspected: 0, findings: 0, pendingBefore: 0, superseded: 0,
+    };
     const filter = NS.assetSettings.getRunFilter();
     const filtered = items.filter((item) => filter === 'all' ? true
       : filter === 'awaiting' ? item.outcome === 'awaiting_confirmation'
         : filter === 'blocked' ? item.outcome === 'blocked' : item.outcome === 'failed');
+    const conversationCount = items.filter(item => itemStage(item) === 'conversation').length;
+    const awaitingItems = items.filter(item => item.outcome === 'awaiting_confirmation').length;
+    const itemCandidates = new Set(items.flatMap(item => Array.isArray(item.candidateIds) ? item.candidateIds.map(String) : []));
+    const itemCandidateCount = itemCandidates.size;
+    const candidateCount = Math.max(Number(counts.candidates) || 0, itemCandidateCount);
+    const findingCount = Math.max(Number(counts.findings) || 0,
+      items.filter(item => itemStage(item) === 'inspection' && item.findingKey).length);
+    const evolutionAwaiting = items.filter(item => itemStage(item) === 'evolution' && item.outcome === 'awaiting_confirmation').length;
+    const pendingCount = Math.max(Number(counts.pending) || 0, candidateCount + findingCount + evolutionAwaiting);
+    const outsideItemCandidates = Math.max(0, candidateCount - itemCandidateCount);
+    const hasReviewableItems = items.some(item => item.outcome === 'awaiting_confirmation');
+    const showOutsideCandidates = outsideItemCandidates > 0
+      && !items.some(item => Array.isArray(item.candidateIds) && item.candidateIds.length);
 
     const itemBody = (item) => {
-      const reasons = (item.reasons || []).map((code) => `<li>${esc(reasonText(code))}</li>`).join('');
+      const reasons = [...new Set((item.reasons || []).map(reasonText).filter(Boolean))]
+        .map((text) => `<li>${esc(text)}</li>`).join('');
       const targets = (item.targets || []).map((target) => {
         if (target.kind === 'ontology') {
           if (target.status === 'awaiting_confirmation' && target.candidateId) {
@@ -2835,16 +2918,30 @@
           return btn(T('cognition.nightly_go_skill', '查看技能'), 'open-skill', { small: true, data: { id: target.skillId } });
         }
         return '';
-      }).filter(Boolean).join(' ');
-      return `${reasons ? `<ul class="ca-nightly-reasons">${reasons}</ul>` : ''}${targets ? `<div class="actions">${targets}</div>` : ''}`;
+      }).filter(Boolean);
+      const candidateIds = Array.isArray(item.candidateIds) ? item.candidateIds.filter(Boolean) : [];
+      if (candidateIds.length) {
+        targets.unshift(btn(T('cognition.nightly_go_candidates_count', '查看 {n} 条建议', { n: String(candidateIds.length) }),
+          'open-candidate', { small: true, data: { id: candidateIds[0] } }));
+      }
+      if (item.stage === 'inspection' && item.findingKey) {
+        targets.unshift(btn(T('cognition.nightly_go_finding', '查看发现'), 'go-run-review', {
+          small: true, data: { id: runDetail?.runId || '' },
+        }));
+      }
+      return `${reasons ? `<ul class="ca-nightly-reasons">${reasons}</ul>` : ''}${targets.length ? `<div class="actions">${targets.join(' ')}</div>` : ''}`;
     };
-    const accordionItems = filtered.map((item) => ({
-      title: item.title || item.requirementId,
-      tone: outcomeTones[item.outcome] || 'neutral',
-      statusHtml: window.uiStatusPill({ label: outcomeLabels[item.outcome] || item.outcome, tone: outcomeTones[item.outcome] || 'neutral' }),
-      open: item.outcome === 'blocked' || item.outcome === 'failed',
-      bodyHtml: itemBody(item),
-    }));
+    const accordionItems = filtered.map((item) => {
+      const stage = itemStage(item);
+      const tone = outcomeTones[item.outcome] || 'neutral';
+      return {
+        title: item.title || item.requirementId,
+        tone,
+        statusHtml: `<span class="ca-nightly-stage">${esc(stageLabels[stage] || '')}</span>${window.uiStatusPill({ label: itemOutcomeLabel(item), tone })}`,
+        open: item.outcome === 'blocked' || item.outcome === 'failed',
+        bodyHtml: itemBody(item),
+      };
+    });
 
     const statusPill = window.uiStatusPill({
       label: running ? T('cognition.nightly_running', '运行中') : !known ? T('cognition.settings_policy_unknown', '状态未知')
@@ -2875,21 +2972,31 @@
     const nextValue = running
       ? T('cognition.nightly_started', '本轮 {time} 开始', { time: shortStamp(runtime.startedAt) })
       : NS.assetSettings.nextRunValue(windowState);
-    const progressHtml = running ? `<div class="ca-run-progress"><div class="ca-run-progress-top"><span>${esc(runtime.stopRequested ? T('cognition.nightly_stopping', '正在停止…') : T('cognition.nightly_progress', '正在补跑演进卡'))}</span><span>${Number(runtime.done) || 0} / ${Number(runtime.total) || 0}</span></div>${window.uiProgressBar({
-      ariaLabel: T('cognition.nightly_progress_label', '本轮进度'), value: Number(runtime.done) || 0, max: Math.max(1, Number(runtime.total) || 1),
-    })}${runtime.currentTitle ? `<p class="note">${esc(runtime.currentTitle)}</p>` : ''}</div>` : '';
+    const total = Number(runtime.total) || 0;
+    const done = Number(runtime.done) || 0;
+    const phaseLabel = runtime.stopRequested ? T('cognition.nightly_stopping', '正在停止…')
+      : runtime.phase === 'conversations' ? T('cognition.nightly_phase_conversations', '正在查看会话')
+        : runtime.phase === 'inspection' ? T('cognition.nightly_phase_inspection', '正在巡检已有内容')
+          : runtime.phase === 'evolution' ? T('cognition.nightly_phase_evolution', '正在补跑演进卡')
+            : T('cognition.nightly_phase_finalizing', '正在收尾');
+    const progressHtml = running ? `<div class="ca-run-progress"><div class="ca-run-progress-top"><span>${esc(phaseLabel)}</span><span>${total ? `${done} / ${total}` : T('cognition.nightly_processed', '已处理 {n}', { n: String(done) })}</span></div>${total ? window.uiProgressBar({
+      ariaLabel: T('cognition.nightly_progress_label', '本轮进度'), value: done, max: Math.max(1, total),
+    }) : ''}${runtime.currentTitle && runtime.currentTitle !== phaseLabel ? `<p class="note">${esc(runtime.currentTitle)}</p>` : ''}</div>` : '';
     const lastLine = running ? T('cognition.nightly_running_last', '本轮进行中；可在结束前停止。')
       : lastRun ? T('cognition.nightly_last', '上次 {time} {state}', { time: shortStamp(lastRun.lastRunAt || lastRun.startedAt), state: runStateLabel(lastRun) })
         : T('cognition.nightly_never', '尚无运行记录');
     const nightlyBody = `<div class="ca-run-strip"><div class="ca-run-strip-main"><span class="ca-run-strip-k">${esc(running ? T('cognition.nightly_progress_k', '本轮进度') : T('cognition.nightly_next', '下次自动运行'))}</span><strong class="ca-run-strip-value">${esc(nextValue)}</strong><span class="ca-run-strip-sub">${esc(running ? '' : windowSub)}</span></div><div class="ca-run-strip-actions">${running ? `${runButton}${stopButton}` : `${viewRunSettings}${runButton}`}</div></div><div class="ca-run-last"><span>${esc(lastLine)}</span></div>${progressHtml}`;
 
     const metricCell = (value, label, bad) => `<div class="ca-run-metric${bad ? ' is-bad' : ''}"><b>${esc(String(value))}</b><span>${esc(label)}</span></div>`;
-    const metricsHtml = `<div class="ca-run-metrics">${metricCell(counts.scanned, T('cognition.nightly_metric_scanned', '扫描任务'))}${metricCell(executed, T('cognition.nightly_metric_executed', '执行'))}${metricCell(counts.awaiting, T('cognition.nightly_metric_awaiting', '待确认'))}${metricCell(Number(counts.skipped) + Number(counts.declined), T('cognition.nightly_metric_skipped', '跳过'))}${metricCell(counts.blocked, T('cognition.nightly_metric_blocked', '阻塞'), Number(counts.blocked) > 0)}${metricCell(counts.failed, T('cognition.nightly_metric_failed', '失败'), Number(counts.failed) > 0)}</div>`;
+    const metricsHtml = `<div class="ca-run-metrics">${metricCell(conversationCount || Number(counts.conversations) || 0, T('cognition.nightly_metric_conversations', '检查对话'))}${metricCell(candidateCount, T('cognition.nightly_metric_candidates', '形成建议'))}${metricCell(findingCount, T('cognition.nightly_metric_findings', '巡检发现'))}${metricCell(pendingCount, T('cognition.nightly_metric_awaiting', '待确认'))}${metricCell(Number(counts.skipped) || 0, T('cognition.nightly_metric_skipped', '跳过'))}${metricCell(Number(counts.failed) || 0, T('cognition.nightly_metric_failed', '失败'), Number(counts.failed) > 0)}</div>`;
+    const pendingBeforeLine = `${Number(counts.pendingBefore) > 0
+      ? `<p class="note">${esc(T('cognition.nightly_pending_before', '此前已有 {n} 条待确认建议，本轮已一并对照。', { n: String(Number(counts.pendingBefore)) }))}</p>` : ''}${showOutsideCandidates
+      ? `<p class="note">${esc(T('cognition.nightly_outside_candidates', '本轮还有 {n} 条建议未列在明细中，可在审批页查看。', { n: String(outsideItemCandidates) }))}</p>` : ''}`;
     const filterControl = window.uiSegmentedControl({
       ariaLabel: T('cognition.nightly_filter', '筛选'), value: filter,
       items: [
         { label: T('cognition.nightly_filter_all', '全部'), value: 'all', count: items.length, attrs: { 'data-act': 'nightly-run-filter', 'data-filter': 'all' } },
-        { label: T('cognition.nightly_filter_awaiting', '待确认'), value: 'awaiting', count: counts.awaiting, attrs: { 'data-act': 'nightly-run-filter', 'data-filter': 'awaiting' } },
+        { label: T('cognition.nightly_filter_awaiting', '待处理'), value: 'awaiting', count: awaitingItems, attrs: { 'data-act': 'nightly-run-filter', 'data-filter': 'awaiting' } },
         { label: T('cognition.nightly_filter_blocked', '阻塞'), value: 'blocked', count: counts.blocked, attrs: { 'data-act': 'nightly-run-filter', 'data-filter': 'blocked' } },
         { label: T('cognition.nightly_filter_failed', '失败'), value: 'failed', count: counts.failed, attrs: { 'data-act': 'nightly-run-filter', 'data-filter': 'failed' } },
       ],
@@ -2907,21 +3014,27 @@
       partial: T('cognition.nightly_banner_partial', '本轮有失败项；检查原因后可再次运行。'),
     };
     const banner = bannerState ? `<div class="ca-run-banner is-warn" role="status"><strong>${esc(windowLabels[bannerState] || '')}</strong><span>${esc(bannerNotes[bannerState])}</span></div>` : '';
-    const footer = Number(counts.awaiting) > 0 ? `<div class="actions">${window.uiButton({
-      label: T('cognition.nightly_view_awaiting', '查看本轮待确认'), role: 'primary', size: 'sm', attrs: { 'data-act': 'go-run-review' },
+    const footer = hasReviewableItems ? `<div class="actions">${window.uiButton({
+      label: T('cognition.nightly_view_results', '查看本轮结果'), role: 'primary', size: 'sm',
+      attrs: { 'data-act': 'go-run-review', ...(runDetail?.runId ? { 'data-id': runDetail.runId } : {}) },
     })}</div>` : '';
     let recentBody;
     if (runLoading) recentBody = `<p class="note" role="status">${esc(T('cognition.nightly_loading', '正在读取运行记录…'))}</p>`;
     else if (runError) recentBody = `<p role="alert">${esc(T('cognition.nightly_load_failed', '运行记录暂时无法读取。'))}</p>`;
     else if (!runDetail) recentBody = window.uiEmptyState({
       title: T('cognition.nightly_empty_title', '还没有运行记录'),
-      hint: T('cognition.nightly_empty_hint', '首次运行后，这里会列出扫描了哪些任务、每条结果和原因。'),
+      hint: T('cognition.nightly_empty_hint', '首次运行后，这里会列出查看了哪些会话、形成了哪些建议，以及每条结果和原因。'),
     });
     else {
+      const itemNotice = items.length
+        ? (filtered.length ? '' : `<p class="note">${esc(T('cognition.nightly_no_items', '当前筛选下没有记录。'))}</p>`)
+        : (Number(counts.scanned) > 0
+          ? `<p class="note" role="status">${esc(T('cognition.nightly_legacy_no_items', '这轮运行来自旧版本，只有汇总计数，没有逐条明细。下次运行起会记录每条结果。'))}</p>`
+          : `<p class="note">${esc(T('cognition.nightly_no_tasks', '本轮没有需要处理的任务。'))}</p>`);
       const accordion = filtered.length ? window.uiAccordion({
         items: accordionItems, className: 'ca-nightly-items', attrs: { 'aria-label': T('cognition.nightly_items', '本轮明细') },
-      }) : `<p class="note">${esc(T('cognition.nightly_no_items', '当前筛选下没有记录。'))}</p>`;
-      recentBody = `${banner}${metricsHtml}<div class="ca-run-toolbar">${filterControl}${historySelect}</div>${accordion}${footer}`;
+      }) : itemNotice;
+      recentBody = `${banner}${metricsHtml}${pendingBeforeLine}<div class="ca-run-toolbar">${filterControl}${historySelect}</div>${accordion}${footer}`;
     }
     const recentPill = window.uiStatusPill({
       label: runDetail ? runStateLabel(runDetail) : T('cognition.nightly_never', '尚无运行记录'),
@@ -2939,8 +3052,8 @@
       <div class="ca-settings-cards" aria-label="${esc(T('cognition.nightly_page_label', '运行总控台'))}">
         ${NS.assetSettings.settingCard({
           id: 'ca-settings-organize',
-          title: T('cognition.nightly_title', '夜间演进'),
-          hint: T('cognition.nightly_hint', '补跑近 24 小时已收口任务的演进卡；不扫描对话、不生成建议。'),
+          title: T('cognition.nightly_title', '夜间整理'),
+          hint: T('cognition.nightly_hint', '每晚查看近期会话，对照已有本体与认知技能，生成新的待确认内容。'),
           controls: `${statusPill}${switchHtml}`,
           bodyHtml: nightlyBody,
         })}
@@ -3504,7 +3617,7 @@
       // 取不到就跳过切类，与上面的「退回整串写入」同一条守则。
       if (main.classList) {
         main.classList.toggle('is-stage', stageScroll);
-        ['overview', 'ontology', 'review', 'activity', 'settings', 'detail'].forEach((layout) => {
+        ['overview', 'ontology', 'review', 'activity', 'settings', 'skill', 'detail'].forEach((layout) => {
           main.classList.toggle(`ca-layout-${layout}`, layoutView === layout);
         });
       }
