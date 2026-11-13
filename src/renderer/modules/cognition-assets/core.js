@@ -211,8 +211,6 @@
     ontologySnapshot: null,
     skillHome: null,
     skillCandidates: null,
-    skillDetail: null,
-    skillDetailLoading: false,
     ontologyError: '',
     candidates: [],
     assetApprovals: [],

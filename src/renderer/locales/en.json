@@ -5140,7 +5140,7 @@
   "cognition.home_ontology": "Ontology",
   "cognition.home_skill": "SKILL",
   "cognition.object_missing": "This knowledge is not placed in an ontology module yet. Refresh and try again.",
-  "cognition.skill_home_edit_hint": "Bodies and versions are managed in the Skill Library; this view is read-only.",
+  "cognition.skill_home_edit_hint": "Bodies and installation are managed in the Skill Library; this page only shows ownership, the ontology record, evolution and usage.",
   "cognition.skill_last_change": "Latest evolution",
   "cognition.skill_evolution_title": "Evolution history",
   "cognition.skill_evolution_empty": "No evolution records yet",

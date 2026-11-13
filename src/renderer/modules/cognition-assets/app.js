@@ -987,17 +987,6 @@
       if (!S.assetScopeOptions || S.assetScopeOptions.status === 'idle') void A.loadAssetScopeOptions();
       if (S.libraryView?.status === 'deleted' || S.libraryView?.status === 'all') void A.loadDeletedAssets();
     }
-    if (S.route.name === 'skill' && S.route.skillId && S.skillDetail?.skillId !== S.route.skillId && !S.skillDetailLoading) {
-      S.skillDetailLoading = true;
-      void window.cogseed.invoke('skills.read', { source: 'custom', id: S.route.skillId, file: 'SKILL.md' })
-        .then((result) => {
-          S.skillDetail = result?.ok
-            ? { skillId: S.route.skillId, content: String(result.content || '') }
-            : { skillId: S.route.skillId, error: String(result?.error || '') };
-        })
-        .catch((error) => { S.skillDetail = { skillId: S.route.skillId, error: String(error?.message || error) }; })
-        .finally(() => { S.skillDetailLoading = false; NS.render(); });
-    }
     if (S.route.name === 'skill'
       && (!S.skillHome?.loaded || !S.skillEvolution?.loaded || !S.skillUsage?.loaded)
       && !S.skillHome?.loading) {

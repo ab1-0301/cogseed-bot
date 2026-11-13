@@ -4805,7 +4805,7 @@
   "cognition.home_ontology": "オントロジー",
   "cognition.home_skill": "SKILL",
   "cognition.object_missing": "この知識はまだオントロジーのモジュールに整理されていません。更新して再試行してください。",
-  "cognition.skill_home_edit_hint": "本文とバージョンはスキルライブラリで管理します。ここは閲覧のみです。",
+  "cognition.skill_home_edit_hint": "本文とインストールはスキルライブラリで管理します。ここでは帰属・オントロジー登録・進化・利用状況のみを表示します。",
   "cognition.skill_last_change": "最新の進化",
   "cognition.skill_evolution_title": "進化履歴",
   "cognition.skill_evolution_empty": "進化履歴はまだありません",

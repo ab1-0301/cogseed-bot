@@ -55,6 +55,10 @@ describe('认知收敛后的单一治理入口', () => {
     expect(html).toContain('迁移');
     expect(html).toContain('晋升 v8');
     expect(html).toContain('最近 7 天：调用 3 次，出错 1 次。');
+    expect(html).toContain('ca-skill-main');
+    expect(html).toContain('ca-skill-section');
+    expect(html.indexOf('ca-skill-section')).toBeLessThan(html.indexOf('ca-skill-detail'));
+    expect(html).not.toContain('ca-skill-body');
     expect(html).toContain('data-act="skill-evolution-rollback"');
     expect(html).toContain('data-act="skill-cognition-unmark"');
     expect(html).toContain('data-act="skill-cognition-manage"');

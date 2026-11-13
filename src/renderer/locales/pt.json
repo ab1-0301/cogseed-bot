@@ -4805,7 +4805,7 @@
   "cognition.home_ontology": "Ontologia",
   "cognition.home_skill": "SKILL",
   "cognition.object_missing": "Este conhecimento ainda não foi colocado em um módulo da ontologia. Atualize e tente novamente.",
-  "cognition.skill_home_edit_hint": "Corpo e versões são gerenciados na Biblioteca de skills; esta visão é somente leitura.",
+  "cognition.skill_home_edit_hint": "O corpo e a instalação ficam na Biblioteca de skills; aqui só aparecem a propriedade, o registro na ontologia, a evolução e o uso.",
   "cognition.skill_last_change": "Última evolução",
   "cognition.skill_evolution_title": "Histórico de evolução",
   "cognition.skill_evolution_empty": "Ainda não há registros de evolução",
