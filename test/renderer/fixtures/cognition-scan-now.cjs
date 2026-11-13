@@ -16,7 +16,8 @@ const modelSelection = { configured: [
   { provider: 'synthetic-one', model: 'glm-5.2', label: '智谱 · glm-5.2', available: true, configured: true },
   { provider: 'synthetic-two', model: 'gpt-5.1', label: 'OpenAI · gpt-5.1', available: true, configured: true },
 ] };
-const counts = (o = {}) => ({ scanned: 0, evaluated: 0, awaiting: 0, skipped: 0, blocked: 0, failed: 0, declined: 0, ...o });
+const counts = (o = {}) => ({ scanned: 0, evaluated: 0, awaiting: 0, skipped: 0, blocked: 0, failed: 0, declined: 0,
+  conversations: 0, candidates: 0, inspected: 0, findings: 0, pendingBefore: 0, superseded: 0, ...o });
 let runtime = { running: false, total: 0, done: 0, stopRequested: false };
 let lastRun = null;
 let recentRuns = [];
@@ -47,7 +48,7 @@ ipcMain.handle('cogseed.invoke', async (_event, { channel, payload }) => {
   }
   if (channel === 'kstar.nightly.run') {
     runCalls++;
-    runtime = { running: true, total: 2, done: 0, stopRequested: false, startedAt: new Date().toISOString(), currentTitle: '第一个任务' };
+    runtime = { running: true, total: 2, done: 0, stopRequested: false, phase: 'conversations', startedAt: new Date().toISOString(), currentTitle: '第一个任务' };
     return { ok: true, accepted: true, runId: 'run-manual' };
   }
   if (channel === 'kstar.nightly.stop') {
@@ -108,7 +109,7 @@ app.whenReady().then(async () => {
     await js(`(async () => { await loadRendererFeature('recall'); CogAssets.router.go({ name: 'settings' }); setView('recall'); await CogAssets.loadRoute(); })()`);
     await until(`${runButton} && !${runButton}.disabled`);
     await check('three cards render', `['ca-settings-organize','ca-settings-recent-run','ca-settings-run'].every(id => document.getElementById(id))`);
-    await check('nightly copy describes the sub-chain', `document.querySelector('.ca-settings-page').textContent.includes('补跑近 24 小时已收口任务')`);
+    await check('nightly copy describes the sub-chain', `document.querySelector('.ca-settings-page').textContent.includes('查看近期会话')`);
     await check('old capture copy is gone', `!document.querySelector('.ca-settings-page').textContent.includes('检查新对话与新增消息')`);
     await js(`${switchButton}.click()`);
     await until(`${switchButton}.getAttribute('aria-checked') === 'false' && ${runButton} && !${runButton}.disabled`);
@@ -127,7 +128,7 @@ app.whenReady().then(async () => {
     await js(`${runButton}.click()`);
     if (runCalls !== 1) throw new Error('Running button allowed duplicate run');
     await until(`${stopButton}`);
-    runtime = { running: true, total: 2, done: 1, stopRequested: false, startedAt: runtime.startedAt, currentTitle: '第二个任务' };
+    runtime = { running: true, total: 2, done: 1, stopRequested: false, phase: 'conversations', startedAt: runtime.startedAt, currentTitle: '第二个任务' };
     push();
     await until(`document.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow') === '1'`);
     await check('progress shows current task', `document.querySelector('.ca-run-progress').textContent.includes('第二个任务')`);
@@ -137,8 +138,12 @@ app.whenReady().then(async () => {
     if (stopCalls !== 1) throw new Error('Stop did not reach the nightly channel');
     runtime = { running: false, total: 2, done: 1, stopRequested: false };
     lastRun = { runId: 'run-manual', trigger: 'manual', startedAt: runtime.startedAt || '2026-01-01T01:00:00.000Z', lastRunAt: '2026-01-01T01:00:00.000Z', finishedAt: '2026-01-01T01:05:00.000Z', aborted: true,
-      counts: counts({ scanned: 2, awaited: 0, awaiting: 1, blocked: 1, skipped: 0 }), items: [
-        { requirementId: 'r1', title: '待确认的任务', outcome: 'awaiting_confirmation', reasons: [], targets: [{ kind: 'ontology', candidateId: 'c-1', status: 'awaiting_confirmation' }], at: '2026-01-01T01:01:00.000Z' },
+      counts: counts({ scanned: 4, awaiting: 3, blocked: 1, skipped: 0, conversations: 2, candidates: 1,
+        inspected: 5, findings: 1, pendingBefore: 2 }),
+      items: [
+        { stage: 'conversation', conversationId: 'conv-a', title: '待确认的会话', outcome: 'awaiting_confirmation', reasons: [], candidateIds: ['c-1'], targets: [], at: '2026-01-01T01:00:30.000Z' },
+        { stage: 'conversation', conversationId: 'conv-b', title: '闲聊', outcome: 'no_change', reasons: [], targets: [], at: '2026-01-01T01:00:40.000Z' },
+        { stage: 'inspection', findingKey: 'duplicate:a+b', title: '两份规则重复', outcome: 'awaiting_confirmation', reasons: [], assetIds: ['a', 'b'], at: '2026-01-01T01:00:50.000Z' },
         { requirementId: 'r2', title: '阻塞的任务', outcome: 'blocked', reasons: ['retry_exhausted', 'invalid_ontology_proposal'], targets: [], at: '2026-01-01T01:02:00.000Z' },
       ] };
     recentRuns = [
@@ -146,9 +151,9 @@ app.whenReady().then(async () => {
       { runId: 'run-history', trigger: 'nightly', startedAt: historicalRun.startedAt, finishedAt: historicalRun.finishedAt, counts: historicalRun.counts },
     ];
     push();
-    await until(`document.querySelector('.ca-settings-page').textContent.includes('待确认的任务')`);
-    await check('completed run shows metrics and reasons', `document.querySelector('.ca-run-metrics') && document.querySelector('.ca-settings-page').textContent.includes('已达重试上限')`);
-    await check('run toast summarizes the result', `document.querySelector('.ui-toast-host')?.textContent.includes('夜间演进完成')`);
+    await until(`document.querySelector('.ca-settings-page').textContent.includes('待确认的会话')`);
+    await check('completed run shows staged items and reasons', `document.querySelector('.ca-run-metrics') && document.querySelector('.ca-settings-page').textContent.includes('两份规则重复') && document.querySelector('.ca-settings-page').textContent.includes('已达重试上限') && document.querySelector('.ca-settings-page').textContent.includes('此前已有 2 条待确认建议')`);
+    await check('run toast summarizes the result', `document.querySelector('.ui-toast-host')?.textContent.includes('夜间整理完成')`);
     await screenshot('scan-completed-desktop');
     await until(`document.querySelector('[data-nightly-run-select]')`);
     await js(`(() => { const select = document.querySelector('[data-nightly-run-select]'); select.value = 'run-history'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`);

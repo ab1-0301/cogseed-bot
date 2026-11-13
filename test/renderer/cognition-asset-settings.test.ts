@@ -75,7 +75,10 @@ function settingsHtml(patch: Record<string, unknown> = {}) {
   return NS.__settingsView();
 }
 
-const counts = (o: Record<string, number> = {}) => ({ scanned: 0, evaluated: 0, awaiting: 0, skipped: 0, blocked: 0, failed: 0, declined: 0, ...o });
+const counts = (o: Record<string, number> = {}) => ({
+  scanned: 0, evaluated: 0, awaiting: 0, skipped: 0, blocked: 0, failed: 0, declined: 0,
+  conversations: 0, candidates: 0, inspected: 0, findings: 0, pendingBefore: 0, superseded: 0, ...o,
+});
 const runWith = (items: Array<Record<string, unknown>>, c = counts()) => ({
   runId: 'run-1', trigger: 'manual', startedAt: '2026-11-13T02:00:00.000Z', lastRunAt: '2026-11-13T02:00:00.000Z',
   finishedAt: '2026-11-13T02:05:00.000Z', counts: c, items,
@@ -94,7 +97,8 @@ describe('运行总控台只承接 KSTAR 夜间子链', () => {
     expect(discovery).toContain('data-act="nightly-toggle"');
     expect(discovery).toContain('data-act="nightly-run-now"');
     expect(discovery).toContain('下次自动运行');
-    expect(discovery).toContain('夜间演进');
+    expect(discovery).toContain('夜间整理');
+    expect(discovery).toContain('查看近期会话');
     expect(html).not.toContain('data-act="auto-approval-toggle"');
     expect(html).not.toContain('data-act="nightly-scan-now"');
     const runPanel = html.slice(run);
@@ -122,17 +126,27 @@ describe('运行总控台只承接 KSTAR 夜间子链', () => {
   it('最近运行展示六格计数与逐条明细，阻塞项默认展开并给出原因', () => {
     const html = settingsHtml({ nightly: nightlyStore(baseSettings(), {
       lastRun: runWith([
-        { requirementId: 'r1', title: '待确认的任务', outcome: 'awaiting_confirmation', reasons: [], targets: [{ kind: 'ontology', candidateId: 'c1', status: 'awaiting_confirmation' }], at: '2026-11-13T02:01:00.000Z' },
+        { stage: 'conversation', conversationId: 'conv-a', title: '会议讨论', outcome: 'awaiting_confirmation', reasons: [], candidateIds: ['c1'], targets: [], at: '2026-11-13T02:00:30.000Z' },
+        { stage: 'inspection', findingKey: 'duplicate:a+b', title: '两份规则重复', outcome: 'awaiting_confirmation', reasons: [], targets: [], at: '2026-11-13T02:00:40.000Z' },
+        { requirementId: 'r1', title: '待确认的任务', outcome: 'awaiting_confirmation', reasons: [], targets: [{ kind: 'ontology', candidateId: 'c2', status: 'awaiting_confirmation' }], at: '2026-11-13T02:01:00.000Z' },
         { requirementId: 'r2', title: '阻塞的任务', outcome: 'blocked', reasons: ['retry_exhausted', 'invalid_ontology_proposal'], targets: [], at: '2026-11-13T02:02:00.000Z' },
-      ], counts({ scanned: 2, awaiting: 1, blocked: 1 })),
-      recentRuns: [runWith([], counts({ scanned: 2, awaiting: 1, blocked: 1 }))],
+      ], counts({ scanned: 4, awaiting: 3, blocked: 1, conversations: 2, candidates: 2, inspected: 5, findings: 1, pendingBefore: 3 })),
+      recentRuns: [runWith([], counts({ scanned: 4, awaiting: 3, blocked: 1 }))],
     }) });
     expect(html).toContain('class="ca-run-metrics"');
-    for (const text of ['扫描任务', '执行', '待确认', '跳过', '阻塞', '失败']) expect(html).toContain(text);
+    for (const text of ['检查对话', '形成建议', '巡检发现', '待确认', '跳过', '失败']) expect(html).toContain(text);
+    expect(html).toContain('会议讨论');
+    expect(html).toContain('两份规则重复');
     expect(html).toContain('待确认的任务');
     expect(html).toContain('阻塞的任务');
     expect(html).toContain('已达重试上限');
     expect(html).toContain('data-act="go-run-review"');
+    expect(html).toContain('此前已有 3 条待确认建议');
+    expect(html).toContain('检查对话');
+    expect(html).toContain('巡检已有');
+    expect(html).toContain('演进补跑');
+    expect(html).toContain('查看 1 条建议');
+    expect(html).toContain('查看发现');
     expect(html).toMatch(/<details open>阻塞的任务/);
   });
   it('旧版本运行只有汇总计数时给出说明，跳过数不重复加模型放弃', () => {
@@ -145,7 +159,7 @@ describe('运行总控台只承接 KSTAR 夜间子链', () => {
     expect(html).toContain('这轮运行来自旧版本');
     expect(html).toContain('<b>15</b>');
     expect(html).not.toContain('<b>16</b>');
-    expect(html).toContain('<b>6</b>');
+    expect(html).not.toContain('<b>6</b>');
   });
   it('从未运行只显示空态，不冒充完成结果', () => {
     const empty = settingsHtml();
@@ -311,6 +325,6 @@ describe('夜间模型条目与选择弹窗', () => {
   });
   it('无配置时提示需要先配置模型，不冒充本地助手可用', async () => {
     const h = modelSettingsHarness(); h.setModels([]); await h.policy.loadModels();
-    expect(h.policy.modelControls()).toContain('夜间演进需要已配置的模型');
+    expect(h.policy.modelControls()).toContain('夜间整理需要已配置的模型');
   });
 });

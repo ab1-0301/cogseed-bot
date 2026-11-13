@@ -389,7 +389,7 @@
             // 自动运行总开关：只门控定时循环，手动运行不受影响。
             const on = !(S.nightly?.settings && S.nightly.settings.enabled !== false);
             if (on) {
-              const ok = await NS.confirmUser(T('cognition.nightly_enable_confirm', '开启自动运行？系统会在每日窗口内补跑已收口任务的演进卡，会消耗模型额度；结构变更仍需你确认。'));
+              const ok = await NS.confirmUser(T('cognition.nightly_enable_confirm', '开启自动运行？系统会在每日窗口内查看近期会话、巡检已有本体与认知技能，生成的建议和发现都先进入待确认，会消耗模型额度。'));
               if (!ok) break;
             }
             const previous = S.nightly;
@@ -771,11 +771,11 @@
       if (run.runId !== nightlyLastRunId) {
         nightlyLastRunId = run.runId;
         const c = run.counts || {};
-        NS.toast(T('cognition.nightly_done_toast', '夜间演进完成：执行 {executed}，待确认 {awaiting}，阻塞 {blocked}，失败 {failed}。', {
-          executed: String(Math.max(0, Number(c.evaluated) - Number(c.awaiting))),
+        NS.toast(T('cognition.nightly_done_toast', '夜间整理完成：查看 {conversations} 场对话，形成 {candidates} 条建议，巡检发现 {findings} 项，{awaiting} 条待确认。', {
+          conversations: String(Number(c.conversations) || 0),
+          candidates: String(Number(c.candidates) || 0),
+          findings: String(Number(c.findings) || 0),
           awaiting: String(Number(c.awaiting) || 0),
-          blocked: String(Number(c.blocked) || 0),
-          failed: String(Number(c.failed) || 0),
         }), Number(c.failed) > 0 ? 'warning' : 'success');
       }
     }

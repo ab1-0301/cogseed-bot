@@ -1,11 +1,13 @@
 /**
- * KSTAR 夜间演进子链路：补跑近 24h 已收口 requirement 的 evolution card。
+ * KSTAR 夜间子链路：查看会话并生成待审批、巡检已有本体与技能、对账已有
+ * 待审批，最后补跑近 24h 已收口 requirement 的 evolution card。
  *
  * 运行态、逐条收据和摘要都落在 evolution-nightly 集合：
  *   runtime   正在跑的指针（进程重启后据此收尾 interrupted）
  *   run-<id>  本轮逐条结果，运行中增量写入
  *   last-run  摘要 + 最近 10 轮索引，给控制台和模型状态工具读
- * 控制台只读这三份记录；不再经过 capture sweep。
+ * 控制台只读这三份记录；提取阶段内部复用 recall 夜间 sweep，capture 记录
+ * 只作过程收据，候选仍走统一候选入口。
  */
 import { randomBytes } from 'node:crypto';
 
@@ -32,6 +34,11 @@ import {
   type KstarEvolutionTarget,
 } from './evolution-card';
 import { runKstarEvolutionForRequirement } from './evolution-evaluate';
+import {
+  runNightlyExtractionStage,
+  type NightlyExtractionItem,
+  type NightlyExtractionResult,
+} from './nightly-extraction';
 import type { KstarRequirementRecord } from './requirement-types';
 import type { KstarJsonRecord } from './types';
 
@@ -48,7 +55,8 @@ const DECLINE_REASONS = new Set(['model_declined', 'no_actions', 'no_plan', 'no_
 
 export type NightlyTrigger = 'nightly' | 'catchup' | 'manual';
 export type NightlyOutcome = 'applied' | 'awaiting_confirmation' | 'no_change'
-  | 'blocked' | 'failed' | 'declined' | 'skipped';
+  | 'blocked' | 'failed' | 'declined' | 'skipped' | 'deferred';
+export type NightlyRunStage = 'conversation' | 'inspection' | 'evolution';
 
 export interface NightlyRunTarget {
   kind: 'ontology' | 'skill';
@@ -60,8 +68,15 @@ export interface NightlyRunTarget {
 }
 
 export interface NightlyRunItem {
-  requirementId: string;
+  /** Missing on records written before the extraction stages existed. */
+  stage?: NightlyRunStage;
+  requirementId?: string;
   conversationId?: string;
+  captureId?: string;
+  findingKey?: string;
+  findingCategory?: 'duplicate' | 'outdated' | 'conflict';
+  candidateIds?: string[];
+  assetIds?: string[];
   title: string;
   cardId?: string;
   outcome: NightlyOutcome;
@@ -78,6 +93,24 @@ export interface NightlyCounts {
   blocked: number;
   failed: number;
   declined: number;
+  conversations?: number;
+  candidates?: number;
+  inspected?: number;
+  findings?: number;
+  pendingBefore?: number;
+  superseded?: number;
+}
+
+export interface NightlySweepSummary {
+  ran: boolean;
+  reason?: string;
+  reviewDay?: string;
+  conversations?: number;
+  candidates?: number;
+  pendingBefore?: number;
+  superseded?: number;
+  inspected?: number;
+  findings?: number;
 }
 
 export interface NightlyRunRecord extends KstarJsonRecord {
@@ -92,6 +125,7 @@ export interface NightlyRunRecord extends KstarJsonRecord {
   items: NightlyRunItem[];
   maintenance?: { closed: number; failed: number };
   counts: NightlyCounts;
+  sweep?: NightlySweepSummary;
 }
 
 export interface NightlyRuntimeRecord extends KstarJsonRecord {
@@ -104,6 +138,7 @@ export interface NightlyRuntimeRecord extends KstarJsonRecord {
   windowKey?: string;
   total: number;
   done: number;
+  phase?: 'conversations' | 'inspection' | 'evolution' | 'finalizing';
   currentRequirementId?: string;
   currentTitle?: string;
   stopRequested: boolean;
@@ -127,6 +162,7 @@ export interface NightlyLastRunRecord extends KstarJsonRecord {
   trigger: NightlyTrigger;
   scanned: number;
   evaluated: number;
+  awaiting?: number;
   skipped: number;
   failed: number;
   blocked: number;
@@ -136,6 +172,12 @@ export interface NightlyLastRunRecord extends KstarJsonRecord {
   finishedAt?: string;
   aborted?: boolean;
   interrupted?: boolean;
+  conversations?: number;
+  candidates?: number;
+  inspected?: number;
+  findings?: number;
+  pendingBefore?: number;
+  superseded?: number;
   recent: NightlyRunSummary[];
 }
 
@@ -180,6 +222,7 @@ interface ActiveRun {
   windowKey: string;
   abortRequested: boolean;
   total: number;
+  controller: AbortController;
 }
 
 let activeNightlyRun: ActiveRun | null = null;
@@ -205,20 +248,28 @@ function boundedTitle(value: unknown): string {
 }
 
 function emptyCounts(): NightlyCounts {
-  return { scanned: 0, evaluated: 0, awaiting: 0, skipped: 0, blocked: 0, failed: 0, declined: 0 };
+  return {
+    scanned: 0, evaluated: 0, awaiting: 0, skipped: 0, blocked: 0, failed: 0, declined: 0,
+    conversations: 0, candidates: 0, inspected: 0, findings: 0, pendingBefore: 0, superseded: 0,
+  };
 }
 
-function deriveCounts(items: NightlyRunItem[]): NightlyCounts {
+function stageOf(item: NightlyRunItem): NightlyRunStage {
+  return item.stage || 'evolution';
+}
+
+function deriveCounts(items: NightlyRunItem[], sweep?: NightlySweepSummary): NightlyCounts {
   const counts = emptyCounts();
   counts.scanned = items.length;
   for (const item of items) {
+    const evolution = stageOf(item) === 'evolution';
     switch (item.outcome) {
       case 'applied':
       case 'no_change':
-        counts.evaluated += 1;
+        if (evolution) counts.evaluated += 1;
         break;
       case 'awaiting_confirmation':
-        counts.evaluated += 1;
+        if (evolution) counts.evaluated += 1;
         counts.awaiting += 1;
         break;
       case 'blocked':
@@ -228,11 +279,23 @@ function deriveCounts(items: NightlyRunItem[]): NightlyCounts {
         counts.failed += 1;
         break;
       case 'declined':
-        counts.declined += 1;
+        if (evolution) counts.declined += 1;
+        else counts.skipped += 1;
+        break;
+      case 'deferred':
+        counts.skipped += 1;
         break;
       default:
         counts.skipped += 1;
     }
+  }
+  if (sweep) {
+    counts.conversations = Math.max(Number(sweep.conversations) || 0, counts.conversations || 0);
+    counts.candidates = Number(sweep.candidates) || 0;
+    counts.inspected = Number(sweep.inspected) || 0;
+    counts.findings = Number(sweep.findings) || 0;
+    counts.pendingBefore = Number(sweep.pendingBefore) || 0;
+    counts.superseded = Number(sweep.superseded) || 0;
   }
   return counts;
 }
@@ -306,11 +369,17 @@ function countsFromLastRun(record: NightlyLastRunRecord): NightlyCounts {
   return {
     scanned: Number(record.scanned) || 0,
     evaluated: Number(record.evaluated) || 0,
-    awaiting: 0,
+    awaiting: Number(record.awaiting) || 0,
     skipped: Number(record.skipped) || 0,
     blocked: Number(record.blocked) || 0,
     failed: Number(record.failed) || 0,
     declined: 0,
+    conversations: Number(record.conversations) || 0,
+    candidates: Number(record.candidates) || 0,
+    inspected: Number(record.inspected) || 0,
+    findings: Number(record.findings) || 0,
+    pendingBefore: Number(record.pendingBefore) || 0,
+    superseded: Number(record.superseded) || 0,
   };
 }
 
@@ -362,6 +431,7 @@ function runtimeRecord(
     running: boolean;
     total: number;
     done: number;
+    phase?: NightlyRuntimeRecord['phase'];
     currentRequirementId?: string;
     currentTitle?: string;
     finishedAt?: string;
@@ -379,6 +449,7 @@ function runtimeRecord(
     windowKey: context.windowKey,
     total: patch.total,
     done: patch.done,
+    ...(patch.phase ? { phase: patch.phase } : {}),
     ...(patch.currentRequirementId ? { currentRequirementId: patch.currentRequirementId } : {}),
     ...(patch.currentTitle ? { currentTitle: patch.currentTitle } : {}),
     stopRequested: patch.stopRequested ?? context.abortRequested,
@@ -395,6 +466,7 @@ export function activeNightlyRunId(): string | null {
 export function stopKstarNightlyEvolution(): boolean {
   if (!activeNightlyRun) return false;
   activeNightlyRun.abortRequested = true;
+  activeNightlyRun.controller.abort();
   log.info('kstar nightly evolution stop requested', { runId: activeNightlyRun.runId });
   return true;
 }
@@ -473,7 +545,7 @@ async function finalizeNightlyRun(
 ): Promise<NightlyRunSummary> {
   const finishedAt = new Date().toISOString();
   const items = Array.isArray(record.items) ? record.items : [];
-  const counts = deriveCounts(items);
+  const counts = deriveCounts(items, record.sweep);
   const finalRecord: NightlyRunRecord = {
     ...record,
     items,
@@ -503,6 +575,7 @@ async function finalizeNightlyRun(
     trigger: context.trigger,
     scanned: counts.scanned,
     evaluated: counts.evaluated,
+    ...(counts.awaiting ? { awaiting: counts.awaiting } : {}),
     skipped: legacySkippedCount(items, counts),
     failed: counts.failed,
     blocked: counts.blocked,
@@ -510,6 +583,12 @@ async function finalizeNightlyRun(
     runId: context.runId,
     startedAt: context.startedAt,
     finishedAt,
+    ...(counts.conversations ? { conversations: counts.conversations } : {}),
+    ...(counts.candidates ? { candidates: counts.candidates } : {}),
+    ...(counts.inspected ? { inspected: counts.inspected } : {}),
+    ...(counts.findings ? { findings: counts.findings } : {}),
+    ...(counts.pendingBefore ? { pendingBefore: counts.pendingBefore } : {}),
+    ...(counts.superseded ? { superseded: counts.superseded } : {}),
     ...(finalRecord.aborted ? { aborted: true } : {}),
     ...(finalRecord.interrupted ? { interrupted: true } : {}),
     recent,
@@ -524,6 +603,38 @@ async function finalizeNightlyRun(
   return summary;
 }
 
+function extractionItemToRunItem(item: NightlyExtractionItem): NightlyRunItem {
+  return {
+    stage: item.stage,
+    ...(item.conversationId ? { conversationId: item.conversationId } : {}),
+    ...(item.captureId ? { captureId: item.captureId } : {}),
+    ...(item.candidateIds?.length ? { candidateIds: [...item.candidateIds] } : {}),
+    ...(item.findingKey ? { findingKey: item.findingKey } : {}),
+    ...(item.findingCategory ? { findingCategory: item.findingCategory } : {}),
+    ...(item.assetIds?.length ? { assetIds: [...item.assetIds] } : {}),
+    title: boundedTitle(item.title) || (item.stage === 'conversation' ? '未命名会话' : '已有内容'),
+    outcome: item.outcome,
+    reasons: [...item.reasons],
+    targets: [],
+    at: item.at,
+  };
+}
+
+function sweepSummaryOf(extraction: NightlyExtractionResult | null, error?: string): NightlySweepSummary {
+  if (!extraction) return { ran: false, ...(error ? { reason: error } : {}) };
+  return {
+    ran: extraction.ran,
+    ...(extraction.reason ? { reason: extraction.reason } : {}),
+    ...(extraction.reviewDay ? { reviewDay: extraction.reviewDay } : {}),
+    ...(extraction.counts.conversations ? { conversations: extraction.counts.conversations } : {}),
+    ...(extraction.counts.candidates ? { candidates: extraction.counts.candidates } : {}),
+    ...(extraction.counts.inspected ? { inspected: extraction.counts.inspected } : {}),
+    ...(extraction.counts.findings ? { findings: extraction.counts.findings } : {}),
+    ...(extraction.counts.pendingBefore ? { pendingBefore: extraction.counts.pendingBefore } : {}),
+    ...(extraction.counts.superseded ? { superseded: extraction.counts.superseded } : {}),
+  };
+}
+
 async function runNightlyEvolutionPass(
   userId: string,
   context: ActiveRun,
@@ -533,6 +644,15 @@ async function runNightlyEvolutionPass(
   const maintenance = { closed: 0, failed: 0 };
   let aborted = false;
   let lastNotifyAt = 0;
+  let extraction: NightlyExtractionResult | null = null;
+  const persistRecord = async () => {
+    record = { ...record, counts: deriveCounts(record.items, record.sweep) };
+    try {
+      await replaceKstarJsonRecord(userId, COLLECTION, record);
+    } catch (error) {
+      log.warn('kstar nightly receipt write failed', { userId, runId: context.runId, error: (error as Error).message });
+    }
+  };
   try {
     const now = new Date();
     const cutoff = now.getTime() - DAY_MS;
@@ -560,50 +680,107 @@ async function runNightlyEvolutionPass(
       candidates.push(requirement);
     }
     candidates.sort((a, b) => Date.parse(terminalAt(a)) - Date.parse(terminalAt(b)));
-    context.total = candidates.length;
-    await writeRuntime(userId, runtimeRecord(userId, context, { running: true, total: candidates.length, done: 0 }));
-    let done = 0;
-    for (const requirement of candidates) {
-      if (context.abortRequested) {
-        aborted = true;
-        break;
-      }
+
+    // Stage 1: conversations + existing ontology/skill inspection.
+    if (!context.abortRequested) {
       await writeRuntime(userId, runtimeRecord(userId, context, {
-        running: true,
-        total: candidates.length,
-        done,
-        currentRequirementId: requirement.id,
-        currentTitle: boundedTitle(requirement.title || requirement.goalText),
+        running: true, total: 0, done: 0, phase: 'conversations', currentTitle: '正在查看会话',
       })).catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
-      const item = await evaluateNightlyRequirement(userId, requirement, modelCandidates);
-      const items = [...record.items, item];
-      record = { ...record, items, counts: deriveCounts(items) };
       try {
-        await replaceKstarJsonRecord(userId, COLLECTION, record);
-      } catch (error) {
-        log.warn('kstar nightly receipt write failed', { userId, runId: context.runId, error: (error as Error).message });
-      }
-      done += 1;
-      await writeRuntime(userId, runtimeRecord(userId, context, { running: true, total: candidates.length, done }))
-        .catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
-      const nowMs = Date.now();
-      if (nowMs - lastNotifyAt >= NOTIFY_THROTTLE_MS) {
-        lastNotifyAt = nowMs;
+        extraction = await runNightlyExtractionStage(userId, {
+          trigger: context.trigger,
+          signal: context.controller.signal,
+          onProgress: (progress) => {
+            const discovery = progress.discovery;
+            const total = Number(discovery?.ranges) || 0;
+            const done = total
+              ? Math.min(total, (Number(discovery?.queued) || 0) + (Number(discovery?.skipped) || 0)
+                + (Number(discovery?.deferred) || 0) + (Number(discovery?.failed) || 0))
+              : 0;
+            const phase = progress.phase === 'discovery' || progress.phase === 'inventory'
+              ? 'conversations' : 'inspection';
+            const currentTitle = phase === 'conversations'
+              ? (progress.phase === 'inventory' ? '正在清点会话' : '正在查看会话')
+              : progress.phase === 'reconcile' ? '正在对账已有待审批'
+                : progress.phase === 'inspection' ? '正在巡检已有本体与认知技能'
+                  : '正在整理已有内容';
+            void writeRuntime(userId, runtimeRecord(userId, context, {
+              running: true, total, done, phase, currentTitle,
+            })).catch(() => undefined);
+            const nowMs = Date.now();
+            if (nowMs - lastNotifyAt >= NOTIFY_THROTTLE_MS) {
+              lastNotifyAt = nowMs;
+              notifyNightly(userId, context.runId);
+            }
+          },
+        });
+        record = {
+          ...record,
+          items: [...record.items, ...extraction.items.map(extractionItemToRunItem)],
+          sweep: sweepSummaryOf(extraction),
+        };
+        await persistRecord();
         notifyNightly(userId, context.runId);
+      } catch (error) {
+        log.warn('kstar nightly extraction stage failed', {
+          userId, runId: context.runId, error: (error as Error).message,
+        });
+        extraction = null;
+      }
+    }
+    if (context.abortRequested) aborted = true;
+
+    // Stage 2: evolution cards for recently settled requirements.
+    const evolutionBase = record.items.length;
+    context.total = evolutionBase + candidates.length;
+    await writeRuntime(userId, runtimeRecord(userId, context, {
+      running: true, total: context.total, done: evolutionBase, phase: 'evolution', currentTitle: '正在补跑演进卡',
+    })).catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
+    let done = evolutionBase;
+    if (!context.abortRequested) {
+      for (const requirement of candidates) {
+        if (context.abortRequested) {
+          aborted = true;
+          break;
+        }
+        await writeRuntime(userId, runtimeRecord(userId, context, {
+          running: true,
+          total: context.total,
+          done,
+          phase: 'evolution',
+          currentRequirementId: requirement.id,
+          currentTitle: boundedTitle(requirement.title || requirement.goalText),
+        })).catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
+        const item: NightlyRunItem = {
+          ...(await evaluateNightlyRequirement(userId, requirement, modelCandidates)),
+          stage: 'evolution',
+        };
+        record = { ...record, items: [...record.items, item] };
+        await persistRecord();
+        done += 1;
+        await writeRuntime(userId, runtimeRecord(userId, context, { running: true, total: context.total, done, phase: 'evolution' }))
+          .catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
+        const nowMs = Date.now();
+        if (nowMs - lastNotifyAt >= NOTIFY_THROTTLE_MS) {
+          lastNotifyAt = nowMs;
+          notifyNightly(userId, context.runId);
+        }
       }
     }
     if (context.abortRequested) aborted = true;
   } catch (error) {
     log.warn('kstar nightly evolution pass failed', { userId, runId: context.runId, error: (error as Error).message });
-  }
-  try {
-    return await finalizeNightlyRun(userId, context, record, { aborted, maintenance });
-  } catch (error) {
-    log.error('kstar nightly finalize failed', { userId, runId: context.runId, error: (error as Error).message });
-    await writeRuntime(userId, runtimeRecord(userId, context, {
-      running: false, total: context.total, done: record.items.length, finishedAt: new Date().toISOString(), stopRequested: false,
-    })).catch(() => undefined);
-    return summaryOf(record);
+    if (extraction) record = { ...record, sweep: record.sweep || sweepSummaryOf(extraction) };
+  } finally {
+    try {
+      return await finalizeNightlyRun(userId, context, record, { aborted, maintenance });
+    } catch (error) {
+      log.error('kstar nightly finalize failed', { userId, runId: context.runId, error: (error as Error).message });
+      await writeRuntime(userId, runtimeRecord(userId, context, {
+        running: false, total: context.total, done: record.items.length, finishedAt: new Date().toISOString(), stopRequested: false,
+      })).catch(() => undefined);
+      return summaryOf(record);
+    }
   }
 }
 
@@ -621,6 +798,7 @@ export async function startNightlyEvolution(userId: string, trigger: NightlyTrig
     windowKey: windowKeyOf(new Date()),
     abortRequested: false,
     total: 0,
+    controller: new AbortController(),
   };
   activeNightlyRun = context;
   const record: NightlyRunRecord = {
@@ -682,6 +860,7 @@ export async function recoverInterruptedNightlyRun(userId: string): Promise<bool
     windowKey: runtime.windowKey || windowKeyOf(new Date()),
     abortRequested: false,
     total: Number(runtime.total) || 0,
+    controller: new AbortController(),
   };
   if (record) {
     await finalizeNightlyRun(userId, context, record, { interrupted: true });
@@ -708,7 +887,10 @@ export function nightlyWindowStatus(
     : lastRun?.interrupted ? 'interrupted'
       : lastRun?.aborted ? 'aborted'
         : stale && settings.enabled ? 'missed'
-          : lastRun ? (Number(lastRun.failed) > 0 ? (Number(lastRun.evaluated) > 0 ? 'partial' : 'failed') : 'completed')
+          : lastRun ? (Number(lastRun.failed) > 0
+            ? (Number(lastRun.evaluated) > 0 || Number(lastRun.candidates) > 0 || Number(lastRun.findings) > 0
+              || Number(lastRun.conversations) > Number(lastRun.failed) ? 'partial' : 'failed')
+            : 'completed')
             : !settings.enabled ? 'paused'
               : 'scheduled';
   return { state, withinWindow, nextRunAt, ...(lastRunAt ? { lastRunAt } : {}) };

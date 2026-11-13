@@ -262,13 +262,21 @@
     if (!route.activityRunId) return activityModel();
     const run = nightlyRunById(route.activityRunId);
     const candidates = new Set();
+    const findings = new Set();
+    const collectCandidate = (id) => { if (id) candidates.add(String(id)); };
+    const collectFinding = (key) => {
+      const value = String(key || '');
+      if (value) findings.add(value.startsWith('inspection:') ? value : `inspection:${value}`);
+    };
     for (const item of run?.items || []) {
       for (const target of item.targets || []) {
-        if (target.kind === 'ontology' && target.candidateId) candidates.add(String(target.candidateId));
+        if (target.kind === 'ontology' && target.candidateId) collectCandidate(target.candidateId);
       }
+      for (const id of item.candidateIds || []) collectCandidate(id);
+      if (item.findingKey) collectFinding(item.findingKey);
     }
-    // 夜间子链不产巡检发现；按轮过滤只保留本轮演进产生的候选。
-    const findings = new Set();
+    for (const id of run?.receipt?.candidateIds || []) collectCandidate(id);
+    for (const key of run?.receipt?.findingKeys || []) collectFinding(key);
     return { ...activityModel({ candidates, findings }), runUnavailable: !run };
   }
   function activityRowsFor(route, model = activityModelForRoute(route)) {

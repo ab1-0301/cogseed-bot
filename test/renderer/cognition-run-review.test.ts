@@ -26,6 +26,29 @@ describe('本轮处理结果', () => {
     expect(html).not.toContain('其他对话要求');
     expect(html).toContain('查看全部建议');
   });
+  it('本轮同时按会话候选和巡检发现过滤', () => {
+    const loaded = loadCognitionAssets({
+      candidates: [candidate('in-run', '本轮会议要求'), candidate('conv-cand', '会话形成的建议'), candidate('other', '其他对话要求')],
+      inbox: [
+        { id: 'inspection:duplicate:a+b', kind: 'inspection_finding', findingCategory: 'duplicate', title: '本轮重复', assetIds: ['a', 'b'], urgency: 'normal' },
+        { id: 'inspection:conflict:c+d', kind: 'inspection_finding', findingCategory: 'conflict', title: '其他冲突', assetIds: ['c', 'd'], urgency: 'normal' },
+      ],
+      nightly: {
+        lastRun: nightlyRun([
+          ontologyItem('r1', '本轮任务', 'in-run'),
+          { stage: 'conversation', conversationId: 'conv-a', title: '会议讨论', outcome: 'awaiting_confirmation', reasons: [], candidateIds: ['conv-cand'], at: '2026-11-13T02:01:30.000Z' },
+          { stage: 'inspection', findingKey: 'duplicate:a+b', title: '两份规则重复', outcome: 'awaiting_confirmation', reasons: [], assetIds: ['a', 'b'], at: '2026-11-13T02:02:30.000Z' },
+        ]),
+        recentRuns: [],
+      },
+    }, { name: 'activity', activityRunId: 'run-1' });
+    const html = loaded.render();
+    expect(html).toContain('本轮会议要求');
+    expect(html).toContain('会话形成的建议');
+    expect(html).toContain('本轮重复');
+    expect(html).not.toContain('其他对话要求');
+    expect(html).not.toContain('其他冲突');
+  });
   it('空收据和旧轮次失配都不回退到全部建议', () => {
     for (const runId of ['run-1', 'older']) {
       const loaded = loadCognitionAssets({ candidates: [candidate('other', '不属于本轮')],
@@ -67,7 +90,7 @@ describe('本轮处理结果', () => {
       },
     }, { name: 'settings' });
     const html = loaded.render();
-    for (const text of ['夜间演进', '最近运行', '扫描任务', '待确认', '阻塞', '本轮会议要求', '阻塞的任务', '已达重试上限', '去确认']) expect(html).toContain(text);
+    for (const text of ['夜间整理', '最近运行', '检查对话', '形成建议', '巡检发现', '待确认', '阻塞', '本轮会议要求', '阻塞的任务', '已达重试上限', '去确认']) expect(html).toContain(text);
   });
   it('关联旧内容需要核对时显示版本，不回显未经当前权限核对的旧片段', () => {
     const related = candidate('in-run', '会议要求');
