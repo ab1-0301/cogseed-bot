@@ -2736,6 +2736,56 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, settings };
   },
 
+  // KSTAR 夜间子链控制台：设置、窗口、运行态、上一轮逐条结果与最近轮索引。
+  'kstar.nightly.status': async (_input, ctx) => {
+    const { readNightlyStatus } = await import('../features/kstar/nightly-evolution');
+    const status = await readNightlyStatus(ctx.userId);
+    const [model, runtime] = await Promise.all([
+      auth.getConfigForUser(ctx.userId),
+      recallCaptures.readRecallCaptureModelRuntime(ctx.userId),
+    ]);
+    const { readRecallCaptureModelSelection } = await import('../features/recall/capture-model-selection');
+    return {
+      ok: true,
+      now: new Date().toISOString(),
+      ...status,
+      modelSelection: await readRecallCaptureModelSelection(ctx.userId, status.settings.modelCandidates),
+      model: { ...model, configured: runtime.apiConfigured, ...runtime },
+    };
+  },
+
+  'kstar.nightly.run.read': async ({ runId } = {}, ctx) => {
+    if (typeof runId !== 'string' || !safeId(runId)) throw new Error('invalid kstar nightly run id');
+    const { readNightlyRun } = await import('../features/kstar/nightly-evolution');
+    const run = await readNightlyRun(ctx.userId, runId);
+    if (!run) throw new Error('kstar nightly run not found');
+    return { ok: true, run };
+  },
+
+  'kstar.nightly.settings.update': async (input = {}, ctx) => {
+    const settings = await recallCaptureSettings.updateRecallCaptureSettings(ctx.userId, input);
+    const { readRecallCaptureModelSelection } = await import('../features/recall/capture-model-selection');
+    const { notifyCognitionWrite } = await import('../features/recall/store-events');
+    notifyCognitionWrite(ctx.userId, 'evolution-nightly', 'update');
+    return {
+      ok: true,
+      settings,
+      modelSelection: await readRecallCaptureModelSelection(ctx.userId, settings.modelCandidates),
+    };
+  },
+
+  'kstar.nightly.run': async (_input, ctx) => {
+    const { startNightlyEvolution } = await import('../features/kstar/nightly-evolution');
+    const started = await startNightlyEvolution(ctx.userId, 'manual');
+    return { ok: true, accepted: started.accepted, runId: started.runId, reason: started.reason };
+  },
+
+  'kstar.nightly.stop': async (_input, ctx) => {
+    const { stopKstarNightlyEvolution, activeNightlyRunId } = await import('../features/kstar/nightly-evolution');
+    const stopping = stopKstarNightlyEvolution();
+    return { ok: true, stopping, runId: activeNightlyRunId() };
+  },
+
   'recall.candidates.read': async ({ candidateId } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
     return { ok: true, candidate: withRecallCandidateCapabilities((await recallCandidates.withRecallCandidateRelatedFormation(ctx.userId, [

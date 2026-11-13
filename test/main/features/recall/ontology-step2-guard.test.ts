@@ -204,6 +204,12 @@ describe('IPC 通道登记一致性', () => {
       'templates.catalog.detail',
       'templates.refs.resolve',
       'spaces.createFromTemplate',
+      // KSTAR 夜间子链控制台：状态/历史/设置/运行/停止。
+      'kstar.nightly.status',
+      'kstar.nightly.run.read',
+      'kstar.nightly.settings.update',
+      'kstar.nightly.run',
+      'kstar.nightly.stop',
     ];
     expect(sneaked.sort(), '出现未登记的新通道').toEqual([...registeredPost014].sort());
     // 排除已退役的形成入口；其他基线通道禁止无登记删除。
