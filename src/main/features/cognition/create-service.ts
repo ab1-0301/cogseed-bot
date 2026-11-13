@@ -10,7 +10,7 @@ import { normalizeAbilityAssetScopePolicy, resolveScopeForAsset, type RecallAbil
 import { requireContentCategory, type CognitionContentCategory } from '../recall/content-category';
 import { normalizeCognitionSourceRefsForWrite } from '../recall/source-service';
 import { cognitionMessageSourceId } from '../recall/source-catalog';
-import { parseOntologyFormationProposal, bindOntologyFormationPlan, resolveSharedRuleBodyEnvelope, validateOntologyFormationScope } from '../recall/ontology-formation';
+import { parseOntologyFormationProposal, bindOntologyFormationPlan, resolveSharedRuleBodyEnvelope, validateOntologyFormationScope, type OntologyBlockedDetail } from '../recall/ontology-formation';
 import { normalizeAbilityAssetOntologyRefs, type CanonicalAbilityAssetOntologyRef } from '../recall/ontology-refs';
 import { candidateIdForCaptureKey, confirmRecallOntologyCandidate, promoteRecallCandidate, readRecallCandidate,
   recoverRecallCandidatePromotion, type SaveRecallCandidateInput, type RecallCandidateRecord } from '../recall/candidate-service';
@@ -284,11 +284,12 @@ export async function createCognition(userId: string, context: Omit<CognitionEdi
       const detailedCodes = new Set(detailRows.map(row => row.code));
       const missingReasons = (plan?.blockedReasons ?? []).filter(code => !detailedCodes.has(code)).map(code => ({ code }));
       const rows = [...detailRows, ...missingReasons];
-      const issues = (rows.length ? rows : [{ code: 'invalid_ontology_proposal', message: '提案解析失败（结构不完整）' }])
-        .slice(0, 32).map((row: { code: string; message?: string }) => ({
-          path: ('ontologyChanges.' + row.code).slice(0, 300),
-          message: String(row.message || row.code).slice(0, 400),
-        }));
+      const issues = ((rows.length ? rows : [{ code: 'invalid_ontology_proposal', message: '提案解析失败（结构不完整）' }]) as OntologyBlockedDetail[])
+        .slice(0, 32).flatMap(row => row.issues?.length
+          // Field-level paths (recordId.field.index) let the model fix the exact
+          // reference in one retry; the code-level path stays as the fallback.
+          ? row.issues.map(issue => ({ path: ('ontologyChanges.' + issue.path).slice(0, 300), message: String(issue.message).slice(0, 400) }))
+          : [{ path: ('ontologyChanges.' + row.code).slice(0, 300), message: String(row.message || row.code).slice(0, 400) }]);
       fail('formation_blocked', 'cognition.create.invalid_ontology', { issues });
     }
     plan = bindOntologyFormationPlan(candidateId, plan);
