@@ -2830,6 +2830,7 @@
       model_auth_required: T('cognition.nightly_reason_auth', '模型授权已失效'),
       inspection_baseline_stale: T('cognition.nightly_reason_baseline_stale', '检查期间内容发生变化'),
       stock_model_unavailable: T('cognition.nightly_reason_stock_model', '模型暂不可用'),
+      stock_proposal_retired: T('cognition.nightly_reason_stock_retired', '独立本体改写提案已停用'),
       candidate_support_unavailable: T('cognition.nightly_reason_support', '依据核对未完成'),
       capture_task_failed: T('cognition.nightly_reason_task_failed', '会话处理失败'),
       capture_unavailable: T('cognition.nightly_reason_capture_unavailable', '会话记录不可读取'),

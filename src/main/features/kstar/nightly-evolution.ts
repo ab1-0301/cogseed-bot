@@ -22,6 +22,7 @@ import {
   type RecallCaptureSettingsRecord,
 } from '../recall/capture-settings';
 import { resolveRecallCaptureModelCandidates } from '../recall/capture-model-selection';
+import { listRecallCandidates } from '../recall/candidate-service';
 import { notifyCognitionWrite } from '../recall/store-events';
 import { listKstarRequirements } from './requirement-store';
 import { readKstarJsonRecord, replaceKstarJsonRecord } from './episode-store';
@@ -974,7 +975,27 @@ export function nightlyWindowStatus(
 
 async function buildLastRunView(userId: string, record: NightlyLastRunRecord): Promise<NightlyLastRunView> {
   const run = typeof record.runId === 'string' ? await readNightlyRun(userId, record.runId).catch(() => null) : null;
-  const items = Array.isArray(run?.items) ? run.items : [];
+  const rawItems = Array.isArray(run?.items) ? run.items : [];
+  // A historical stock item may reference suggestions that were ignored or
+  // replaced since. Only currently pending candidates belong to this run's
+  // review filter and suggestion count.
+  const pendingIds = new Set((await listRecallCandidates(userId).catch(() => []))
+    .filter(candidate => ['pending_review', 'deferred'].includes(candidate.status))
+    .map(candidate => candidate.id));
+  const items = rawItems.map(item => {
+    if (!Array.isArray(item.candidateIds) || !item.candidateIds.length) return item;
+    const candidateIds = [...new Set(item.candidateIds.map(String).filter(id => pendingIds.has(id)))];
+    if (candidateIds.length === item.candidateIds.length) return item;
+    const stock = stageOf(item) === 'inspection' && String(item.title || '').startsWith('整理已有内容');
+    return {
+      ...item,
+      candidateIds,
+      ...(stock ? {
+        title: candidateIds.length ? `整理已有内容（${candidateIds.length} 条建议）` : '整理已有内容',
+        ...(candidateIds.length ? {} : { outcome: 'no_change' as const, reasons: ['stock_proposal_retired'] }),
+      } : {}),
+    };
+  });
   const counts: NightlyCounts = run?.counts ? { ...run.counts } : countsFromLastRun(record);
   if (items.length) {
     // Records written before the staged counts existed still carry the raw
@@ -982,8 +1003,7 @@ async function buildLastRunView(userId: string, record: NightlyLastRunRecord): P
     const conversations = items.filter(item => stageOf(item) === 'conversation');
     counts.conversations = new Set(conversations.flatMap(item => item.conversationId ? [item.conversationId] : [])).size
       || conversations.length;
-    counts.candidates = Math.max(Number(counts.candidates) || 0,
-      new Set(items.flatMap(item => item.candidateIds || [])).size);
+    counts.candidates = new Set(items.flatMap(item => item.candidateIds || [])).size;
     counts.findings = Math.max(Number(counts.findings) || 0,
       items.filter(item => stageOf(item) === 'inspection' && item.findingKey).length);
     counts.pending = (Number(counts.candidates) || 0) + (Number(counts.findings) || 0)

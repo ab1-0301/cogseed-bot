@@ -9507,5 +9507,6 @@
   "cognition.nightly_reason_no_candidate": "保存できる内容が形成されませんでした",
   "cognition.nightly_reason_unknown_message": "引用されたメッセージがこの会話にありません",
   "cognition.nightly_view_results": "今回の結果を見る",
-  "cognition.nightly_outside_candidates": "今回の提案 {n} 件は明細に表示されていません。承認ページで確認できます。"
+  "cognition.nightly_outside_candidates": "今回の提案 {n} 件は明細に表示されていません。承認ページで確認できます。",
+  "cognition.nightly_reason_stock_retired": "独立オントロジーの言い換え提案は停止しました"
 }

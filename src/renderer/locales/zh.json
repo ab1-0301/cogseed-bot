@@ -11980,5 +11980,6 @@
   "cognition.nightly_reason_no_candidate": "没有形成可留存内容",
   "cognition.nightly_reason_unknown_message": "引用的消息不在本次对话中",
   "cognition.nightly_view_results": "查看本轮结果",
-  "cognition.nightly_outside_candidates": "本轮还有 {n} 条建议未列在明细中，可在审批页查看。"
+  "cognition.nightly_outside_candidates": "本轮还有 {n} 条建议未列在明细中，可在审批页查看。",
+  "cognition.nightly_reason_stock_retired": "独立本体改写提案已停用"
 }

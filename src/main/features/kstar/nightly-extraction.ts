@@ -137,13 +137,15 @@ export function mapExtractionResult(
   const findings = uniqueStrings(receipt.findingKeys || []);
   const findingsItems = inspectionItems(findings, inbox, at);
   const stockCandidates = uniqueStrings(result.stock?.candidateIds || []);
-  const stockItems: NightlyExtractionItem[] = result.stock ? [{
+  // Standalone ontology organization no longer runs at night; an empty stock
+  // pass should not add a "no change" row to every run.
+  const stockItems: NightlyExtractionItem[] = stockCandidates.length ? [{
     stage: 'inspection',
-    title: stockCandidates.length ? `整理已有内容（${stockCandidates.length} 条建议）` : '整理已有内容',
-    outcome: stockCandidates.length ? 'awaiting_confirmation' : 'no_change',
+    title: `整理已有内容（${stockCandidates.length} 条建议）`,
+    outcome: 'awaiting_confirmation',
     reasons: [],
     at,
-    ...(stockCandidates.length ? { candidateIds: stockCandidates } : {}),
+    candidateIds: stockCandidates,
   }] : [];
   const candidateIds = uniqueStrings([
     ...(receipt.candidateIds || []),
@@ -177,6 +179,9 @@ export async function runNightlyExtractionStage(
 ): Promise<NightlyExtractionResult> {
   let settings: Awaited<ReturnType<typeof readRecallCaptureSettings>>;
   try {
+    const { retireIndependentOntologyStockProposals } = await import('../recall/stock-organization');
+    const retired = await retireIndependentOntologyStockProposals(userId).catch(() => 0);
+    if (retired) log.info('retired independent ontology stock proposals', { userId, retired });
     await migrateUnifiedDiscoverySettings(userId);
     settings = await readRecallCaptureSettings(userId);
   } catch (error) {

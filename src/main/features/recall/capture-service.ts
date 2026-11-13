@@ -4628,7 +4628,7 @@ export async function runNightlyCaptureSweep(
       let execution: Promise<StockOrganizationProgress> | undefined;
       const task = scheduleBootBackground('recall:stock-organization', taskSignal => {
         execution = runStockOrganization(userId, settings, AbortSignal.any([signal!, taskSignal!]), reportStock, canContinue,
-          { retryFailed: options.manual, excludeRefs });
+          { retryFailed: options.manual, excludeRefs, organizeIndependentOntology: false });
         return execution.then(() => undefined);
       }, 0, { resourceClass: 'model', preferIdle: !options.manual });
       const tracked = { cancel: () => task.cancel(), promise: task.promise.then(async () => {

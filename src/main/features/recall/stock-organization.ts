@@ -30,7 +30,7 @@ import { cognitionSourceControlSnapshot } from './source-control';
 import { cognitionSourceRefKey, normalizeCognitionSourceRefs, normalizeCognitionSourceRefsForWrite, type CognitionSourceRef } from './source-service';
 import { isAssetScopeAllowed } from './scope-policy';
 import { parseOntologyFormationProposal, ontologyFormationGrammar } from './ontology-formation';
-import { candidateIdForCaptureKey, listRecallCandidates, readRecallCandidate, saveRecallCandidate,
+import { candidateIdForCaptureKey, ignoreRecallCandidate, listRecallCandidates, readRecallCandidate, saveRecallCandidate,
   type RecallAbilityAssetRecord, type RecallCandidateRecord, type SaveRecallCandidateInput } from './candidate-service';
 import { withStockOrganizationWrite } from './stock-organization-provenance';
 import { readRecallJsonRecord, updateRecallJsonRecord } from './store';
@@ -417,9 +417,29 @@ function ontologyTitle(unit: StockOrganizationUnit): string {
   const record = unit.records.find(row => row.id === unit.editableIds[0]);
   return record && 'name' in record ? record.name : '本体事实整理';
 }
+/** Standalone ontology rewording proposals were retired with nightly stock
+ *  organization. Keep already-pending ones out of the approval queue; their
+ *  ignored reason records why. */
+export async function retireIndependentOntologyStockProposals(userId: string): Promise<number> {
+  let retired = 0;
+  for (const candidate of await listRecallCandidates(userId).catch(() => [])) {
+    if (!['pending_review', 'deferred'].includes(candidate.status)) continue;
+    const provenance = candidate.stockOrganizationProvenance;
+    if (!provenance || candidate.contentOrganization) continue;
+    if (!String(provenance.unitKey || '').startsWith('ontology-')) continue;
+    try {
+      await ignoreRecallCandidate(userId, candidate.id, '独立本体改写提案已停用');
+      retired += 1;
+    } catch {
+      // A candidate that changed concurrently is left for the normal review flow.
+    }
+  }
+  return retired;
+}
+
 export async function runStockOrganization(userId: string, settings: RecallCaptureSettingsRecord,
   signal: AbortSignal, report: (progress: StockOrganizationProgress) => Promise<void>, canRun: () => Promise<boolean> = async () => true,
-  options: { retryFailed?: boolean; excludeRefs?: ReadonlySet<string> } = {}): Promise<StockOrganizationProgress> {
+  options: { retryFailed?: boolean; excludeRefs?: ReadonlySet<string>; organizeIndependentOntology?: boolean } = {}): Promise<StockOrganizationProgress> {
   const progress: StockOrganizationProgress = { phase: 'inventory', total: 0, checked: 0, proposed: 0, saved: 0,
     remaining: 0, noChange: 0, insufficient: 0, failed: 0, candidateIds: [], skippedClaimed: 0 };
   await report({ ...progress });
@@ -428,12 +448,15 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
     (unit.asset && options.excludeRefs.has(unit.asset.id))
     || unit.editableIds.some(id => options.excludeRefs!.has(id))
     || unit.records.some(record => options.excludeRefs!.has(record.id))));
-  const units = allUnits.filter(unit => !isClaimed(unit));
-  progress.items = Object.fromEntries(allUnits.map(unit => [unit.key, { status: isClaimed(unit) ? 'skipped' : 'pending' }]));
+  // Nightly discovery must not rewrite standalone ontology for style. Its
+  // independent units are covered by the inspection stage instead.
+  const scopedUnits = allUnits.filter(unit => options.organizeIndependentOntology !== false || Boolean(unit.asset));
+  const units = scopedUnits.filter(unit => !isClaimed(unit));
+  progress.items = Object.fromEntries(scopedUnits.map(unit => [unit.key, { status: isClaimed(unit) ? 'skipped' : 'pending' }]));
   const mark = (key: string, status: 'completed' | 'failed' | 'pending' | 'skipped', errorCode?: string, candidateId?: string) => {
     progress.items![key] = { status, ...(errorCode ? { errorCode } : {}), ...(candidateId ? { candidateId } : {}) };
   };
-  progress.skippedClaimed = allUnits.length - units.length;
+  progress.skippedClaimed = scopedUnits.length - units.length;
   const window = captureBudgetWindowKey(new Date(), settings.nightlyStart);
   const jobs: StockOrganizationJob[] = [];
   const existingCandidates = await listRecallCandidates(userId);
@@ -488,9 +511,14 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
     if (job.contentPurgedAt) { mark(unit.key, 'skipped', 'source_removed'); progress.checked++; continue; }
     if (job.state === 'proposed') {
       const candidate = await readRecallCandidate(userId, job.candidateId);
-      mark(unit.key, 'completed', undefined, candidate.id);
-      progress.checked++; progress.proposed++; progress.candidateIds.push(candidate.id);
-      candidate.contentOrganization?.draft.sourceAssetIds.forEach(id => occupied.add(id));
+      const reviewable = ['pending_review', 'deferred'].includes(candidate.status);
+      mark(unit.key, 'completed', undefined, reviewable ? candidate.id : undefined);
+      progress.checked++;
+      if (reviewable) {
+        progress.proposed++;
+        progress.candidateIds.push(candidate.id);
+        candidate.contentOrganization?.draft.sourceAssetIds.forEach(id => occupied.add(id));
+      }
       if (candidate.status === 'confirmed' || candidate.status === 'integrated') progress.saved += candidate.organizationReceipt?.assets.length || 1;
       continue;
     }

@@ -11980,5 +11980,6 @@
   "cognition.nightly_reason_no_candidate": "No retainable content formed",
   "cognition.nightly_reason_unknown_message": "The cited message is not in this conversation",
   "cognition.nightly_view_results": "View this run's results",
-  "cognition.nightly_outside_candidates": "{n} suggestions from this run are not listed below; review them on the approval page."
+  "cognition.nightly_outside_candidates": "{n} suggestions from this run are not listed below; review them on the approval page.",
+  "cognition.nightly_reason_stock_retired": "Standalone ontology rewording proposals are retired"
 }
