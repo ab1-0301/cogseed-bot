@@ -141,6 +141,17 @@ describe('group bug report acceptance', () => {
     expect(doc.records['fact-alice-github']).toBeTruthy();
   });
 
+  it('空间会话里显式 workspace 策略仍拦截受限内容进入 personal 模块', async () => {
+    const env = await setup(text, { spaceId: 'space-test-1' });
+    const payload = memberPayload();
+    (payload.explanation as Record<string, unknown>).scopePolicy = { workspaceIds: ['space-test-1'] };
+    const error = await env.editor.createCognition(uid, env.host, payload).catch(error => error);
+    expect(error).toMatchObject({ code: 'formation_blocked' });
+    const issues = (error.details ?? {}).issues as Array<{ path: string; message: string }>;
+    expect(issues.some(issue => issue.path.includes('ontology_scope_exceeds_cognition'))).toBe(true);
+    expect(env.ontology.readOntologyDocument(uid).revision).toBe(0);
+  });
+
   it('subjectTypes 指向不存在的定义时返回字段级路径', async () => {
     const env = await setup(text);
     const payload = memberPayload();

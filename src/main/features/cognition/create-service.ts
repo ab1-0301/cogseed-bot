@@ -272,12 +272,15 @@ export async function createCognition(userId: string, context: Omit<CognitionEdi
   const conversation = await getConversation(userId, host.cid!);
   if (!conversation) fail('source_unavailable', 'cognition.create.source_unavailable');
   const body = input.cognition ?? input.explanation!;
-  const policy = normalizeAbilityAssetScopePolicy(body.scopePolicy) || {};
+  const explicitPolicy = normalizeAbilityAssetScopePolicy(body.scopePolicy);
+  const policy = explicitPolicy ?? {};
   for (const [key, actual] of [['projectIds', conversation!.project_id], ['workspaceIds', conversation!.space_id]] as const) if (actual) {
     if (policy[key] && policy[key]!.some(id => id !== actual)) fail('not_authorized', 'cognition.create.scope_exceeded');
-    policy[key] ??= [actual];
+    // Ontology-only visibility is defined by the module scope; the conversation's
+    // project/space is context, not a source restriction on the created records.
+    if (input.target !== 'ontology') policy[key] ??= [actual];
   }
-  const normalizedPolicy = normalizeAbilityAssetScopePolicy(policy);
+  const normalizedPolicy = input.target === 'ontology' ? explicitPolicy : normalizeAbilityAssetScopePolicy(policy);
   const refs = normalizeCognitionSourceRefsForWrite([{ kind: 'conversation', subtype: 'session', id: host.cid!, scope: 'conversation', title: conversation!.title },
     { ...cognitionMessageSourceRef(host.cid!, source), excerpt: source.text.slice(0, 240) }]);
   let plan;
