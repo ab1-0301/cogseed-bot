@@ -108,8 +108,12 @@ const validity = z.object({
   from: z.string().nullable(), until: z.string().nullable(),
   precision: z.enum(['day', 'month']), timezone: z.string().min(1).max(100),
 }).strict().superRefine((v, ctx) => {
-  if ([v.from, v.until].some(date => date !== null && !isCalendarDate(date, v.precision)))
-    ctx.addIssue({ code: 'custom', message: 'invalid validity date' });
+  const expected = v.precision === 'month' ? 'YYYY-MM' : 'YYYY-MM-DD';
+  for (const field of ['from', 'until'] as const) {
+    const date = v[field];
+    if (date !== null && !isCalendarDate(date, v.precision))
+      ctx.addIssue({ code: 'custom', path: [field], message: `invalid validity date "${date}" for precision "${v.precision}" (expected ${expected})` });
+  }
   if (v.from !== null && v.until !== null && v.from >= v.until)
     ctx.addIssue({ code: 'custom', message: 'empty or reversed validity interval' });
   try { new Intl.DateTimeFormat('en', { timeZone: v.timezone }); }
