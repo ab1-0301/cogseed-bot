@@ -170,3 +170,18 @@ export async function migrateLegacyCognition(uid: string, options: { dryRun?: bo
   } catch (error) { report.errors.push(error instanceof Error ? error.message : String(error)); }
   return report;
 }
+
+/** 首次原子依赖写入前的惰性统一主档自愈。
+ *  新库（含两库形态存量）没有 compatibility：认知写入要求 unified，而建表
+ *  迁移此前没有任何产品入口，写入与迁移互相等待形成死锁。空源直接建立
+ *  空 unified 主档；有资产源走完整主档迁移（先备份再提交）。已有非
+ *  unified 的 compatibility 不自动切权威，仍指向显式迁移通道。 */
+export async function ensureUnifiedCompatibilityForWrite(uid: string): Promise<void> {
+  if (!safeId(uid)) throw new Error('invalid uid');
+  const existing = cognitionCompatibility(uid);
+  if (existing?.mode === 'unified') return;
+  if (existing) throw new Error(`cognition storage mode is ${existing.mode}; migrate to unified storage before writing`);
+  const report = await migrateLegacyCognition(uid, { activate: true });
+  if (report.errors.length) throw new Error(`cognition storage bootstrap failed: ${report.errors.join('; ')}`);
+  if (cognitionCompatibility(uid)?.mode !== 'unified') throw new Error('cognition storage bootstrap did not reach unified mode');
+}

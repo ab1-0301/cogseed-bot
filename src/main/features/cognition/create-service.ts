@@ -10,7 +10,7 @@ import { normalizeAbilityAssetScopePolicy, resolveScopeForAsset, type RecallAbil
 import { requireContentCategory, type CognitionContentCategory } from '../recall/content-category';
 import { normalizeCognitionSourceRefsForWrite } from '../recall/source-service';
 import { cognitionMessageSourceId } from '../recall/source-catalog';
-import { parseOntologyFormationProposal, bindOntologyFormationPlan, resolveSharedRuleBodyEnvelope, validateOntologyFormationScope } from '../recall/ontology-formation';
+import { parseOntologyFormationProposal, bindOntologyFormationPlan, resolveSharedRuleBodyEnvelope, validateOntologyFormationScope, type OntologyBlockedDetail } from '../recall/ontology-formation';
 import { normalizeAbilityAssetOntologyRefs, type CanonicalAbilityAssetOntologyRef } from '../recall/ontology-refs';
 import { candidateIdForCaptureKey, confirmRecallOntologyCandidate, promoteRecallCandidate, readRecallCandidate,
   recoverRecallCandidatePromotion, type SaveRecallCandidateInput, type RecallCandidateRecord } from '../recall/candidate-service';
@@ -35,7 +35,7 @@ export interface CognitionCreateInput {
   expectedOntologyRevision?: number; mode?: 'apply_if_authorized' | 'propose'; reason: string;
 }
 export interface CognitionCreateResult extends CognitionEditResult {
-  assetId?: string; candidateId?: string; skillId?: string; receiptId?: string; recordIds?: string[]; preview?: string;
+  assetId?: string; candidateId?: string; skillId?: string; receiptId?: string; recordIds?: string[]; moduleId?: string; preview?: string;
 }
 const text = (max: number) => z.string().trim().min(1).max(max);
 const boundaries = z.array(text(500)).max(32).optional();
@@ -194,9 +194,23 @@ async function finish(userId: string, candidate: RecallCandidateRecord, duplicat
   }
   if (candidate.proposalTarget === 'ontology') {
     const saved = await confirmRecallOntologyCandidate(userId, candidate.id, { actor: 'user' });
+    let moduleId: string | undefined;
+    for (const action of candidate.ontologyFormation?.actions ?? []) {
+      if (action.intent === 'create' && action.record?.kind === 'module' && action.recordId) {
+        moduleId = action.recordId;
+        break;
+      }
+    }
+    if (!moduleId) for (const action of candidate.ontologyFormation?.actions ?? []) {
+      if (action.intent === 'create' && typeof action.record?.moduleId === 'string' && action.record.moduleId) {
+        moduleId = action.record.moduleId;
+        break;
+      }
+    }
     return { status: 'applied', candidateId: candidate.id, decisionId: saved.candidate.reviewDecisionId,
       receiptId: saved.ontologyHandoff.commandId, ontologyRevision: saved.ontologyHandoff.ontologyRevision,
-      changedIds: saved.ontologyHandoff.recordIds, recordIds: saved.ontologyHandoff.recordIds, ...(duplicate ? { duplicate } : {}) };
+      changedIds: saved.ontologyHandoff.recordIds, recordIds: saved.ontologyHandoff.recordIds,
+      ...(moduleId ? { moduleId } : {}), ...(duplicate ? { duplicate } : {}) };
   }
   let saved;
   try { saved = await promoteRecallCandidate(userId, candidate.id, { actor: 'user' }); }
@@ -258,12 +272,15 @@ export async function createCognition(userId: string, context: Omit<CognitionEdi
   const conversation = await getConversation(userId, host.cid!);
   if (!conversation) fail('source_unavailable', 'cognition.create.source_unavailable');
   const body = input.cognition ?? input.explanation!;
-  const policy = normalizeAbilityAssetScopePolicy(body.scopePolicy) || {};
+  const explicitPolicy = normalizeAbilityAssetScopePolicy(body.scopePolicy);
+  const policy = explicitPolicy ?? {};
   for (const [key, actual] of [['projectIds', conversation!.project_id], ['workspaceIds', conversation!.space_id]] as const) if (actual) {
     if (policy[key] && policy[key]!.some(id => id !== actual)) fail('not_authorized', 'cognition.create.scope_exceeded');
-    policy[key] ??= [actual];
+    // Ontology-only visibility is defined by the module scope; the conversation's
+    // project/space is context, not a source restriction on the created records.
+    if (input.target !== 'ontology') policy[key] ??= [actual];
   }
-  const normalizedPolicy = normalizeAbilityAssetScopePolicy(policy);
+  const normalizedPolicy = input.target === 'ontology' ? explicitPolicy : normalizeAbilityAssetScopePolicy(policy);
   const refs = normalizeCognitionSourceRefsForWrite([{ kind: 'conversation', subtype: 'session', id: host.cid!, scope: 'conversation', title: conversation!.title },
     { ...cognitionMessageSourceRef(host.cid!, source), excerpt: source.text.slice(0, 240) }]);
   let plan;
@@ -284,11 +301,12 @@ export async function createCognition(userId: string, context: Omit<CognitionEdi
       const detailedCodes = new Set(detailRows.map(row => row.code));
       const missingReasons = (plan?.blockedReasons ?? []).filter(code => !detailedCodes.has(code)).map(code => ({ code }));
       const rows = [...detailRows, ...missingReasons];
-      const issues = (rows.length ? rows : [{ code: 'invalid_ontology_proposal', message: '提案解析失败（结构不完整）' }])
-        .slice(0, 32).map((row: { code: string; message?: string }) => ({
-          path: ('ontologyChanges.' + row.code).slice(0, 300),
-          message: String(row.message || row.code).slice(0, 400),
-        }));
+      const issues = ((rows.length ? rows : [{ code: 'invalid_ontology_proposal', message: '提案解析失败（结构不完整）' }]) as OntologyBlockedDetail[])
+        .slice(0, 32).flatMap(row => row.issues?.length
+          // Field-level paths (recordId.field.index) let the model fix the exact
+          // reference in one retry; the code-level path stays as the fallback.
+          ? row.issues.map(issue => ({ path: ('ontologyChanges.' + issue.path).slice(0, 300), message: String(issue.message).slice(0, 400) }))
+          : [{ path: ('ontologyChanges.' + row.code).slice(0, 300), message: String(row.message || row.code).slice(0, 400) }]);
       fail('formation_blocked', 'cognition.create.invalid_ontology', { issues });
     }
     plan = bindOntologyFormationPlan(candidateId, plan);

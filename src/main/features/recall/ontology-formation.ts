@@ -16,7 +16,7 @@ import { ontologyScopeViolations as scopeViolations } from '../cognition/ontolog
 import { ONTOLOGY_RULE_SEMANTICS } from './ontology-rule-semantics';
 import type { RecallCandidateRecord } from './candidate-service';
 
-export interface OntologyBlockedDetail { code: string; message?: string }
+export interface OntologyBlockedDetail { code: string; message?: string; issues?: Array<{ path: string; message: string }> }
 export interface OntologyFormationPlan {
   schemaVersion: 1; ownerId?: string; candidateId: string; baselineRevision: number; commandId: string;
   actions: OntologyAction[]; refs: CanonicalAbilityAssetOntologyRef[];
@@ -240,9 +240,10 @@ export function parseOntologyFormationProposal(doc: OntologyDocument, candidateI
   validateOntologyId(candidateId);
   const plan: OntologyFormationPlan = { schemaVersion: 1, ownerId: doc.ownerId, candidateId, baselineRevision: doc.revision, commandId: '', actions: [], refs: [],
     requiresTReview: false, blockedReasons: [], reason: '', evidence: [], blockedDetails: [], previewChanges: [] };
-  const blocked = (code: string, message?: string): void => {
+  const blocked = (code: string, message?: string, issues?: OntologyBlockedDetail['issues']): void => {
     plan.blockedReasons.push(code);
-    plan.blockedDetails!.push({ code, ...(message ? { message: message.slice(0, 400) } : {}) });
+    plan.blockedDetails!.push({ code, ...(message ? { message: message.slice(0, 400) } : {}),
+      ...(issues?.length ? { issues: issues.slice(0, 16) } : {}) });
   };
   try {
     const proposal = proposalSchema.parse(raw);
@@ -315,7 +316,13 @@ export function parseOntologyFormationProposal(doc: OntologyDocument, candidateI
   } catch (error) {
     // blockedReasons stays a flat `code[:recordId]` list for existing consumers;
     // blockedDetails carries the human/machine-readable cause for the caller.
-    if (error instanceof OntologyError) blocked(error.code, error.message);
+    if (error instanceof OntologyError) {
+      const issues = Array.isArray(error.details.issues)
+        ? (error.details.issues as unknown[]).filter((issue): issue is { path: string; message: string } =>
+          !!issue && typeof issue === 'object' && typeof (issue as { path?: unknown }).path === 'string' && typeof (issue as { message?: unknown }).message === 'string')
+        : undefined;
+      blocked(error.code, error.message, issues);
+    }
     else if (error instanceof z.ZodError) blocked('invalid_ontology_proposal',
       error.issues.slice(0, 8).map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; '));
     else blocked('invalid_ontology_proposal', error instanceof Error ? error.message : String(error));
@@ -335,7 +342,9 @@ export function normalizeOntologyFormationPlan(userId: string, candidateId: stri
     || !Array.isArray(plan.actions) || plan.actions.length > 50 || !Array.isArray(plan.refs)
     || !Array.isArray(plan.previewChanges) || !Array.isArray(plan.blockedReasons) || plan.blockedReasons.some(item => typeof item !== 'string')
     || (plan.blockedDetails !== undefined && (!Array.isArray(plan.blockedDetails) || plan.blockedDetails.some(item => !item || typeof item !== 'object'
-      || typeof item.code !== 'string' || item.message !== undefined && typeof item.message !== 'string')))
+      || typeof item.code !== 'string' || item.message !== undefined && typeof item.message !== 'string'
+      || item.issues !== undefined && (!Array.isArray(item.issues) || item.issues.some(issue => !issue || typeof issue !== 'object'
+        || typeof issue.path !== 'string' || typeof issue.message !== 'string')))))
     || typeof plan.reason !== 'string' || !Array.isArray(plan.evidence) || plan.evidence.some(item => typeof item !== 'string'))
     throw new Error('malformed ontology formation plan');
   validateOntologyId(plan.commandId);

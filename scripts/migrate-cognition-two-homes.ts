@@ -71,11 +71,21 @@ async function main(): Promise<void> {
     output = await migration.rollbackCognitionTwoHomes(uid, path.resolve(args.rollback));
     if (!(output as { ok: boolean }).ok) exitCode = 1;
   } else if (args.apply) {
+    // 两库形态且缺 compatibility 的库此前死锁：two-homes 迁移要求 unified，
+    // 而主档建立没有任何入口。apply 前先惰性建立统一主档（幂等）。
+    const { ensureUnifiedCompatibilityForWrite } = await import('../src/main/features/cognition_migration');
+    await ensureUnifiedCompatibilityForWrite(uid);
     output = await migration.migrateCognitionTwoHomes(uid, { dryRun: false });
     if ((output as { errors: string[] }).errors.length) exitCode = 1;
   } else if (args.dryRun) {
-    output = await migration.migrateCognitionTwoHomes(uid, { dryRun: true });
-    if ((output as { errors: string[] }).errors.length) exitCode = 1;
+    const { cognitionCompatibility } = await import('../src/main/features/cognition_bridge');
+    if (!cognitionCompatibility(uid)) {
+      output = { errors: ['missing cognition compatibility state; run --apply to bootstrap the unified main file first (dry-run never writes)'] };
+      exitCode = 1;
+    } else {
+      output = await migration.migrateCognitionTwoHomes(uid, { dryRun: true });
+      if ((output as { errors: string[] }).errors.length) exitCode = 1;
+    }
   } else {
     const baselineFile = shadow.findLatestTwoHomesBaseline(uid);
     if (!baselineFile) throw new Error('no migration baseline found; run --apply first');

@@ -180,34 +180,51 @@ function assertRuleCondition(doc: OntologyDocument, moduleId: string, condition:
       || (definition.objectTypes.length && !definition.objectTypes.includes(object.typeId))) throw new OntologyError('invalid_rule', 'rule object identity or type mismatch');
   } else if (definition.valueType !== condition.object.valueType) throw new OntologyError('invalid_rule', 'rule literal type mismatch');
 }
+/** Endpoint and identity references are model-authored ids; a lookup failure
+ * must name the exact record field so callers can self-correct from one
+ * response instead of probing blind. */
+function usableField(doc: OntologyDocument, record: Exclude<OntologyRecord, { kind: 'module' }>, field: string, id: string, kind: OntologyRecord['kind']): OntologyRecord {
+  try {
+    return usable(doc, record.moduleId, id, kind, record.access);
+  } catch (error) {
+    if (error instanceof OntologyError && (error.code === 'not_found' || error.code === 'not_authorized'))
+      throw new OntologyError(error.code, error.message,
+        { issues: [{ path: `${record.id}.${field}`, message: `${field} references unusable "${kind}" record "${id}"` }], recordId: id });
+    throw error;
+  }
+}
 function assertRecordSemantics(doc: OntologyDocument, record: OntologyRecord, assertions?: AssertionIndex): void {
   if (record.kind === 'module') return;
   const parentModule = requireRecord(doc, record.moduleId, 'module');
   if (parentModule.status !== 'active' || (record.access === 'task' && parentModule.access !== 'task'))
     throw new OntologyError('not_authorized', 'ontology module is not active');
   if (record.kind === 'definition') {
-    for (const typeId of [...record.subjectTypes, ...record.objectTypes]) {
-      const type = usable(doc, record.moduleId, typeId, 'definition', record.access) as OntologyDefinition;
-      if (type.definitionKind !== 'type') throw new OntologyError('invalid_type', 'endpoint must reference a type definition');
+    for (const [field, typeIds] of [['subjectTypes', record.subjectTypes], ['objectTypes', record.objectTypes]] as const) {
+      typeIds.forEach((typeId, index) => {
+        const type = usableField(doc, record, `${field}.${index}`, typeId, 'definition') as OntologyDefinition;
+        if (type.definitionKind !== 'type') throw new OntologyError('invalid_type', 'endpoint must reference a type definition',
+          { issues: [{ path: `${record.id}.${field}.${index}`, message: `endpoint "${typeId}" is not a type definition` }] });
+      });
     }
     if (record.definitionKind === 'relation' && record.valueType !== 'entity')
       throw new OntologyError('invalid_type', 'relation must reference an entity');
     if (record.valueType !== 'entity' && record.cardinalityAnchor === 'object')
       throw new OntologyError('invalid_type', 'literal cardinality must be anchored at subject');
   } else if (record.kind === 'entity') {
-    const type = usable(doc, record.moduleId, record.typeId, 'definition', record.access) as OntologyDefinition;
-    if (type.definitionKind !== 'type') throw new OntologyError('invalid_type', 'entity must reference a type');
+    const type = usableField(doc, record, 'typeId', record.typeId, 'definition') as OntologyDefinition;
+    if (type.definitionKind !== 'type') throw new OntologyError('invalid_type', 'entity must reference a type',
+      { issues: [{ path: `${record.id}.typeId`, message: `typeId "${record.typeId}" is not a type definition` }] });
   } else if (record.kind === 'assertion') {
-    const definition = usable(doc, record.moduleId, record.definitionId, 'definition', record.access) as OntologyDefinition;
+    const definition = usableField(doc, record, 'definitionId', record.definitionId, 'definition') as OntologyDefinition;
     if (definition.definitionKind === 'type') throw new OntologyError('invalid_type', 'type is not a fact predicate');
-    const subject = usable(doc, record.moduleId, record.subjectId, 'entity', record.access);
+    const subject = usableField(doc, record, 'subjectId', record.subjectId, 'entity');
     if (subject.kind !== 'entity' || subject.identityStatus !== 'confirmed' && (!record.certainty || record.certainty === 'confirmed'))
       throw new OntologyError('ambiguous_identity', 'assertion subject identity is unresolved');
     if (definition.subjectTypes.length && !definition.subjectTypes.includes(subject.typeId))
       throw new OntologyError('invalid_type', 'assertion subject type mismatch');
     if (record.object.kind === 'entity') {
       if (definition.valueType !== 'entity') throw new OntologyError('invalid_type', 'predicate expects a literal');
-      const object = usable(doc, record.moduleId, record.object.id, 'entity', record.access);
+      const object = usableField(doc, record, 'object.id', record.object.id, 'entity');
       if (object.kind !== 'entity' || object.identityStatus !== 'confirmed' && (!record.certainty || record.certainty === 'confirmed'))
         throw new OntologyError('ambiguous_identity', 'assertion object identity is unresolved');
       if (definition.objectTypes.length && !definition.objectTypes.includes(object.typeId))
