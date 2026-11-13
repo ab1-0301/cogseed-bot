@@ -289,9 +289,15 @@ async function readKstarSection(
 
 async function readNightlySection(userId: string, limit: number): Promise<Record<string, unknown>> {
   const run = await readKstarJsonRecord(userId, 'evolution-nightly', 'last-run').catch(() => null);
+  const runId = typeof run?.runId === 'string' && safeId(run.runId) ? run.runId : '';
+  const receipt = runId
+    ? await readKstarJsonRecord(userId, 'evolution-nightly', runId).catch(() => null) as Record<string, unknown> | null
+    : null;
+  const items = Array.isArray(receipt?.items) ? receipt.items as Array<Record<string, unknown>> : [];
   const cards = await listEvolutionCards(userId);
   return {
     lastRun: run ? {
+      runId: runId || null,
       lastRunAt: run.lastRunAt ?? null,
       trigger: run.trigger ?? null,
       windowKey: run.windowKey ?? null,
@@ -299,6 +305,26 @@ async function readNightlySection(userId: string, limit: number): Promise<Record
       evaluated: run.evaluated ?? null,
       skipped: run.skipped ?? null,
       failed: run.failed ?? null,
+      blocked: run.blocked ?? null,
+      declined: run.declined ?? null,
+      ...(typeof receipt?.finishedAt === 'string' ? { finishedAt: receipt.finishedAt } : {}),
+      ...(receipt?.aborted === true ? { aborted: true } : {}),
+      ...(receipt?.interrupted === true ? { interrupted: true } : {}),
+      items: items.slice(0, limit).map((item) => ({
+        requirementId: typeof item.requirementId === 'string' ? item.requirementId : null,
+        title: typeof item.title === 'string' ? item.title.slice(0, 160) : null,
+        outcome: typeof item.outcome === 'string' ? item.outcome : null,
+        reasons: Array.isArray(item.reasons) ? item.reasons.slice(0, 5) : [],
+        targets: Array.isArray(item.targets)
+          ? (item.targets as Array<Record<string, unknown>>).map((target) => ({
+            kind: target.kind ?? null,
+            status: target.status ?? null,
+            candidateId: target.candidateId ?? null,
+            skillId: target.skillId ?? null,
+          }))
+          : [],
+      })),
+      itemsTruncated: items.length > limit,
     } : null,
     counts: countBy(cards.map((card) => card.status)),
     total: cards.length,

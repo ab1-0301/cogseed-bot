@@ -128,8 +128,18 @@ describe('read_cognition_status', () => {
     });
     const { replaceKstarJsonRecord } = await import('../../../../src/main/features/kstar/episode-store');
     await replaceKstarJsonRecord(uid, 'evolution-nightly', {
+      schemaVersion: 1, ownerId: uid, id: 'run-status-1', runId: 'run-status-1', trigger: 'nightly',
+      windowKey: '2026-11-12:night', startedAt: at, finishedAt: at,
+      items: [{
+        requirementId: base.id, title: '整理交付规范', outcome: 'applied', reasons: ['applied'],
+        targets: [{ kind: 'ontology', status: 'applied', candidateId: 'candidate-1' }], at,
+      }],
+      counts: { scanned: 1, evaluated: 1, awaiting: 0, skipped: 0, blocked: 0, failed: 0, declined: 0 },
+    });
+    await replaceKstarJsonRecord(uid, 'evolution-nightly', {
       schemaVersion: 1, ownerId: uid, id: 'last-run', lastRunAt: at, windowKey: '2026-11-12:night',
       trigger: 'nightly', scanned: 2, evaluated: 1, skipped: 1, failed: 0,
+      runId: 'run-status-1', startedAt: at,
     });
 
     const tool = await buildTool();
@@ -142,6 +152,13 @@ describe('read_cognition_status', () => {
       }),
     ]);
     expect(result.sections.nightly.lastRun).toMatchObject({ scanned: 2, evaluated: 1, skipped: 1, failed: 0 });
+    expect(result.sections.nightly.lastRun).toMatchObject({
+      runId: 'run-status-1',
+      items: [expect.objectContaining({
+        requirementId: base.id, outcome: 'applied',
+        targets: [expect.objectContaining({ kind: 'ontology', candidateId: 'candidate-1' })],
+      })],
+    });
     expect(result.sections.nightly.cards).toEqual([
       expect.objectContaining({
         requirementId: base.id, status: 'applied', riskClass: 'content',
