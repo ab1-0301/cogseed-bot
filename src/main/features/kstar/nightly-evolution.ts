@@ -847,17 +847,16 @@ async function runNightlyEvolutionPass(
     if (context.abortRequested) aborted = true;
   } catch (error) {
     log.warn('kstar nightly evolution pass failed', { userId, runId: context.runId, error: (error as Error).message });
-    if (extraction) record = { ...record, sweep: record.sweep || sweepSummaryOf(extraction) };
-  } finally {
-    try {
-      return await finalizeNightlyRun(userId, context, record, { aborted, maintenance });
-    } catch (error) {
-      log.error('kstar nightly finalize failed', { userId, runId: context.runId, error: (error as Error).message });
-      await writeRuntime(userId, runtimeRecord(userId, context, {
-        running: false, total: context.total, done: record.items.length, finishedAt: new Date().toISOString(), stopRequested: false,
-      })).catch(() => undefined);
-      return summaryOf(record);
-    }
+  }
+  if (extraction) record = { ...record, sweep: record.sweep || sweepSummaryOf(extraction) };
+  try {
+    return await finalizeNightlyRun(userId, context, record, { aborted, maintenance });
+  } catch (error) {
+    log.error('kstar nightly finalize failed', { userId, runId: context.runId, error: (error as Error).message });
+    await writeRuntime(userId, runtimeRecord(userId, context, {
+      running: false, total: context.total, done: record.items.length, finishedAt: new Date().toISOString(), stopRequested: false,
+    })).catch(() => undefined);
+    return summaryOf(record);
   }
 }
 
