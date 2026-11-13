@@ -44,7 +44,10 @@ describe('source-qualified owner content inventory', () => {
     const managed = JSON.parse((await env.tool.execute({ recordId: 'record-001' })).content);
     expect(managed.record.access).toBe('owner_only');
     const store = await import('../../../src/main/features/recall/store');
-    expect(await store.listRecallJsonlRecords(uid, 'ontology-query-receipts', 'events', 0)).toEqual([]);
+    const readReceipts = await store.listRecallJsonlRecords(uid, 'ontology-query-receipts', 'events', 0);
+    expect(readReceipts.length).toBeGreaterThan(0);
+    const usage = await import('../../../src/main/features/recall/asset-usage-receipt');
+    expect(await usage.listAssetUsageReceipts(uid)).toEqual([]);
     expect(env.ontology.readOntologyDocument(uid).records['record-000'].status).toBe('paused');
     await expect(import('../../../src/main/features/cognition/edit-service').then(m => m.assertCognitionManagementTarget(host(), managed.record, env.ontology.readOntologyDocument(uid)))).rejects.toThrow();
   });
