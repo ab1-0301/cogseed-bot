@@ -28,7 +28,7 @@ describe('KSTAR evolution single driver', () => {
 
   it('manual sweep runs KSTAR evolution and automatic confirmation is off', () => {
     const ipc = read('src/main/ipc/index.ts');
-    expect(ipc).toContain("runNightlyEvolution(ctx.userId, 'nightly')");
+    expect(ipc).toContain("runNightlyEvolution(ctx.userId, 'manual')");
     expect(ipc).toContain('capabilities: { autoApproval: false }');
     expect(ipc).not.toContain('runManualCaptureSweep(ctx.userId)');
     expect(read('src/main/features/recall/capture-settings.ts'))
