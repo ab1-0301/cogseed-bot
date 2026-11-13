@@ -8045,7 +8045,7 @@
   "chat.cognition_save.ontology_saved": "Guardado na ontologia",
   "chat.cognition_save.ontology_pending": "Guardado · alguns detalhes pendentes",
   "chat.cognition_write.asset_summary": "Ativo cognitivo",
-  "chat.cognition_write.ontology_summary": "Registros de ontologia",
+  "chat.cognition_write.ontology_summary": "Registros de ontologia · {count}",
   "chat.cognition_write.skill_summary": "Habilidade cognitiva",
   "chat.cognition_write.failed": "Ativo cognitivo não salvo",
   "cognition.activity_impact_title": "Efeito do salvamento",

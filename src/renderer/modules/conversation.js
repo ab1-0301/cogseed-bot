@@ -5757,6 +5757,7 @@ function _renderCognitionSaveReceiptsHtml(receipts) {
 // 这里直接解析工具 end 事件（流式）与持久化 process 条目（历史重放）里的
 // 回执 JSON：成功复用群聊同款回执卡（document 级委托获得跳转），失败给
 // 一条醒目状态行。propose 模式的 pending_confirmation 走审批面板，不重复出卡。
+// 同一回合可能多次调用：回执与失败按状态累积去重，后到的结果不会丢。
 function _cognitionWriteOutcomeFromToolEnd(data) {
   if (!data || typeof data !== 'object') return null;
   const name = String(data.name || data.toolName || data.tool || '');
@@ -5769,22 +5770,30 @@ function _cognitionWriteOutcomeFromToolEnd(data) {
   if (parsed && typeof parsed === 'object' && typeof parsed.status === 'string') {
     if (parsed.status === 'applied') return { ok: true, result: parsed };
     if (parsed.status === 'pending_confirmation') return null;
-    return { ok: false, reason: String(parsed.reason || parsed.code || 'blocked').slice(0, 200) };
+    const reason = String(parsed.reason || parsed.code || 'blocked').slice(0, 200);
+    const detail = _cognitionWriteIssueDetail(parsed);
+    return { ok: false, reason, ...(detail ? { detail } : {}) };
   }
   if (data.isError === true) return { ok: false, reason: String(data.errorCode || raw || 'tool_error').slice(0, 200) };
   return null;
 }
 
+function _cognitionWriteIssueDetail(parsed) {
+  const issues = parsed && Array.isArray(parsed.issues) ? parsed.issues : [];
+  const issue = issues.find(row => row && typeof row.path === 'string' && typeof row.message === 'string');
+  return issue ? `${issue.path}: ${issue.message}`.slice(0, 300) : '';
+}
+
 function _receiptsFromCognitionApplied(result) {
   const out = [];
   if (Array.isArray(result.recordIds) && result.recordIds.length) {
+    const firstRecordId = String(result.recordIds[0]);
     out.push({
       target: 'ontology',
-      id: String(result.recordIds[0]),
-      moduleId: String(result.recordIds[0]),
+      id: firstRecordId,
+      moduleId: typeof result.moduleId === 'string' && result.moduleId ? result.moduleId : firstRecordId,
       outcome: 'ontology-saved',
-      ...(Number.isFinite(Number(result.ontologyRevision)) ? { version: Number(result.ontologyRevision) } : {}),
-      summary: t('chat.cognition_write.ontology_summary'),
+      summary: t('chat.cognition_write.ontology_summary', { count: result.recordIds.length }),
     });
   }
   if (typeof result.skillId === 'string' && result.skillId) {
@@ -5811,7 +5820,7 @@ function _scanCognitionWriteOutcomes(processItems) {
       const outcome = _cognitionWriteOutcomeFromToolEnd(evt.data);
       if (!outcome) continue;
       if (outcome.ok) receipts.push(..._receiptsFromCognitionApplied(outcome.result));
-      else failures.push(outcome.reason);
+      else failures.push({ reason: outcome.reason, ...(outcome.detail ? { detail: outcome.detail } : {}) });
       continue;
     }
     if (item.type === 'chatItem' && item.item && typeof item.item === 'object'
@@ -5824,25 +5833,46 @@ function _scanCognitionWriteOutcomes(processItems) {
         receipts.push(..._receiptsFromCognitionApplied(parsed));
       } else if (parsed && typeof parsed === 'object' && typeof parsed.status === 'string'
         && parsed.status !== 'pending_confirmation') {
-        failures.push(String(parsed.reason || parsed.code || 'blocked').slice(0, 200));
+        const reason = String(parsed.reason || parsed.code || 'blocked').slice(0, 200);
+        const detail = _cognitionWriteIssueDetail(parsed);
+        failures.push({ reason, ...(detail ? { detail } : {}) });
       } else if (item.item.status === 'failed') {
-        failures.push(String(payload.error || 'tool_error').slice(0, 200));
+        failures.push({ reason: String(payload.error || 'tool_error').slice(0, 200) });
       }
     }
   }
   return { receipts, failures };
 }
 
-/** 流式与历史重放共用的挂载入口；幂等（feedback 块只挂一次）。 */
+function _mergeCognitionWriteOutcomes(state, outcomes) {
+  const next = state || { receipts: [], failures: [] };
+  for (const receipt of Array.isArray(outcomes?.receipts) ? outcomes.receipts : []) {
+    if (!next.receipts.some(row => row.target === receipt.target && row.id === receipt.id && row.outcome === receipt.outcome))
+      next.receipts.push(receipt);
+  }
+  for (const failure of Array.isArray(outcomes?.failures) ? outcomes.failures : []) {
+    if (!next.failures.some(row => row.reason === failure.reason && row.detail === failure.detail))
+      next.failures.push(failure);
+  }
+  return next;
+}
+
+const _cognitionWriteFeedbackStates = new WeakMap();
+
+/** 流式与历史重放共用的挂载入口；回执与失败按气泡累积，块只创建一次。 */
 function _mountCognitionWriteFeedback(msgOrBubble, outcomes) {
   const bubble = msgOrBubble?.querySelector ? msgOrBubble.querySelector('.chat-bubble') : msgOrBubble;
-  if (!bubble || bubble.querySelector('.chat-cognition-write-feedback')) return;
-  if (!outcomes.receipts.length && !outcomes.failures.length) return;
+  if (!bubble) return;
+  const state = _mergeCognitionWriteOutcomes(_cognitionWriteFeedbackStates.get(bubble), outcomes);
+  if (!state.receipts.length && !state.failures.length) return;
+  _cognitionWriteFeedbackStates.set(bubble, state);
   const html = [
-    outcomes.receipts.length ? _renderCognitionSaveReceiptsHtml(outcomes.receipts) : '',
-    ...outcomes.failures.map(reason => `<div class="chat-cognition-write-failed" role="status">${escapeHtml(t('chat.cognition_write.failed'))}${reason ? ` · ${escapeHtml(reason)}` : ''}</div>`),
+    state.receipts.length ? _renderCognitionSaveReceiptsHtml(state.receipts) : '',
+    ...state.failures.map(row => `<div class="chat-cognition-write-failed" role="status">${escapeHtml(t('chat.cognition_write.failed'))}${row.reason ? ` · ${escapeHtml(row.reason)}` : ''}${row.detail ? ` · ${escapeHtml(row.detail)}` : ''}</div>`),
   ].join('');
   if (!html) return;
+  const existing = bubble.querySelector('.chat-cognition-write-feedback');
+  if (existing) { existing.innerHTML = html; return; }
   const template = document.createElement('template');
   template.innerHTML = `<div class="chat-cognition-write-feedback">${html}</div>`;
   const block = template.content.firstElementChild;
@@ -19746,7 +19776,7 @@ function _renderAgentEvent(msg, evt) {
     if (cognitionOutcome) {
       _mountCognitionWriteFeedback(msg, cognitionOutcome.ok
         ? { receipts: _receiptsFromCognitionApplied(cognitionOutcome.result), failures: [] }
-        : { receipts: [], failures: [cognitionOutcome.reason] });
+        : { receipts: [], failures: [{ reason: cognitionOutcome.reason, ...(cognitionOutcome.detail ? { detail: cognitionOutcome.detail } : {}) }] });
     }
   }
   if (cliResult || toolResult) {

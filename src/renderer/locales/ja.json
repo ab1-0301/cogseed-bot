@@ -8045,7 +8045,7 @@
   "chat.cognition_save.ontology_saved": "オントロジーに保存済み",
   "chat.cognition_save.ontology_pending": "保存済み・一部内容は確認待ち",
   "chat.cognition_write.asset_summary": "認知資産",
-  "chat.cognition_write.ontology_summary": "オントロジー記録",
+  "chat.cognition_write.ontology_summary": "オントロジー記録 · {count} 件",
   "chat.cognition_write.skill_summary": "認知スキル",
   "chat.cognition_write.failed": "認知資産は保存されませんでした",
   "cognition.activity_impact_title": "保存による影響",

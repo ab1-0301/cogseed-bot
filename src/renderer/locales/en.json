@@ -10647,7 +10647,7 @@
   "chat.cognition_save.ontology_saved": "Saved to ontology",
   "chat.cognition_save.ontology_pending": "Saved to ontology · some details pending",
   "chat.cognition_write.asset_summary": "Cognition asset",
-  "chat.cognition_write.ontology_summary": "Ontology records",
+  "chat.cognition_write.ontology_summary": "Ontology records · {count}",
   "chat.cognition_write.skill_summary": "Cognition skill",
   "chat.cognition_write.failed": "Cognition asset not saved",
   "cognition.activity_impact_title": "Effect of saving",

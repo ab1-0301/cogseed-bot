@@ -10647,7 +10647,7 @@
   "chat.cognition_save.ontology_saved": "已保存到本体",
   "chat.cognition_save.ontology_pending": "已保存到本体 · 部分内容待回填",
   "chat.cognition_write.asset_summary": "认知资产",
-  "chat.cognition_write.ontology_summary": "本体记录",
+  "chat.cognition_write.ontology_summary": "本体记录 · {count} 条",
   "chat.cognition_write.skill_summary": "认知技能",
   "chat.cognition_write.failed": "认知资产未保存",
   "cognition.activity_impact_title": "保存的影响",
