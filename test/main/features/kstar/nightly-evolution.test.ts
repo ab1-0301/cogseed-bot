@@ -8,6 +8,14 @@ vi.mock('../../../../src/main/features/auth', () => ({ hasConfiguredModel: () =>
 vi.mock('../../../../src/main/features/kstar/evolution-evaluate', () => ({
   runKstarEvolutionForRequirement: vi.fn(async () => ({ status: 'applied' })),
 }));
+const bootCapture = vi.hoisted(() => ({ tick: null as null | (() => Promise<void>) }));
+vi.mock('../../../../src/main/util/boot_init', () => ({
+  registerDeferred: () => {},
+  scheduleBootBackground: (_name: string, fn: () => Promise<void>) => {
+    bootCapture.tick = fn;
+    return { promise: new Promise(() => {}), cancel: () => {} };
+  },
+}));
 
 let tmp: string;
 let previous: string | undefined;
@@ -191,5 +199,22 @@ describe('KSTAR nightly evolution chain', () => {
     await new Promise((resolve) => setTimeout(resolve, 80));
     events.setCognitionChangeBroadcaster(null);
     expect(seen.some((notice) => notice.collection === 'evolution-nightly')).toBe(true);
+  });
+
+  it('does not run the scheduled tick when automatic runs are disabled', async () => {
+    const now = new Date().toISOString();
+    await seedRequirement('gconv-nightly-disabled', now);
+    const settingsModule = await import('../../../../src/main/features/recall/capture-settings');
+    await settingsModule.updateRecallCaptureSettings(UID, { enabled: false });
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    const handle = nightly.startKstarNightlyEvolutionLoop(UID);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const tick = bootCapture.tick;
+    expect(tick).toBeTypeOf('function');
+    await tick!();
+    const episodes = await import('../../../../src/main/features/kstar/episode-store');
+    expect(await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'runtime')).toBeNull();
+    expect(await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-run')).toBeNull();
+    handle.stop();
   });
 });
