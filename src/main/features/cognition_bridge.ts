@@ -34,6 +34,10 @@ const sourceDependencyContext = new AsyncLocalStorage<SourceDependency>();
 /** A business dependency is applied inside the same fresh main-file draft as its source. */
 export async function withCognitionSourceDependency<T>(uid: string, collection: string,
   edit: SourceDependency['edit'], work: () => Promise<T>): Promise<T> {
+  // 无 compatibility 的库（全新或两库形态存量）在进入原子依赖写入前惰性建立
+  // 统一主档；否则第一条认知写入即被 unified 门禁拒绝，且迁移没有任何入口。
+  const { ensureUnifiedCompatibilityForWrite } = await import('./cognition_migration');
+  await ensureUnifiedCompatibilityForWrite(uid);
   const context: SourceDependency = { uid, collection, edit, active: true };
   try { return await sourceDependencyContext.run(context, work); } finally { context.active = false; }
 }
@@ -203,7 +207,7 @@ async function commitSourceChange(uid: string, change: (c: CognitionCompatibilit
       && doc.compatibility.records['ability-assets']?.[String(dependencyRecord.id)]?.version !== dependencyRecord.version);
     const dependency = sourceDependencyContext.getStore();
     if (dependency?.active && dependency.uid === uid && dirty.records[dependency.collection]?.length && dependencyRecord) {
-      if (doc.compatibility.mode !== 'unified') throw new Error('atomic cognition dependencies require unified storage');
+      if (doc.compatibility.mode !== 'unified') throw new Error('atomic cognition dependencies require unified storage; migrate the cognition main file first');
       const additional = dependency.edit(doc, dependencyRecord);
       if (additional) for (const [collection, ids] of Object.entries(additional.records)) {
         if (!isManagedCognitionCollection(collection) || ids.some(id => !safeId(id))) throw new Error('invalid atomic dependency source');
@@ -290,7 +294,7 @@ export async function persistCognitionSource(uid: string, collection: string, id
     throw Object.assign(new Error('ability assets are read-only after two-home migration'), { code: 'ABILITY_ASSETS_RETIRED_READ_ONLY' });
   const dependency = sourceDependencyContext.getStore();
   if (dependency?.active && dependency.uid === uid && dependency.collection === collection && c?.mode !== 'unified')
-    throw new Error('atomic cognition dependencies require unified storage');
+    throw new Error('atomic cognition dependencies require unified storage; migrate the cognition main file first');
   if (collection === 'ability-assets' && c?.mode !== 'unified'
     && [record, c?.records['ability-assets']?.[id]].some(source => Array.isArray(source?.ontologyRefs)
       && source.ontologyRefs.some(ref => ref && typeof ref === 'object' && (ref as Record<string, unknown>).sharedBody === true)))
