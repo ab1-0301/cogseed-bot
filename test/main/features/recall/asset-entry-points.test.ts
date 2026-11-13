@@ -50,7 +50,7 @@ async function seedAsset(
   extra: Record<string, unknown> = {},
 ) {
   const now = new Date().toISOString();
-  return seedStoredAbilityAsset(UID, {
+  const asset = await seedStoredAbilityAsset(UID, {
     schemaVersion: 2, ownerId: UID, id, candidateId: `cand-${id}`,
     sourceCandidateIds: [`cand-${id}`], reviewDecisionId: `rd_${id.slice(3)}padpadpad`,
     // 标题不能是正文前缀（3.1 判定第 3 项）：取正文尾部片段做合规标题种子。
@@ -61,6 +61,20 @@ async function seedAsset(
     createdAt: now, updatedAt: now,
     ...extra,
   }, { actor: 'user', reason: 'seed' });
+  // 注入只认本体记录；兼容资产必须带一条同源本体规则才有可注入正文。
+  const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+  const store = await import('../../../../src/main/features/recall/store');
+  const moduleId = `mod-entry-${id}`, ruleId = `rule-entry-${id}`;
+  await ontology.commitOntologyCommand(UID, { commandId: `entry-rule-${id}`, expectedRevision: ontology.readOntologyDocument(UID).revision, actions: [
+    { intent: 'create', recordId: moduleId, sourceLabel: 'seed',
+      record: { kind: 'module', name: `入口模块 ${id}`, description: '', scope: { kind: 'personal' } } },
+    { intent: 'create', recordId: ruleId, sourceLabel: 'seed',
+      record: { kind: 'rule', moduleId, name: '入口规则', requirement: statement, strength: 'required', condition: null, effect: { kind: 'note' }, exception: '' } },
+  ] });
+  await store.updateRecallJsonRecord(UID, 'ability-assets', asset.id, row => row ? {
+    ...row, ontologyRefs: [{ groupId: moduleId, moduleId, recordId: ruleId, versionPolicy: 'current' }],
+  } : row);
+  return asset;
 }
 
 /** 用户 @ 钉到会话：confirmed 投影 + 卡片消息（下一轮注入靠它被发现）。 */

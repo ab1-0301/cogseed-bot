@@ -60,7 +60,7 @@ vi.mock('../../../../src/main/features/recall/prompt-injection', async (importOr
         promptBlock: 'RECALL-BLOCK-PLACEHOLDER',
         authorizedAssetsBlock: `### Authorized assets\n${RECALL_MARKER}`,
         profileAssetsBlock: '',
-        citations: [],
+        citations: [{ assetId: 'aa-s1-recall', title: RECALL_MARKER, version: '1' }],
         profileMemoryEntries: [],
       };
     }),
@@ -223,11 +223,10 @@ describe('a2a reception › commander Recall and agent inherited-cognition bound
     const localCall = probe.modelCalls.find((call) => call.message.includes(LOCAL_MARKER));
     expect(localCall, 'positive control: the local commander turn must reach the model').toBeTruthy();
     expect(localCall!.systemPrompt, `positive control: missing ${RECALL_MARKER}`).toContain(RECALL_MARKER);
-    expect(localCall!.systemPrompt, `positive control: missing ${CATALOG_MARKER}`).toContain(CATALOG_MARKER);
+    // 旧资产目录注入已退役；本地回合只保留确认投影的知识指针块。
+    expect(probe.catalogCalls).toBe(0);
     expect(localCall!.receptionScope).toBeUndefined();
     expect(probe.recallCalls, 'positive control: Recall builder must run for a local commander turn')
-      .toBeGreaterThan(0);
-    expect(probe.catalogCalls, 'positive control: catalog builder must run for a local commander turn')
       .toBeGreaterThan(0);
 
     // 可信外部接待到 commander：两个注入器都不得运行，provider 请求也不得带标记。

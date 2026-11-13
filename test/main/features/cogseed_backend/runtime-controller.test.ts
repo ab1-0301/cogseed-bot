@@ -2575,6 +2575,18 @@ describe('CogSeed Runtime controller', () => {
       sourceRefs: [{ kind: 'execution', id: 'exec-m1' }],
     });
     const asset = await candidates.promoteRecallCandidate(USER, candidate.id, { actor: 'user' });
+    // 注入只认本体记录；给资产补一条同源本体规则，否则会在 guidance 层被跳过。
+    const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+    const recallStore = await import('../../../../src/main/features/recall/store');
+    await ontology.commitOntologyCommand(USER, { commandId: 'm1-rule', expectedRevision: ontology.readOntologyDocument(USER).revision, actions: [
+      { intent: 'create', recordId: 'mod-m1', sourceLabel: 'seed',
+        record: { kind: 'module', name: 'Runtime 复用模块', description: '', scope: { kind: 'personal' } } },
+      { intent: 'create', recordId: 'rule-m1', sourceLabel: 'seed',
+        record: { kind: 'rule', moduleId: 'mod-m1', name: 'Runtime 复用规则', requirement: candidate.judgment, strength: 'required', condition: null, effect: { kind: 'note' }, exception: '' } },
+    ] });
+    await recallStore.updateRecallJsonRecord(USER, 'ability-assets', asset.asset.id, row => row ? {
+      ...row, ontologyRefs: [{ groupId: 'mod-m1', moduleId: 'mod-m1', recordId: 'rule-m1', versionPolicy: 'current' }],
+    } : row);
     await refs.addWorkspaceAssetReference(USER, { assetId: asset.asset.id, workspaceId: 'workspace-m1', scope: 'review' });
     const preview = await projection.previewContextProjection(USER, {
       taskRunId: 'task-m1', workspaceId: 'workspace-m1', purpose: 'review',
