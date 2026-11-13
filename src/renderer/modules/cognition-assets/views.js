@@ -2509,16 +2509,16 @@
       ? `<aside class="ca-detail-card ca-skill-detail"><header class="ca-detail-head"><div><h2>${esc(selected.displayTitle || selected.title || selected.id)}</h2><p class="note">${esc(nameLine(selected))}</p><p class="note">${esc(String(selected.description || ''))}</p></div>${btn(T('common.close', '关闭'), 'close-skill', { small: true })}</header>
         <p class="note">${esc(T('cognition.skill_home_pointer', '本体指针'))}：${esc(pointerLabel(selected))}</p>
         <p class="note">${esc(T('cognition.skill_home_version', '版本'))}：${esc(versionLabel(selected))} · ${esc(T('cognition.skill_home_status', '状态'))}：${esc(statusLabel(selected.status))}${selectedSource ? ` · ${esc(selectedSource)}` : ''}</p>
-        <div class="ca-skill-detail-actions">${btn(T('cognition.skill_manage_library', '去技能库管理'), 'skill-cognition-manage', { id: selected.id, small: true })}${btn(T('cognition.skill_unmark', '移出认知技能'), 'skill-cognition-unmark', { id: selected.id, small: true, danger: true })}</div>
+        <div class="actions">${btn(T('cognition.skill_manage_library', '去技能库管理'), 'skill-cognition-manage', { id: selected.id, small: true })}${btn(T('cognition.skill_unmark', '移出认知技能'), 'skill-cognition-unmark', { id: selected.id, small: true, danger: true })}</div>
         <pre class="ca-skill-body">${esc(S.skillDetail?.skillId === selected.id ? String(S.skillDetail.content || S.skillDetail.error || '') : T('common.loading', '加载中…'))}</pre>
         <section class="ca-detail-section"><h3 class="ca-detail-section-title">${esc(T('cognition.skill_evolution_title', '演进记录'))}</h3>${selectedEvolutionRows || `<p class="note">${esc(T('cognition.skill_evolution_empty', '还没有演进记录'))}</p>`}</section>
         <section class="ca-detail-section"><h3 class="ca-detail-section-title">${esc(T('cognition.skill_usage_title', '用得怎么样'))}</h3><p class="note">${esc(selectedUsage)}</p></section>
         <p class="note">${esc(T('cognition.skill_home_edit_hint', '正文与版本在「技能库」管理；这里只读呈现。'))}</p></aside>`
       : '';
     const candidates = Array.isArray(S.skillCandidates?.items) ? S.skillCandidates.items : [];
-    const candidateRows = candidates.map((skill) => `<div class="row ca-skill-candidate"><div class="tw"><strong>${esc(skill.name || skill.id)}</strong><div class="mm">${esc(String(skill.description_zh || skill.description_en || ''))}</div></div>${btn(T('cognition.skill_mark', '纳入认知技能'), 'skill-cognition-mark', { id: skill.id, small: true })}</div>`).join('');
+    const candidateRows = candidates.map((skill) => `<div class="row"><div class="tw"><strong>${esc(skill.name || skill.id)}</strong><div class="mm">${esc(String(skill.description_zh || skill.description_en || ''))}</div></div>${btn(T('cognition.skill_mark', '纳入认知技能'), 'skill-cognition-mark', { id: skill.id, small: true })}</div>`).join('');
     const candidateSection = candidates.length
-      ? `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_candidates_title', '技能库中未纳入的自建技能'), String(candidates.length))}<p class="note">${esc(T('cognition.skill_candidates_hint', '纳入只建立归属标记与本体指针，不复制技能正文。'))}</p><div class="ca-skill-candidates">${candidateRows}</div></div></section>`
+      ? `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_candidates_title', '技能库中未纳入的自建技能'), String(candidates.length))}<p class="note">${esc(T('cognition.skill_candidates_hint', '纳入只建立归属标记与本体指针，不复制技能正文。'))}</p><div >${candidateRows}</div></div></section>`
       : '';
     const installedIds = new Set(items.map((item) => String(item.id)));
     const createProposals = proposals.filter((proposal) => proposal.mode === 'create' && !installedIds.has(String(proposal.skillId)));
@@ -2529,10 +2529,10 @@
         : status === 'confirmed'
           ? btn(T('cognition.skill_evolution_promote', '晋升'), 'skill-evolution-promote', { id: proposal.skillId, small: true, primary: true, data: { proposal: proposal.id } })
           : '';
-      return `<div class="row ca-skill-candidate"><div class="tw"><strong>${esc(proposal.title || proposal.skillId)}</strong><div class="mm">${esc(String(proposal.skillId || ''))} · ${esc(evolutionLabel(proposal))}</div><div class="mm">${esc(String(proposal.rationale || '').slice(0, 240))}</div>${proposal.eval?.status ? `<div class="mm">${esc(evalLabel(proposal))}</div>` : ''}</div>${action}</div>`;
+      return `<div class="row"><div class="tw"><strong>${esc(proposal.title || proposal.skillId)}</strong><div class="mm">${esc(String(proposal.skillId || ''))} · ${esc(evolutionLabel(proposal))}</div><div class="mm">${esc(String(proposal.rationale || '').slice(0, 240))}</div>${proposal.eval?.status ? `<div class="mm">${esc(evalLabel(proposal))}</div>` : ''}</div>${action}</div>`;
     }).join('');
     const createSection = createProposals.length
-      ? `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_creation_title', '待创建技能'), String(createProposals.length))}<p class="note">${esc(T('cognition.skill_creation_hint', 'KSTAR 从成功任务里提炼的完整技能包；确认后才安装。'))}</p><div class="ca-skill-candidates">${createRows}</div></div></section>`
+      ? `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_creation_title', '待创建技能'), String(createProposals.length))}<p class="note">${esc(T('cognition.skill_creation_hint', 'KSTAR 从成功任务里提炼的完整技能包；确认后才安装。'))}</p><div >${createRows}</div></div></section>`
       : '';
     return `<div>${heroRow(T('cognition.tab_skill', '认知技能'), T('cognition.skill_home_intro_shared', '认知技能只管理「哪些技能属于你的知识」：正文、版本、安装和执行都在「技能库」；本体只存描述与指针。'), btn(T('cognition.skill_new', '新建认知技能'), 'skill-cognition-new', { small: true, primary: true }))}${loading
       ? `<div class="ca-loading"><div class="ca-skel-row"></div><div class="ca-skel-row"></div></div>`
