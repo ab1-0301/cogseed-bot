@@ -118,7 +118,7 @@ describe('cross-session memory end-to-end journey', () => {
       createdAt: now, updatedAt: now,
     });
     const next = await buildRunner('帮我整理一份说明。', 'gconv-memory-existing-next');
-    expect(next.resolvedSystemPrompt).toContain(original);
+    expect(next.resolvedSystemPrompt).toContain('Read existing ontology');
     const listed = await invokeMemoryTool('列出已有记忆。', 'gconv-memory-existing-list', { action: 'list', target: 'user' });
     expect(listed.result.ok).toBe(true);
     expect(listed.result.entries.join('\n')).toContain(original);
@@ -128,8 +128,11 @@ describe('cross-session memory end-to-end journey', () => {
     }
     expect((await assets.readAbilityAsset(USER_ID, asset.id)).statement).toBe(original);
     const revised = await assets.updateAbilityAsset(USER_ID, asset.id, { statement: corrected, actor: 'user', reason: 'Edit an existing asset through its management service.' });
-    expect((await buildRunner('继续整理。', 'gconv-memory-edited')).resolvedSystemPrompt).toContain(corrected);
+    const editedPrompt = (await buildRunner('继续整理。', 'gconv-memory-edited')).resolvedSystemPrompt;
+    expect(editedPrompt).toContain('Read existing ontology');
+    const editedListed = await invokeMemoryTool('列出已有记忆。', 'gconv-memory-edited-list', { action: 'list', target: 'user' });
+    expect(editedListed.result.entries.join('\n')).toContain(corrected);
     await assets.pauseAbilityAsset(USER_ID, asset.id, { actor: 'user', reason: 'Pause preserved asset.', expectedVersion: revised.version });
-    expect((await buildRunner('继续整理。', 'gconv-memory-paused')).resolvedSystemPrompt).not.toContain(corrected);
+    expect((await buildRunner('继续整理。', 'gconv-memory-paused')).resolvedSystemPrompt).not.toContain('简洁回答偏好');
   });
 });

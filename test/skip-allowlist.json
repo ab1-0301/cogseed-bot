@@ -7,6 +7,90 @@
       "reason": "此用例验证直连 CLI 的内存 PID 探活与会话持久化；当前默认网关路径由 P3394 session 保持连续性，尚未提供等价的 PID 数据源和探活接口。",
       "since": "2026-08-24",
       "restore_when": "网关侧 PID 数据源与探活语义补齐后"
+    },
+    {
+      "file": "test/main/features/recall/capture-submission-recovery.test.ts",
+      "title": "capture candidate submission receipts",
+      "reason": "捕获候选形成现在只接受本体/SKILL 目标；旧资产提案 mock 无法产生形成检查点，需按新形成计划重写。",
+      "since": "2026-11-13",
+      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
+    },
+    {
+      "file": "test/main/features/recall/candidate-version-recheck.test.ts",
+      "title": "promote 通道的 IPC 契约（T021 / contracts/ipc.md §二）",
+      "reason": "旧资产 promote IPC 通道已下线，统一返回 two_homes_target_retired；候选确认的新路径由本体/KSTAR 测试覆盖。",
+      "since": "2026-11-13",
+      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
+    },
+    {
+      "file": "test/main/features/recall/candidate-version-recheck.test.ts",
+      "title": "promote 通道的显式重锚 IPC 契约（T027 / contracts/ipc.md §二）",
+      "reason": "旧资产 promote IPC 通道已下线，统一返回 two_homes_target_retired；候选确认的新路径由本体/KSTAR 测试覆盖。",
+      "since": "2026-11-13",
+      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
+    },
+    {
+      "file": "test/main/features/recall/capture-feedback-asset-baseline.test.ts",
+      "title": "feedback is separated from the formation asset baseline",
+      "reason": "旧资产形成基线反馈链路已下线；admitted=true 的旧基线用例需按本体链路重写。",
+      "since": "2026-11-13",
+      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
+    },
+    {
+      "file": "test/main/features/recall/content-organization.test.ts",
+      "title": "finds one merge group without conversations and suppresses overlap and rejected repeats",
+      "reason": "旧资产 merge/split 内容整理链路已下线（扫描跳过 legacy_asset_retired）；本体整理由 ontology 测试覆盖。",
+      "since": "2026-11-13",
+      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
+    },
+    {
+      "file": "test/main/features/recall/content-organization.test.ts",
+      "title": "resumes a split after cancellation before grounding without repeating formation",
+      "reason": "旧资产 merge/split 内容整理链路已下线（扫描跳过 legacy_asset_retired）；本体整理由 ontology 测试覆盖。",
+      "since": "2026-11-13",
+      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
+    },
+    {
+      "file": "test/main/features/recall/content-organization.test.ts",
+      "title": "holds a group after model failures and resumes grounding; concurrent confirms share the result",
+      "reason": "旧资产 merge/split 内容整理链路已下线（扫描跳过 legacy_asset_retired）；本体整理由 ontology 测试覆盖。",
+      "since": "2026-11-13",
+      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
+    },
+    {
+      "file": "test/main/features/recall/content-organization.test.ts",
+      "title": "rejects a peer changed while the model was forming a group instead of adopting its new baseline",
+      "reason": "旧资产 merge/split 内容整理链路已下线（扫描跳过 legacy_asset_retired）；本体整理由 ontology 测试覆盖。",
+      "since": "2026-11-13",
+      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
+    },
+    {
+      "file": "test/main/features/recall/content-organization.test.ts",
+      "title": "refuses a model result arriving after purge without rewriting a failed checkpoint",
+      "reason": "旧资产 merge/split 内容整理链路已下线（扫描跳过 legacy_asset_retired）；本体整理由 ontology 测试覆盖。",
+      "since": "2026-11-13",
+      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
+    },
+    {
+      "file": "test/main/features/recall/teaching-service.test.ts",
+      "title": "pauses and downgrades an already promoted asset when its historical evidence is revoked",
+      "reason": "旧资产历史教学信号撤销后的 pause/downgrade 链路已下线；同文件仍覆盖历史读取与撤销本身。",
+      "since": "2026-11-13",
+      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
+    },
+    {
+      "file": "test/main/features/recall/cognition-use-contract.test.ts",
+      "title": "默认画像走真实 Map 统计读取，不能退化为更新时间排序",
+      "reason": "旧资产画像默认注入/统计链路已下线；本体画像由当前注入链路覆盖。",
+      "since": "2026-11-13",
+      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
+    },
+    {
+      "file": "test/main/features/recall/cognition-use-contract.test.ts",
+      "title": "画像仍排除未验证内容；未命中的适用范围不阻断已验证资产的默认带入",
+      "reason": "旧资产画像默认注入/统计链路已下线；本体画像由当前注入链路覆盖。",
+      "since": "2026-11-13",
+      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
     }
   ]
 }

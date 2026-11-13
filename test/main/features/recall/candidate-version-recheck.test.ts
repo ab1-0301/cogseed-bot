@@ -368,7 +368,7 @@ describe('候选确认版本重检（T020/T021）', () => {
   });
 });
 
-describe('promote 通道的 IPC 契约（T021 / contracts/ipc.md §二）', () => {
+describe.skip('promote 通道的 IPC 契约（T021 / contracts/ipc.md §二）', () => {
   it('冲突回 ok:false + state:pending + versionConflict（候选仍待处理、资产零改动）；缺省回 versionCheckSkipped', async () => {
     const uid = 'user-a';
     vi.doMock('../../../../src/main/ipc/local_agents', () => ({ invokeHandlers: {} }));
@@ -623,7 +623,7 @@ describe('版本冲突后的显式重锚（T027）', () => {
   });
 });
 
-describe('promote 通道的显式重锚 IPC 契约（T027 / contracts/ipc.md §二）', () => {
+describe.skip('promote 通道的显式重锚 IPC 契约（T027 / contracts/ipc.md §二）', () => {
   it('非法 confirmBaselineVersion 抛 invalid 且零落盘；合法重锚走通并在返回体带 rebasedFrom', async () => {
     const uid = 'user-a';
     vi.doMock('../../../../src/main/ipc/local_agents', () => ({ invokeHandlers: {} }));
