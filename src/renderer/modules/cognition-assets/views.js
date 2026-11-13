@@ -2534,7 +2534,7 @@
     const candidates = Array.isArray(S.skillCandidates?.items) ? S.skillCandidates.items : [];
     const candidateRows = candidates.map((skill) => {
       const name = skill.name || skill.id;
-      return `<div class="row ca-skill-candidate"><div class="tw"><strong>${esc(name)}</strong>${name !== skill.id ? `<div class="mm">${esc(skill.id)}</div>` : ''}<div class="mm">${esc(String(skill.description_zh || skill.description_en || ''))}</div></div>${btn(T('cognition.skill_mark', '纳入认知技能'), 'skill-cognition-mark', { id: skill.id, small: true })}</div>`;
+      return `<div class="row"><div class="tw"><strong>${esc(name)}</strong>${name !== skill.id ? `<div class="mm">${esc(skill.id)}</div>` : ''}<div class="mm">${esc(String(skill.description_zh || skill.description_en || ''))}</div></div>${btn(T('cognition.skill_mark', '纳入认知技能'), 'skill-cognition-mark', { id: skill.id, small: true })}</div>`;
     }).join('');
     const candidateSection = candidates.length
       ? `<section class="ca-library-list ca-skill-section">${sectionHead(T('cognition.skill_candidates_title', '技能库中未纳入的自建技能'), String(candidates.length))}<p class="note">${esc(T('cognition.skill_candidates_hint', '纳入只建立归属标记与本体登记，不复制技能正文。'))}</p><div class="ca-skill-candidates">${candidateRows}</div></section>`
