@@ -2431,6 +2431,8 @@
     const items = Array.isArray(state.items) ? state.items : [];
     const loading = !state.loaded && !state.error;
     const selectedId = String(route.skillId || '');
+    const narrow = typeof window.matchMedia === 'function'
+      && window.matchMedia('(max-width: 1100px), (max-height: 500px)').matches;
     const statusLabel = (status) => status === 'active'
       ? T('cognition.skill_status_active', '启用')
       : status === 'paused' ? T('cognition.skill_status_paused', '已停用') : String(status || '');
@@ -2442,12 +2444,17 @@
       ? `v${item.version}`
       : T('cognition.skill_version_unrecorded', '未记录');
     const pointerLabel = (item) => {
-      const pointer = item.reference?.id || T('cognition.skill_reference_missing', '未建立');
-      const policy = item.reference?.versionPolicy === 'pinned' && item.reference.targetVersion
-        ? ` · pinned v${item.reference.targetVersion}`
-        : item.reference?.versionPolicy ? ` · ${item.reference.versionPolicy}` : '';
-      return `${pointer}${policy}`;
+      const reference = item.reference;
+      if (!reference?.id) return T('cognition.skill_reference_missing', '未登记');
+      if (reference.versionPolicy === 'pinned' && reference.targetVersion) {
+        return T('cognition.skill_pointer_pinned', '固定引用 v{version}', { version: String(reference.targetVersion) });
+      }
+      if (reference.versionPolicy === 'current') return T('cognition.skill_pointer_follow', '跟随当前版本');
+      return T('cognition.skill_pointer_registered', '已登记');
     };
+    const pointerRecord = (item) => String(item.reference?.id || '');
+    const statusTag = (status) => status && status !== 'active'
+      ? chip(statusLabel(status), status === 'paused' ? 'amber' : 'line') : '';
     const nameLine = (item) => item.title && item.title !== item.id ? `${item.title} · ${item.id}` : String(item.id || '');
     const proposals = Array.isArray(S.skillEvolution?.items) ? S.skillEvolution.items : [];
     const usageReport = S.skillUsage?.report || null;
@@ -2490,14 +2497,18 @@
     };
     const rows = items.map((item) => {
       const title = item.displayTitle || item.title || item.id;
-      const source = sourceLabel(item.source);
-      return `<tr role="button" tabindex="0" data-act="open-skill" data-id="${esc(item.id)}" class="${String(item.id) === selectedId ? 'is-selected' : ''}" aria-pressed="${String(item.id) === selectedId}"><td><strong>${esc(title)}</strong><p class="note">${esc(nameLine(item))}</p><p>${esc(String(item.description || '').slice(0, 220))}</p>${source ? chip(source, 'line') : ''}</td><td>${esc(versionLabel(item))}</td><td>${esc(statusLabel(item.status))}</td><td class="note">${esc(latestEvolutionText(item.id))}</td><td class="note">${esc(pointerLabel(item))}</td></tr>`;
+      return `<tr role="button" tabindex="0" data-act="open-skill" data-id="${esc(item.id)}" class="${String(item.id) === selectedId ? 'is-selected' : ''}" aria-pressed="${String(item.id) === selectedId}"><td><div class="ca-skill-name"><strong>${esc(title)}</strong>${statusTag(item.status)}</div><p class="note">${esc(nameLine(item))}</p><p>${esc(String(item.description || '').slice(0, 220))}</p></td><td>${esc(versionLabel(item))}</td><td class="note">${esc(latestEvolutionText(item.id))}</td><td class="note">${esc(pointerLabel(item))}<span class="ca-row-chevron" aria-hidden="true">›</span></td></tr>`;
     }).join('');
     const table = rows
-      ? `<table class="ca-library-table"><thead><tr><th>${esc(T('cognition.skill_home_name', '技能包'))}</th><th>${esc(T('cognition.skill_home_version', '版本'))}</th><th>${esc(T('cognition.skill_home_status', '状态'))}</th><th>${esc(T('cognition.skill_last_change', '最近演进'))}</th><th>${esc(T('cognition.skill_home_pointer', '本体指针'))}</th></tr></thead><tbody>${rows}</tbody></table>`
+      ? `<table class="ca-library-table ca-skill-table"><thead><tr><th>${esc(T('cognition.skill_home_name', '技能包'))}</th><th>${esc(T('cognition.skill_home_version', '当前版本'))}</th><th>${esc(T('cognition.skill_last_change', '最近演进'))}</th><th>${esc(T('cognition.skill_home_pointer', '本体登记'))}</th></tr></thead><tbody>${rows}</tbody></table>`
       : empty(T('cognition.skill_home_empty', '还没有纳入认知的技能'), T('cognition.skill_home_empty_hint', '技能由技能库创建；这里只呈现已纳入认知的技能，正文留在技能目录。'));
     const selected = items.find((item) => String(item.id) === selectedId);
     const selectedSource = selected ? sourceLabel(selected.source) : '';
+    const drawer = Boolean(selected && narrow);
+    const selectedVersionHint = selected && !selected.version
+      && selected.reference?.versionPolicy === 'pinned' && selected.reference?.targetVersion
+      ? T('cognition.skill_version_pinned_hint', '技能库未记录当前版本；本体固定引用 v{version}。', { version: String(selected.reference.targetVersion) })
+      : '';
     const selectedProposals = selected ? proposalsFor(selected.id).slice(0, 10) : [];
     const selectedEvolutionRows = selectedProposals.map((proposal) => {
       const canRollback = proposal.status === 'promoted' && Boolean(proposal.baseRevisionId);
@@ -2506,19 +2517,28 @@
     }).join('');
     const selectedUsage = selected ? usageText(selected.id) : '';
     const skillDetail = selected
-      ? `<aside class="ca-detail-card ca-skill-detail"><header class="ca-detail-head"><div><h2>${esc(selected.displayTitle || selected.title || selected.id)}</h2><p class="note">${esc(nameLine(selected))}</p><p class="note">${esc(String(selected.description || ''))}</p></div>${btn(T('common.close', '关闭'), 'close-skill', { small: true })}</header>
-        <p class="note">${esc(T('cognition.skill_home_pointer', '本体指针'))}：${esc(pointerLabel(selected))}</p>
-        <p class="note">${esc(T('cognition.skill_home_version', '版本'))}：${esc(versionLabel(selected))} · ${esc(T('cognition.skill_home_status', '状态'))}：${esc(statusLabel(selected.status))}${selectedSource ? ` · ${esc(selectedSource)}` : ''}</p>
-        <div class="actions">${btn(T('cognition.skill_manage_library', '去技能库管理'), 'skill-cognition-manage', { id: selected.id, small: true })}${btn(T('cognition.skill_unmark', '移出认知技能'), 'skill-cognition-unmark', { id: selected.id, small: true, danger: true })}</div>
+      ? `<aside class="ca-detail-card ca-skill-detail${drawer ? ' is-drawer-open' : ''}" role="${drawer ? 'dialog' : 'complementary'}"${drawer ? ' aria-modal="true"' : ''} aria-label="${esc(selected.displayTitle || selected.title || selected.id)}"><header class="ca-detail-head"><div><h2>${esc(selected.displayTitle || selected.title || selected.id)}</h2><p class="note">${esc(nameLine(selected))}</p><p class="note">${esc(String(selected.description || ''))}</p></div>${btn(T('common.close', '关闭'), 'close-skill', { small: true })}</header>
+        <p class="note">${esc(T('cognition.skill_home_pointer', '本体登记'))}：${esc(pointerLabel(selected))}</p>
+        ${pointerRecord(selected) ? `<p class="note">${esc(T('cognition.skill_ontology_record', '本体记录'))}：${esc(pointerRecord(selected))}</p>` : ''}
+        <p class="note">${esc(T('cognition.skill_home_version', '当前版本'))}：${esc(versionLabel(selected))} · ${esc(T('cognition.skill_home_status', '状态'))}：${esc(statusLabel(selected.status))}</p>
+        ${selectedSource ? `<p class="note">${esc(T('cognition.skill_inclusion_source', '纳入方式'))}：${esc(selectedSource)}</p>` : ''}
+        ${selectedVersionHint ? `<p class="note">${esc(selectedVersionHint)}</p>` : ''}
+        <div class="ca-skill-detail-actions">${btn(T('cognition.skill_manage_library', '去技能库管理'), 'skill-cognition-manage', { id: selected.id, small: true })}${btn(T('cognition.skill_unmark', '移出认知技能'), 'skill-cognition-unmark', { id: selected.id, small: true, danger: true })}</div>
         <pre class="ca-skill-body">${esc(S.skillDetail?.skillId === selected.id ? String(S.skillDetail.content || S.skillDetail.error || '') : T('common.loading', '加载中…'))}</pre>
         <section class="ca-detail-section"><h3 class="ca-detail-section-title">${esc(T('cognition.skill_evolution_title', '演进记录'))}</h3>${selectedEvolutionRows || `<p class="note">${esc(T('cognition.skill_evolution_empty', '还没有演进记录'))}</p>`}</section>
         <section class="ca-detail-section"><h3 class="ca-detail-section-title">${esc(T('cognition.skill_usage_title', '用得怎么样'))}</h3><p class="note">${esc(selectedUsage)}</p></section>
         <p class="note">${esc(T('cognition.skill_home_edit_hint', '正文与版本在「技能库」管理；这里只读呈现。'))}</p></aside>`
       : '';
+    const drawerScrim = drawer
+      ? window.uiButton({ label: T('common.close', '关闭'), role: 'ghost', className: 'ca-library-scrim', attrs: { 'data-act': 'close-skill', 'aria-hidden': 'true' } })
+      : '';
     const candidates = Array.isArray(S.skillCandidates?.items) ? S.skillCandidates.items : [];
-    const candidateRows = candidates.map((skill) => `<div class="row"><div class="tw"><strong>${esc(skill.name || skill.id)}</strong><div class="mm">${esc(String(skill.description_zh || skill.description_en || ''))}</div></div>${btn(T('cognition.skill_mark', '纳入认知技能'), 'skill-cognition-mark', { id: skill.id, small: true })}</div>`).join('');
+    const candidateRows = candidates.map((skill) => {
+      const name = skill.name || skill.id;
+      return `<div class="row ca-skill-candidate"><div class="tw"><strong>${esc(name)}</strong>${name !== skill.id ? `<div class="mm">${esc(skill.id)}</div>` : ''}<div class="mm">${esc(String(skill.description_zh || skill.description_en || ''))}</div></div>${btn(T('cognition.skill_mark', '纳入认知技能'), 'skill-cognition-mark', { id: skill.id, small: true })}</div>`;
+    }).join('');
     const candidateSection = candidates.length
-      ? `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_candidates_title', '技能库中未纳入的自建技能'), String(candidates.length))}<p class="note">${esc(T('cognition.skill_candidates_hint', '纳入只建立归属标记与本体指针，不复制技能正文。'))}</p><div >${candidateRows}</div></div></section>`
+      ? `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_candidates_title', '技能库中未纳入的自建技能'), String(candidates.length))}<p class="note">${esc(T('cognition.skill_candidates_hint', '纳入只建立归属标记与本体登记，不复制技能正文。'))}</p><div class="ca-skill-candidates">${candidateRows}</div></div></section>`
       : '';
     const installedIds = new Set(items.map((item) => String(item.id)));
     const createProposals = proposals.filter((proposal) => proposal.mode === 'create' && !installedIds.has(String(proposal.skillId)));
@@ -2534,11 +2554,11 @@
     const createSection = createProposals.length
       ? `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_creation_title', '待创建技能'), String(createProposals.length))}<p class="note">${esc(T('cognition.skill_creation_hint', 'KSTAR 从成功任务里提炼的完整技能包；确认后才安装。'))}</p><div >${createRows}</div></div></section>`
       : '';
-    return `<div>${heroRow(T('cognition.tab_skill', '认知技能'), T('cognition.skill_home_intro_shared', '认知技能只管理「哪些技能属于你的知识」：正文、版本、安装和执行都在「技能库」；本体只存描述与指针。'), btn(T('cognition.skill_new', '新建认知技能'), 'skill-cognition-new', { small: true, primary: true }))}${loading
+    return `<div>${heroRow(T('cognition.tab_skill', '认知技能'), T('cognition.skill_home_intro_shared', '认知技能只管理「哪些技能属于你的知识」：正文、安装和执行在「技能库」；这里汇总归属、当前版本、最近演进和本体登记。'), btn(T('cognition.skill_new', '新建认知技能'), 'skill-cognition-new', { small: true, primary: true }))}${loading
       ? `<div class="ca-loading"><div class="ca-skel-row"></div><div class="ca-skel-row"></div></div>`
       : state.error
         ? `<div class="ca-banner" role="alert">${esc(state.error)}</div>`
-        : `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_home_list', '已纳入的技能包'), String(items.length))}${table}</div>${skillDetail}</section>${createSection}${candidateSection}`}</div>`;
+        : `<section class="ca-library-layout"><div class="ca-library-list">${sectionHead(T('cognition.skill_home_list', '已纳入的技能包'), String(items.length))}${table}</div>${drawerScrim}${skillDetail}</section>${createSection}${candidateSection}`}</div>`;
   }
 
   function ontologyDirectorySection(activity = false) {
@@ -3598,7 +3618,7 @@
       // 取不到就跳过切类，与上面的「退回整串写入」同一条守则。
       if (main.classList) {
         main.classList.toggle('is-stage', stageScroll);
-        ['overview', 'ontology', 'review', 'activity', 'settings', 'detail'].forEach((layout) => {
+        ['overview', 'ontology', 'review', 'activity', 'settings', 'skill', 'detail'].forEach((layout) => {
           main.classList.toggle(`ca-layout-${layout}`, layoutView === layout);
         });
       }

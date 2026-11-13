@@ -975,6 +975,7 @@
 #ca-root .ca-scroll.ca-layout-review > .wrap,
 #ca-root .ca-scroll.ca-layout-activity > .wrap,
 #ca-root .ca-scroll.ca-layout-settings > .wrap,
+#ca-root .ca-scroll.ca-layout-skill > .wrap,
 #ca-root .ca-scroll.ca-layout-detail > .wrap {
   width: 100%;
   max-width: none;
@@ -1017,6 +1018,7 @@
 #ca-root .ca-layout-review .hero .sub,
 #ca-root .ca-layout-activity .hero-row .hero-main .sub,
 #ca-root .ca-layout-settings .hero .sub,
+#ca-root .ca-layout-skill .hero .sub,
 #ca-root .ca-layout-detail .hero .sub {
   max-width: var(--layout-resource-detail-width, 880px);
 }
