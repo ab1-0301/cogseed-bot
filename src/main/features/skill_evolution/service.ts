@@ -24,7 +24,7 @@ import { applySkillTreeVersion } from '../skills/version-mutation-service';
 import { readSkillVersionEnvelope, writeSkillVersionEnvelope } from '../skills/version-store';
 import { rollbackSkillToVersion } from '../skills/rollback-service';
 import { writeReviewDecision } from '../cognition/review-decision';
-import { buildSkillPackageFiles, validateMaterializedSkillPackage, validateSkillPackageFiles, type SkillPackageFile } from '../skills/package-builder';
+import { validateMaterializedSkillPackage, validateSkillPackageFiles, type SkillPackageFile } from '../skills/package-builder';
 import { runSkillEvals, type SkillEvalResult, type SkillEvalRunModel } from './eval-runner';
 
 const log = createLogger('skill.evolution');
@@ -392,11 +392,6 @@ export async function proposeSkillTreeUpdate(
   return { proposalId, status: stagedOk ? 'staged' : 'rejected', reasons, ...(stagedOk ? { stagedDir } : {}) };
 }
 
-/** Convenience for KSTAR/PPT seeds; exposes the same package builder. */
-export function buildCreationFiles(input: Parameters<typeof buildSkillPackageFiles>[0]): SkillPackageFile[] {
-  return buildSkillPackageFiles(input);
-}
-
 export function readSkillEvolutionProposal(userId: string, skillId: string, proposalId: string): SkillEvolutionProposal | null {
   if (!safeId(userId) || !safeId(skillId) || !safeId(proposalId)) return null;
   return readJson<SkillEvolutionProposal>(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'));
@@ -545,12 +540,14 @@ export async function promoteConfirmedSkillEvolution(
     const liveSkill = await getCustomSkillForUser(userId, skillId);
     if (!liveSkill?.dir) return { promoted: false, reason: 'skill is not installed' };
     const live = await captureSkillTree(liveSkill.dir);
-    const envelope = await readSkillVersionEnvelope(userId, skillId);
+    if (!proposal.baseManifestHash || live.manifestHash !== proposal.baseManifestHash) {
+      return { promoted: false, reason: 'base_changed' };
+    }
     const result = await applySkillTreeVersion({
       userId, skillId, files: snapshot.files, operation: 'evolution',
-      source: { kind: 'manual_edit' },
-      expectedManifestHash: live.manifestHash,
-      expectedCurrentRevisionId: envelope.currentRevisionId,
+      source: { kind: 'skill_evolution', proposalId },
+      expectedManifestHash: proposal.baseManifestHash,
+      ...(proposal.baseRevisionId ? { expectedCurrentRevisionId: proposal.baseRevisionId } : {}),
       note: `Human promotion ${proposalId}`,
     });
     writeJson(path.join(root, 'promotion.json'), {
