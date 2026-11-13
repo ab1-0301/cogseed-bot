@@ -34,9 +34,11 @@ function loadHelpers(): any {
   vm.runInContext(
     [
       extractFunction('_cognitionWriteOutcomeFromToolEnd'),
+      extractFunction('_cognitionWriteIssueDetail'),
       extractFunction('_receiptsFromCognitionApplied'),
       extractFunction('_scanCognitionWriteOutcomes'),
-    ].join('\n') + '\nthis.helpers = { _cognitionWriteOutcomeFromToolEnd, _receiptsFromCognitionApplied, _scanCognitionWriteOutcomes };',
+      extractFunction('_mergeCognitionWriteOutcomes'),
+    ].join('\n') + '\nthis.helpers = { _cognitionWriteOutcomeFromToolEnd, _cognitionWriteIssueDetail, _receiptsFromCognitionApplied, _scanCognitionWriteOutcomes, _mergeCognitionWriteOutcomes };',
     context,
   );
   return context.helpers;
@@ -67,23 +69,26 @@ describe('create_cognition 写入反馈解析', () => {
     expect(receipts[0]).toMatchObject({ target: 'asset', id: 'tpl-skill', home: 'skill' });
   });
 
-  it('applied 本体：recordIds 生成 ontology 回执并带修订号', () => {
+  it('applied 本体：moduleId 取主进程真值，记录版本不再误用本体修订号', () => {
     const outcome = helpers._cognitionWriteOutcomeFromToolEnd({
       name: 'create_cognition',
-      output: JSON.stringify({ status: 'applied', candidateId: 'rc-1', recordIds: ['mod-1', 'ent-1'], ontologyRevision: 3 }),
+      output: JSON.stringify({ status: 'applied', candidateId: 'rc-1', moduleId: 'mod-real', recordIds: ['def-1', 'mod-real'], ontologyRevision: 5 }),
     });
     const receipts = helpers._receiptsFromCognitionApplied(outcome.result);
     expect(receipts).toHaveLength(1);
-    expect(receipts[0]).toMatchObject({ target: 'ontology', id: 'mod-1', moduleId: 'mod-1', outcome: 'ontology-saved', version: 3 });
+    expect(receipts[0]).toMatchObject({ target: 'ontology', id: 'def-1', moduleId: 'mod-real', outcome: 'ontology-saved' });
+    expect(receipts[0].version).toBeUndefined();
   });
 
-  it('blocked：失败行携带 reason，模型可见原因', () => {
+  it('blocked：失败行携带 reason 与首条字段路径', () => {
     const outcome = helpers._cognitionWriteOutcomeFromToolEnd({
       name: 'create_cognition',
       isError: true,
-      output: JSON.stringify({ status: 'blocked', code: 'formation_blocked', reason: 'ontology record unavailable' }),
+      output: JSON.stringify({ status: 'blocked', code: 'formation_blocked', reason: 'ontology record unavailable',
+        issues: [{ path: 'ontologyChanges.mod-x.subjectTypes.0', message: 'subjectTypes references unusable "definition" record "member"' }] }),
     });
-    expect(outcome).toMatchObject({ ok: false, reason: 'ontology record unavailable' });
+    expect(outcome).toMatchObject({ ok: false, reason: 'ontology record unavailable',
+      detail: 'ontologyChanges.mod-x.subjectTypes.0: subjectTypes references unusable "definition" record "member"' });
   });
 
   it('propose 的 pending_confirmation 不出卡（审批面板已覆盖）；他工具不解析', () => {
@@ -111,6 +116,16 @@ describe('create_cognition 写入反馈解析', () => {
     const outcomes = helpers._scanCognitionWriteOutcomes([legacy, projected, noise]);
     expect(outcomes.receipts).toHaveLength(1);
     expect(outcomes.receipts[0]).toMatchObject({ target: 'asset', id: 'aa-legacy' });
-    expect(outcomes.failures).toEqual(['scope exceeded']);
+    expect(outcomes.failures).toEqual([{ reason: 'scope exceeded' }]);
+  });
+
+  it('多次结果累积：回执与失败去重，后到的结果不会丢', () => {
+    const first = helpers._mergeCognitionWriteOutcomes(undefined, { receipts: [], failures: [{ reason: 'blocked' }] });
+    const second = helpers._mergeCognitionWriteOutcomes(first, {
+      receipts: [{ target: 'asset', id: 'aa-1', outcome: 'created' }, { target: 'asset', id: 'aa-1', outcome: 'created' }],
+      failures: [{ reason: 'blocked' }, { reason: 'blocked', detail: 'p: m' }],
+    });
+    expect(second.receipts).toEqual([{ target: 'asset', id: 'aa-1', outcome: 'created' }]);
+    expect(second.failures).toEqual([{ reason: 'blocked' }, { reason: 'blocked', detail: 'p: m' }]);
   });
 });
