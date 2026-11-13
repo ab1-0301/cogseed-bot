@@ -106,6 +106,7 @@ export const COGSEED_NATIVE_RUNTIME_TOOL_NAMES = Object.freeze([
   'ontology_projection_apply',
   'ontology_task_query',
   'search_ability_assets',
+  'kstar_forecast',
   'messaging_list_targets',
   'messaging_send',
   'p3394_send',
