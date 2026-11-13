@@ -403,6 +403,16 @@ function projectionRuntimeContext(
     .join('\n');
   return {
     ...base,
+    // A confirmed projection carries the scope it was confirmed under. Reuse it
+    // when the current runtime turn does not supply its own scope; otherwise a
+    // workspace/project-bound asset is re-gated against an empty context and
+    // silently disappears from the runtime injection.
+    ...(base.projectId === undefined && projection.projectId ? { projectId: projection.projectId } : {}),
+    ...(base.workspaceId === undefined && projection.workspaceId ? { workspaceId: projection.workspaceId } : {}),
+    ...(base.agentId === undefined && projection.agentId ? { agentId: projection.agentId } : {}),
+    ...(base.roleId === undefined && projection.roleId ? { roleId: projection.roleId } : {}),
+    ...(base.conversationKind === undefined && projection.conversationKind ? { conversationKind: projection.conversationKind } : {}),
+    ...(base.fileKinds === undefined && projection.fileKinds?.length ? { fileKinds: projection.fileKinds } : {}),
     ...(purpose ? { purpose } : {}),
     silentDefaultInjection,
   };

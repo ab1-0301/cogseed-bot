@@ -91,6 +91,19 @@ async function injectableAsset(seed: string, maturity?: 'transfer_validated') {
     forbiddenWhen: ['没有决定的头脑风暴'],
   });
   const promoted = await candidates.promoteRecallCandidate(USER, saved.id, { actor: 'user' });
+  // 现在注入只认本体记录；兼容资产必须带一条同源本体规则才有可注入正文。
+  const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+  const store = await import('../../../../src/main/features/recall/store');
+  const moduleId = `mod-reuse-${seed}`, ruleId = `rule-reuse-${seed}`;
+  await ontology.commitOntologyCommand(USER, { commandId: `reuse-ontology-${seed}`, expectedRevision: ontology.readOntologyDocument(USER).revision, actions: [
+    { intent: 'create', recordId: moduleId, sourceLabel: 'synthetic reuse fixture',
+      record: { kind: 'module', name: `复用模块 ${seed}`, description: '', scope: { kind: 'personal' } } },
+    { intent: 'create', recordId: ruleId, sourceLabel: 'synthetic reuse fixture',
+      record: { kind: 'rule', moduleId, name: '复用规则', requirement: promoted.asset.statement, strength: 'required', condition: null, effect: { kind: 'note' }, exception: '' } },
+  ] });
+  await store.updateRecallJsonRecord(USER, 'ability-assets', promoted.asset.id, row => row ? {
+    ...row, ontologyRefs: [{ groupId: moduleId, moduleId, recordId: ruleId, versionPolicy: 'current' }],
+  } : row);
   if (maturity) await assets.setAbilityAssetMaturity(USER, promoted.asset.id, maturity);
   return promoted.asset;
 }
