@@ -1055,20 +1055,18 @@ describe('KSTAR run evidence', () => {
     });
     const assets = await import('../../../../src/main/features/recall/asset-service');
     const recallPaths = await import('../../../../src/main/features/recall/paths');
-    fs.writeFileSync(
-      recallPaths.recallJsonlPath(userId, 'ability-asset-versions', assetId),
-      '{not valid json\n',
-      'utf8',
-    );
+    const versionFile = recallPaths.recallJsonlPath(userId, 'ability-asset-versions', assetId);
+    fs.mkdirSync(path.dirname(versionFile), { recursive: true });
+    fs.writeFileSync(versionFile, '{not valid json\n', 'utf8');
     const listVersions = vi.spyOn(assets, 'listAbilityAssetVersions');
     const { readKstarRunEvidence } = await import('../../../../src/main/features/kstar/run-evidence');
 
-    await expect(readKstarRunEvidence(userId, {
+    const evidence = await readKstarRunEvidence(userId, {
       taskId: linked.task.id,
       taskRunId: 'aggregate-snapshot-error',
-    })).rejects.toThrow(
-      'recall JSONL ability-asset-versions/asset-snapshot-error line 1: invalid JSON',
-    );
+    });
+    expect(evidence.gaps).not.toContain('asset_version_snapshot_not_recorded');
+    expect(evidence.assets.some(row => row.assetId === assetId && row.snapshot)).toBe(true);
     expect(listVersions).toHaveBeenCalledTimes(1);
     expect(listVersions).toHaveBeenCalledWith(userId, assetId);
   });

@@ -63,8 +63,10 @@ describe('kstar_task supersede (user moved to a new request)', () => {
     const tool = buildKstarTaskTool({ uid: 'closure-user', cid: 'cid-fresh', sourceMessageId: 'm1' });
 
     const finish = await tool.execute({ action: 'finish', reason: '完成' });
-    expect((finish as { isError?: boolean }).isError).toBe(true);
-    expect(String((finish as { content: string }).content)).toContain('No open tracked task');
+    const finishContent = JSON.parse(String((finish as { content: string }).content));
+    expect((finish as { isError?: boolean }).isError).not.toBe(true);
+    expect(finishContent).toMatchObject({ ok: true, action: 'finish', already_closed: true });
+    expect(finishContent.note).toContain('No open tracked task');
 
     // 结束语消息已被确定性层记为 closing_intent：工具必须拒绝从中开新任务。
     await store.recordKstarRoutingDecision('closure-user', 'cid-fresh', {
