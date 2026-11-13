@@ -9502,5 +9502,9 @@
   "cognition.nightly_view_awaiting": "Ver pendências desta execução",
   "cognition.nightly_window_due": "Dentro desta janela; você pode executar agora.",
   "cognition.nightly_window_rule": "Mantenha o aplicativo aberto; execuções manuais continuam disponíveis com as automáticas desligadas. As alterações valem a partir da próxima execução.",
-  "cognition.nightly_window_sub": "Janela {start}–{end} · mantenha o aplicativo aberto"
+  "cognition.nightly_window_sub": "Janela {start}–{end} · mantenha o aplicativo aberto",
+  "cognition.nightly_reason_unparsable": "Não foi possível ler a saída do modelo",
+  "cognition.nightly_reason_quality": "A sugestão não passou na verificação de qualidade",
+  "cognition.nightly_reason_no_candidate": "Nenhum conteúdo retenível foi formado",
+  "cognition.nightly_reason_unknown_message": "A mensagem citada não está nesta conversa"
 }

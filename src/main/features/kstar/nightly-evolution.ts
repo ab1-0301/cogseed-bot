@@ -35,6 +35,7 @@ import {
 } from './evolution-card';
 import { runKstarEvolutionForRequirement } from './evolution-evaluate';
 import {
+  conversationItem,
   runNightlyExtractionStage,
   type NightlyExtractionItem,
   type NightlyExtractionResult,
@@ -644,14 +645,22 @@ async function runNightlyEvolutionPass(
   const maintenance = { closed: 0, failed: 0 };
   let aborted = false;
   let lastNotifyAt = 0;
+  let lastPartialWriteAt = 0;
   let extraction: NightlyExtractionResult | null = null;
-  const persistRecord = async () => {
+  let writeChain: Promise<void> = Promise.resolve();
+  const persistRecord = () => {
     record = { ...record, counts: deriveCounts(record.items, record.sweep) };
-    try {
-      await replaceKstarJsonRecord(userId, COLLECTION, record);
-    } catch (error) {
-      log.warn('kstar nightly receipt write failed', { userId, runId: context.runId, error: (error as Error).message });
-    }
+    const snapshot = record;
+    // Serialize writes so a late progress snapshot can never overwrite the
+    // final receipt or a newer progress snapshot.
+    writeChain = writeChain.then(async () => {
+      try {
+        await replaceKstarJsonRecord(userId, COLLECTION, snapshot);
+      } catch (error) {
+        log.warn('kstar nightly receipt write failed', { userId, runId: context.runId, error: (error as Error).message });
+      }
+    });
+    return writeChain;
   };
   try {
     const now = new Date();
@@ -691,34 +700,82 @@ async function runNightlyEvolutionPass(
           trigger: context.trigger,
           signal: context.controller.signal,
           onProgress: (progress) => {
+            const stock = progress.stock;
+            const inspection = progress.inspection;
             const discovery = progress.discovery;
-            const total = Number(discovery?.ranges) || 0;
-            const done = total
-              ? Math.min(total, (Number(discovery?.queued) || 0) + (Number(discovery?.skipped) || 0)
-                + (Number(discovery?.deferred) || 0) + (Number(discovery?.failed) || 0))
-              : 0;
-            const phase = progress.phase === 'discovery' || progress.phase === 'inventory'
-              ? 'conversations' : 'inspection';
-            const currentTitle = phase === 'conversations'
-              ? (progress.phase === 'inventory' ? '正在清点会话' : '正在查看会话')
-              : progress.phase === 'reconcile' ? '正在对账已有待审批'
-                : progress.phase === 'inspection' ? '正在巡检已有本体与认知技能'
-                  : '正在整理已有内容';
+            let total = 0;
+            let done = 0;
+            let phase: NightlyRuntimeRecord['phase'] = 'conversations';
+            let currentTitle = progress.phase === 'inventory' ? '正在清点会话' : '正在查看会话';
+            if (stock?.total) {
+              total = stock.total;
+              done = stock.checked;
+              phase = 'inspection';
+              currentTitle = `正在整理已有内容（${stock.checked}/${stock.total}）`;
+            } else if (inspection?.coverage) {
+              total = inspection.coverage.total;
+              done = inspection.coverage.evaluated;
+              phase = 'inspection';
+              currentTitle = '正在巡检已有内容';
+            } else if (discovery?.ranges) {
+              total = discovery.ranges;
+              done = Math.min(total, (Number(discovery.queued) || 0) + (Number(discovery.skipped) || 0)
+                + (Number(discovery.deferred) || 0) + (Number(discovery.failed) || 0));
+            } else if (progress.phase === 'reconcile') {
+              phase = 'inspection';
+              currentTitle = '正在对账已有待审批';
+            }
             void writeRuntime(userId, runtimeRecord(userId, context, {
               running: true, total, done, phase, currentTitle,
             })).catch(() => undefined);
+            // Publish finished conversations and the live stock roll-up before
+            // the whole extraction stage settles, so the console never shows a
+            // long-running job with an empty result list.
+            const at = new Date().toISOString();
+            const liveItems = (progress.receipt?.items || [])
+              .filter(item => item.conversationId || item.captureId)
+              .map(item => extractionItemToRunItem(conversationItem(item, at)));
+            if (stock) {
+              const stockCandidates = [...new Set(stock.candidateIds || [])];
+              const stockDone = Number(stock.remaining) === 0;
+              if (stockCandidates.length || stockDone) liveItems.push({
+                stage: 'inspection',
+                title: stockCandidates.length ? `整理已有内容（${stockCandidates.length} 条建议）` : '整理已有内容',
+                outcome: stockCandidates.length ? 'awaiting_confirmation' : stockDone ? 'no_change' : 'deferred',
+                reasons: [],
+                targets: [],
+                at,
+                ...(stockCandidates.length ? { candidateIds: stockCandidates } : {}),
+              });
+            }
+            const preserved = record.items.filter(item => stageOf(item) === 'evolution');
+            record = {
+              ...record,
+              items: [...preserved, ...liveItems],
+              sweep: {
+                ran: true,
+                ...(progress.discovery?.ranges ? { conversations: progress.discovery.ranges } : {}),
+                ...(progress.receipt?.candidateIds?.length ? { candidates: progress.receipt.candidateIds.length } : {}),
+                ...(progress.inspection?.scanned ? { inspected: progress.inspection.scanned } : {}),
+                ...(progress.receipt?.findingKeys?.length ? { findings: progress.receipt.findingKeys.length } : {}),
+                ...(progress.pendingBefore ? { pendingBefore: progress.pendingBefore } : {}),
+                ...(progress.reconcile?.superseded ? { superseded: progress.reconcile.superseded } : {}),
+              },
+            };
             const nowMs = Date.now();
+            if (nowMs - lastPartialWriteAt >= 1_000) {
+              lastPartialWriteAt = nowMs;
+              void persistRecord();
+            }
             if (nowMs - lastNotifyAt >= NOTIFY_THROTTLE_MS) {
               lastNotifyAt = nowMs;
               notifyNightly(userId, context.runId);
             }
           },
         });
-        record = {
-          ...record,
-          items: [...record.items, ...extraction.items.map(extractionItemToRunItem)],
-          sweep: sweepSummaryOf(extraction),
-        };
+        const extractionItems = extraction.items.map(extractionItemToRunItem);
+        const preserved = record.items.filter(item => stageOf(item) === 'evolution');
+        record = { ...record, items: [...preserved, ...extractionItems], sweep: sweepSummaryOf(extraction) };
         await persistRecord();
         notifyNightly(userId, context.runId);
       } catch (error) {

@@ -84,6 +84,7 @@ export function conversationItem(receipt: RecallNightlySweepReceipt['items'][num
       : receipt.status === 'pending' ? 'deferred' : 'failed';
   const reasons = uniqueStrings([
     receipt.errorCode,
+    receipt.reasonCode,
     ...(receipt.failures || []).map(failure => failure.reason),
   ]);
   return {
@@ -135,18 +136,28 @@ export function mapExtractionResult(
     .map(item => conversationItem(item, at));
   const findings = uniqueStrings(receipt.findingKeys || []);
   const findingsItems = inspectionItems(findings, inbox, at);
+  const stockCandidates = uniqueStrings(result.stock?.candidateIds || []);
+  const stockItems: NightlyExtractionItem[] = result.stock ? [{
+    stage: 'inspection',
+    title: stockCandidates.length ? `整理已有内容（${stockCandidates.length} 条建议）` : '整理已有内容',
+    outcome: stockCandidates.length ? 'awaiting_confirmation' : 'no_change',
+    reasons: [],
+    at,
+    ...(stockCandidates.length ? { candidateIds: stockCandidates } : {}),
+  }] : [];
   const candidateIds = uniqueStrings([
     ...(receipt.candidateIds || []),
     ...conversationItems.flatMap(item => item.candidateIds || []),
+    ...stockCandidates,
   ]);
   return {
     ran: true,
     ...(result.reviewDay ? { reviewDay: result.reviewDay } : {}),
-    items: [...conversationItems, ...findingsItems],
+    items: [...conversationItems, ...stockItems, ...findingsItems],
     counts: {
       conversations: Number(result.discovery?.ranges) || conversationItems.length,
       candidates: candidateIds.length,
-      inspected: Number(result.inspection?.scanned) || 0,
+      inspected: Number(result.inspection?.scanned) || Number(result.stock?.checked) || 0,
       findings: findingsItems.length || findings.length,
       pendingBefore: Number(result.pendingBefore) || 0,
       ...(result.reconcile?.pendingAfter !== undefined ? { pendingAfter: result.reconcile.pendingAfter } : {}),

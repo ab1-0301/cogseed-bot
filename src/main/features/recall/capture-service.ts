@@ -1046,6 +1046,7 @@ function captureSummaryInvalidReason(error: unknown): string | undefined {
  * restates the closed output contract for ONE retry of the same frozen input;
  * they never quote user text or echo the previous model output. */
 const CAPTURE_SUMMARY_REPAIR_INSTRUCTIONS: Readonly<Record<string, string>> = {
+  'unknown message': '上一次输出的 evidence.messageId 不在本次输入中。规则：messageId 必须逐字复制输入消息的 messageId 字段，不能使用片段 id、标签或自行编造。请对同一输入重新输出完整 JSON。',
   'nonempty source requires a topic': '上一次输出缺少话题。规则：只要片段含有正文，就必须给出至少一个话题；空 topics 只能表示片段没有可摘要的正文。本阶段不做价值筛选，价值判断由后续阶段负责。请对同一输入重新输出完整 JSON。',
   'incomplete coverage': '上一次输出的覆盖不完整。规则：coveredIds 必须恰好列出全部输入片段或输入摘要的 id，不能多也不能少。请对同一输入重新输出。',
   'dropped input topic': '上一次输出丢弃了输入话题。规则：合并时全部输入话题必须至少映射到一个输出话题的 inputIds；不得丢掉不相关话题。请对同一输入重新输出。',
@@ -3730,6 +3731,7 @@ export interface RecallNightlySweepResult {
   discovery?: RecallNightlyDiscoveryProgress;
   inspection?: RecallNightlyInspectionProgress;
   reconcile?: RecallNightlyReconcileProgress;
+  stock?: StockOrganizationProgress;
   receipt?: RecallNightlySweepReceipt;
   error?: string;
 }
@@ -3740,6 +3742,7 @@ export interface RecallNightlySweepProgress {
   inspection?: RecallNightlyInspectionProgress;
   reconcile?: RecallNightlyReconcileProgress;
   stock?: StockOrganizationProgress;
+  pendingBefore?: number;
   remainingTasks: number;
   receipt: RecallNightlySweepReceipt;
 }
@@ -3750,6 +3753,7 @@ export interface RecallNightlySweepItem {
   title?: string;
   status: 'completed' | 'partial' | 'failed' | 'pending' | 'skipped';
   errorCode?: string;
+  reasonCode?: string;
   candidateIds: string[];
   relatedAssetIds?: string[];
   failures?: Array<{ candidateIndex: number; stage: 'grounding' | 'uncertainty'; reason: string; relatedAssetIds?: string[] }>;
@@ -4303,7 +4307,7 @@ export async function runNightlyCaptureSweep(
     } as RecallJsonRecord));
     try {
       options.onProgress?.({ phase, discovery: discoveryProgress, inspection: inspectionProgress,
-        reconcile: reconcileProgress, stock: stockProgress, remainingTasks, receipt });
+        reconcile: reconcileProgress, stock: stockProgress, pendingBefore, remainingTasks, receipt });
     } catch {
       // Progress reporting must never fail the sweep.
     }
@@ -4564,6 +4568,7 @@ export async function runNightlyCaptureSweep(
         || (failures.length ? 'candidate_support_unavailable' : !signal?.aborted && rejectedCaptureIds.has(captureId) ? 'capture_task_failed' : undefined);
       return { captureId, conversationId: row.conversationId,
         ...(row.conversationTitle ? { title: row.conversationTitle } : {}), status, ...(errorCode ? { errorCode } : {}),
+        ...(row.reasonCode || row.filterReason ? { reasonCode: row.reasonCode || row.filterReason } : {}),
         ...(overflow?.relatedAssetIds ? { relatedAssetIds: overflow.relatedAssetIds } : {}),
         ...(failures.length ? { failures } : {}), candidateIds: row.candidateIds || [] };
     };
@@ -4828,6 +4833,7 @@ export async function runNightlyCaptureSweep(
       ...(discoveryProgress ? { discovery: discoveryProgress } : {}),
       ...(inspectionProgress ? { inspection: inspectionProgress } : {}),
       ...(reconcileProgress ? { reconcile: reconcileProgress } : {}),
+      ...(stockProgress ? { stock: stockProgress } : {}),
       ...(taskFailed ? { error: 'scan_task_failed' } : {}) };
     await persist(result);
     await bumpRecallCaptureStats(userId, { sweeps: 1, conversationsScanned: counters.scanned, retried: counters.retried }).catch(() => {});
@@ -4843,6 +4849,7 @@ export async function runNightlyCaptureSweep(
       ...(discoveryProgress ? { discovery: discoveryProgress } : {}),
       ...(inspectionProgress ? { inspection: inspectionProgress } : {}),
       ...(reconcileProgress ? { reconcile: reconcileProgress } : {}),
+      ...(stockProgress ? { stock: stockProgress } : {}),
       error: 'sweep_failed' };
     await persist(result).catch(() => {});
     return { ran: true, ...result };

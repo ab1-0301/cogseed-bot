@@ -11975,5 +11975,9 @@
   "cognition.nightly_reason_support": "Evidence check did not finish",
   "cognition.nightly_reason_task_failed": "Conversation processing failed",
   "cognition.nightly_reason_capture_unavailable": "Conversation record unreadable",
-  "cognition.nightly_reason_extraction_failed": "Nightly organization could not start"
+  "cognition.nightly_reason_extraction_failed": "Nightly organization could not start",
+  "cognition.nightly_reason_unparsable": "Model output could not be read",
+  "cognition.nightly_reason_quality": "Suggestion failed the quality check",
+  "cognition.nightly_reason_no_candidate": "No retainable content formed",
+  "cognition.nightly_reason_unknown_message": "The cited message is not in this conversation"
 }
