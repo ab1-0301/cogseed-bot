@@ -175,6 +175,27 @@ describe('运行总控台只承接 KSTAR 夜间子链', () => {
     expect(html).not.toContain('查看本轮结果');
     expect(html).not.toContain('<b>1</b><span>检查对话</span>');
   });
+  it('中断轮从整理明细计形成建议与待确认，并给出可点的建议入口', () => {
+    const items = [
+      { stage: 'conversation', conversationId: 'c1', title: '会话一', outcome: 'skipped', reasons: ['candidate_unparsable'], at: '2026-11-13T05:43:00.000Z' },
+      { stage: 'conversation', conversationId: 'c2', title: '会话二', outcome: 'skipped', reasons: ['candidate_unparsable'], at: '2026-11-13T05:43:00.000Z' },
+      { stage: 'conversation', conversationId: 'c3', title: '会话三', outcome: 'failed', reasons: ['summary_budget_exhausted', 'summary compression budget exhausted'], at: '2026-11-13T05:43:00.000Z' },
+      { stage: 'inspection', title: '整理已有内容（18 条建议）', outcome: 'awaiting_confirmation', reasons: [], at: '2026-11-13T05:43:00.000Z',
+        candidateIds: Array.from({ length: 18 }, (_, index) => `cand-${index}`) },
+    ];
+    const html = settingsHtml({ nightly: nightlyStore(baseSettings(), {
+      lastRun: runWith(items, counts({ scanned: 4, awaiting: 1, skipped: 2, failed: 1, conversations: 1, candidates: 0, pending: 0 })),
+    }) });
+    expect(html).toContain('<b>3</b><span>检查对话</span>');
+    expect(html).toContain('<b>18</b><span>形成建议</span>');
+    expect(html).toContain('<b>18</b><span>待确认</span>');
+    expect(html).toContain('整理已有内容（18 条建议）');
+    expect(html).toContain('查看 18 条建议');
+    expect(html).toContain('查看本轮结果');
+    expect(html).not.toContain('未列在明细中');
+    expect(html).toContain('对话摘要过长');
+    expect(html).not.toContain('summary compression budget exhausted');
+  });
   it('从未运行只显示空态，不冒充完成结果', () => {
     const empty = settingsHtml();
     expect(empty).toContain('还没有运行记录');

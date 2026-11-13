@@ -293,13 +293,21 @@ function deriveCounts(items: NightlyRunItem[], sweep?: NightlySweepSummary): Nig
     }
   }
   if (sweep) {
-    counts.conversations = Math.max(Number(sweep.conversations) || 0, counts.conversations || 0);
+    counts.conversations = Number(sweep.conversations) || 0;
     counts.candidates = Number(sweep.candidates) || 0;
     counts.inspected = Number(sweep.inspected) || 0;
     counts.findings = Number(sweep.findings) || 0;
     counts.pendingBefore = Number(sweep.pendingBefore) || 0;
     counts.superseded = Number(sweep.superseded) || 0;
   }
+  // A partial sweep receipt can be missing while the item list already has
+  // finished work (live progress, restart recovery). Items are authoritative.
+  const conversationItems = items.filter(item => stageOf(item) === 'conversation');
+  counts.conversations = Math.max(counts.conversations, new Set(conversationItems
+    .flatMap(item => item.conversationId ? [item.conversationId] : [])).size, conversationItems.length);
+  counts.candidates = Math.max(counts.candidates, new Set(items.flatMap(item => item.candidateIds || [])).size);
+  counts.findings = Math.max(counts.findings, items.filter(item =>
+    stageOf(item) === 'inspection' && item.findingKey).length);
   // Suggestions and findings are reviewable even when their originating item
   // is a failed conversation or a stopped stock pass.
   const evolutionAwaiting = items.filter(item =>
@@ -974,10 +982,12 @@ async function buildLastRunView(userId: string, record: NightlyLastRunRecord): P
     const conversations = items.filter(item => stageOf(item) === 'conversation');
     counts.conversations = new Set(conversations.flatMap(item => item.conversationId ? [item.conversationId] : [])).size
       || conversations.length;
-    if (counts.pending === undefined) {
-      counts.pending = (Number(counts.candidates) || 0) + (Number(counts.findings) || 0)
-        + items.filter(item => stageOf(item) === 'evolution' && item.outcome === 'awaiting_confirmation').length;
-    }
+    counts.candidates = Math.max(Number(counts.candidates) || 0,
+      new Set(items.flatMap(item => item.candidateIds || [])).size);
+    counts.findings = Math.max(Number(counts.findings) || 0,
+      items.filter(item => stageOf(item) === 'inspection' && item.findingKey).length);
+    counts.pending = (Number(counts.candidates) || 0) + (Number(counts.findings) || 0)
+      + items.filter(item => stageOf(item) === 'evolution' && item.outcome === 'awaiting_confirmation').length;
   }
   return {
     runId: typeof record.runId === 'string' ? record.runId : '',

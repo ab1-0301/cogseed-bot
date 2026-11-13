@@ -235,6 +235,36 @@ describe('KSTAR nightly evolution chain', () => {
     expect(runtime.running).toBe(false);
   });
 
+  it('recomputes interrupted-run counts from staged items instead of the partial sweep', async () => {
+    const now = new Date().toISOString();
+    const runId = 'run-interrupted-counts';
+    const episodes = await import('../../../../src/main/features/kstar/episode-store');
+    await episodes.replaceKstarJsonRecord(UID, 'evolution-nightly', {
+      schemaVersion: 1, ownerId: UID, id: runId, runId, trigger: 'manual', windowKey: 'k', startedAt: now,
+      items: [
+        { stage: 'conversation', conversationId: 'c1', title: '会话一', outcome: 'skipped', reasons: ['candidate_unparsable'], targets: [], at: now },
+        { stage: 'conversation', conversationId: 'c2', title: '会话二', outcome: 'skipped', reasons: ['candidate_unparsable'], targets: [], at: now },
+        { stage: 'conversation', conversationId: 'c3', title: '会话三', outcome: 'failed', reasons: ['summary_budget_exhausted'], targets: [], at: now },
+        { stage: 'inspection', title: '整理已有内容（2 条建议）', outcome: 'awaiting_confirmation', reasons: [], targets: [], at: now,
+          candidateIds: ['cand-a', 'cand-b'] },
+      ],
+      counts: { scanned: 4, evaluated: 0, awaiting: 1, skipped: 2, blocked: 0, failed: 1, declined: 0,
+        conversations: 1, candidates: 0, inspected: 0, findings: 0, pending: 0, pendingBefore: 4, superseded: 0 },
+      sweep: { ran: true, conversations: 1, pendingBefore: 4 },
+    });
+    await episodes.replaceKstarJsonRecord(UID, 'evolution-nightly', {
+      schemaVersion: 1, ownerId: UID, id: 'runtime', running: true, runId, trigger: 'manual',
+      startedAt: now, total: 147, done: 4, stopRequested: false, updatedAt: now,
+    });
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    expect(await nightly.recoverInterruptedNightlyRun(UID)).toBe(true);
+    const receipt = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', runId);
+    expect(receipt.counts).toMatchObject({
+      scanned: 4, conversations: 3, candidates: 2, findings: 0, pending: 2,
+      awaiting: 1, skipped: 2, failed: 1,
+    });
+  });
+
   it('broadcasts cognition changes for the nightly collection', async () => {
     const now = new Date().toISOString();
     await seedRequirement('gconv-nightly-broadcast', now);

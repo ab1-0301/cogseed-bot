@@ -2816,6 +2816,11 @@
       summary_model_failed: T('cognition.nightly_reason_summary_model', '对话摘要未完成'),
       summary_output_invalid: T('cognition.nightly_reason_summary_invalid', '对话摘要未通过检查'),
       summary_budget_exhausted: T('cognition.nightly_reason_summary_budget', '对话摘要过长'),
+      'summary compression budget exhausted': T('cognition.nightly_reason_summary_budget', '对话摘要过长'),
+      'output too large': T('cognition.nightly_reason_summary_budget', '对话摘要过长'),
+      'compression input too large': T('cognition.nightly_reason_summary_budget', '对话摘要过长'),
+      'checkpoint summary exceeds budget': T('cognition.nightly_reason_summary_budget', '对话摘要过长'),
+      'checkpoint merge exceeds budget': T('cognition.nightly_reason_summary_budget', '对话摘要过长'),
       value_judgment_failed: T('cognition.nightly_reason_value_failed', '价值判断未完成'),
       extraction_context_too_large: T('cognition.nightly_reason_context_large', '对话内容过长'),
       candidate_save_failed: T('cognition.nightly_reason_candidate_save', '建议未能保存'),
@@ -2866,16 +2871,21 @@
         : filter === 'blocked' ? item.outcome === 'blocked' : item.outcome === 'failed');
     const conversationCount = items.filter(item => itemStage(item) === 'conversation').length;
     const awaitingItems = items.filter(item => item.outcome === 'awaiting_confirmation').length;
-    const itemCandidateCount = items.reduce((sum, item) => sum + (Array.isArray(item.candidateIds) ? item.candidateIds.length : 0), 0);
-    const pendingCount = Number(counts.pending) || (Number(counts.candidates) || 0) + (Number(counts.findings) || 0)
-      + items.filter(item => itemStage(item) === 'evolution' && item.outcome === 'awaiting_confirmation').length;
-    const outsideItemCandidates = Math.max(0, (Number(counts.candidates) || 0) - itemCandidateCount);
+    const itemCandidates = new Set(items.flatMap(item => Array.isArray(item.candidateIds) ? item.candidateIds.map(String) : []));
+    const itemCandidateCount = itemCandidates.size;
+    const candidateCount = Math.max(Number(counts.candidates) || 0, itemCandidateCount);
+    const findingCount = Math.max(Number(counts.findings) || 0,
+      items.filter(item => itemStage(item) === 'inspection' && item.findingKey).length);
+    const evolutionAwaiting = items.filter(item => itemStage(item) === 'evolution' && item.outcome === 'awaiting_confirmation').length;
+    const pendingCount = Math.max(Number(counts.pending) || 0, candidateCount + findingCount + evolutionAwaiting);
+    const outsideItemCandidates = Math.max(0, candidateCount - itemCandidateCount);
     const hasReviewableItems = items.some(item => item.outcome === 'awaiting_confirmation');
     const showOutsideCandidates = outsideItemCandidates > 0
       && !items.some(item => Array.isArray(item.candidateIds) && item.candidateIds.length);
 
     const itemBody = (item) => {
-      const reasons = (item.reasons || []).map((code) => `<li>${esc(reasonText(code))}</li>`).join('');
+      const reasons = [...new Set((item.reasons || []).map(reasonText).filter(Boolean))]
+        .map((text) => `<li>${esc(text)}</li>`).join('');
       const targets = (item.targets || []).map((target) => {
         if (target.kind === 'ontology') {
           if (target.status === 'awaiting_confirmation' && target.candidateId) {
@@ -2958,7 +2968,7 @@
     const nightlyBody = `<div class="ca-run-strip"><div class="ca-run-strip-main"><span class="ca-run-strip-k">${esc(running ? T('cognition.nightly_progress_k', '本轮进度') : T('cognition.nightly_next', '下次自动运行'))}</span><strong class="ca-run-strip-value">${esc(nextValue)}</strong><span class="ca-run-strip-sub">${esc(running ? '' : windowSub)}</span></div><div class="ca-run-strip-actions">${running ? `${runButton}${stopButton}` : `${viewRunSettings}${runButton}`}</div></div><div class="ca-run-last"><span>${esc(lastLine)}</span></div>${progressHtml}`;
 
     const metricCell = (value, label, bad) => `<div class="ca-run-metric${bad ? ' is-bad' : ''}"><b>${esc(String(value))}</b><span>${esc(label)}</span></div>`;
-    const metricsHtml = `<div class="ca-run-metrics">${metricCell(conversationCount || Number(counts.conversations) || 0, T('cognition.nightly_metric_conversations', '检查对话'))}${metricCell(Number(counts.candidates) || 0, T('cognition.nightly_metric_candidates', '形成建议'))}${metricCell(Number(counts.findings) || 0, T('cognition.nightly_metric_findings', '巡检发现'))}${metricCell(pendingCount, T('cognition.nightly_metric_awaiting', '待确认'))}${metricCell(Number(counts.skipped) || 0, T('cognition.nightly_metric_skipped', '跳过'))}${metricCell(Number(counts.failed) || 0, T('cognition.nightly_metric_failed', '失败'), Number(counts.failed) > 0)}</div>`;
+    const metricsHtml = `<div class="ca-run-metrics">${metricCell(conversationCount || Number(counts.conversations) || 0, T('cognition.nightly_metric_conversations', '检查对话'))}${metricCell(candidateCount, T('cognition.nightly_metric_candidates', '形成建议'))}${metricCell(findingCount, T('cognition.nightly_metric_findings', '巡检发现'))}${metricCell(pendingCount, T('cognition.nightly_metric_awaiting', '待确认'))}${metricCell(Number(counts.skipped) || 0, T('cognition.nightly_metric_skipped', '跳过'))}${metricCell(Number(counts.failed) || 0, T('cognition.nightly_metric_failed', '失败'), Number(counts.failed) > 0)}</div>`;
     const pendingBeforeLine = `${Number(counts.pendingBefore) > 0
       ? `<p class="note">${esc(T('cognition.nightly_pending_before', '此前已有 {n} 条待确认建议，本轮已一并对照。', { n: String(Number(counts.pendingBefore)) }))}</p>` : ''}${showOutsideCandidates
       ? `<p class="note">${esc(T('cognition.nightly_outside_candidates', '本轮还有 {n} 条建议未列在明细中，可在审批页查看。', { n: String(outsideItemCandidates) }))}</p>` : ''}`;
