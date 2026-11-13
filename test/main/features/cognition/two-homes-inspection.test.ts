@@ -41,7 +41,7 @@ function seed(options: { clean?: boolean } = {}): void {
       history: [], receipts: {},
     },
     compatibility: {
-      mode: 'unified', revision: 3,
+      mode: 'unified', revision: 3, twoHomes: { version: 1, at: now, migratedAssetIds: [] },
       records: {
         'ability-assets': { 'aa-ok': { id: 'aa-ok', type: 'cognition', title: 'ok', statement: 'ok', version: '1', activeVersion: '1', status: 'active' } },
         candidates: {
@@ -57,12 +57,12 @@ function seed(options: { clean?: boolean } = {}): void {
 }
 
 describe('cognition/two-homes-inspection — 巡检产修正候选', () => {
-  it('发现悬空 SKILL 指针与候选血缘，按 issue 幂等产候选', async () => {
+  it('发现悬空 SKILL 指针与候选血缘，按 issue 幂等报告（旧候选生成已下线）', async () => {
     seed();
     const { inspectTwoHomes } = await import('../../../../src/main/features/cognition/two-homes-inspection');
     const first = await inspectTwoHomes(uid, { createCandidates: true });
     expect(first.issues.map((issue) => issue.kind).sort()).toEqual(['candidate_lineage_dangling', 'skill_reference_missing']);
-    expect(first.candidates).toHaveLength(2);
+    expect(first.candidates).toEqual([]);
     expect(first.errors).toEqual([]);
     const report = JSON.parse(fs.readFileSync(path.join(root, uid, 'cloud', 'cognition', 'two-homes-inspection.json'), 'utf8'));
     expect(report.issues).toHaveLength(2);
@@ -70,7 +70,7 @@ describe('cognition/two-homes-inspection — 巡检产修正候选', () => {
 
     const again = await inspectTwoHomes(uid, { createCandidates: true });
     expect(again.issues).toHaveLength(2);
-    expect(again.candidates).toEqual(first.candidates); // 稳定 issue id，不重复
+    expect(again.candidates).toEqual([]);
   });
 
   it('修好之后的问题标为已解决并保留历史', async () => {
