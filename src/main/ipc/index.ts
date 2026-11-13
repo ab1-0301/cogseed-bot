@@ -77,7 +77,6 @@ import * as recallAssets from '../features/recall/asset-service';
 import { RETIRED_ASSET_WRITE_CHANNELS, retiredLegacyAssetWrite } from '../features/recall/legacy-asset-contract';
 import { assertProductionCandidateTarget } from '../features/recall/production-target';
 import * as recallAssetApproval from '../features/recall/asset-approval-service';
-import * as recallRelatedOverflow from '../features/recall/related-overflow-service';
 import * as recallCleanup from '../features/recall/cleanup-report-service';
 import * as recallInspection from '../features/recall/asset-inspection-service';
 import * as recallProfileSync from '../features/recall/personal-profile-sync';
@@ -110,7 +109,6 @@ import * as effectivenessFeedback from '../features/recall/effectiveness-feedbac
 import * as recallSources from '../features/recall/source-catalog';
 import * as recallCaptures from '../features/recall/capture-service';
 import * as recallCaptureSettings from '../features/recall/capture-settings';
-import { readRecallCaptureStats } from '../features/recall/capture-stats';
 import * as recallViews from '../features/recall/recall-view-service';
 import * as recallTeaching from '../features/recall/teaching-service';
 import * as personalOntologyGroups from '../features/personal_ontology_groups';
@@ -2662,78 +2660,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const { renameAssetFamily } = await import('../features/recall/family');
     const updated = await renameAssetFamily(ctx.userId, anchorAssetId.trim(), String(name ?? ''));
     return { ok: true, updated };
-  },
-  'recall.captures.settings.get': async (_input, ctx) => {
-    await recallCaptureSettings.migrateUnifiedDiscoverySettings(ctx.userId);
-    const [settings, model, runtime] = await Promise.all([
-      recallCaptureSettings.readRecallCaptureSettings(ctx.userId),
-      auth.getConfigForUser(ctx.userId),
-      recallCaptures.readRecallCaptureModelRuntime(ctx.userId),
-    ]);
-    const { readRecallCaptureModelSelection } = await import('../features/recall/capture-model-selection');
-    return {
-      ok: true,
-      settings,
-      modelSelection: await readRecallCaptureModelSelection(ctx.userId, settings.modelCandidates),
-      capabilities: { autoApproval: false },
-      model: {
-        ...model,
-        configured: runtime.apiConfigured,
-        ...runtime,
-      },
-    };
-  },
-
-  // 夜间筛选统计：聚合计数与原因码，不含任何原文。
-  'recall.captures.stats': async (_input, ctx) => {
-    const [totals, sweep, budget, settings] = await Promise.all([
-      readRecallCaptureStats(ctx.userId),
-      recallCaptures.readRecallNightlySweep(ctx.userId),
-      (await import('../features/recall/capture-model-budget')).readCaptureModelBudget(ctx.userId),
-      recallCaptureSettings.readRecallCaptureSettings(ctx.userId),
-    ]);
-    const runtime = recallCaptures.readRecallNightlySweepRuntime(ctx.userId);
-    return { ok: true, totals, sweep, budget, runtime,
-      window: recallCaptures.captureWindowStatus(settings, sweep, runtime, budget?.failureGuard?.held === true) };
-  },
-
-  // 手动触发 KSTAR 夜间演进：只补跑 evolution card，不再创建 capture 候选。
-  'recall.captures.sweep.run': async (_input, ctx) => {
-    const { runNightlyEvolution } = await import('../features/kstar/nightly-evolution');
-    void runNightlyEvolution(ctx.userId, 'manual').catch((error) => {
-      log.warn('manual kstar nightly evolution failed', { error: (error as Error).message });
-    });
-    return { ok: true, ran: true, mode: 'kstar-evolution', trigger: 'manual' };
-  },
-
-  'recall.captures.sweep.stop': async () => {
-    const { stopKstarNightlyEvolution } = await import('../features/kstar/nightly-evolution');
-    return { ok: true, stopped: stopKstarNightlyEvolution(), mode: 'kstar-evolution' };
-  },
-
-  // 关联超过上限的候选不建假候选：列出关联身份，用户合并或保留后记录处置。
-  'recall.captures.relatedOverflow.list': async ({ runId } = {}, ctx) => {
-    if (runId !== undefined && (typeof runId !== 'string' || !runId || runId.length > 200)) {
-      throw new Error('invalid recall sweep run id');
-    }
-    return { ok: true, ...await recallRelatedOverflow.listRelatedOverflow(ctx.userId,
-      runId === undefined ? {} : { runId }) };
-  },
-
-  'recall.captures.relatedOverflow.resolve': async ({ captureId, candidateIndex, action, targetAssetId } = {}, ctx) => {
-    if (!safeId(captureId)) throw new Error('invalid recall capture id');
-    if (!Number.isInteger(candidateIndex) || candidateIndex < 0) throw new Error('invalid candidate index');
-    if (action !== 'merge' && action !== 'keep') throw new Error('invalid related overflow action');
-    if (targetAssetId !== undefined && !safeId(targetAssetId)) throw new Error('invalid merge target id');
-    return { ok: true, ...await recallRelatedOverflow.resolveRelatedOverflow(ctx.userId, {
-      captureId, candidateIndex, action,
-      ...(targetAssetId === undefined ? {} : { targetAssetId }),
-    }) };
-  },
-
-  'recall.captures.settings.update': async (input = {}, ctx) => {
-    const settings = await recallCaptureSettings.updateRecallCaptureSettings(ctx.userId, input);
-    return { ok: true, settings };
   },
 
   // KSTAR 夜间子链控制台：设置、窗口、运行态、上一轮逐条结果与最近轮索引。
