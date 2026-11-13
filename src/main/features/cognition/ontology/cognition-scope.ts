@@ -10,6 +10,9 @@ export function ontologyScopeViolations(doc: OntologyDocument, records: Ontology
     if (record.access === 'owner_only' || module?.access === 'owner_only') return false;
     if (!module || module.kind !== 'module') return true;
     if (Object.keys(policy).some(key => !['projectIds', 'workspaceIds'].includes(key))) return true;
+    // Personal modules are the user's own and belong to no project or workspace,
+    // so a conversation-injected project/workspace policy never exceeds them.
+    if (module.scope.kind === 'personal') return false;
     if (policy.projectIds !== undefined && (module.scope.kind !== 'project' || !policy.projectIds.includes(module.scope.id!))) return true;
     if (policy.workspaceIds !== undefined && (module.scope.kind !== 'workspace' || !policy.workspaceIds.includes(module.scope.id!))) return true;
     return false;
