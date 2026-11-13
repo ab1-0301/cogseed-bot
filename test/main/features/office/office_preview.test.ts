@@ -9,6 +9,7 @@ vi.mock('../../../../src/main/features/office/office_render', () => ({
 }));
 
 import { buildOfficePreview } from '../../../../src/main/features/office/office_preview';
+import { makeMinimalPptx } from '../../../fixtures/make-minimal-office';
 
 let dir: string;
 beforeEach(() => {
@@ -23,12 +24,13 @@ describe('buildOfficePreview', () => {
   it('embeds a rendered slide image for presentations', async () => {
     const pptx = path.join(dir, 'deck.pptx');
     const png = path.join(dir, 'page.png');
-    fs.writeFileSync(pptx, Buffer.from('fake-pptx'));
+    fs.writeFileSync(pptx, makeMinimalPptx({ slides: [['标题', '正文']] }));
     fs.writeFileSync(png, Buffer.from('fake-png'));
     renderOfficePagePng.mockResolvedValue({ path: png, bytes: 8 });
     const preview = await buildOfficePreview({ absPath: pptx, kind: 'presentation', title: 'deck.pptx', compact: true });
     expect(preview.renderedBy).toBe('officecli');
     expect(preview.slideCount).toBe(1);
+    expect(preview.renderedPages).toBe(1);
     expect(preview.html).toContain('data:image/png;base64,');
   });
 

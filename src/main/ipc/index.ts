@@ -1,5 +1,6 @@
 import { requireContentCategory } from '../features/recall/content-category';
 import type { OldContentPlanOp } from '../features/recall/old-content-plan-contract';
+import { createHash } from 'node:crypto';
 /**
  * IPC wiring — replaces `bridge/routes.py` for the Electron era.
  *
@@ -217,8 +218,9 @@ import {
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import { officeCliAvailable, officeCliBinaryPath } from '../features/office/office_engine';
 import { shell } from 'electron';
-import { DEFAULT_USER_WORKSPACE, WS_ROOT, projectFilesDir, userContextsDir, userMarketplaceSkillDir, userSkillsDir } from '../paths';
+import { DEFAULT_USER_WORKSPACE, WS_ROOT, projectFilesDir, userContextsDir, userLocalRoot, userMarketplaceSkillDir, userSkillsDir } from '../paths';
 import {
   chatAttachmentDirForConversation,
   chatAttachmentRelPath,
@@ -246,6 +248,7 @@ import {
   wrapOfficePreviewHtml,
 } from '../util/office-preview';
 import { buildOfficePreview } from '../features/office/office_preview';
+import { renderOfficeToPdf } from '../features/office/office_render';
 
 const log = createLogger('ipc');
 
@@ -543,18 +546,29 @@ async function resolveKbFileAbsPath(
 
 // 卡片视图会为可视卡片批量请求 Office 预览：按 path+size+mtime 做进程内
 // LRU 缓存（上限 24 条），同一文件重复预览/卡片来回滚动不重复解析。
-const _officePreviewCache = new Map<string, { at: number; html: string; kind: string }>();
+const _officePreviewCache = new Map<string, { at: number; html: string; kind: string; renderedBy?: string; fallbackReason?: string; slideCount?: number; renderedPages?: number }>();
 const OFFICE_PREVIEW_CACHE_MAX = 24;
 
-function _officePreviewCacheGet(key: string): { html: string; kind: string } | null {
+function _officePreviewCacheGet(key: string): { html: string; kind: string; renderedBy?: string; fallbackReason?: string; slideCount?: number; renderedPages?: number } | null {
   const hit = _officePreviewCache.get(key);
   if (!hit) return null;
   hit.at = Date.now();
-  return { html: hit.html, kind: hit.kind };
+  return { html: hit.html, kind: hit.kind, ...(hit.renderedBy ? { renderedBy: hit.renderedBy } : {}), ...(hit.fallbackReason ? { fallbackReason: hit.fallbackReason } : {}), ...(hit.slideCount !== undefined ? { slideCount: hit.slideCount } : {}), ...(hit.renderedPages !== undefined ? { renderedPages: hit.renderedPages } : {}) };
 }
 
-function _officePreviewCachePut(key: string, html: string, kind: string): void {
-  _officePreviewCache.set(key, { at: Date.now(), html, kind });
+function _officePreviewCachePut(
+  key: string,
+  preview: { html: string; kind: string; renderedBy?: string; fallbackReason?: string; slideCount?: number; renderedPages?: number },
+): void {
+  _officePreviewCache.set(key, {
+    at: Date.now(),
+    html: preview.html,
+    kind: preview.kind,
+    ...(preview.renderedBy ? { renderedBy: preview.renderedBy } : {}),
+    ...(preview.fallbackReason ? { fallbackReason: preview.fallbackReason } : {}),
+    ...(preview.slideCount !== undefined ? { slideCount: preview.slideCount } : {}),
+    ...(preview.renderedPages !== undefined ? { renderedPages: preview.renderedPages } : {}),
+  });
   if (_officePreviewCache.size <= OFFICE_PREVIEW_CACHE_MAX) return;
   let oldestKey = '';
   let oldestAt = Infinity;
@@ -562,6 +576,36 @@ function _officePreviewCachePut(key: string, html: string, kind: string): void {
     if (v.at < oldestAt) { oldestAt = v.at; oldestKey = k; }
   }
   if (oldestKey) _officePreviewCache.delete(oldestKey);
+}
+
+/** OfficeCLI availability/mtime participates in the preview cache key: a
+ *  binary installed or updated after a text-only fallback must not keep
+ *  serving the stale text preview. */
+function _officePreviewEngineStamp(): string {
+  try {
+    if (!officeCliAvailable() || !officeCliBinaryPath()) return 'missing';
+    return fs.statSync(officeCliBinaryPath()!).mtimeMs.toString();
+  } catch {
+    return 'missing';
+  }
+}
+
+/** Disk cache for officePreviewPdf is bounded: keep the newest 16 PDFs. */
+const OFFICE_PREVIEW_PDF_CACHE_MAX = 16;
+
+function _pruneOfficePreviewPdfDir(dir: string): void {
+  try {
+    const entries = fs.readdirSync(dir)
+      .filter((name) => name.endsWith('.pdf'))
+      .map((name) => {
+        const full = path.join(dir, name);
+        return { full, at: fs.statSync(full).mtimeMs };
+      })
+      .sort((a, b) => b.at - a.at);
+    for (const stale of entries.slice(OFFICE_PREVIEW_PDF_CACHE_MAX)) {
+      try { fs.rmSync(stale.full, { force: true }); } catch { /* best effort */ }
+    }
+  } catch { /* best effort */ }
 }
 
 /** Build the allowed-roots list for the file-class IPC sandbox: workspace ∪
@@ -5846,12 +5890,26 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         const st = fs.statSync(abs);
         const MAX_OFFICE = 50 * 1024 * 1024;
         if (st.size > MAX_OFFICE) return { ok: false, error: 'too_large', size: st.size };
-        const cacheKey = `${abs}:${st.size}:${st.mtimeMs}:kb`;
+        const cacheKey = `${abs}:${st.size}:${st.mtimeMs}:kb:${_officePreviewEngineStamp()}`;
         const cached = _officePreviewCacheGet(cacheKey);
-        if (cached) return { ok: true, kind: 'office', officeKind: cached.kind, name, path: display, html: cached.html, ...spaceField };
+        if (cached) {
+          return {
+            ok: true,
+            kind: 'office',
+            officeKind: cached.kind,
+            name,
+            path: display,
+            html: cached.html,
+            ...(cached.renderedBy ? { renderedBy: cached.renderedBy } : {}),
+            ...(cached.fallbackReason ? { fallbackReason: cached.fallbackReason } : {}),
+            ...(cached.slideCount !== undefined ? { slideCount: cached.slideCount } : {}),
+            ...(cached.renderedPages !== undefined ? { renderedPages: cached.renderedPages } : {}),
+            ...spaceField,
+          };
+        }
         try {
           const preview = await buildOfficePreview({ absPath: abs, kind: officeKind, title: name });
-          _officePreviewCachePut(cacheKey, preview.html, officeKind);
+          _officePreviewCachePut(cacheKey, preview);
           return {
             ok: true,
             kind: 'office',
@@ -5862,6 +5920,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
             renderedBy: preview.renderedBy,
             ...(preview.fallbackReason ? { fallbackReason: preview.fallbackReason } : {}),
             ...(preview.slideCount !== undefined ? { slideCount: preview.slideCount } : {}),
+        ...(preview.renderedPages !== undefined ? { renderedPages: preview.renderedPages } : {}),
             ...spaceField,
           };
         } catch (err) {
@@ -7405,9 +7464,21 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (st.size > MAX_OFFICE_PREVIEW_BYTES) {
       return { ok: false, error: 'too_large', size: st.size, cap: MAX_OFFICE_PREVIEW_BYTES };
     }
-    const cacheKey = `${norm}:${st.size}:${st.mtimeMs}:${payload?.mode === 'card' ? 'card' : 'full'}`;
+    const cacheKey = `${norm}:${st.size}:${st.mtimeMs}:${payload?.mode === 'card' ? 'card' : 'full'}:${_officePreviewEngineStamp()}`;
     const cached = _officePreviewCacheGet(cacheKey);
-    if (cached) return { ok: true, html: cached.html, kind: cached.kind, size: st.size, cached: true };
+    if (cached) {
+      return {
+        ok: true,
+        html: cached.html,
+        kind: cached.kind,
+        size: st.size,
+        cached: true,
+        ...(cached.renderedBy ? { renderedBy: cached.renderedBy } : {}),
+        ...(cached.fallbackReason ? { fallbackReason: cached.fallbackReason } : {}),
+        ...(cached.slideCount !== undefined ? { slideCount: cached.slideCount } : {}),
+            ...(cached.renderedPages !== undefined ? { renderedPages: cached.renderedPages } : {}),
+      };
+    }
     const compact = payload?.mode === 'card';
 
     try {
@@ -7417,7 +7488,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         title: path.basename(norm),
         compact,
       });
-      _officePreviewCachePut(cacheKey, preview.html, kind);
+      _officePreviewCachePut(cacheKey, preview);
       return {
         ok: true,
         html: preview.html,
@@ -7426,10 +7497,48 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         renderedBy: preview.renderedBy,
         ...(preview.fallbackReason ? { fallbackReason: preview.fallbackReason } : {}),
         ...(preview.slideCount !== undefined ? { slideCount: preview.slideCount } : {}),
+        ...(preview.renderedPages !== undefined ? { renderedPages: preview.renderedPages } : {}),
       };
     } catch (err) {
       return { ok: false, error: String((err as Error).message || 'preview failed') };
     }
+  },
+
+  // Full-deck OfficeCLI PDF export for the office viewer header button.
+  // Same path scope as produced.officePreviewHtml. The PDF lands in a
+  // per-user cache dir keyed by source identity + engine binary mtime (same
+  // stamp as the HTML preview cache, so an officecli upgrade invalidates
+  // stale PDFs) and is then opened with the OS PDF viewer.
+  'produced.officePreviewPdf': async (payload, ctx) => {
+    const target = payload?.path;
+    if (typeof target !== 'string' || !target) {
+      throw new Error('missing path');
+    }
+    const norm = path.resolve(target);
+    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm)) {
+      throw new Error('path is outside the user workspace');
+    }
+    const kind = officePreviewKindForExt(path.extname(norm).toLowerCase());
+    if (!kind) return { ok: false, error: 'unsupported' };
+    let st: fs.Stats;
+    try { st = fs.statSync(norm); }
+    catch { return { ok: false, error: 'not_found' }; }
+    if (!st.isFile()) return { ok: false, error: 'not_found' };
+    const key = `${norm}:${st.size}:${st.mtimeMs}:${_officePreviewEngineStamp()}`;
+    const stem = createHash('sha256').update(key).digest('hex').slice(0, 16);
+    const outPath = path.join(userLocalRoot(ctx.userId), 'office-preview', `${stem}.pdf`);
+    try {
+      if (!fs.existsSync(outPath)) {
+        const rendered = await renderOfficeToPdf({ absPath: norm, outPath });
+        if (!rendered.ok) return { ok: false, error: rendered.error };
+        _pruneOfficePreviewPdfDir(path.dirname(outPath));
+      }
+    } catch (err) {
+      return { ok: false, error: String((err as Error).message || 'pdf failed') };
+    }
+    const openErr = await shell.openPath(outPath);
+    if (openErr) return { ok: false, error: openErr };
+    return { ok: true, path: outPath };
   },
 
   // Write a UTF-8 text file into the workspace (or current cid's attachment

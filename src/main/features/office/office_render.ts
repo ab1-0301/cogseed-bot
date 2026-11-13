@@ -3,7 +3,6 @@
  * remains the only spawn point; callers must close the resident file.
  */
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { closeOfficeFile, officeCliAvailable, runOfficeCli } from './office_engine';
@@ -11,12 +10,12 @@ import { closeOfficeFile, officeCliAvailable, runOfficeCli } from './office_engi
 export async function renderOfficePagePng(input: {
   absPath: string;
   page: number;
-  outDir?: string;
+  outDir: string;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<{ path: string; bytes: number } | { error: string }> {
   if (!officeCliAvailable()) return { error: 'engine_missing' };
-  const dir = input.outDir || fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-office-render-'));
+  const dir = input.outDir;
   const out = path.join(dir, `page-${input.page}.png`);
   const cwd = path.dirname(input.absPath);
   try {

@@ -8736,6 +8736,7 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
 }
 .chat-file-viewer-add-library,
 .chat-file-viewer-save-app,
+.chat-file-viewer-office-pdf,
 .chat-file-viewer-reveal {
   height: 28px;
   border-radius: 8px;
@@ -8762,16 +8763,23 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   width: 28px;
   padding: 0;
 }
+.chat-file-viewer-office-pdf {
+  width: 28px;
+  padding: 0;
+}
 .chat-file-viewer-add-library:disabled,
-.chat-file-viewer-save-app:disabled {
+.chat-file-viewer-save-app:disabled,
+.chat-file-viewer-office-pdf:disabled {
   cursor: default;
   opacity: 0.72;
 }
 .chat-file-viewer-reveal:hover,
+.chat-file-viewer-office-pdf:hover:not(:disabled),
 .chat-file-viewer-add-library:hover:not(:disabled),
 .chat-file-viewer-save-app:hover:not(:disabled) { background: #e2e8f0; color: var(--color-overlay-ink); }
 .chat-file-viewer-add-library svg,
 .chat-file-viewer-save-app svg,
+.chat-file-viewer-office-pdf svg,
 .chat-file-viewer-reveal svg { display: block; }
 .chat-file-viewer-actions > button[data-tooltip] {
   position: relative;

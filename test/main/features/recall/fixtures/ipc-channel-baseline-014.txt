@@ -364,6 +364,7 @@ prefs.setTaskNotifications
 prefs.setThinkingLevel
 prefs.setTourCompleted
 produced.officePreviewHtml
+produced.officePreviewPdf
 produced.readText
 produced.writeText
 recall.assets.adoptionReceipts
