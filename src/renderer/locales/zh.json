@@ -11150,6 +11150,8 @@
   "cognition.settings_auto_hint": "只处理证据完整、无冲突、低风险且不扩大使用授权的新建议。仅限授权范围可核实的项目或工作空间，其余仍由你确认。",
   "cognition.activity_keep_pair": "保留 {name}，归档另一条",
   "cognition.nightly_discovery_confirm": "开启夜间发现？系统将检查新对话并整理已有认知与本体，会消耗模型额度；已有内容的整理建议由你确认后保存。",
+  "cognition.nightly_legacy_no_items": "这轮运行来自旧版本，只有汇总计数，没有逐条明细。下次运行起会记录每条结果。",
+  "cognition.nightly_no_tasks": "本轮没有需要处理的任务。",
   "cognition.nightly_already_running": "夜间演进正在运行，无需重复启动。",
   "cognition.nightly_applied_ontology": "已写入本体",
   "cognition.nightly_banner_aborted": "上次运行被手动停止，已完成的部分保留在下方。",

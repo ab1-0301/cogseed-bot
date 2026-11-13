@@ -2918,9 +2918,14 @@
       hint: T('cognition.nightly_empty_hint', '首次运行后，这里会列出扫描了哪些任务、每条结果和原因。'),
     });
     else {
+      const itemNotice = items.length
+        ? (filtered.length ? '' : `<p class="note">${esc(T('cognition.nightly_no_items', '当前筛选下没有记录。'))}</p>`)
+        : (Number(counts.scanned) > 0
+          ? `<p class="note" role="status">${esc(T('cognition.nightly_legacy_no_items', '这轮运行来自旧版本，只有汇总计数，没有逐条明细。下次运行起会记录每条结果。'))}</p>`
+          : `<p class="note">${esc(T('cognition.nightly_no_tasks', '本轮没有需要处理的任务。'))}</p>`);
       const accordion = filtered.length ? window.uiAccordion({
         items: accordionItems, className: 'ca-nightly-items', attrs: { 'aria-label': T('cognition.nightly_items', '本轮明细') },
-      }) : `<p class="note">${esc(T('cognition.nightly_no_items', '当前筛选下没有记录。'))}</p>`;
+      }) : itemNotice;
       recentBody = `${banner}${metricsHtml}<div class="ca-run-toolbar">${filterControl}${historySelect}</div>${accordion}${footer}`;
     }
     const recentPill = window.uiStatusPill({

@@ -11150,6 +11150,8 @@
   "cognition.settings_auto_hint": "Only new suggestions with complete evidence, no conflicts, low risk, and no broader usage authorization can be approved automatically. This applies only to projects or workspaces with a verifiable authorization boundary. You confirm the rest.",
   "cognition.activity_keep_pair": "Keep {name}, archive the other",
   "cognition.nightly_discovery_confirm": "Enable nightly discovery? It checks new conversations and organizes saved cognition and ontology, using model quota. Saved-content proposals require your confirmation.",
+  "cognition.nightly_legacy_no_items": "This run came from an older version and has summary counts only; per-item details start with the next run.",
+  "cognition.nightly_no_tasks": "There were no tasks to process in this run.",
   "cognition.nightly_already_running": "Nightly evolution is already running; no need to start it again.",
   "cognition.nightly_applied_ontology": "Written to ontology",
   "cognition.nightly_banner_aborted": "The last run was stopped manually; completed items are kept below.",

@@ -135,6 +135,18 @@ describe('运行总控台只承接 KSTAR 夜间子链', () => {
     expect(html).toContain('data-act="go-run-review"');
     expect(html).toMatch(/<details open>阻塞的任务/);
   });
+  it('旧版本运行只有汇总计数时给出说明，跳过数不重复加模型放弃', () => {
+    const html = settingsHtml({ nightly: nightlyStore(baseSettings(), {
+      lastRun: {
+        runId: '', trigger: 'manual', startedAt: '2026-11-13T01:39:14.183Z', lastRunAt: '2026-11-13T01:39:14.183Z',
+        counts: counts({ scanned: 15, skipped: 15, blocked: 6, declined: 0 }), items: [],
+      },
+    }) });
+    expect(html).toContain('这轮运行来自旧版本');
+    expect(html).toContain('<b>15</b>');
+    expect(html).not.toContain('<b>16</b>');
+    expect(html).toContain('<b>6</b>');
+  });
   it('从未运行只显示空态，不冒充完成结果', () => {
     const empty = settingsHtml();
     expect(empty).toContain('还没有运行记录');

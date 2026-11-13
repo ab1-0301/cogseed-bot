@@ -302,6 +302,7 @@ function summaryOfView(view: NightlyLastRunView): NightlyRunSummary {
 }
 
 function countsFromLastRun(record: NightlyLastRunRecord): NightlyCounts {
+  // 旧记录没有逐条明细：skipped 已包含 declined 与重试耗尽的阻塞卡，不能再相加。
   return {
     scanned: Number(record.scanned) || 0,
     evaluated: Number(record.evaluated) || 0,
@@ -309,7 +310,7 @@ function countsFromLastRun(record: NightlyLastRunRecord): NightlyCounts {
     skipped: Number(record.skipped) || 0,
     blocked: Number(record.blocked) || 0,
     failed: Number(record.failed) || 0,
-    declined: Number(record.declined) || 0,
+    declined: 0,
   };
 }
 

@@ -201,6 +201,19 @@ describe('KSTAR nightly evolution chain', () => {
     expect(seen.some((notice) => notice.collection === 'evolution-nightly')).toBe(true);
   });
 
+  it('reads a legacy last-run without items and does not double count declined', async () => {
+    const episodes = await import('../../../../src/main/features/kstar/episode-store');
+    await episodes.replaceKstarJsonRecord(UID, 'evolution-nightly', {
+      schemaVersion: 1, ownerId: UID, id: 'last-run', lastRunAt: '2026-11-13T01:39:14.183Z',
+      windowKey: '2026-11-13:night', trigger: 'manual',
+      scanned: 15, evaluated: 0, skipped: 15, failed: 0, blocked: 6, declined: 1,
+    });
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    const status = await nightly.readNightlyStatus(UID);
+    expect(status.lastRun?.items).toEqual([]);
+    expect(status.lastRun?.counts).toMatchObject({ scanned: 15, skipped: 15, blocked: 6, declined: 0 });
+  });
+
   it('does not run the scheduled tick when automatic runs are disabled', async () => {
     const now = new Date().toISOString();
     await seedRequirement('gconv-nightly-disabled', now);
