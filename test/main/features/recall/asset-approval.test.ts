@@ -273,7 +273,7 @@ describe('三态处置', () => {
     expect(String(rows.find((row) => row.action === 'updated')!.reason)).toContain(proposal.id);
   });
 
-  it('稍后处理：进待确认清单，不丢', async () => {
+  it('稍后处理：进待确认清单，不丢；旧资产确认通道已下线', async () => {
     const uid = 'user-defer';
     const { assets, approval, inbox, adapter } = await modules();
     const asset = await seedAsset(uid);
@@ -295,10 +295,10 @@ describe('三态处置', () => {
     expect(entry.urgency).toBe('confirm');
     expect(entry.assetId).toBe(asset.id);
 
-    // 处置通道：清单里的这条能直接确认。
-    const resolved = await adapter.resolveCognitionInboxItem(uid, { id: `proposal:${proposal.id}`, action: 'accept' });
-    expect(resolved).toMatchObject({ ok: true, target: 'asset_change_proposal', status: 'confirmed' });
-    expect((await assets.readAbilityAsset(uid, asset.id)).statement).toBe('稍后再说。');
+    // 旧资产变更确认已下线：清单项仍可见，但不能再确认写入。
+    await expect(adapter.resolveCognitionInboxItem(uid, { id: `proposal:${proposal.id}`, action: 'accept' }))
+      .rejects.toThrow('旧资产变更提议已下线');
+    expect((await assets.readAbilityAsset(uid, asset.id)).statement).toBe(asset.statement);
   });
 
   it('拒绝：留档 + 同一变更不再重复提交', async () => {

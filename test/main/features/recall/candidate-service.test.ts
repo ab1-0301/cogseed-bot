@@ -1993,7 +1993,8 @@ describe('candidate formation recovery boundaries', () => {
       ...candidate, id: 'candidate-conflicting-classification', suggestedType: 'template', status: 'pending_review',
     });
     // An existing commit is being recovered, not automatically accepting a new suggestion.
-    const recovered = await candidates.promoteRecallCandidate('user-a', candidate.id, { actor: 'system' });
+    // Automatic (system) promotion is retired; the user decision is the only path.
+    const recovered = await candidates.promoteRecallCandidate('user-a', candidate.id, { actor: 'user' });
     expect(recovered.candidate.status).toBe('confirmed');
     expect(recovered.receipt).toEqual(result.receipt);
     expect(recovered.decision.actor).toBe('user');

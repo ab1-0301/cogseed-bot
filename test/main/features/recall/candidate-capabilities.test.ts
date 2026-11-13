@@ -206,9 +206,9 @@ describe('Recall candidate capability — cross-entry consistency', () => {
   it('keeps the weak-evidence gate against system actors while letting users decide', async () => {
     const { userId, weak, candidates } = await realisticPool();
 
-    // 系统不得替用户把弱证据候选变成资产。
+    // 系统自动晋升已下线；用户显式确认仍是唯一沉淀路径。
     await expect(candidates.promoteRecallCandidate(userId, weak[1].id, { actor: 'system' }))
-      .rejects.toMatchObject({ code: 'nightly_automatic_approval_held', reasons: expect.arrayContaining(['candidate_requires_individual_review']) });
+      .rejects.toThrow('automatic asset promotion is retired');
 
     // 用户显式确认后可以沉淀，并且候选进入 confirmed 终态、能力随之收敛。
     const { getRecallCandidateCapabilities } = await caps();
