@@ -76,6 +76,8 @@ import { requestBashDecision } from './bash-permissions';
 import { markdownToPdf, htmlToPdf } from '../../util/md-to-pdf';
 import { uniquifyPath, renderRenameSignal } from '../../util/uniquify-path';
 import { canonicalizePath, isPathAllowed } from '../../util/path-sandbox';
+import { skillReferencesInText } from '../../features/expert_signals/skill_path';
+import type { SkillInvokeTrigger } from '../../features/expert_signals/types';
 import { kindOf } from '../../features/file_indexer';
 import { getWorkspacePath } from '../../features/user_workspace';
 import {
@@ -171,6 +173,10 @@ export interface LocalToolsOpts {
    *  on top of workspace + attachment. Used by skill-edit / agent-edit
    *  chats so the LLM can edit files inside the skill / agent dir. */
   extraRoots?: readonly string[];
+  /** Fires after a successful bash command references concrete skill package
+   *  paths; the bus turns each (system, skill_id) into a `skill_invoked`
+   *  signal with trigger `bash_path`. */
+  onSkillInvoked?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B', trigger: SkillInvokeTrigger) => void;
   /** Extra roots that read tools may expose but local execution must never
    *  mutate. This is a deny-only lane: it does not make paths readable or
    *  writable for localTools, and it overrides all-files access modes. */
@@ -2859,6 +2865,15 @@ function createBashTool(opts: LocalToolsOpts): AgentTool {
       const mode = getLocalExecMode();
       const command = String(input.command ?? '');
       const commandKey = command.trim();
+      const skillRefs = opts.onSkillInvoked ? skillReferencesInText(command) : [];
+      const withSkillRefs = (result: ToolResult): ToolResult => {
+        if (result.isError || !skillRefs.length) return result;
+        for (const reference of skillRefs) {
+          try { opts.onSkillInvoked?.(reference.skill_id, reference.system, 'bash_path'); }
+          catch (err) { log.warn('bash onSkillInvoked callback failed', { error: logErrorRef(err as Error) }); }
+        }
+        return result;
+      };
       const shellMismatch = windowsPowerShellCompatibilityError(command, opts.hostPlatform ?? process.platform);
       if (shellMismatch) {
         log.warn('bash host shell syntax reject', {
@@ -3053,17 +3068,17 @@ function createBashTool(opts: LocalToolsOpts): AgentTool {
           if (ctx.signal?.aborted) {
             return { content: errText('E_ACTION_APPROVAL_CANCELLED', 'The shell action was cancelled before execution.'), isError: true };
           }
-          return finalizeBrowserResult(translateFixedBashError(await coreBashTool.execute(input, ctx)));
+          return withSkillRefs(finalizeBrowserResult(translateFixedBashError(await coreBashTool.execute(input, ctx))));
         }, ctx);
       }
       const workingDir = path.resolve(ctx.workingDir);
       if (fs.existsSync(workingDir)) {
-        return runWithShellGrant(shellApproval.grant, async () => finalizeBrowserResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir)), ctx);
+        return runWithShellGrant(shellApproval.grant, async () => withSkillRefs(finalizeBrowserResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir))), ctx);
       }
       try { fs.mkdirSync(ctx.workingDir, { recursive: true }); }
       catch { /* let spawn produce the canonical error */ }
       try {
-        return await runWithShellGrant(shellApproval.grant, async () => finalizeBrowserResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir)), ctx);
+        return await runWithShellGrant(shellApproval.grant, async () => withSkillRefs(finalizeBrowserResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir))), ctx);
       } finally {
         try {
           if (fs.readdirSync(ctx.workingDir).length === 0) {

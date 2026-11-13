@@ -1,0 +1,800 @@
+/**
+ * KSTAR 夜间演进子链路：补跑近 24h 已收口 requirement 的 evolution card。
+ *
+ * 运行态、逐条收据和摘要都落在 evolution-nightly 集合：
+ *   runtime   正在跑的指针（进程重启后据此收尾 interrupted）
+ *   run-<id>  本轮逐条结果，运行中增量写入
+ *   last-run  摘要 + 最近 10 轮索引，给控制台和模型状态工具读
+ * 控制台只读这三份记录；不再经过 capture sweep。
+ */
+import { randomBytes } from 'node:crypto';
+
+import { createLogger } from '../../logger';
+import { safeId } from '../../storage';
+import { scheduleBootBackground, type ScheduledBootBackgroundTask } from '../../util/boot_init';
+import { hasConfiguredModel } from '../auth';
+import {
+  isWithinNightlyWindow,
+  nextNightlyRunAt,
+  readRecallCaptureSettings,
+  type RecallCaptureSettingsRecord,
+} from '../recall/capture-settings';
+import { resolveRecallCaptureModelCandidates } from '../recall/capture-model-selection';
+import { notifyCognitionWrite } from '../recall/store-events';
+import { listKstarRequirements } from './requirement-store';
+import { readKstarJsonRecord, replaceKstarJsonRecord } from './episode-store';
+import { closeKstarRequirement } from './requirement-closure';
+import {
+  evolutionCardId,
+  isEvolutionRetryExhausted,
+  readEvolutionCard,
+  type KstarEvolutionCardRecord,
+  type KstarEvolutionTarget,
+} from './evolution-card';
+import { runKstarEvolutionForRequirement } from './evolution-evaluate';
+import type { KstarRequirementRecord } from './requirement-types';
+import type { KstarJsonRecord } from './types';
+
+const log = createLogger('kstar.nightly-evolution');
+const TICK_MS = 15 * 60_000;
+const COLLECTION = 'evolution-nightly';
+const LAST_RUN_ID = 'last-run';
+const RUNTIME_ID = 'runtime';
+const RUN_PREFIX = 'run-';
+const RECENT_LIMIT = 10;
+const DAY_MS = 24 * 60 * 60_000;
+const NOTIFY_THROTTLE_MS = 500;
+const DECLINE_REASONS = new Set(['model_declined', 'no_actions', 'no_plan', 'no_reusable_lesson']);
+
+export type NightlyTrigger = 'nightly' | 'catchup' | 'manual';
+export type NightlyOutcome = 'applied' | 'awaiting_confirmation' | 'no_change'
+  | 'blocked' | 'failed' | 'declined' | 'skipped';
+
+export interface NightlyRunTarget {
+  kind: 'ontology' | 'skill';
+  status: string;
+  candidateId?: string;
+  skillId?: string;
+  proposalId?: string;
+  recordIds?: string[];
+}
+
+export interface NightlyRunItem {
+  requirementId: string;
+  conversationId?: string;
+  title: string;
+  cardId?: string;
+  outcome: NightlyOutcome;
+  reasons: string[];
+  targets: NightlyRunTarget[];
+  at: string;
+}
+
+export interface NightlyCounts {
+  scanned: number;
+  evaluated: number;
+  awaiting: number;
+  skipped: number;
+  blocked: number;
+  failed: number;
+  declined: number;
+}
+
+export interface NightlyRunRecord extends KstarJsonRecord {
+  schemaVersion: 1;
+  runId: string;
+  trigger: NightlyTrigger;
+  windowKey: string;
+  startedAt: string;
+  finishedAt?: string;
+  aborted?: boolean;
+  interrupted?: boolean;
+  items: NightlyRunItem[];
+  maintenance?: { closed: number; failed: number };
+  counts: NightlyCounts;
+}
+
+export interface NightlyRuntimeRecord extends KstarJsonRecord {
+  schemaVersion: 1;
+  running: boolean;
+  runId?: string;
+  trigger?: NightlyTrigger;
+  startedAt?: string;
+  finishedAt?: string;
+  windowKey?: string;
+  total: number;
+  done: number;
+  currentRequirementId?: string;
+  currentTitle?: string;
+  stopRequested: boolean;
+  updatedAt: string;
+}
+
+export interface NightlyRunSummary {
+  runId: string;
+  trigger: NightlyTrigger;
+  startedAt: string;
+  finishedAt?: string;
+  aborted?: boolean;
+  interrupted?: boolean;
+  counts: NightlyCounts;
+}
+
+export interface NightlyLastRunRecord extends KstarJsonRecord {
+  schemaVersion: 1;
+  lastRunAt: string;
+  windowKey: string;
+  trigger: NightlyTrigger;
+  scanned: number;
+  evaluated: number;
+  skipped: number;
+  failed: number;
+  blocked: number;
+  declined: number;
+  runId: string;
+  startedAt: string;
+  finishedAt?: string;
+  aborted?: boolean;
+  interrupted?: boolean;
+  recent: NightlyRunSummary[];
+}
+
+export interface NightlyLastRunView extends NightlyRunSummary {
+  lastRunAt: string;
+  items: NightlyRunItem[];
+}
+
+export type NightlyWindowState = 'idle' | 'running' | 'scheduled' | 'completed'
+  | 'partial' | 'failed' | 'aborted' | 'interrupted' | 'paused' | 'missed';
+
+export interface NightlyWindowStatus {
+  state: NightlyWindowState;
+  withinWindow: boolean;
+  nextRunAt?: string;
+  lastRunAt?: string;
+}
+
+export interface NightlyStatus {
+  settings: RecallCaptureSettingsRecord;
+  window: NightlyWindowStatus;
+  runtime: NightlyRuntimeRecord;
+  lastRun: NightlyLastRunView | null;
+  recentRuns: NightlyRunSummary[];
+}
+
+export interface StartNightlyEvolutionResult {
+  accepted: boolean;
+  runId?: string;
+  reason?: string;
+  pass?: Promise<NightlyRunSummary>;
+}
+
+export interface KstarNightlyEvolutionHandle {
+  stop(): void;
+}
+
+interface ActiveRun {
+  runId: string;
+  trigger: NightlyTrigger;
+  startedAt: string;
+  windowKey: string;
+  abortRequested: boolean;
+  total: number;
+}
+
+let activeNightlyRun: ActiveRun | null = null;
+
+function isDeclineReason(reason: string): boolean {
+  return DECLINE_REASONS.has(reason) || reason.startsWith('model_declined:');
+}
+
+function windowKeyOf(now: Date): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}:${now.getHours() < 12 ? 'night' : 'late'}`;
+}
+
+function terminalAt(requirement: { closedAt?: string; updatedAt: string }): string {
+  return requirement.closedAt || requirement.updatedAt;
+}
+
+function makeRunId(): string {
+  return `${RUN_PREFIX}${Date.now()}-${randomBytes(3).toString('hex')}`;
+}
+
+function boundedTitle(value: unknown): string {
+  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+}
+
+function emptyCounts(): NightlyCounts {
+  return { scanned: 0, evaluated: 0, awaiting: 0, skipped: 0, blocked: 0, failed: 0, declined: 0 };
+}
+
+function deriveCounts(items: NightlyRunItem[]): NightlyCounts {
+  const counts = emptyCounts();
+  counts.scanned = items.length;
+  for (const item of items) {
+    switch (item.outcome) {
+      case 'applied':
+      case 'no_change':
+        counts.evaluated += 1;
+        break;
+      case 'awaiting_confirmation':
+        counts.evaluated += 1;
+        counts.awaiting += 1;
+        break;
+      case 'blocked':
+        counts.blocked += 1;
+        break;
+      case 'failed':
+        counts.failed += 1;
+        break;
+      case 'declined':
+        counts.declined += 1;
+        break;
+      default:
+        counts.skipped += 1;
+    }
+  }
+  return counts;
+}
+
+/** last-run 的 skipped 沿用旧聚合口径：跳过 + 模型放弃 + 重试耗尽的阻塞卡。 */
+function legacySkippedCount(items: NightlyRunItem[], counts: NightlyCounts): number {
+  const retryBlocked = items.filter((item) => item.outcome === 'blocked' && item.reasons.includes('retry_exhausted')).length;
+  return counts.skipped + counts.declined + retryBlocked;
+}
+
+function lastReasons(card: KstarEvolutionCardRecord): string[] {
+  const attempts = Array.isArray(card.attempts) ? card.attempts : [];
+  const last = attempts.at(-1);
+  return Array.isArray(last?.reasons) ? [...last.reasons] : [];
+}
+
+function mapTargets(targets: KstarEvolutionTarget[] | undefined): NightlyRunTarget[] {
+  if (!Array.isArray(targets)) return [];
+  return targets.map((target) => target.kind === 'ontology'
+    ? {
+      kind: 'ontology' as const,
+      status: target.status,
+      candidateId: target.candidateId,
+      ...(target.recordIds?.length ? { recordIds: [...target.recordIds] } : {}),
+    }
+    : {
+      kind: 'skill' as const,
+      status: target.status,
+      skillId: target.skillId,
+      proposalId: target.proposalId,
+    });
+}
+
+function outcomeForCardStatus(status: KstarEvolutionCardRecord['status']): NightlyOutcome {
+  switch (status) {
+    case 'applied': return 'applied';
+    case 'awaiting_confirmation': return 'awaiting_confirmation';
+    case 'no_change': return 'no_change';
+    case 'blocked': return 'blocked';
+    case 'failed': return 'failed';
+    default: return 'skipped';
+  }
+}
+
+function summaryOf(record: NightlyRunRecord): NightlyRunSummary {
+  return {
+    runId: record.runId,
+    trigger: record.trigger,
+    startedAt: record.startedAt,
+    ...(record.finishedAt ? { finishedAt: record.finishedAt } : {}),
+    ...(record.aborted ? { aborted: true } : {}),
+    ...(record.interrupted ? { interrupted: true } : {}),
+    counts: record.counts || deriveCounts(Array.isArray(record.items) ? record.items : []),
+  };
+}
+
+function summaryOfView(view: NightlyLastRunView): NightlyRunSummary {
+  return {
+    runId: view.runId,
+    trigger: view.trigger,
+    startedAt: view.startedAt,
+    ...(view.finishedAt ? { finishedAt: view.finishedAt } : {}),
+    ...(view.aborted ? { aborted: true } : {}),
+    ...(view.interrupted ? { interrupted: true } : {}),
+    counts: view.counts,
+  };
+}
+
+function countsFromLastRun(record: NightlyLastRunRecord): NightlyCounts {
+  return {
+    scanned: Number(record.scanned) || 0,
+    evaluated: Number(record.evaluated) || 0,
+    awaiting: 0,
+    skipped: Number(record.skipped) || 0,
+    blocked: Number(record.blocked) || 0,
+    failed: Number(record.failed) || 0,
+    declined: Number(record.declined) || 0,
+  };
+}
+
+function notifyNightly(userId: string, runId: string): void {
+  notifyCognitionWrite(userId, COLLECTION, 'update', runId);
+}
+
+async function readRuntime(userId: string): Promise<NightlyRuntimeRecord | null> {
+  const record = await readKstarJsonRecord(userId, COLLECTION, RUNTIME_ID).catch(() => null);
+  return record ? record as NightlyRuntimeRecord : null;
+}
+
+async function readLastRun(userId: string): Promise<NightlyLastRunRecord | null> {
+  const record = await readKstarJsonRecord(userId, COLLECTION, LAST_RUN_ID).catch(() => null);
+  return record ? record as NightlyLastRunRecord : null;
+}
+
+export async function readNightlyRun(userId: string, runId: string): Promise<NightlyRunRecord | null> {
+  if (!safeId(userId)) throw new Error('invalid kstar nightly user');
+  if (!safeId(runId) || !runId.startsWith(RUN_PREFIX)) throw new Error('invalid kstar nightly run id');
+  const record = await readKstarJsonRecord(userId, COLLECTION, runId);
+  return record ? record as NightlyRunRecord : null;
+}
+
+function normalizeRuntime(record: NightlyRuntimeRecord | null): NightlyRuntimeRecord {
+  if (!record) {
+    return {
+      schemaVersion: 1, ownerId: '', id: RUNTIME_ID, running: false,
+      total: 0, done: 0, stopRequested: false, updatedAt: new Date().toISOString(),
+    };
+  }
+  return {
+    ...record,
+    running: record.running === true,
+    total: Number(record.total) || 0,
+    done: Number(record.done) || 0,
+    stopRequested: record.stopRequested === true,
+  };
+}
+
+async function writeRuntime(userId: string, runtime: NightlyRuntimeRecord): Promise<void> {
+  await replaceKstarJsonRecord(userId, COLLECTION, runtime);
+}
+
+function runtimeRecord(
+  userId: string,
+  context: ActiveRun,
+  patch: {
+    running: boolean;
+    total: number;
+    done: number;
+    currentRequirementId?: string;
+    currentTitle?: string;
+    finishedAt?: string;
+    stopRequested?: boolean;
+  },
+): NightlyRuntimeRecord {
+  return {
+    schemaVersion: 1,
+    ownerId: userId,
+    id: RUNTIME_ID,
+    running: patch.running,
+    runId: context.runId,
+    trigger: context.trigger,
+    startedAt: context.startedAt,
+    windowKey: context.windowKey,
+    total: patch.total,
+    done: patch.done,
+    ...(patch.currentRequirementId ? { currentRequirementId: patch.currentRequirementId } : {}),
+    ...(patch.currentTitle ? { currentTitle: patch.currentTitle } : {}),
+    stopRequested: patch.stopRequested ?? context.abortRequested,
+    updatedAt: new Date().toISOString(),
+    ...(patch.finishedAt ? { finishedAt: patch.finishedAt } : {}),
+  };
+}
+
+export function activeNightlyRunId(): string | null {
+  return activeNightlyRun?.runId || null;
+}
+
+/** 请求停止当前夜间演进；模型调用不可中断，会在当前 requirement 结束后停下。 */
+export function stopKstarNightlyEvolution(): boolean {
+  if (!activeNightlyRun) return false;
+  activeNightlyRun.abortRequested = true;
+  log.info('kstar nightly evolution stop requested', { runId: activeNightlyRun.runId });
+  return true;
+}
+
+async function evaluateNightlyRequirement(
+  userId: string,
+  requirement: KstarRequirementRecord,
+  modelCandidates?: readonly { provider: string; model: string }[],
+): Promise<NightlyRunItem> {
+  const at = new Date().toISOString();
+  const base = {
+    requirementId: requirement.id,
+    conversationId: requirement.conversationId,
+    title: boundedTitle(requirement.title || requirement.goalText),
+    at,
+  };
+  const cardId = evolutionCardId(requirement.id);
+  let card: KstarEvolutionCardRecord | null = null;
+  try {
+    card = await readEvolutionCard(userId, cardId);
+  } catch {
+    card = null;
+  }
+  let modelAvailable = false;
+  try {
+    modelAvailable = hasConfiguredModel().configured;
+  } catch {
+    modelAvailable = false;
+  }
+  if (!modelAvailable) {
+    return { ...base, cardId, outcome: 'skipped', reasons: ['model_not_configured'], targets: card ? mapTargets(card.targets) : [] };
+  }
+  if (card?.status === 'applied') {
+    return { ...base, cardId, outcome: 'skipped', reasons: ['already_applied'], targets: mapTargets(card.targets) };
+  }
+  if (card?.status === 'no_change') {
+    const reasons = lastReasons(card);
+    if (reasons.some(isDeclineReason)) {
+      return { ...base, cardId, outcome: 'declined', reasons, targets: mapTargets(card.targets) };
+    }
+    return { ...base, cardId, outcome: 'skipped', reasons: ['already_no_change'], targets: mapTargets(card.targets) };
+  }
+  if (card && isEvolutionRetryExhausted(card)) {
+    return { ...base, cardId, outcome: 'blocked', reasons: ['retry_exhausted', ...lastReasons(card)], targets: mapTargets(card.targets) };
+  }
+  try {
+    const result = await runKstarEvolutionForRequirement(userId, requirement.id, {
+      trigger: 'nightly_catchup',
+      ...(modelCandidates?.length ? { modelCandidates } : {}),
+    });
+    if (!result) {
+      return { ...base, cardId, outcome: 'skipped', reasons: ['no_episode'], targets: [] };
+    }
+    const reasons = lastReasons(result);
+    let outcome = outcomeForCardStatus(result.status);
+    if (outcome === 'no_change' && reasons.some(isDeclineReason)) outcome = 'declined';
+    if (result.status === 'superseded') reasons.push('superseded');
+    return {
+      ...base,
+      cardId: result.id,
+      outcome,
+      reasons: reasons.length ? reasons : [result.status],
+      targets: mapTargets(result.targets),
+    };
+  } catch (error) {
+    const code = (error as { code?: string })?.code || (error as Error)?.message || 'evolution_failed';
+    return { ...base, cardId, outcome: 'failed', reasons: [String(code)], targets: card ? mapTargets(card.targets) : [] };
+  }
+}
+
+async function finalizeNightlyRun(
+  userId: string,
+  context: ActiveRun,
+  record: NightlyRunRecord,
+  options: { aborted?: boolean; interrupted?: boolean; maintenance?: { closed: number; failed: number } },
+): Promise<NightlyRunSummary> {
+  const finishedAt = new Date().toISOString();
+  const items = Array.isArray(record.items) ? record.items : [];
+  const counts = deriveCounts(items);
+  const finalRecord: NightlyRunRecord = {
+    ...record,
+    items,
+    finishedAt,
+    counts,
+    ...(options.aborted ? { aborted: true } : {}),
+    ...(options.interrupted ? { interrupted: true } : {}),
+    ...(options.maintenance ? { maintenance: options.maintenance } : {}),
+  };
+  await replaceKstarJsonRecord(userId, COLLECTION, finalRecord);
+  await writeRuntime(userId, runtimeRecord(userId, context, {
+    running: false,
+    total: context.total,
+    done: items.length,
+    finishedAt,
+    stopRequested: false,
+  }));
+  const previous = await readLastRun(userId).catch(() => null);
+  const summary = summaryOf(finalRecord);
+  const recent = [summary, ...(previous?.recent || []).filter((row) => row.runId !== summary.runId)].slice(0, RECENT_LIMIT);
+  const lastRun: NightlyLastRunRecord = {
+    schemaVersion: 1,
+    ownerId: userId,
+    id: LAST_RUN_ID,
+    lastRunAt: context.startedAt,
+    windowKey: context.windowKey,
+    trigger: context.trigger,
+    scanned: counts.scanned,
+    evaluated: counts.evaluated,
+    skipped: legacySkippedCount(items, counts),
+    failed: counts.failed,
+    blocked: counts.blocked,
+    declined: counts.declined,
+    runId: context.runId,
+    startedAt: context.startedAt,
+    finishedAt,
+    ...(finalRecord.aborted ? { aborted: true } : {}),
+    ...(finalRecord.interrupted ? { interrupted: true } : {}),
+    recent,
+  };
+  await replaceKstarJsonRecord(userId, COLLECTION, lastRun);
+  notifyNightly(userId, context.runId);
+  log.info('kstar nightly evolution completed', {
+    userId, runId: context.runId, trigger: context.trigger, ...counts,
+    ...(finalRecord.aborted ? { aborted: true } : {}),
+    ...(finalRecord.interrupted ? { interrupted: true } : {}),
+  });
+  return summary;
+}
+
+async function runNightlyEvolutionPass(
+  userId: string,
+  context: ActiveRun,
+  initialRecord: NightlyRunRecord,
+): Promise<NightlyRunSummary> {
+  let record = initialRecord;
+  const maintenance = { closed: 0, failed: 0 };
+  let aborted = false;
+  let lastNotifyAt = 0;
+  try {
+    const now = new Date();
+    const cutoff = now.getTime() - DAY_MS;
+    const settings = await readRecallCaptureSettings(userId);
+    const modelCandidates = settings.modelCandidates.length
+      ? await resolveRecallCaptureModelCandidates(userId, settings.modelCandidates)
+      : undefined;
+    const requirements = await listKstarRequirements(userId);
+    const candidates: KstarRequirementRecord[] = [];
+    for (const requirement of requirements) {
+      if (!safeId(requirement.id)) continue;
+      if (requirement.status === 'waiting_review' && Date.parse(requirement.updatedAt) < cutoff) {
+        try {
+          await closeKstarRequirement(userId, { requirementId: requirement.id });
+          maintenance.closed += 1;
+        } catch (error) {
+          maintenance.failed += 1;
+          log.warn('kstar nightly stale closure failed', {
+            userId, requirementId: requirement.id, error: (error as Error).message,
+          });
+        }
+      }
+      if (requirement.status !== 'closed' && requirement.status !== 'abandoned') continue;
+      if (Date.parse(terminalAt(requirement)) < cutoff) continue;
+      candidates.push(requirement);
+    }
+    candidates.sort((a, b) => Date.parse(terminalAt(a)) - Date.parse(terminalAt(b)));
+    context.total = candidates.length;
+    await writeRuntime(userId, runtimeRecord(userId, context, { running: true, total: candidates.length, done: 0 }));
+    let done = 0;
+    for (const requirement of candidates) {
+      if (context.abortRequested) {
+        aborted = true;
+        break;
+      }
+      await writeRuntime(userId, runtimeRecord(userId, context, {
+        running: true,
+        total: candidates.length,
+        done,
+        currentRequirementId: requirement.id,
+        currentTitle: boundedTitle(requirement.title || requirement.goalText),
+      })).catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
+      const item = await evaluateNightlyRequirement(userId, requirement, modelCandidates);
+      const items = [...record.items, item];
+      record = { ...record, items, counts: deriveCounts(items) };
+      try {
+        await replaceKstarJsonRecord(userId, COLLECTION, record);
+      } catch (error) {
+        log.warn('kstar nightly receipt write failed', { userId, runId: context.runId, error: (error as Error).message });
+      }
+      done += 1;
+      await writeRuntime(userId, runtimeRecord(userId, context, { running: true, total: candidates.length, done }))
+        .catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
+      const nowMs = Date.now();
+      if (nowMs - lastNotifyAt >= NOTIFY_THROTTLE_MS) {
+        lastNotifyAt = nowMs;
+        notifyNightly(userId, context.runId);
+      }
+    }
+    if (context.abortRequested) aborted = true;
+  } catch (error) {
+    log.warn('kstar nightly evolution pass failed', { userId, runId: context.runId, error: (error as Error).message });
+  }
+  try {
+    return await finalizeNightlyRun(userId, context, record, { aborted, maintenance });
+  } catch (error) {
+    log.error('kstar nightly finalize failed', { userId, runId: context.runId, error: (error as Error).message });
+    await writeRuntime(userId, runtimeRecord(userId, context, {
+      running: false, total: context.total, done: record.items.length, finishedAt: new Date().toISOString(), stopRequested: false,
+    })).catch(() => undefined);
+    return summaryOf(record);
+  }
+}
+
+/** 启动一轮夜间演进：写运行态后立即返回，真实工作在后台跑。 */
+export async function startNightlyEvolution(userId: string, trigger: NightlyTrigger = 'nightly'): Promise<StartNightlyEvolutionResult> {
+  if (!safeId(userId)) throw new Error('invalid kstar nightly user');
+  if (activeNightlyRun) {
+    return { accepted: false, runId: activeNightlyRun.runId, reason: 'already_running' };
+  }
+  const startedAt = new Date().toISOString();
+  const context: ActiveRun = {
+    runId: makeRunId(),
+    trigger,
+    startedAt,
+    windowKey: windowKeyOf(new Date()),
+    abortRequested: false,
+    total: 0,
+  };
+  activeNightlyRun = context;
+  const record: NightlyRunRecord = {
+    schemaVersion: 1,
+    ownerId: userId,
+    id: context.runId,
+    runId: context.runId,
+    trigger,
+    windowKey: context.windowKey,
+    startedAt,
+    items: [],
+    counts: emptyCounts(),
+  };
+  try {
+    await replaceKstarJsonRecord(userId, COLLECTION, record);
+    await writeRuntime(userId, runtimeRecord(userId, context, { running: true, total: 0, done: 0 }));
+  } catch (error) {
+    activeNightlyRun = null;
+    throw error;
+  }
+  notifyNightly(userId, context.runId);
+  const pass = runNightlyEvolutionPass(userId, context, record);
+  const settled = pass.finally(() => {
+    if (activeNightlyRun === context) activeNightlyRun = null;
+  });
+  void settled.catch((error) => log.error('kstar nightly evolution pass failed', {
+    userId, runId: context.runId, error: (error as Error).message,
+  }));
+  return { accepted: true, runId: context.runId, pass: settled };
+}
+
+/** 同步跑完一轮（测试与旧入口用）；已在跑时返回当前轮摘要。 */
+export async function runNightlyEvolution(userId: string, trigger: NightlyTrigger = 'nightly'): Promise<NightlyRunSummary> {
+  const started = await startNightlyEvolution(userId, trigger);
+  if (!started.accepted) {
+    const existing = started.runId ? await readNightlyRun(userId, started.runId).catch(() => null) : null;
+    if (existing) return summaryOf(existing);
+    return {
+      runId: started.runId || '',
+      trigger,
+      startedAt: new Date().toISOString(),
+      counts: emptyCounts(),
+    };
+  }
+  return await started.pass!;
+}
+
+/** 进程重启后把残留的 running 运行态收尾为 interrupted，避免页面永远显示“运行中”。 */
+export async function recoverInterruptedNightlyRun(userId: string): Promise<boolean> {
+  if (!safeId(userId) || activeNightlyRun) return false;
+  const runtime = await readRuntime(userId);
+  if (!runtime?.running) return false;
+  const runId = typeof runtime.runId === 'string' ? runtime.runId : '';
+  const record = runId ? await readNightlyRun(userId, runId).catch(() => null) : null;
+  const context: ActiveRun = {
+    runId: runId || `${RUN_PREFIX}interrupted-${Date.now()}`,
+    trigger: runtime.trigger || 'nightly',
+    startedAt: runtime.startedAt || runtime.updatedAt,
+    windowKey: runtime.windowKey || windowKeyOf(new Date()),
+    abortRequested: false,
+    total: Number(runtime.total) || 0,
+  };
+  if (record) {
+    await finalizeNightlyRun(userId, context, record, { interrupted: true });
+  } else {
+    await writeRuntime(userId, runtimeRecord(userId, context, {
+      running: false, total: context.total, done: Number(runtime.done) || 0, finishedAt: new Date().toISOString(), stopRequested: false,
+    }));
+  }
+  log.warn('recovered interrupted kstar nightly run', { userId, runId: context.runId });
+  return true;
+}
+
+export function nightlyWindowStatus(
+  settings: RecallCaptureSettingsRecord,
+  lastRun: NightlyLastRunRecord | null,
+  runtime: NightlyRuntimeRecord,
+  now: Date,
+): NightlyWindowStatus {
+  const withinWindow = isWithinNightlyWindow(now, settings.nightlyStart, settings.nightlyEnd);
+  const nextRunAt = nextNightlyRunAt(now, settings.nightlyStart, settings.nightlyEnd).toISOString();
+  const lastRunAt = typeof lastRun?.lastRunAt === 'string' ? lastRun.lastRunAt : undefined;
+  const stale = lastRunAt ? Date.now() - Date.parse(lastRunAt) >= DAY_MS : false;
+  const state: NightlyWindowState = runtime.running ? 'running'
+    : lastRun?.interrupted ? 'interrupted'
+      : lastRun?.aborted ? 'aborted'
+        : stale && settings.enabled ? 'missed'
+          : lastRun ? (Number(lastRun.failed) > 0 ? (Number(lastRun.evaluated) > 0 ? 'partial' : 'failed') : 'completed')
+            : !settings.enabled ? 'paused'
+              : 'scheduled';
+  return { state, withinWindow, nextRunAt, ...(lastRunAt ? { lastRunAt } : {}) };
+}
+
+async function buildLastRunView(userId: string, record: NightlyLastRunRecord): Promise<NightlyLastRunView> {
+  const run = typeof record.runId === 'string' ? await readNightlyRun(userId, record.runId).catch(() => null) : null;
+  const items = Array.isArray(run?.items) ? run.items : [];
+  return {
+    runId: typeof record.runId === 'string' ? record.runId : '',
+    trigger: record.trigger || 'nightly',
+    startedAt: record.startedAt || record.lastRunAt || '',
+    ...(record.finishedAt ? { finishedAt: record.finishedAt } : {}),
+    ...(record.aborted ? { aborted: true } : {}),
+    ...(record.interrupted ? { interrupted: true } : {}),
+    counts: run?.counts || countsFromLastRun(record),
+    lastRunAt: record.lastRunAt || record.startedAt || '',
+    items,
+  };
+}
+
+/** 控制台唯一读入口：设置、窗口、运行态、上一轮逐条结果与最近轮索引。 */
+export async function readNightlyStatus(userId: string): Promise<NightlyStatus> {
+  if (!safeId(userId)) throw new Error('invalid kstar nightly user');
+  const [settings, runtimeRecord, lastRunRecord] = await Promise.all([
+    readRecallCaptureSettings(userId),
+    readRuntime(userId),
+    readLastRun(userId),
+  ]);
+  const runtime = normalizeRuntime(runtimeRecord);
+  const lastRun = lastRunRecord ? await buildLastRunView(userId, lastRunRecord) : null;
+  const recentRuns = Array.isArray(lastRunRecord?.recent) && lastRunRecord.recent.length
+    ? lastRunRecord.recent
+    : lastRun ? [summaryOfView(lastRun)] : [];
+  return {
+    settings,
+    window: nightlyWindowStatus(settings, lastRunRecord, runtime, new Date()),
+    runtime,
+    lastRun,
+    recentRuns,
+  };
+}
+
+export function startKstarNightlyEvolutionLoop(userId: string): KstarNightlyEvolutionHandle {
+  if (!safeId(userId)) throw new Error('invalid kstar nightly user');
+  let scheduled: ScheduledBootBackgroundTask | null = null;
+  let stopped = false;
+  const recovered = recoverInterruptedNightlyRun(userId).catch((error) => {
+    log.warn('kstar nightly recovery failed', { userId, error: (error as Error).message });
+    return false;
+  });
+
+  const scheduleNext = (delayMs: number): void => {
+    scheduled = scheduleBootBackground('kstar:nightly-evolution-run', async () => {
+      if (stopped) return;
+      await recovered;
+      try {
+        const settings = await readRecallCaptureSettings(userId);
+        if (!settings.enabled) return;
+        const record = await readLastRun(userId).catch(() => null);
+        const now = new Date();
+        const inWindow = isWithinNightlyWindow(now, settings.nightlyStart, settings.nightlyEnd);
+        const key = windowKeyOf(now);
+        const alreadyRan = record?.windowKey === key;
+        const lastRunAt = typeof record?.lastRunAt === 'string' ? record.lastRunAt : '';
+        const missedWindow = !lastRunAt || Date.now() - Date.parse(lastRunAt) >= DAY_MS;
+        const due = (!alreadyRan && inWindow) || (missedWindow && !inWindow);
+        if (!due) return;
+        await runNightlyEvolution(userId, inWindow ? 'nightly' : 'catchup');
+      } catch (error) {
+        log.warn('kstar nightly evolution tick failed', {
+          userId, error: (error as Error).message,
+        });
+      }
+    }, delayMs, { resourceClass: 'model', preferIdle: true });
+    void scheduled.promise.finally(() => {
+      scheduled = null;
+      if (!stopped) scheduleNext(TICK_MS);
+    });
+  };
+
+  scheduleNext(0);
+  return {
+    stop() {
+      stopped = true;
+      scheduled?.cancel();
+      scheduled = null;
+    },
+  };
+}

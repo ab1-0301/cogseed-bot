@@ -2,13 +2,13 @@ import { t } from '../../i18n';
 import { requireContentCategory, readContentCategory, type CognitionContentCategory } from './content-category';
 import { verifyNightlyAssetCreation } from './formation-creation-gate';
 import { attachHumanEditMetadata, attachStandingPreferenceAuthority, readStandingPreferenceAuthorityBaseline, withHumanStandingPreferenceDetailsSave } from './standing-preference-authority';
-import { withCognitionTransition, persistCognitionSource } from '../cognition_bridge';
+import { withCognitionTransition, persistCognitionSource, cognitionCompatibility } from '../cognition_bridge';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { safeId, writeJson, withJsonlLineLock } from '../../storage';
-import { recallJsonlPath, recallJsonRecordPath } from './paths';
+import { assetAuditLedgerPath, assetVersionLedgerPath, recallJsonRecordPath } from './paths';
 import { normalizeCognitionSourceRefs, cognitionSourceDependsOn, type CognitionSourceRef } from './source-service';
 import {
   appendRecallJsonlRecord, listRecallJsonlRecords, createRecallCollectionReader, readRecallJsonRecord,
@@ -465,7 +465,7 @@ async function findPersistedVersionLine(
   assetId: string,
   version: string,
 ): Promise<AbilityAssetVersionRecord | undefined> {
-  const streamPath = recallJsonlPath(userId, 'ability-asset-versions', assetId);
+  const streamPath = assetVersionLedgerPath(userId, assetId);
   let text: string;
   try {
     text = await fs.readFile(streamPath, 'utf8');
@@ -896,7 +896,15 @@ export async function reconcilePersonalProfileProjection(
   }
 }
 
-export async function listAbilityAssets(userId: string): Promise<RecallAbilityAssetRecord[]> {
+export interface ListAbilityAssetsOptions {
+  /** 运行时注入需要旧资产壳（历史 citation / 投影 / 授权），管理面默认不列。 */
+  includeLegacyAliases?: boolean;
+}
+
+export async function listAbilityAssets(
+  userId: string,
+  options: ListAbilityAssetsOptions = {},
+): Promise<RecallAbilityAssetRecord[]> {
   let names: string[];
   const reader = createRecallCollectionReader(userId, 'ability-assets');
   const unifiedIds = reader.ids;
@@ -936,7 +944,11 @@ export async function listAbilityAssets(userId: string): Promise<RecallAbilityAs
       log.warn('skipped a malformed recall ability asset', { assetId: read.id, error: (error as Error).message });
     }
   }
-  return assets.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const aliasIds = options.includeLegacyAliases
+    ? undefined
+    : new Set(Object.keys(cognitionCompatibility(userId)?.assetAliases ?? {}));
+  const visible = aliasIds ? assets.filter((asset) => !aliasIds.has(asset.id)) : assets;
+  return visible.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 /** Read a bounded set of assets by id with the same per-record degradation as
@@ -1877,7 +1889,7 @@ function scrubLegacyAuditSummary(value: unknown): string | undefined {
  *  正文一律不保留。新写入的台账摘要（`statement=N 字`）同样要活下来——它是
  *  审计的最小可读凭据，不能整条 `before/after` 删掉。 */
 async function sweepPurgedAssetAudit(userId: string, assetId: string): Promise<number> {
-  const file = recallJsonlPath(userId, 'ability-asset-audit', assetId);
+  const file = assetAuditLedgerPath(userId, assetId);
   return withJsonlLineLock(file, async () => {
     let text: string;
     try {
@@ -1990,7 +2002,7 @@ export async function sweepPurgedAbilityAssetVersionStreams(
       if ((await tombs.read(id))?.status === 'purged') await withCognitionTransition(userId, () => sweepPurgedAssetRetainedCopies(userId, id));
     } catch (error) { failures.push(error); }
   }
-  const streamsDir = path.dirname(recallJsonlPath(userId, 'ability-asset-versions', 'placeholder'));
+  const streamsDir = path.dirname(assetVersionLedgerPath(userId, 'placeholder'));
   let names: string[];
   try {
     names = await fs.readdir(streamsDir);

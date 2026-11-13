@@ -261,7 +261,6 @@ kb.summary
 kbqa.askStream
 kbqa.attachPick
 kstar.episodes.list
-kstar.experiences.list
 kstar.failures.list
 kstar.improvement.outcomes.list
 kstar.review.confirm
@@ -365,6 +364,7 @@ prefs.setTaskNotifications
 prefs.setThinkingLevel
 prefs.setTourCompleted
 produced.officePreviewHtml
+produced.officePreviewPdf
 produced.readText
 produced.writeText
 recall.assets.adoptionReceipts
@@ -426,18 +426,6 @@ recall.cleanup.run
 recall.cognitionChain.read
 recall.continuation.list
 recall.continuation.read
-recall.experiences.archive
-recall.experiences.attachToTask
-recall.experiences.list
-recall.experiences.merge
-recall.experiences.migration.preview
-recall.experiences.migration.run
-recall.experiences.migration.status
-recall.experiences.omissions
-recall.experiences.read
-recall.experiences.setStatus
-recall.experiences.setType
-recall.experiences.sourceTasks
 recall.families.rename
 recall.injections.omissions
 recall.inspection.list

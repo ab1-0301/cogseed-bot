@@ -19,16 +19,18 @@ import {
 } from './episode-store';
 import { buildGroupKstarEpisode, buildRuntimeKstarEpisode, type GroupKstarEpisodeInput, type GroupKstarMessageInput, type RuntimeKstarEpisodeInput } from './episode-builder';
 import { proposeKstarCandidates } from './extraction-service';
-import { saveKstarCandidateProposals } from './recall-bridge';
 import { createInitialKstarReview, readKstarReview, saveKstarReview, saveKstarReviewRecord } from './review-service';
 import { inferKstarReview, type KstarReviewInferenceOptions, type KstarReviewInferenceResult } from './review-inference';
 import { postKstarReviewCard } from './review-card';
 import { recordKstarImprovementOutcome } from './improvement-outcome';
+import { forecastFromSnapshot, forecastFromSnapshots, listActionSnapshots, listActionSnapshotsByTaskRef } from './action-snapshot';
 import type { KstarEpisodeRecord, KstarExtractionRunRecord, KstarReviewRecord } from './types';
 import type { WorldModelForecast } from '../recall/world-model-types';
-import type { KstarRequirementRecord } from './requirement-types';
+import type { KstarEvidenceItem, KstarForecastCheck, KstarRequirementRecord } from './requirement-types';
 import { listKstarRequirementsForTask, readConversationTaskState, readKstarRequirement } from './requirement-store';
 import { recordKstarFailure } from './failure-service';
+import { collectTaskSkillUsage } from './skill-usage';
+import { reconcileCognitionSkillVersions } from '../cognition/skill-version-reconcile';
 
 const log = createLogger('kstar.task-closure');
 const closureLocks = new Map<string, Promise<KstarClosureResult>>();
@@ -45,6 +47,8 @@ export type KstarCandidateBridge = (
   userId: string,
   proposals: ReturnType<typeof proposeKstarCandidates>,
 ) => Promise<RecallCandidateRecord[]>;
+
+const retiredCandidateBridge: KstarCandidateBridge = async () => [];
 
 export type KstarReviewInfer = (
   userId: string,
@@ -132,7 +136,7 @@ async function reconcileKstarExtraction(
 async function finishClosure(
   userId: string,
   episode: KstarEpisodeRecord,
-  bridge: KstarCandidateBridge = saveKstarCandidateProposals,
+  bridge: KstarCandidateBridge = retiredCandidateBridge,
   inferReview: KstarReviewInfer = inferKstarReview,
   options: {
     forecast?: WorldModelForecast | null;
@@ -142,6 +146,55 @@ async function finishClosure(
     conversationId?: string;
   } = {},
 ): Promise<KstarClosureResult> {
+  // 行动前快照：同 runtime session 的预测由宿主在环内冻结；终态聚合时回填
+  // forecastId，并把全部快照合并为复盘的世界模型预期（只取首条会让后续
+  // 行动的预期写了却从不参与比对）。缺失 = 没有预测，不伪造。
+  let derivedForecast: ReturnType<typeof forecastFromSnapshot> | undefined;
+  const taskSkillVersionPins: Record<string, string> = {};
+  const mergeSkillVersionPins = (snapshots: readonly { knowledgePin: { skillVersionPins: Record<string, string> } }[]) => {
+    for (const snapshot of snapshots) {
+      for (const [skillId, version] of Object.entries(snapshot.knowledgePin.skillVersionPins || {})) {
+        if (skillId && version) taskSkillVersionPins[skillId] = version;
+      }
+    }
+  };
+  if (episode.runtimeSessionId) {
+    try {
+      const snapshots = await listActionSnapshots(userId, episode.runtimeSessionId);
+      if (snapshots.length) {
+        derivedForecast = forecastFromSnapshots(snapshots)!;
+        mergeSkillVersionPins(snapshots);
+        if (!episode.forecastId) episode = { ...episode, forecastId: snapshots[0].id };
+      }
+    } catch {
+      // 快照读失败不阻断收口；复盘回落为任务文本预期。
+    }
+  }
+  if (!derivedForecast) {
+    // 群聊终态的 run id 与模型回合 id 不同；预测里落的 taskRef 是两边的
+    // 桥。时间窗隔离同一任务的其他回合，避免把旧预测算进本轮。
+    const taskRef = episode.taskId || episode.logicalRunId;
+    if (taskRef) {
+      try {
+        // episode.createdAt 是收口时刻（本地时间），不是回合开始；用运行
+        // 时长反推窗口，并留 5 分钟余量，避免把本回合预测滤掉。
+        const finishedMs = Date.parse(episode.updatedAt || episode.createdAt);
+        const startedMs = Number.isFinite(finishedMs)
+          ? finishedMs - Math.max(0, Number(episode.r.durationMs) || 0) - 5 * 60_000
+          : Number.NaN;
+        const snapshots = await listActionSnapshotsByTaskRef(userId, taskRef,
+          Number.isFinite(startedMs) ? new Date(startedMs).toISOString() : undefined,
+          Number.isFinite(finishedMs) ? new Date(finishedMs + 5 * 60_000).toISOString() : undefined);
+        if (snapshots.length) {
+          derivedForecast = forecastFromSnapshots(snapshots)!;
+          mergeSkillVersionPins(snapshots);
+          if (!episode.forecastId) episode = { ...episode, forecastId: snapshots[0].id };
+        }
+      } catch {
+        // 任务引用查找失败同样不阻断收口。
+      }
+    }
+  }
   await writeKstarEpisode(userId, episode);
   await persistAssetUsageTruth(userId, episode, options.groupMessages, options.conversationId);
   let attributionReceipts: { injectionReceipts: InjectionReceipt[]; usageReceipts: Awaited<ReturnType<typeof listAssetUsageReceipts>> } = {
@@ -188,6 +241,11 @@ async function finishClosure(
   } catch {
     // A malformed synced review is degraded; replace it with a conservative review.
   }
+  const requirement = episode.requirementId
+    ? await readKstarRequirement(userId, episode.requirementId).catch(() => null)
+    : null;
+  await reconcileCognitionSkillVersions(userId).catch(() => undefined);
+  const skillUsage = await collectTaskSkillUsage(userId, episode, taskSkillVersionPins);
   let review = storedReview;
   if (!review) {
     try {
@@ -196,9 +254,17 @@ async function finishClosure(
       // Commander 回合（不占队列）。对话历史（messages）恢复执行情境
       // （中途变更/失败/临时决策），质量与 Commander review 相当。
       const inferred = await inferReview(userId, episode, {
-        ...(options.forecast ? { forecast: options.forecast } : {}),
+        ...(options.forecast ?? derivedForecast ? { forecast: options.forecast ?? derivedForecast } : {}),
         ...(options.forecastStatus ? { forecastStatus: options.forecastStatus } : {}),
         ...(options.messages?.length ? { messages: options.messages } : {}),
+        ...(requirement ? {
+          requirement: {
+            goalText: requirement.goalText,
+            ...(requirement.rHat ? { rHat: requirement.rHat } : {}),
+            ...(requirement.completionEvidence ? { completionEvidence: requirement.completionEvidence } : {}),
+          },
+        } : {}),
+        ...(skillUsage ? { skillUsage } : {}),
         injectionReceipts: attributionReceipts.injectionReceipts,
         usageReceipts: attributionReceipts.usageReceipts,
       });
@@ -207,6 +273,8 @@ async function finishClosure(
         reviewState: inferred.reviewState,
         inferenceMethod: inferred.inferenceMethod,
         needsConfirmation: inferred.needsConfirmation,
+        ...(Object.keys(taskSkillVersionPins).length ? { skillVersionPins: taskSkillVersionPins } : {}),
+        ...(skillUsage ? { skillUsage } : {}),
       });
     } catch {
       await recordKstarFailure(userId, {
@@ -214,7 +282,11 @@ async function finishClosure(
         errorMessage: 'KSTAR review inference failed; a conservative review was stored.',
         operationKey: `review-${episode.id}`, episodeId: episode.id,
       }).catch(() => undefined);
-      review = await saveKstarReviewRecord(userId, createInitialKstarReview(episode));
+      review = await saveKstarReviewRecord(userId, {
+        ...createInitialKstarReview(episode),
+        ...(Object.keys(taskSkillVersionPins).length ? { skillVersionPins: taskSkillVersionPins } : {}),
+        ...(skillUsage ? { skillUsage } : {}),
+      });
     }
   }
   return reconcileKstarExtraction(userId, episode, review);
@@ -388,6 +460,9 @@ function confirmationReviewInput(
         : {}),
     inferenceMethod: 'user' as const,
     confirmedAt,
+    ...(current.skillVersionPins && Object.keys(current.skillVersionPins).length
+      ? { skillVersionPins: current.skillVersionPins }
+      : {}),
   };
   if (input.verdict === 'skip') return {
     ...common,
@@ -399,23 +474,23 @@ function confirmationReviewInput(
     deltaR: 0, deltaA: 0, outcome: 'met_expected', attribution: 'unclear',
     reason, confidence: 1, reviewState: 'confirmed', needsConfirmation: false,
   };
+  // 用户说没达到时保留复盘原来的归因：原来是技能/模板问题，就仍然进技能演进；
+  // 一律改写成执行问题会把用户反馈从技能链路上抹掉。
+  const preservedAttribution = current.attribution && current.attribution !== 'unclear'
+    ? current.attribution
+    : 'execution_gap';
   return {
     ...common,
     deltaR: input.verdict === 'partial' ? -0.5 : -1,
-    deltaA: 'unknown', outcome: 'worse_than_expected', attribution: 'execution_gap',
+    deltaA: 'unknown', outcome: 'worse_than_expected', attribution: preservedAttribution,
     reason, confidence: 1, reviewState: 'confirmed', needsConfirmation: false,
   };
 }
 
 /**
- * T035（US-704）：复盘确认后，这条 review 首次落**用户确认的终态**——沿
- * **同一条**改进分析链路继续，即需求级沉淀入口 `precipitateRequirementLevel`
- * （`task-level-precipitation.ts`；US-701 的采用门与四类结论都收口在那条链上）。
- *
- * 为什么不在确认里另起分析：finish / abandon / 任务切换 / 静默自动闭环全部走
- * 这一个入口（`control-service.ts` 的三处 + `runAutoClose`），确认只是让分析
- * 依据（review 的终态）变了，所以复用同一入口重跑；提交出口、采用门、结论
- * 幂等都由既有链路保证，不新增管线，也不绕开任何门。
+ * T035（US-704）：复盘确认后，这条 review 首次落**用户确认的终态**；
+ * 演进评估统一走 KSTAR evolution card（`evolution-card.ts`），由 card
+ * 决定本体/SKILL 目标。确认只改变评估依据，不另起分析管线。
  *
  * best-effort：链路异常只记日志与结论，**不回抛**——review 的终态在调用本函数
  * 之前已经落盘（`saveKstarReview`），确认失败不阻断终态，也不静默。
@@ -503,8 +578,10 @@ async function continueImprovementAnalysisAfterConfirm(
     return;
   }
   try {
-    const { precipitateRequirementLevel } = await import('./task-level-precipitation');
-    await precipitateRequirementLevel(userId, requirement);
+    const { notifyRequirementSettled } = await import('./evolution-card');
+    await notifyRequirementSettled(userId, requirement.id, 'review_confirmed');
+    const { scheduleKstarEvolution } = await import('./evolution-evaluate');
+    scheduleKstarEvolution(userId, requirement.id, 'review_confirmed');
   } catch (error) {
     log.warn('kstar confirm improvement analysis degraded', {
       userId,
@@ -524,7 +601,7 @@ export async function confirmKstarReview(
   userId: string,
   episodeId: string,
   input: ConfirmKstarReviewInput,
-  bridge: KstarCandidateBridge = saveKstarCandidateProposals,
+  bridge: KstarCandidateBridge = retiredCandidateBridge,
 ): Promise<KstarClosureResult> {
   return serializeClosure(confirmationLocks, `${userId}:${episodeId}`, async () => {
     const episode = await readKstarEpisode(userId, episodeId);
@@ -533,9 +610,29 @@ export async function confirmKstarReview(
     if (!current) throw new Error('kstar review not found');
     const review = await saveKstarReview(userId, episode, confirmationReviewInput(episode, current, input));
     const result = await reconcileKstarExtraction(userId, episode, review);
-    // review 已落终态（上面一行）→ 再沿同一改进分析链路继续（T035）。顺序有意
-    // 如此：即使链路慢/失败，用户确认的终态也已经持久化，不会被链路拖累。
-    await continueImprovementAnalysisAfterConfirm(userId, episode, review, input.verdict);
+    // 用户判定是需求验收的权威来源（R04）：回写需求收口。skip 不算判定，
+    // 不能拿它抹掉已有推断；收口失败只降级，不影响已落盘的评审终态。
+    if (episode.requirementId && input.verdict !== 'skip') {
+      try {
+        const { closeKstarRequirement } = await import('./requirement-closure');
+        const feedbackText = input.reason || input.actualResult;
+        await closeKstarRequirement(userId, {
+          requirementId: episode.requirementId,
+          userFeedback: { verdict: input.verdict, ...(feedbackText ? { text: feedbackText } : {}) },
+        });
+      } catch (error) {
+        log.warn('kstar requirement verdict closure degraded', {
+          userId, episodeId: episode.id, error: (error as Error).message,
+        });
+      }
+    }
+    // review 已落终态 → 改进分析链路放到后台继续（判断 8：同步落账、异步
+    // 加工）。用户确认的响应不等模型分析；链路失败只记日志，终态已持久化。
+    void continueImprovementAnalysisAfterConfirm(userId, episode, review, input.verdict).catch((error) => {
+      log.warn('kstar improvement analysis after confirm degraded', {
+        userId, episodeId: episode.id, error: (error as Error).message,
+      });
+    });
     return result;
   });
 }
@@ -544,6 +641,45 @@ export async function confirmKstarReview(
  *  an episode, so the review pipeline consumes the terminal evidence the
  *  Commander explicitly declared. Explicit evidence wins over message-derived
  *  text; missing evidence leaves the episode untouched. */
+/**
+ * 宿主收尾证据 → 结构化 verification。
+ *
+ * R04：任务验收由用户/宿主合同定，模型自报的 `completed` 不是通过证据。
+ * 因此失败态（failed/cancelled/timed_out）可以确定为不通过；`completed`
+ * 只记原文与状态，留给比对侧判 unknown——unknown 不等于 0，也不等于成功。
+ */
+function hostVerification(evidence: {
+  finalStatus?: 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'waiting_confirmation';
+  acceptanceEvidence: string[];
+  producedFiles: string[];
+  evidenceItems?: KstarEvidenceItem[];
+  forecastCheck?: KstarForecastCheck;
+}): { source: 'host_close'; status: 'failed' | 'unknown'; evidence: string[]; producedFiles: string[];
+  evidenceItems?: KstarEvidenceItem[]; forecastCheck?: KstarForecastCheck } | undefined {
+  // waiting_confirmation 是“目标未证实、等用户确认”，不是失败，也不是通过。
+  // 有收口校准时仍以 unknown 状态把判定带给复盘，避免校准结果只留在收口记录里。
+  if (!evidence.finalStatus) return undefined;
+  if (evidence.finalStatus === 'waiting_confirmation') {
+    if (!evidence.forecastCheck) return undefined;
+    return {
+      source: 'host_close', status: 'unknown',
+      evidence: evidence.acceptanceEvidence.slice(0, 24).map(row => String(row).slice(0, 1_000)),
+      producedFiles: evidence.producedFiles.slice(0, 50),
+      ...(evidence.evidenceItems?.length ? { evidenceItems: evidence.evidenceItems } : {}),
+      forecastCheck: evidence.forecastCheck,
+    };
+  }
+  const failed = evidence.finalStatus === 'failed' || evidence.finalStatus === 'cancelled' || evidence.finalStatus === 'timed_out';
+  return {
+    source: 'host_close',
+    status: failed ? 'failed' : 'unknown',
+    evidence: evidence.acceptanceEvidence.slice(0, 24).map(row => String(row).slice(0, 1_000)),
+    producedFiles: evidence.producedFiles.slice(0, 50),
+    ...(evidence.evidenceItems?.length ? { evidenceItems: evidence.evidenceItems } : {}),
+    ...(evidence.forecastCheck ? { forecastCheck: evidence.forecastCheck } : {}),
+  };
+}
+
 async function enrichEpisodeFromRequirementEvidence(
   userId: string,
   conversationId: string,
@@ -567,7 +703,9 @@ async function enrichEpisodeFromRequirementEvidence(
     if (evidence.producedFiles.length) {
       r.producedFiles = Array.from(new Set([...(r.producedFiles || []), ...evidence.producedFiles])).slice(0, 50);
     }
-    if (!r.finalText?.trim() && !r.producedFiles.length) return episode;
+    const verification = hostVerification(evidence);
+    if (verification) r.verification = verification;
+    if (!r.finalText?.trim() && !r.producedFiles.length && !verification) return episode;
     return { ...episode, r };
   } catch (error) {
     log.warn('kstar completion evidence merge degraded', {
@@ -856,6 +994,7 @@ async function defaultGroupMessageLoader(userId: string, conversationId: string,
     ...(message.process ? { process: message.process.slice(0, 300) } : {}),
     ...(message.recall_citations ? { recall_citations: message.recall_citations.slice(0, 12).map((citation) => ({
       asset_id: citation.asset_id,
+      ...(citation.record_id ? { record_id: citation.record_id } : {}),
       version: citation.version,
       projection_id: citation.projection_id,
       ...(citation.forecast_id ? { forecast_id: citation.forecast_id } : {}),
@@ -1064,7 +1203,7 @@ export async function runAutoClose(
         operation: 'finish',
         idempotencyKey: `auto-close-${conversationId}-${state.currentRequirementId}`,
         result: {
-          finalStatus: 'completed',
+          // 静默期不是验收：不带终态断言，收口记 unknown 等用户评审（R04）。
           finalText: 'Auto-closed after a quiet period (no further user input).',
           producedFiles: [],
           acceptanceEvidence: [],

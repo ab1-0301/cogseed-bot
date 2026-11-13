@@ -62,11 +62,13 @@ export interface ApplySkillTreeInput {
   userId: string;
   skillId: string;
   files: ReadonlyArray<{ path: string; content: string; contentHash?: string }>;
-  operation: 'install' | 'upgrade' | 'manual_edit' | 'rollback';
+  operation: 'install' | 'upgrade' | 'manual_edit' | 'rollback' | 'evolution';
   source: SkillVersionSource;
   note?: string;
   expectedManifestHash?: string;
   expectedCurrentRevisionId?: string;
+  /** Merge into the installed `_meta.json`; ignored by the tree snapshot. */
+  extraMetadata?: Record<string, unknown>;
   onVersionCommitted?: (record: SkillVersionRecord) => Promise<void>;
 }
 
@@ -135,7 +137,7 @@ export async function applySkillTreeVersion(input: ApplySkillTreeInput): Promise
   const lockKey = path.join(finalDir, '.cogseed-version-lock');
   return fileEditLock(lockKey).runExclusive(async () => {
     const target = snapshotSkillFiles(input.files);
-    const existingSkill = await skills.getCustomSkill(input.skillId);
+    const existingSkill = await skills.getCustomSkillForUser(input.userId, input.skillId);
     const current = existingSkill?.dir ? await captureSkillTree(existingSkill.dir) : undefined;
     if (input.expectedManifestHash !== undefined
       && current?.manifestHash !== input.expectedManifestHash) {
@@ -173,6 +175,12 @@ export async function applySkillTreeVersion(input: ApplySkillTreeInput): Promise
       await fs.mkdir(stageDir, { recursive: true });
       await materializeSkillTree(stageDir, target.files);
       if (existingSkill?.dir) await copyIgnoredMetadata(existingSkill.dir, stageDir);
+      if (input.extraMetadata && Object.keys(input.extraMetadata).length) {
+        const metaFile = path.join(stageDir, '_meta.json');
+        let currentMeta: Record<string, unknown> = {};
+        try { currentMeta = JSON.parse(await fs.readFile(metaFile, 'utf8')) as Record<string, unknown>; } catch { /* start fresh */ }
+        await fs.writeFile(metaFile, JSON.stringify({ ...currentMeta, ...input.extraMetadata }, null, 2) + '\n', 'utf8');
+      }
       await scanStagedTree(input.userId, input.skillId, stageDir);
       journal.phase = 'staged';
       await writeMutationJournal(journal);

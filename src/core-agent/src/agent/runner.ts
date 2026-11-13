@@ -247,6 +247,10 @@ export function partitionToolBatches<T>(
  *  identical tool calls, force-stop the run after this many. */
 export const LOOP_WARN = 3;
 export const LOOP_HARD = 5;
+/** While an open KSTAR task is in its work phase, assistant text is trace.
+ *  Exceeding this budget aborts the round so the answer is not generated
+ *  before finish and then generated again afterwards. */
+export const WORK_PHASE_TEXT_BUDGET = 400;
 
 /** Near-duplicate loop_detection: nudge after this many CONSECUTIVE calls that
  *  are identical except for volatile id/timestamp
@@ -270,7 +274,7 @@ export const READ_ONLY_STREAK_HARD = 20;
 const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "read_file", "stat_file", "search_files", "grep_files",
   "search_mate_kb", "list_connector_tools", "cognition_ontology_query",
-  "transcript_corrections_query", "list_task_experiences", "read_task_experience",
+  "transcript_corrections_query",
 ]);
 
 /** Compaction skips a pass that would free less than this fraction of the context
@@ -1002,6 +1006,15 @@ export class AgentRunner {
     let spinConvergenceNudgeSent = false;
     let elapsedConvergenceNudgeSent = false;
     let terminalCompletionNudgeSent = false;
+    // Set by ToolResult.finalizeWithPrompt: the tool phase is closed for the
+    // rest of this run. Later model calls carry no tools and this delivery
+    // control, so the reply is generated after the loop finished.
+    let deliveryPrompt: string | null = null;
+    // An open tracked task runs in a work phase: assistant text before finish
+    // is trace, not the reply. The runner withholds it, caps its length, and
+    // refuses a text-only answer until a tool result closes the phase.
+    let workPhaseActive = [...this.tools.values()].some((tool) => tool.workPhase === true);
+    let workPhaseFinalNudgeSent = false;
 
     // loop_detection state (run-scoped): a runaway agent emits the SAME tool
     // call (name + args) over and over. We count CONSECUTIVE identical calls
@@ -1042,7 +1055,8 @@ export class AgentRunner {
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
         params.signal?.throwIfAborted();
-        const toolDefs = [...this.tools.values()].map(toToolDefinition);
+        // Delivery round: the loop already closed, so the model gets no tools.
+        const toolDefs = deliveryPrompt ? [] : [...this.tools.values()].map(toToolDefinition);
 
         const prepareContextStartedAt = Date.now();
         yield* this.prepareContextBeforeModelCall(
@@ -1117,6 +1131,15 @@ export class AgentRunner {
         );
         activeProviderStartedAt = Date.now();
         providerEmittedContent = false;
+        // A work-phase round can be aborted mid-stream when assistant text
+        // exceeds its trace budget, so the same answer is not generated twice
+        // (once before finish and once after). The round abort is combined with
+        // the run signal; a user abort still wins.
+        const roundAbort = new AbortController();
+        const roundSignal = params.signal
+          ? AbortSignal.any([params.signal, roundAbort.signal])
+          : roundAbort.signal;
+        let workPhaseBudgetExceeded = false;
         const streamIter = provider.stream({
           model: modelId,
           // Only the real provider turn injects per-turn ephemeral context;
@@ -1136,7 +1159,7 @@ export class AgentRunner {
           // pi-ai falls back to the model's real cap. Auxiliary calls
           // (compaction summary / reflection below) keep their own small caps.
           maxTokens: this.config.models.catalog[modelId]?.maxOutputTokens,
-          signal: params.signal,
+          signal: roundSignal,
           cacheRetention: params.cacheRetention,
           sessionId: this.session.getSessionId(),
           requestMetadata: modelRequestMetadata,
@@ -1162,14 +1185,20 @@ export class AgentRunner {
           withheldText = "";
           yield { type: "text_delta", text };
         };
+        try {
         for await (const ev of streamIter) {
           if (ev.type === "text_delta" || ev.type === "thinking_delta"
             || ev.type === "tool_use_start" || ev.type === "tool_use_delta"
             || (ev.type === "message_end" && ev.content?.length)) providerEmittedContent = true;
           if (ev.type === "text_delta") {
             streamText += ev.text;
-            if (responseGateRequired) withheldText += ev.text;
+            if (responseGateRequired || (workPhaseActive && !deliveryPrompt)) withheldText += ev.text;
             else yield { type: "text_delta", text: ev.text };
+            if (workPhaseActive && !deliveryPrompt && withheldText.length > WORK_PHASE_TEXT_BUDGET) {
+              workPhaseBudgetExceeded = true;
+              roundAbort.abort();
+              break;
+            }
           } else if (ev.type === "thinking_delta") {
             // 思考流透传。
             if (ev.delta) yield { type: "thinking_delta", delta: ev.delta };
@@ -1222,6 +1251,25 @@ export class AgentRunner {
           } else if (ev.type === "error") {
             throw ev.error;
           }
+        }
+        } catch (error) {
+          if (!workPhaseBudgetExceeded) throw error;
+        }
+        if (workPhaseBudgetExceeded) {
+          if (activeProviderStartedAt !== undefined) {
+            timings.providerMs += Math.max(0, Date.now() - activeProviderStartedAt);
+            activeProviderStartedAt = undefined;
+          }
+          pendingRequestControls.push(
+            "The host stopped a premature answer: the KSTAR task is still open. Do not write the final answer before finish. "
+            + "Continue the work with tools; when it is done, call kstar_task finish with evidence. The final reply is written once after finish.",
+          );
+          log.warn("work-phase text budget exceeded", {
+            budget: WORK_PHASE_TEXT_BUDGET,
+            withheldChars: withheldText.length,
+          });
+          attempt = -1;
+          continue;
         }
         timings.providerMs += Math.max(0, Date.now() - activeProviderStartedAt);
         activeProviderStartedAt = undefined;
@@ -1324,9 +1372,28 @@ export class AgentRunner {
           if (terminalSteer.length > 0) {
             retainForegroundTurn();
             this.session.completeActiveTurn();
+            // The next turn is a fresh loop and must get its tools back.
+            deliveryPrompt = null;
             this.appendSteerMessages(terminalSteer, true);
             attempt = -1;
             continue;
+          }
+          if (workPhaseActive && !deliveryPrompt) {
+            if (!workPhaseFinalNudgeSent) {
+              workPhaseFinalNudgeSent = true;
+              pendingRequestControls.push(
+                "The KSTAR task is still open: do not write the final answer yet. Continue the work and call kstar_task finish with evidence; "
+                + "the final reply is written once after finish.",
+              );
+              log.warn("premature final text while kstar work phase is active");
+              attempt = -1;
+              continue;
+            }
+            // One nudge was already sent. Accept the text as a last resort
+            // rather than loop forever; the task remains open in the store.
+            log.warn("kstar work phase still open after final nudge", {
+              replyChars: turnText.trim().length,
+            });
           }
           const unfinishedPlanSteps = unfinishedExecutionPlanStepLabels(this.session.getExecutionPlan());
           if (
@@ -1334,6 +1401,9 @@ export class AgentRunner {
             && !params.suppressExecutionPlanInstructions
             && !hasExplicitTerminalBoundary(turnText)
             && !terminalCompletionNudgeSent
+            // The loop already closed; the delivery round is the answer, not
+            // a premature completion.
+            && !deliveryPrompt
           ) {
             terminalCompletionNudgeSent = true;
             pendingRequestControls.push(
@@ -1647,6 +1717,7 @@ export class AgentRunner {
         // commit synthetic skipped results for them so the tool_use/tool_result
         // invariant stays valid without executing stale side effects.
         let endTurnRequested = false;
+        let finalizeRequested = false;
         const budgetSkippedToolNames: string[] = [];
         const recordCappedToolEntry = (call: ToolUseCall) => {
           toolNamesSet.add(call.name);
@@ -1749,6 +1820,11 @@ export class AgentRunner {
             );
             if (outcome.skipped) budgetSkippedToolNames.push(call.name);
             else recordToolObservation(recentToolObservations, call.name, toolResult.content, !!toolResult.isError);
+            if (!outcome.aborted && !outcome.stalled && !toolResult.isError && toolResult.finalizeWithPrompt) {
+              finalizeRequested = true;
+              deliveryPrompt ??= toolResult.finalizeWithPrompt;
+            }
+            if (typeof toolResult.workPhase === "boolean") workPhaseActive = toolResult.workPhase;
             if (!outcome.aborted && !outcome.stalled && toolResult.endTurn) {
               endTurnRequested = true;
             }
@@ -1769,7 +1845,7 @@ export class AgentRunner {
               permanentToolErrors++;
               log.warn(`Tool ${call.name} returned error: ${toolResult.content.slice(0, 150)}`);
             }
-            if (endTurnRequested) {
+            if (endTurnRequested || finalizeRequested) {
               terminalBatchIndex = batchIndex;
               break;
             }
@@ -1850,6 +1926,11 @@ export class AgentRunner {
             );
             if (c.skipped) budgetSkippedToolNames.push(call.name);
             else recordToolObservation(recentToolObservations, call.name, c.result.content, !!c.result.isError);
+            if (!c.aborted && !c.stalled && !c.result.isError && c.result.finalizeWithPrompt) {
+              finalizeRequested = true;
+              deliveryPrompt ??= c.result.finalizeWithPrompt;
+            }
+            if (typeof c.result.workPhase === "boolean") workPhaseActive = c.result.workPhase;
             if (!c.aborted && !c.stalled && c.result.endTurn) {
               endTurnRequested = true;
             }
@@ -1873,21 +1954,24 @@ export class AgentRunner {
             flushDeferredToolImages();
             throw new Error("Run aborted");
           }
-          if (endTurnRequested) {
+          if (endTurnRequested || finalizeRequested) {
             terminalBatchIndex = batchIndex;
             break;
           }
         }
 
-        if (endTurnRequested && terminalBatchIndex >= 0) {
+        if ((endTurnRequested || finalizeRequested) && terminalBatchIndex >= 0) {
+          const skipMessage = finalizeRequested
+            ? "A prior terminal tool closed the execution loop before this tool could run; no further tools are available."
+            : terminalSkipMessage;
           for (let i = terminalBatchIndex + 1; i < toolBatches.length; i++) {
             for (const call of toolBatches[i]) {
               yield { type: "tool_start", id: call.id, name: call.name, input: call.input };
-              commitToolResult(call, { content: terminalSkipMessage, isError: true });
+              commitToolResult(call, { content: skipMessage, isError: true });
               recordCompletedToolWork(
                 this.session,
                 call,
-                { content: terminalSkipMessage, isError: true },
+                { content: skipMessage, isError: true },
                 "skipped",
                 compactionCount,
               );
@@ -1895,7 +1979,7 @@ export class AgentRunner {
                 type: "tool_end",
                 id: call.id,
                 name: call.name,
-                result: terminalSkipMessage,
+                result: skipMessage,
                 isError: true,
                 durationMs: 0,
               };
@@ -1911,6 +1995,7 @@ export class AgentRunner {
         // The cap stops actual tool execution. One bounded, tool-free closure
         // may explain the receipts, but must not resume the agent loop.
         if (toolCallBudget && toolCallBudget.executed >= toolCallBudget.limit
+            && !finalizeRequested
             && (!endTurnRequested || budgetSkippedToolNames.length > 0)) {
           const fallbackText = buildToolLoopLimitFallback({
             maxToolLoops, toolLoops, toolCallBudget,
@@ -2068,17 +2153,22 @@ export class AgentRunner {
         // THIS run (as user turns) after the committed tool results and before
         // the next LLM call, so the agent course-corrects instead of finishing a
         // now-stale task. (The no-tool terminal path above drains the same way.)
-        this.foldSteer(params);
+        // A steer that arrived after the loop closed waits for the next turn:
+        // folding it into the tool-free delivery round would answer it blind.
+        if (!deliveryPrompt) this.foldSteer(params);
 
         // loop_detection: deliver the one-time warn nudge (armed above) so the
-        // model sees it on the next round, after the tool results.
-        if (pendingLoopNudge) {
+        // model sees it on the next round, after the tool results. A closed
+        // loop must not be told to keep working.
+        if (deliveryPrompt) {
+          pendingLoopNudge = null;
+        } else if (pendingLoopNudge) {
           pendingRequestControls.push(pendingLoopNudge);
           log.warn("loop_detection: nudged the model after repeated identical tool calls");
           pendingLoopNudge = null;
         }
 
-        if (!toolLoopLimitNudgeSent && shouldNudgeToolLoopLimit(toolLoops, maxToolLoops)) {
+        if (!deliveryPrompt && !toolLoopLimitNudgeSent && shouldNudgeToolLoopLimit(toolLoops, maxToolLoops)) {
           pendingRequestControls.push(buildToolLoopLimitNudge({
             maxToolLoops,
             toolLoops,
@@ -2095,7 +2185,8 @@ export class AgentRunner {
         }
 
         const runElapsedMs = Math.max(0, Date.now() - startTime);
-        if (!elapsedConvergenceNudgeSent
+        if (!deliveryPrompt
+            && !elapsedConvergenceNudgeSent
             && !toolLoopLimitNudgeSent
             && shouldNudgeElapsedConvergence(runElapsedMs, toolLoops)) {
           pendingRequestControls.push(buildElapsedConvergenceNudge({ elapsedMs: runElapsedMs, toolLoops, maxToolLoops, suppressExecutionPlanInstructions: params.suppressExecutionPlanInstructions }));
@@ -2115,7 +2206,7 @@ export class AgentRunner {
         // real "latest user text" and reconciliation treats it as a new user
         // instruction — flipping the plan anchor and unlocking scope revision
         // (the exact contamination the internal-control invariant above forbids).
-        if (!spinConvergenceNudgeSent && shouldNudgeSpinConvergence(
+        if (!deliveryPrompt && !spinConvergenceNudgeSent && shouldNudgeSpinConvergence(
           compactionCount,
           toolLoops,
           maxToolLoops,
@@ -2129,6 +2220,12 @@ export class AgentRunner {
             toolLoops,
             maxToolLoops,
           });
+        }
+
+        // The loop just closed. The next call is the delivery round: no tools,
+        // and this control is the last instruction the model sees.
+        if (finalizeRequested && deliveryPrompt) {
+          pendingRequestControls.push(deliveryPrompt);
         }
 
         // Reset retry counter on successful tool loop iteration

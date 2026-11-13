@@ -124,6 +124,26 @@ export interface KstarAttributionDetail {
   source: 'deterministic' | 'model' | 'user';
 }
 
+export interface KstarSkillUsageEntry {
+  skillId: string;
+  version: string;
+  revisionId?: string;
+  system: 'A.custom' | 'A.platform' | 'B';
+  invokedTurns: number;
+  lastInvokedAt: string;
+  source: 'signal' | 'session_path' | 'pin_fallback';
+}
+
+export type KstarSkillUsage = Record<string, KstarSkillUsageEntry>;
+
+export interface KstarSkillTarget {
+  mode: 'existing' | 'new' | 'none';
+  skillId?: string;
+  version?: string;
+  suggestedSkillId?: string;
+  reason?: string;
+}
+
 export interface KstarReviewRecord extends KstarJsonRecord {
   schemaVersion: 1;
   episodeId: string;
@@ -150,6 +170,15 @@ export interface KstarReviewRecord extends KstarJsonRecord {
   /** Optional evidence-bound secondary cause(s). Legacy Reviews omit this
    *  field and remain readable. */
   attributionDetails?: KstarAttributionDetail[];
+  /** 预测声明的知识 vs 本轮读取回执的核对结果；旧复盘缺省。 */
+  knowledgeAudit?: import('./knowledge-audit').KstarKnowledgeAudit;
+  /** 这次任务实际用过的认知技能与版本（来自行动前快照）；
+   *  技能演进据此指到具体技能，旧复盘缺省。 */
+  skillVersionPins?: Record<string, string>;
+  /** 这次任务实际读过的技能（来自 skill_invoked 信号）；旧复盘缺省。 */
+  skillUsage?: KstarSkillUsage;
+  /** 复盘指名的技能目标；旧复盘缺省。 */
+  skillTarget?: KstarSkillTarget;
   evidenceRefs: CognitionSourceRef[];
   createdAt: string;
   updatedAt: string;
@@ -209,9 +238,6 @@ export interface KstarExtractionRunRecord extends KstarJsonRecord {
   status: 'created' | 'partial' | 'degraded' | 'failed';
   /** Result ids are populated when the requirement-level extraction pass runs. */
   createdAssetIds?: string[];
-  /** 经验条目产出（specs/016 T014，加法式可选）：create 型提案分流写入
-   *  `experiences` 集合的 id。旧记录没有该字段，读取零影响。 */
-  experienceIds?: string[];
   mergedIntoIds?: string[];
   updateCandidateIds?: string[];
   failureIds?: string[];

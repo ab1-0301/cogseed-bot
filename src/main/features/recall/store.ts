@@ -9,6 +9,8 @@ import { appendJsonlAtomic, removeJsonlRecords, removeJsonlStream, safeId, write
 import { fileEditLock } from '../../util/locks';
 import { notifyCognitionWrite } from './store-events';
 import {
+  assetAuditLedgerPath,
+  assetVersionLedgerPath,
   recallJsonRecordPath,
   recallJsonlPath,
   recallMigrationsPath,
@@ -27,6 +29,14 @@ const MIGRATIONS_RECORD_ID = 'recall-migrations';
 
 function assertSafeRecordId(value: string): void {
   if (!safeId(value)) throw new Error('invalid recall record id');
+}
+
+/** 资产版本/审计自旧库退休后归本体名下：知识事实只有 doc.objects 一份，
+ *  这两条是不可变支撑账，随认知主档一起备份与删除。 */
+function recallJsonlPathFor(userId: string, collection: string, stream: string): string {
+  if (collection === 'ability-asset-versions') return assetVersionLedgerPath(userId, stream);
+  if (collection === 'ability-asset-audit') return assetAuditLedgerPath(userId, stream);
+  return recallJsonlPath(userId, collection, stream);
 }
 
 function assertPlainObject(value: unknown): asserts value is Record<string, unknown> {
@@ -227,7 +237,7 @@ export async function appendRecallJsonlRecord(
   stream: string,
   record: RecallJsonRecord,
 ): Promise<RecallJsonRecord> {
-  const streamPath = recallJsonlPath(userId, collection, stream);
+  const streamPath = recallJsonlPathFor(userId, collection, stream);
   const recordId = typeof record?.id === 'string' ? record.id : '';
   const validated = validateRecallRecord(userId, recordId, record);
   // 版本流追加前复核 purged 状态，拒绝清除后的迟到写入，防止正文复活。
@@ -268,7 +278,7 @@ export async function removeRecallJsonlStream(
   collection: string,
   stream: string,
 ): Promise<void> {
-  const streamPath = recallJsonlPath(userId, collection, stream);
+  const streamPath = recallJsonlPathFor(userId, collection, stream);
   const { existed } = await removeJsonlStream(streamPath);
   if (!existed) return;
   notifyCognitionWrite(userId, collection, 'remove');
@@ -291,7 +301,7 @@ export async function removeRecallJsonlRecords(
   keep: (record: RecallJsonRecord) => boolean,
   options?: { dropMalformedLines?: boolean },
 ): Promise<{ kept: number; removed: number; droppedMalformed?: number }> {
-  const streamPath = recallJsonlPath(userId, collection, stream);
+  const streamPath = recallJsonlPathFor(userId, collection, stream);
   if (!(await fileExists(streamPath))) return { kept: 0, removed: 0 };
   const result = await removeJsonlRecords(streamPath, keep, options);
   if (result.removed > 0) notifyCognitionWrite(userId, collection, 'remove');
@@ -314,7 +324,7 @@ export async function listRecallJsonlRecords(
   limit = 200,
   options?: { skipMalformedLines?: boolean },
 ): Promise<RecallJsonRecord[]> {
-  const streamPath = recallJsonlPath(userId, collection, stream);
+  const streamPath = recallJsonlPathFor(userId, collection, stream);
   let rawText: string;
   try {
     rawText = await fs.readFile(streamPath, 'utf8');

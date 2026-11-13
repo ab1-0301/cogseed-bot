@@ -37,12 +37,9 @@
 
 
     'proof-rate',
-    'nightly-toggle', 'nightly-scan-now', 'nightly-scan-stop', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset', 'nightly-window-save', 'nightly-window-reset',
-    'related-overflow-merge', 'related-overflow-keep', 'related-overflow-retry',
-
-    // 经验目录管理：四个管理动作 + 迁移执行；preview/status
-    // 是只读扫描，不进 pending 集（与 refresh 的口径不同：它们有各自的载入态）。
-    'experience-status-toggle', 'experience-set-type', 'experience-merge', 'experience-archive', 'experience-migration-run',
+    'nightly-toggle', 'nightly-run-now', 'nightly-run-stop', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset', 'nightly-window-save', 'nightly-window-reset',
+    // 认知技能归属：只改标记与本体指针，不新建技能存储。
+    'skill-cognition-mark', 'skill-cognition-unmark', 'skill-evolution-rollback', 'skill-evolution-confirm', 'skill-evolution-promote',
 
     // 「记一条」保存：走 recall.candidates.save 产生候选。
   ]);
@@ -115,6 +112,68 @@
   }
 
   function bindEvents(root) {
+    const skillCandidateFilter = (skill) => skill
+      && skill.source === 'custom'
+      && skill.cognitionOwned !== true
+      && skill.category !== 'external'
+      && !skill.ownerAgent;
+    const fetchSkillHomeState = async () => {
+      try {
+        const [homeResponse, listResponse, evolutionResponse, usageResponse] = await Promise.all([
+          window.cogseed.invoke('cognition.twoHomes.read', { home: 'skill' }),
+          window.cogseed.invoke('skills.list'),
+          window.cogseed.invoke('skills.evolution.list', {}),
+          window.cogseed.invoke('cognition.skillUsage', {}),
+        ]);
+        const payload = homeResponse && homeResponse.ok && homeResponse.result ? homeResponse.result : homeResponse;
+        const all = listResponse && Array.isArray(listResponse.skills) ? listResponse.skills : [];
+        S.skillHome = { ...(payload || {}), loaded: true, loading: false };
+        S.skillCandidates = { items: all.filter(skillCandidateFilter), loaded: true, loading: false };
+        S.skillEvolution = {
+          items: evolutionResponse && Array.isArray(evolutionResponse.proposals) ? evolutionResponse.proposals : [],
+          loaded: true, loading: false,
+        };
+        S.skillUsage = { report: usageResponse?.report || null, loaded: true, loading: false };
+      } catch (error) {
+        S.skillHome = { loaded: true, loading: false, items: [], error: String(error?.message || error) };
+        S.skillCandidates = { loaded: true, loading: false, items: [], error: String(error?.message || error) };
+        S.skillEvolution = { items: [], loaded: true, loading: false };
+        S.skillUsage = { report: null, loaded: true, loading: false };
+      }
+      NS.render();
+    };
+    const reloadSkillHomeState = async () => {
+      S.skillHome = { ...(S.skillHome || {}), loaded: false, loading: true };
+      S.skillCandidates = { ...(S.skillCandidates || {}), loaded: false, loading: true };
+      NS.render();
+      await fetchSkillHomeState();
+    };
+    // 技能库是懒加载特性：从认知技能页跳过去前先确保 skills.js 已装载。
+    const openSkillLibrary = (skillId) => {
+      if (!skillId) return;
+      if (typeof window.openSkillLibraryById === 'function') {
+        window.openSkillLibraryById(skillId);
+        return;
+      }
+      if (typeof window.loadRendererFeature !== 'function') return;
+      void window.loadRendererFeature('skills').then(() => {
+        if (typeof window.openSkillLibraryById === 'function') window.openSkillLibraryById(skillId);
+      });
+    };
+    const openCognitionSkillCreate = () => {
+      const showCreate = () => {
+        // 创建弹窗属于连接页的 DOM；先切到技能库，否则弹窗挂在隐藏容器里。
+        if (typeof setView === 'function') setView('skills');
+        if (typeof window.openSkillModalForCognition === 'function') window.openSkillModalForCognition();
+        else if (typeof window.openSkillModal === 'function') window.openSkillModal();
+      };
+      if (typeof window.openSkillModalForCognition === 'function' || typeof window.openSkillModal === 'function') {
+        showCreate();
+        return;
+      }
+      if (typeof window.loadRendererFeature !== 'function') return;
+      void window.loadRendererFeature('skills').then(showCreate);
+    };
     root.addEventListener('click', async (event) => {
       const openMore = root.querySelector && root.querySelector('.ca-more-wrap [data-asset-more]');
       if (openMore && !openMore.hidden && !event.target.closest('.ca-more-wrap')) {
@@ -126,8 +185,7 @@
       if (assetRow) {
         if (S.route.name === 'overview' && NS.library && !(await NS.library.guardNavigation())) return;
         if (S.route.name === 'activity' && NS.activityController && !(await NS.activityController.guardNavigation())) return;
-        router.go({ name: 'overview', assetId: assetRow.dataset.goAsset });
-        NS.library?.revealAsset(assetRow.dataset.goAsset);
+        router.go({ name: 'ontology', objectId: assetRow.dataset.goAsset });
         return;
       }
       const el = event.target.closest('[data-act]');
@@ -161,10 +219,7 @@
             const name = S.route.candidateId ? 'review'
               : (S.route.captureId || S.route.name === 'activity' || S.route.name === 'settings') ? 'activity'
                 : 'overview';
-            // 经验详情兜底落「我的认知」经验档。
-            const category = name === 'overview'
-              ? (S.route.experienceId || String(S.route.category || '') === 'experiences' ? 'experiences' : String(S.route.category || ''))
-              : '';
+            const category = name === 'overview' ? String(S.route.category || '') : '';
             router.go({ name, category });
             break;
           }
@@ -186,6 +241,96 @@
             break;
           // 旧个人本体候选先转入 Recall 共同审核；不再直写 USER.md / MEMORY.md。
           case 'tab': router.go({ name: id }); break;
+          case 'open-skill': router.go({ name: 'skill', skillId: id }); break;
+          case 'close-skill': router.go({ name: 'skill', skillId: '' }); break;
+          case 'skill-cognition-mark': {
+            if (!id) break;
+            const response = await window.cogseed.invoke('cognition.skills.mark', { skillId: id, source: 'manual' });
+            if (!response || response.ok !== true) throw new Error(T('cognition.skill_mark_failed', '纳入认知技能失败'));
+            NS.toast(T('cognition.skill_mark_done', '已纳入认知技能'));
+            await reloadSkillHomeState();
+            break;
+          }
+          case 'skill-cognition-unmark': {
+            if (!id) break;
+            const confirmed = await uiConfirm({
+              message: T('cognition.skill_unmark_confirm', '移出认知技能不会删除技能包，仍可在「技能库」使用。确定移出？'),
+              okLabel: T('cognition.skill_unmark_ok', '移出'),
+              cancelLabel: T('common.cancel', '取消'),
+            });
+            if (!confirmed) break;
+            const response = await window.cogseed.invoke('cognition.skills.unmark', { skillId: id });
+            if (!response || response.ok !== true) throw new Error(T('cognition.skill_unmark_failed', '移出认知技能失败'));
+            NS.toast(T('cognition.skill_unmark_done', '已移出认知技能，技能包仍保留'));
+            await reloadSkillHomeState();
+            break;
+          }
+          case 'skill-cognition-manage':
+            openSkillLibrary(id);
+            break;
+          case 'skill-cognition-new':
+            openCognitionSkillCreate();
+            break;
+          case 'skill-evolution-confirm': {
+            if (!id || !el.dataset.proposal) break;
+            const confirmed = await uiConfirm({
+              message: T('cognition.skill_evolution_confirm_message', '确认创建这个技能包？确认后仍需晋升才安装。'),
+              okLabel: T('cognition.skill_evolution_confirm', '确认创建'),
+              cancelLabel: T('common.cancel', '取消'),
+            });
+            if (!confirmed) break;
+            const response = await window.cogseed.invoke('skills.evolution.confirm', {
+              skillId: id, proposalId: el.dataset.proposal, acknowledgedAt: new Date().toISOString(),
+            });
+            if (!response?.result?.confirmed) {
+              throw new Error(T('cognition.skill_evolution_confirm_failed', '确认失败：{reason}', {
+                reason: response?.result?.reason || '',
+              }));
+            }
+            NS.toast(T('cognition.skill_evolution_confirmed', '已确认'));
+            await reloadSkillHomeState();
+            break;
+          }
+          case 'skill-evolution-promote': {
+            if (!id || !el.dataset.proposal) break;
+            const confirmed = await uiConfirm({
+              message: T('cognition.skill_evolution_promote_message', '把已确认的技能包安装到本机？会生成版本记录。'),
+              okLabel: T('cognition.skill_evolution_promote', '晋升'),
+              cancelLabel: T('common.cancel', '取消'),
+            });
+            if (!confirmed) break;
+            const response = await window.cogseed.invoke('skills.evolution.promote', {
+              skillId: id, proposalId: el.dataset.proposal, acknowledgedAt: new Date().toISOString(),
+            });
+            if (!response?.result?.promoted) {
+              throw new Error(T('cognition.skill_evolution_promote_failed', '晋升失败：{reason}', {
+                reason: response?.result?.reason || '',
+              }));
+            }
+            NS.toast(T('cognition.skill_evolution_promoted_toast', '已安装'));
+            await reloadSkillHomeState();
+            break;
+          }
+          case 'skill-evolution-rollback': {
+            if (!id || !el.dataset.proposal) break;
+            const confirmed = await uiConfirm({
+              message: T('cognition.skill_rollback_confirm', '退回这个技能到晋升前的版本？这次晋升会被标记为已回退。'),
+              okLabel: T('cognition.skill_rollback_ok', '退回'),
+              cancelLabel: T('common.cancel', '取消'),
+            });
+            if (!confirmed) break;
+            const response = await window.cogseed.invoke('skills.evolution.rollback', {
+              skillId: id, proposalId: el.dataset.proposal,
+            });
+            if (!response?.ok || !response.rolledBack) {
+              throw new Error(T('cognition.skill_rollback_failed', '退回失败：{reason}', {
+                reason: response?.reason || '',
+              }));
+            }
+            NS.toast(T('cognition.skill_rollback_done', '已退回上一版'));
+            await reloadSkillHomeState();
+            break;
+          }
           case 'filter-cat': router.go({ name: 'overview', category: id }); break;
           // 目录视图切换：同一个列表页换一种行形态（模型视角），
           // 不新增 tab。assetView 必须进 router.go 的归一化白名单，否则被丢弃。
@@ -193,7 +338,7 @@
           case 'go-review': router.go({ name: 'activity' }); break;
           case 'go-processed': router.go({ name: 'activity', activityView: 'done', activityDone: '1' }); break;
           case 'go-run-review': {
-            const runId = S.captureStats?.sweep?.receipt?.runId;
+            const runId = S.nightly?.lastRun?.runId;
             if (runId) router.go({ name: 'activity', activityRunId: String(runId) });
             break;
           }
@@ -230,9 +375,6 @@
             }
             break;
           }
-          case 'auto-approval-toggle':
-            await NS.assetSettings.toggleAutoApproval();
-            break;
           case 'nightly-model-add': case 'nightly-model-remove': case 'nightly-model-up':
           case 'nightly-model-down': case 'nightly-model-reset': case 'nightly-model-retry':
             await NS.assetSettings.modelAction(act, el, root);
@@ -240,34 +382,32 @@
           case 'nightly-window-save': case 'nightly-window-reset':
             await NS.assetSettings.windowAction(act, el, root);
             break;
-          case 'related-overflow-merge': case 'related-overflow-keep':
-          case 'related-overflow-retry': case 'related-overflow-reload':
-            await NS.assetSettings.relatedOverflowAction(act, el);
+          case 'nightly-run-filter':
+            NS.assetSettings.setRunFilter(el.dataset.filter || 'all');
             break;
           case 'nightly-toggle': {
-            // 夜间发现统管对话发现与已有内容整理，不改变资产使用状态。
-            const on = !(S.captureSettings && S.captureSettings.enabled !== false);
+            // 自动运行总开关：只门控定时循环，手动运行不受影响。
+            const on = !(S.nightly?.settings && S.nightly.settings.enabled !== false);
             if (on) {
-              const ok = await NS.confirmUser(T('cognition.nightly_discovery_confirm', '开启夜间发现？系统将检查新对话并整理已有认知与本体，会消耗模型额度；已有内容的整理建议由你确认后保存。'));
+              const ok = await NS.confirmUser(T('cognition.nightly_enable_confirm', '开启自动运行？系统会在每日窗口内补跑已收口任务的演进卡，会消耗模型额度；结构变更仍需你确认。'));
               if (!ok) break;
             }
-            const previous = S.captureSettings;
-            const patch = { enabled: on };
-            S.captureSettings = Object.assign({}, previous, patch);
+            const previous = S.nightly;
+            if (S.nightly) S.nightly = { ...S.nightly, settings: { ...S.nightly.settings, enabled: on } };
             NS.notify();
             try {
-              await A.updateCaptureSettings(patch);
+              await A.updateNightlySettings({ enabled: on });
             } catch (error) {
-              S.captureSettings = previous;
+              S.nightly = previous;
               NS.notify();
               throw error;
             }
             break;
           }
-          case 'nightly-scan-stop': await A.stopNightlyScan(); break;
+          case 'nightly-run-stop': await A.stopNightlyRun(); break;
           case 'deleted-retry': await A.loadDeletedAssets(true); break;
-          case 'nightly-scan-now': {
-            await A.runNightlyScanNow();
+          case 'nightly-run-now': {
+            await A.runNightlyNow();
             break;
           }
           case 'open-review-source': {
@@ -298,7 +438,7 @@
           case 'activity-page': router.go({ name: 'activity', ...currentRun(), activityView: S.route.activityView, activityQuery: S.route.activityQuery, activityPage: id }, { replace: true }); break;
           case 'open-candidate': router.go({ name: 'activity', ...currentRun(), candidateId: id }); break;
           case 'open-ontology': await NS.openPersonalOntology({ moduleId: el.dataset.moduleId || '', recordId: el.dataset.recordId || '', recordVersion: el.dataset.recordVersion || '' }); break;
-          case 'open-asset': router.go({ name: 'overview', assetId: id }); NS.library?.revealAsset(id); break;
+          case 'open-asset': router.go({ name: 'ontology', objectId: id }); break;
           case 'open-overview': router.go({ name: 'overview' }); break;
           case 'cand-adopt-with-form': await A.adoptCandidate(id, readCandidateForm(el) || undefined); break;
           case 'cand-decide': await A.decideCandidate(id, el.dataset.action); break;
@@ -336,7 +476,7 @@
           case 'asset-action': await A.assetAction(id, el.dataset.action); break;
           case 'asset-recommend-ack': await A.acknowledgeAssetRecommendation(id); break;
           case 'select-asset-version': await A.selectAssetVersion(id, el.dataset.version || ''); break;
-          case 'go-inbox-asset': router.go({ name: 'overview', assetId: id }); NS.library?.revealAsset(id); break;
+          case 'go-inbox-asset': router.go({ name: 'ontology', objectId: id }); break;
           // 进入整理报告页是页面级导航，必须入栈：
           // 此前两处带 replace:true，来源页（系统活动/资产设置）没进栈，返回
           // 时弹到更早逛过的历史页。就地状态翻转才用 replace，页面切换不用。
@@ -424,29 +564,12 @@
               captureId: String(S.route.captureId || ''),
               assetVersionId: String(S.route.assetVersionId || ''),
               assetVersionDiff: String(S.route.assetVersionDiff || ''),
-              experienceId: String(S.route.experienceId || ''),
               kstarEpisodeId: open,
             }, { replace: true });
             if (open) void NS.loadKstarEpisode(open);
             break;
           }
           case 'merge-asset': await A.mergeAssets(id, el.dataset.target || ''); break;
-          /* ── 经验目录──────────────────────────── */
-          case 'open-experience': router.go({ name: 'overview', category: 'experiences', experienceId: id }); break;
-          case 'experience-status-toggle': await A.experienceStatusToggle(id, el.dataset.action || 'pause'); break;
-          case 'experience-set-type': await A.experienceSetType(id, el.dataset.type || ''); break;
-          case 'experience-merge': await A.experienceMerge(id, el.dataset.target || ''); break;
-          case 'experience-archive': await A.experienceArchive(id); break;
-          case 'experience-migration-preview': await A.experienceMigrationPreview(); break;
-          case 'experience-migration-run': {
-            // run 必须显式带 assetIds，禁止隐式批量：单条走
-            // data-asset、批量走 data-assets（逗号分隔，来自可见的预览清单）。
-            const ids = String(el.dataset.assets || el.dataset.asset || '')
-              .split(',').map((value) => value.trim()).filter(Boolean);
-            await A.experienceMigrationRun(ids);
-            break;
-          }
-          case 'experience-migration-status': await A.experienceMigrationStatus(); break;
           case 'source-action': await A.sourceAction(el.dataset.kind || '', id, el.dataset.action); break;
           case 'proof-toggle':
             // 使用记录已并入资产详情：事件展开/收起保持在
@@ -500,7 +623,7 @@
       }
       const overlay = document.querySelector?.('.ui-modal:not([hidden]), .ca-modal:not([hidden]), .chat-file-viewer.is-open');
       const overlayOpen = !!overlay && (typeof overlay.getClientRects !== 'function' || (!overlay.closest?.('[hidden]') && overlay.getClientRects().length > 0));
-      if (event.key === 'Escape' && !event.defaultPrevented && !overlayOpen && (S.route.assetId || S.route.experienceId)) router.back();
+      if (event.key === 'Escape' && !event.defaultPrevented && !overlayOpen && (S.route.assetId)) router.back();
     });
     // 树光斑悬停提示（原型 #tip 行为）：.spot 自带 data-title/data-sub，
     // 详情异步补数会触发整页重画；短期保存编辑中的控件值，views.js 会从
@@ -592,10 +715,7 @@
     root.addEventListener('change', event => {
       // 原生下拉的最终选择也写入草稿，覆盖只派发 change 的输入路径。
       if (event.target?.matches?.('.ca-activity-detail select[data-f]')) NS.activityController?.handleInput(event);
-    });
-    root.addEventListener('ui-tabs-change', event => {
-      if (!event.target?.closest?.('[data-settings-run-tabs]') || !root.contains?.(event.target)) return;
-      NS.assetSettings.setRunTab(event.detail?.value);
+      if (event.target?.matches?.('[data-nightly-run-select]')) NS.assetSettings.setSelectedRunId(event.target.value);
     });
     root.addEventListener('dragstart', event => NS.assetSettings.modelDragStart(event, root));
     root.addEventListener('dragover', event => NS.assetSettings.modelDragOver(event, root));
@@ -638,6 +758,38 @@
     const panel = document.getElementById('panel-recall');
     if (!panel) return false;
     return panel.classList.contains('active') && !panel.hidden;
+  }
+
+  // 夜间演进运行中：事件驱动即时刷新之外，页面可见时 5s 兜底轮询；
+  // 运行结束（running:true→false）时汇总提示一次。离开页面/隐藏即停。
+  let nightlyPollTimer = null;
+  let nightlyWasRunning = false;
+  let nightlyLastRunId = '';
+  function syncNightlyPoll() {
+    const runtime = S.nightly?.runtime;
+    const running = Boolean(runtime?.running);
+    const shouldPoll = panelVisible() && S.route.name === 'settings' && running;
+    if (shouldPoll && !nightlyPollTimer && typeof setInterval === 'function') {
+      nightlyPollTimer = setInterval(() => { void NS.loadBlocks(['nightly'], true); }, 5000);
+    }
+    if (!shouldPoll && nightlyPollTimer) {
+      clearInterval(nightlyPollTimer);
+      nightlyPollTimer = null;
+    }
+    if (nightlyWasRunning && !running && S.nightly?.lastRun) {
+      const run = S.nightly.lastRun;
+      if (run.runId !== nightlyLastRunId) {
+        nightlyLastRunId = run.runId;
+        const c = run.counts || {};
+        NS.toast(T('cognition.nightly_done_toast', '夜间演进完成：执行 {executed}，待确认 {awaiting}，阻塞 {blocked}，失败 {failed}。', {
+          executed: String(Math.max(0, Number(c.evaluated) - Number(c.awaiting))),
+          awaiting: String(Number(c.awaiting) || 0),
+          blocked: String(Number(c.blocked) || 0),
+          failed: String(Number(c.failed) || 0),
+        }), Number(c.failed) > 0 ? 'warning' : 'success');
+      }
+    }
+    nightlyWasRunning = running;
   }
 
   async function boot() {
@@ -772,14 +924,21 @@
 
   // 详情页兜底加载上下文：返回栈回退/深链进入时没有经过 open-capture-detail
   // 分流，这里按当前路由补拉（loadCaptureContext 内部有缓存判重）。
+  let skillRouteActive = false;
   NS.onChange(() => {
     if (!panelVisible()) return;
+    // 每次重新进入 SKILL 页都重读归属与候选，避免创建/纳入后返回仍看旧列表。
+    const onSkillRoute = S.route.name === 'skill';
+    if (onSkillRoute && !skillRouteActive) {
+      S.skillHome = { ...(S.skillHome || {}), loaded: false };
+      S.skillCandidates = { ...(S.skillCandidates || {}), loaded: false };
+    }
+    skillRouteActive = onSkillRoute;
     if (S.route.name === 'settings') {
       void NS.assetSettings.loadModels();
-      void NS.assetSettings.loadRelatedOverflow();
     }
+    syncNightlyPoll();
     const captureId = String(S.route.captureId || '');
-    const experienceRouteId = String(S.route.experienceId || '');
     if (captureId && (!S.captureContext || S.captureContext.captureId !== captureId)) {
       void NS.loadCaptureContext(captureId);
     }
@@ -817,9 +976,51 @@
     // 会话标题同理：证据来源与使用记录里的 cid 要翻成
     // 会话名，五处展示同名；来源目录 100 条窗口外的会话靠这个批量口补齐。
     if (assetId) void NS.loadConversationTitles(assetId);
-    if (String(S.route.name || '') === 'overview' && !experienceRouteId) {
+    if (String(S.route.name || '') === 'overview') {
       if (!S.assetScopeOptions || S.assetScopeOptions.status === 'idle') void A.loadAssetScopeOptions();
       if (S.libraryView?.status === 'deleted' || S.libraryView?.status === 'all') void A.loadDeletedAssets();
+    }
+    if (S.route.name === 'skill' && S.route.skillId && S.skillDetail?.skillId !== S.route.skillId && !S.skillDetailLoading) {
+      S.skillDetailLoading = true;
+      void window.cogseed.invoke('skills.read', { source: 'custom', id: S.route.skillId, file: 'SKILL.md' })
+        .then((result) => {
+          S.skillDetail = result?.ok
+            ? { skillId: S.route.skillId, content: String(result.content || '') }
+            : { skillId: S.route.skillId, error: String(result?.error || '') };
+        })
+        .catch((error) => { S.skillDetail = { skillId: S.route.skillId, error: String(error?.message || error) }; })
+        .finally(() => { S.skillDetailLoading = false; NS.render(); });
+    }
+    if (S.route.name === 'skill' && !S.skillHome?.loaded && !S.skillHome?.loading) {
+      S.skillHome = { ...(S.skillHome || {}), loading: true };
+      void window.cogseed.invoke('cognition.twoHomes.read', { home: 'skill' })
+        .then((response) => {
+          const payload = response && response.ok && response.result ? response.result : response;
+          S.skillHome = { ...(payload || {}), loaded: true, loading: false };
+          NS.render();
+        })
+        .catch((error) => {
+          S.skillHome = { loaded: true, loading: false, items: [], error: String(error?.message || error) };
+          NS.render();
+        });
+    }
+    if (S.route.name === 'skill' && !S.skillCandidates?.loaded && !S.skillCandidates?.loading) {
+      S.skillCandidates = { ...(S.skillCandidates || {}), loading: true };
+      void window.cogseed.invoke('skills.list')
+        .then((response) => {
+          const all = response && Array.isArray(response.skills) ? response.skills : [];
+          const items = all.filter((skill) => skill
+            && skill.source === 'custom'
+            && skill.cognitionOwned !== true
+            && skill.category !== 'external'
+            && !skill.ownerAgent);
+          S.skillCandidates = { items, loaded: true, loading: false };
+          NS.render();
+        })
+        .catch((error) => {
+          S.skillCandidates = { items: [], loaded: true, loading: false, error: String(error?.message || error) };
+          NS.render();
+        });
     }
     // 候选详情的 kse 证据 chip 也读取真实目标摘要，不能只覆盖资产详情。
     const candidateId = String(S.route.candidateId || '');
@@ -832,18 +1033,6 @@
     }
     // Only the legacy catalog exposes model-selected attachments.
     if (S.route.assetView === 'catalog') void NS.loadModelSelectedAssets();
-    // The normal library has no experience counter; read its directory on demand.
-    if (S.route.category === 'experiences' || experienceRouteId) {
-      void NS.loadExperiences();
-      if (experienceRouteId) {
-        void NS.loadExperienceDetail(experienceRouteId);
-        const loaded = S.experienceDetail;
-        if (loaded && !loaded.loading && loaded.experience) {
-          const refs = loaded.experience.evidenceRefs || [];
-          void NS.loadConversationTitlesByIds(refs);
-        }
-      }
-    }
   });
 
   /** 静默刷新指示：同页 reload（操作后/轮询）期间顶部走一条细进度条。

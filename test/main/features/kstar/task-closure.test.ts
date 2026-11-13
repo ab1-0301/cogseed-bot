@@ -1023,6 +1023,52 @@ describe('KSTAR task closure', () => {
     expect(second.candidates).toEqual([]);
   });
 
+  it('propagates a confirmed user verdict to the linked requirement closure', async () => {
+    const closure = await import('../../../../src/main/features/kstar/task-closure');
+    const store = await import('../../../../src/main/features/kstar/requirement-store');
+    const episodes = await import('../../../../src/main/features/kstar/episode-store');
+    const unknownInference = async (_userId: string, builtEpisode: any) => ({
+      review: {
+        expectedResult: builtEpisode.t.userGoal,
+        actualResult: 'Report created.',
+        deltaR: 'unknown' as const,
+        deltaA: 'unknown' as const,
+        outcome: 'unclear' as const,
+        attribution: 'unclear' as const,
+        reason: 'User confirmation is required.',
+        confidence: 0,
+        evidenceRefs: builtEpisode.evidenceRefs,
+      },
+      reviewState: 'needs_confirmation' as const,
+      inferenceMethod: 'unknown' as const,
+      needsConfirmation: true,
+    });
+    const initial = await closure.captureRuntimeKstarClosure({
+      userId: 'closure-user', runId: 'run-confirm-requirement', request, events,
+      createdAt: '2026-08-05T00:00:00.000Z', inferReview: unknownInference,
+    });
+    const task = store.createKstarTaskRecord('closure-user', { conversationId: 'cid-confirm-req', title: 'Report' });
+    const requirement = store.createKstarRequirementRecord('closure-user', {
+      taskId: task.id,
+      conversationId: 'cid-confirm-req',
+      userMessageIds: [],
+      title: 'Report',
+      goalText: 'Create a report.',
+    });
+    await store.replaceKstarTask('closure-user', { ...task, requirementIds: [requirement.id], currentRequirementId: requirement.id });
+    await store.replaceKstarRequirement('closure-user', requirement);
+    await episodes.replaceKstarJsonRecord('closure-user', 'episodes', { ...initial.episode, requirementId: requirement.id });
+
+    await closure.confirmKstarReview('closure-user', initial.episode.id, {
+      verdict: 'met', reason: '报告收到，符合要求',
+    });
+
+    await expect(store.readKstarRequirement('closure-user', requirement.id)).resolves.toMatchObject({
+      status: 'closed',
+      prmReview: { outcome: 'met_expected', confidence: 1, source: 'user_feedback' },
+    });
+  });
+
   it('keeps episode and review when direct precipitation fails (run marked failed, line never blocks)', async () => {
     const closure = await import('../../../../src/main/features/kstar/task-closure');
     const builder = await import('../../../../src/main/features/kstar/episode-builder');

@@ -69,6 +69,15 @@ export type ToolResult = {
    *  deliberate last act of a turn — e.g. handing the conversation off to
    *  another agent, where a commander "synthesis" turn would be wasted. */
   endTurn?: boolean;
+  /** Control-plane tool: after committing this result, close the tool phase and
+   *  run exactly one final, tool-free inference carrying this control prompt.
+   *  That round's text is the delivered reply. Used when a loop must finish
+   *  before the answer is written (e.g. KSTAR closure). */
+  finalizeWithPrompt?: string;
+  /** Host-only task phase. `true` means the tracked task is still open: the
+   *  runner withholds long assistant text and rejects a final answer until a
+   *  later tool result closes the phase. Never sent to the model. */
+  workPhase?: boolean;
 };
 
 /** A tool that can be called by the agent during an LLM interaction. */
@@ -80,6 +89,10 @@ export interface AgentTool {
   /** JSON Schema for the tool's input parameters. */
   readonly inputSchema: Record<string, unknown>;
 
+  /** Host-only initial phase for an already-open tracked task. Assistant text
+   *  before the task closes is working trace; the runner caps/discards it and
+   *  requires the task to close before a final reply. Never sent to the model. */
+  readonly workPhase?: boolean;
   /** Whether this tool may run concurrently with ADJACENT same-mode tool
    *  calls in one tool-use batch. Defaults to "sequential". Only
    *  side-effect-free, `ctx.state`-non-mutating tools (read / list / grep /
@@ -188,6 +201,7 @@ export function defineTool(opts: {
   description: string;
   inputSchema: Record<string, unknown>;
   executionMode?: "sequential" | "parallel";
+  workPhase?: boolean;
   execute: (input: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>;
 }): AgentTool {
   return {
@@ -195,6 +209,7 @@ export function defineTool(opts: {
     description: opts.description,
     inputSchema: opts.inputSchema,
     ...(opts.executionMode ? { executionMode: opts.executionMode } : {}),
+    ...(opts.workPhase !== undefined ? { workPhase: opts.workPhase } : {}),
     execute: opts.execute,
   };
 }

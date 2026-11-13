@@ -1336,3 +1336,15 @@ describe('安全网的量化口径（T031）', () => {
     }
   });
 });
+
+describe('两家迁移后的只读挂载', () => {
+  it('只挂浏览/读取工具，写工具整体退役', async () => {
+    const { createAssetStewardTools } = await import('../../../../src/main/model/core-agent/asset-steward-tools');
+    const names = createAssetStewardTools({ userId: TEST_UID, readOnly: true }).map((tool) => tool.name);
+    expect(names).toEqual(['list_ability_assets', 'read_ability_asset', 'list_asset_change_proposals']);
+
+    const writable = createAssetStewardTools({ userId: TEST_UID }).map((tool) => tool.name);
+    expect(writable).toContain('edit_ability_asset');
+    expect(writable).toContain('delete_ability_asset');
+  });
+});

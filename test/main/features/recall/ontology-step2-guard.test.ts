@@ -24,6 +24,8 @@ describe('IPC 通道登记一致性', () => {
       'transcript_glossary.pending',
       'transcript_glossary.confirm',
       'transcript_glossary.visible',
+      // 引用卡按对象 id 解析到本体记录或 SKILL。
+      'cognition.knowledge.resolve',
       // 本体时点快照导出、命令与历史入口。
       'cognition.ontology.export',
       // Versioned graph snapshots and explicit host-owned graph generation.
@@ -41,6 +43,17 @@ describe('IPC 通道登记一致性', () => {
       'cognition.ontology.module.lifecycle',
       'cognition.ontology.search',
       'cognition.ontology.snapshot',
+      // 两家（本体 / SKILL）统一呈现与一致性巡检结果读口。
+      'cognition.twoHomes.read',
+      'cognition.twoHomes.inspection',
+      // 认知技能归属：纳入/移出只写标记与本体指针，不新建技能存储。
+      'cognition.skills.mark',
+      'cognition.skills.unmark',
+      // 技能库版本读取与回滚：属于技能包生命周期，不属于认知归属。
+      'skills.versions.summary',
+      'skills.versions.diff',
+      'skills.versions.rollback.preview',
+      'skills.versions.rollback',
       // Manual automation execution uses the existing authenticated IPC router.
       'autoTasks.runNow',
       // Agent replies cite workspace files as inline code (often `.../<dir>/<file>`);
@@ -99,6 +112,14 @@ describe('IPC 通道登记一致性', () => {
       // 技能安全扫描、组合风险、风险接受与回执导出。
       // 实现在 features/security/**；accept / revoke 只接受内部技能 id，外部技能
       // 一律返回 external_skill_readonly，不会写用户自己的 ~/.claude 目录。
+      // SKILL 自进化：提案列表 / 提交有界补丁 / 人工确认（只落 staged）/
+      // 显式晋升（第二次用户动作，落 live 前复验）。
+      'skills.evolution.list',
+      'skills.evolution.propose',
+      'skills.evolution.confirm',
+      'skills.evolution.promote',
+      'skills.evolution.rollback',
+      'cognition.skillUsage',
       'skills.security.report',
       'skills.security.composition',
       'skills.security.acceptances',
@@ -183,10 +204,16 @@ describe('IPC 通道登记一致性', () => {
       'templates.catalog.detail',
       'templates.refs.resolve',
       'spaces.createFromTemplate',
+      // KSTAR 夜间子链控制台：状态/历史/设置/运行/停止。
+      'kstar.nightly.status',
+      'kstar.nightly.run.read',
+      'kstar.nightly.settings.update',
+      'kstar.nightly.run',
+      'kstar.nightly.stop',
     ];
     expect(sneaked.sort(), '出现未登记的新通道').toEqual([...registeredPost014].sort());
     // 排除已退役的形成入口；其他基线通道禁止无登记删除。
-    const retiredFormationChannels = ["recall.captures.retry", "recall.captures.pause", "recall.captures.resume", "recall.captures.cancel", "recall.captures.runNow", "recall.captures.batchRetry", "recall.captures.batchRunNow", "recall.captures.manualCreate", "recall.captures.historicalAutoStart", "recall.candidates.save", "recall.memory.migrate", "recall.scopedMemoryMigration.preview", "recall.scopedMemoryMigration.run", "cognition.capture.draft", "recall.candidates.importPersonalOntology", "personalOntology.candidates.transferToRecall", "cognition.ontology.import.submit", "transcript.correct.proposeCandidate"];
+    const retiredFormationChannels = ["cognition.skills.summary", "cognition.skills.diff", "cognition.skills.rollback.preview", "cognition.skills.rollback", "recall.captures.retry", "recall.captures.pause", "recall.captures.resume", "recall.captures.cancel", "recall.captures.runNow", "recall.captures.batchRetry", "recall.captures.batchRunNow", "recall.captures.manualCreate", "recall.captures.historicalAutoStart", "recall.candidates.save", "recall.memory.migrate", "recall.scopedMemoryMigration.preview", "recall.scopedMemoryMigration.run", "cognition.capture.draft", "recall.candidates.importPersonalOntology", "personalOntology.candidates.transferToRecall", "cognition.ontology.import.submit", "transcript.correct.proposeCandidate"];
     expect(removed.sort()).toEqual(baseline.filter(name => retiredFormationChannels.includes(name)).sort());
   });
 

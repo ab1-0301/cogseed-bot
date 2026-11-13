@@ -1,5 +1,5 @@
 import { normalizeCognitionSourceRefs } from '../recall/source-service';
-import { scopeForTask } from '../recall/experience-taxonomy';
+import { scopeForTask } from '../recall/task-scope';
 import { lessonLanguageMismatches } from '../../util/language';
 import { safeId } from '../../storage';
 import { attributionAllowsReusableLearning } from './secondary-attribution';

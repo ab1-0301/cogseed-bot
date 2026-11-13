@@ -859,7 +859,7 @@ describe('治理动作', () => {
     });
     const asset = (await candidates.promoteRecallCandidate(uid, candidate.id, { actor: 'user' })).asset;
     // v1 快照模拟词表化前的自由文本 scope；主记录保持受控词表值。
-    const versionFile = path.join(tmpDir, uid, 'cloud', 'recall', 'jsonl', 'ability-asset-versions', `${asset.id}.jsonl`);
+    const versionFile = path.join(tmpDir, uid, 'cloud', 'cognition', 'asset-versions', `${asset.id}.jsonl`);
     const rows = fs.readFileSync(versionFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
     const v1 = rows.find((row) => String(row.version) === '1')!;
     v1.snapshot = { ...(v1.snapshot as Record<string, unknown>), scope: 'legacy-free-text-scope' };
@@ -1239,7 +1239,7 @@ describe('版本真删（2026-09-17）：物理删除 + 引用快照冻结', () 
     expect((await assets.listAbilityAssetVersions(uid, asset.id)).map((v) => v.version)).toEqual(['2', '3']);
     expect(await assets.readAbilityAssetVersionSnapshot(uid, asset.id, '1')).toBeNull();
     // 磁盘上的版本流确实少了那一行。
-    const streamText = fs.readFileSync(paths.recallJsonlPath(uid, 'ability-asset-versions', asset.id), 'utf8');
+    const streamText = fs.readFileSync(paths.assetVersionLedgerPath(uid, asset.id), 'utf8');
     expect(streamText.trim().split('\n')).toHaveLength(2);
     // 审计只记动作（version_deleted），资产本体与在用内容不动。
     expect((await assets.listAbilityAssetAudit(uid, asset.id)).map((r) => r.action)).toContain('version_deleted');

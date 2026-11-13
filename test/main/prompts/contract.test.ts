@@ -595,6 +595,44 @@ describe('prompts ↔ code contract', () => {
 // 易变内容必须垫在最后，否则它后面的一切都落在缓存前缀的分歧点之后、每回合被重算重计费。
 // 既有断言只覆盖"共享规则在 marker 之前 + marker 唯一"；这里补上"marker 之后不得再出现
 // 新的二级标题"——即易变段之后不能又冒出静态章节。
+describe('prompts › tool reuse and parallel order', () => {
+  const commanderPrompt = () => fs.readFileSync(path.join(PROMPTS_DIR, 'chat_commander.md'), 'utf-8');
+
+  it('reuses tool results already in the task instead of re-reading or re-listing', () => {
+    const prompt = commanderPrompt();
+    expect(prompt).toContain('Tool reuse and execution order');
+    expect(prompt).toContain('do not call read_file/list_files again');
+    expect(prompt).toContain('list_files discovers directory contents');
+  });
+
+  it('treats multiple tool calls in one assistant message as parallel, not sequential', () => {
+    const prompt = commanderPrompt();
+    expect(prompt).toContain('run in parallel');
+    expect(prompt).toMatch(/do not infer a sequential/i);
+    expect(prompt).toContain('structured tool_use grouping');
+  });
+});
+
+describe('prompts › KSTAR knowledge check', () => {
+  const readPrompt = (rel: string) => fs.readFileSync(path.join(PROJECT_ROOT, rel), 'utf-8');
+
+  it('requires the knowledge check before forecast and an explicit none', () => {
+    const prompt = readPrompt('src/main/prompts/chat_commander.md');
+    expect(prompt).toContain('knowledge check');
+    expect(prompt).toContain('basis:"read"');
+    expect(prompt).toContain('basis:"checked_empty"');
+    expect(prompt).toContain('basis:"not_applicable"');
+    expect(prompt).toContain('Projected titles identify candidates only');
+  });
+
+  it('forecast tool teaches declaring read refs or none', () => {
+    const tool = readPrompt('src/main/features/group_chat/kstar-forecast-tool.ts');
+    expect(tool).toContain('basis="read"');
+    expect(tool).toContain('basis="checked_empty"');
+    expect(tool).toContain('Never declare a ref you did not read');
+  });
+});
+
 describe('prompts › cache prefix stability', () => {
   const render = async (template: 'chat_commander' | 'chat_agent_in_group' | 'chat_cli_agent', args: Record<string, string | number | boolean>, general: boolean) => {
     const bus = await import('../../../src/main/features/group_chat/bus');

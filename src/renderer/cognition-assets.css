@@ -1501,21 +1501,11 @@
 #ca-root .ca-asset-stack .proc-row { min-width: 0; align-items: flex-start; }
 #ca-root .ca-asset-stack .proc-row > span:last-child { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 #ca-root .ca-asset-stack .meta-item { white-space: normal; overflow-wrap: anywhere; }
-/* 独立经验记录沿用单列阅读节奏，保留自己的业务字段和操作。 */
-#ca-root .ca-experience-detail-grid { grid-template-columns: minmax(0, 1fr); }
-#ca-root .ca-experience-detail-grid .ca-detail-main,
-#ca-root .ca-experience-detail-grid .ca-detail-side { gap: 16px; }
-#ca-root .ca-experience-detail-grid .card { padding: 20px 22px; }
-#ca-root .ca-experience-page .ca-detail-head h1 { font-size: var(--font-size-heading); line-height: var(--line-height-title); }
-#ca-root .ca-experience-detail-grid .content-text { color: var(--ink); font-size: var(--font-size-body-lg); line-height: 1.8; }
-#ca-root .ca-experience-detail-grid .meta-item,
-#ca-root .ca-experience-detail-grid .proc-row > span:last-child { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 720px) {
   #ca-root .ca-asset-title-row { flex-direction: column; gap: 12px; }
   #ca-root .ca-asset-head-actions { width: 100%; }
   #ca-root .ca-asset-availability { align-items: flex-start; }
   #ca-root .ca-asset-stack > .card { padding: 17px 18px; }
-  #ca-root .ca-experience-detail-grid .card { padding: 17px 18px; }
   #ca-root .ca-asset-boundary { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
 

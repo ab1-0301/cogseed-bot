@@ -194,7 +194,7 @@ export async function resolveAssetSlots(
   if (!slots.length) return { bound, missing };
   const { listAbilityAssets } = await import('../recall/asset-service');
   const { filterRecallAssetsForAgentRead } = await import('../recall/prompt-injection');
-  const assets = (await listAbilityAssets(uid)).filter(a => a.status === 'active');
+  const assets = (await listAbilityAssets(uid, { includeLegacyAliases: true })).filter(a => a.status === 'active');
   let eligibleIds: Set<string> | undefined;
   try {
     const eligible = await filterRecallAssetsForAgentRead(uid, assets, (context ?? {}) as Parameters<typeof filterRecallAssetsForAgentRead>[2]);

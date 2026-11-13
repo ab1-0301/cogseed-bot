@@ -13,6 +13,7 @@
  */
 
 import { emitSignal } from './index';
+import { readCurrentSkillVersionSync } from '../skills/version-store';
 import { extractTextSignals } from './extractors/text';
 import { isTransientError } from '../../util/transient-errors';
 import {
@@ -79,6 +80,7 @@ export interface SkillTurnBuffer {
   drainAndEmit(args: {
     uid: string; cid: string; aid: string | null;
     turn_id: string; msg_ids: string[];
+    task_run_id?: string;
     errText?: string;
     aborted?: boolean;
   }): void;
@@ -87,8 +89,8 @@ export interface SkillTurnBuffer {
 export function createSkillTurnBuffer(): SkillTurnBuffer {
   // `Set<string>` keyed on `${system}::${skill_id}` — bus may call the
   // recorders multiple times (e.g. ChatOptions wired to two layers); dedup
-  // keeps the emitted signal payload clean. Invoked uses the same shape
-  // since same SKILL.md can be read more than once per turn.
+  // keeps the emitted signal payload clean. Invoked keys also carry the
+  // reach trigger so `read_file` and `bash_path` stay distinguishable.
   const advertised = new Set<string>();
   const invoked = new Set<string>();
   // Compact (system, id) key — `::` is safe because neither component
@@ -99,17 +101,25 @@ export function createSkillTurnBuffer(): SkillTurnBuffer {
     const i = k.indexOf('::');
     return { system: k.slice(0, i) as SkillSystem, skill_id: k.slice(i + 2) };
   };
+  const decInvoked = (k: string): { system: SkillSystem; skill_id: string; trigger: SkillInvokeTrigger } => {
+    const [system, skill_id, trigger] = k.split('::');
+    return {
+      system: system as SkillSystem,
+      skill_id,
+      trigger: (trigger === 'bash_path' ? 'bash_path' : 'read_file') as SkillInvokeTrigger,
+    };
+  };
 
   return {
     recordAdvertised(skill_id, system) {
       if (!skill_id) return;
       advertised.add(enc(system, skill_id));
     },
-    recordInvoked(skill_id, system /* trigger fixed to 'read_file' for v0 */) {
+    recordInvoked(skill_id, system, trigger) {
       if (!skill_id) return;
-      invoked.add(enc(system, skill_id));
+      invoked.add(`${system}::${skill_id}::${trigger}`);
     },
-    drainAndEmit({ uid, cid, aid, turn_id, msg_ids, errText, aborted }) {
+    drainAndEmit({ uid, cid, aid, turn_id, msg_ids, task_run_id, errText, aborted }) {
       if (!turn_id) {
         // Without a turn id (= agent msg id) the signal can't be joined to
         // anything else — drop instead of emitting a useless record.
@@ -129,15 +139,19 @@ export function createSkillTurnBuffer(): SkillTurnBuffer {
       for (const [system, skill_ids] of bySystem) {
         emitSignal(uid, buildSkillAdvertisedSignal({
           cid, aid, turn_id, system, skill_ids, msg_ids,
+          ...(task_run_id ? { task_run_id } : {}),
         }));
       }
-      // skill_invoked: one signal per distinct (system, skill_id). Trigger
-      // is fixed to `read_file` in v0 (the only path we hook today); the
-      // builder accepts an enum for future template / subagent loads.
+      // skill_invoked: one signal per distinct (system, skill_id, trigger).
+      // `read_file` and `bash_path` are different reach paths and stay
+      // separate signals so audits can tell them apart.
       for (const k of invoked) {
-        const { system, skill_id } = dec(k);
+        const { system, skill_id, trigger } = decInvoked(k);
+        const skillVersion = system === 'A.custom' ? readCurrentSkillVersionSync(uid, skill_id).version : '';
         emitSignal(uid, buildSkillInvokedSignal({
-          cid, aid, turn_id, system, skill_id, trigger: 'read_file', msg_ids,
+          cid, aid, turn_id, system, skill_id, trigger, msg_ids,
+          ...(task_run_id ? { task_run_id } : {}),
+          ...(skillVersion ? { skill_version: skillVersion } : {}),
         }));
       }
       // skill_ineffective: skill was loaded and the turn ended with a
@@ -153,11 +167,14 @@ export function createSkillTurnBuffer(): SkillTurnBuffer {
         && invoked.size > 0
       ) {
         for (const k of invoked) {
-          const { system, skill_id } = dec(k);
+          const { system, skill_id } = decInvoked(k);
+          const skillVersion = system === 'A.custom' ? readCurrentSkillVersionSync(uid, skill_id).version : '';
           emitSignal(uid, buildSkillIneffectiveSignal({
             cid, aid, turn_id, system, skill_id,
             error_excerpt: errExcerpt,
             msg_ids,
+            ...(task_run_id ? { task_run_id } : {}),
+            ...(skillVersion ? { skill_version: skillVersion } : {}),
           }));
         }
       }

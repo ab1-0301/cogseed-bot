@@ -205,6 +205,9 @@ export async function updateRecallCaptureSettings(
   if (input.autoApproval !== undefined && typeof input.autoApproval !== 'boolean') {
     throw new Error('invalid recall capture auto approval');
   }
+  if (input.autoApproval === true) {
+    throw new Error('automatic ontology confirmation is retired; KSTAR evolution handles confirmations');
+  }
   if (input.reviewPolicy === 'auto') {
     throw new Error('automatic approval is unavailable');
   }

@@ -43,7 +43,7 @@ async function modules() {
 /** 台账 JSONL 的盘上原文：证明"摘要"是靠读文件，而不是靠信任返回值。 */
 async function auditFileText(uid: string, assetId: string): Promise<string> {
   const { paths } = await modules();
-  return fs.readFileSync(paths.recallJsonlPath(uid, 'ability-asset-audit', assetId), 'utf8');
+  return fs.readFileSync(paths.assetAuditLedgerPath(uid, assetId), 'utf8');
 }
 
 async function seed(uid: string) {

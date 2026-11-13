@@ -11,6 +11,7 @@ import { isRuntimeAborted } from './cancellation';
 import { getRuntimeOpenAIToolCatalog } from './tools/catalog';
 import { createTranscriptGate } from './transcript-gate';
 import { parseTextToolCalls } from './text-tool-calls';
+import { KSTAR_FORECAST_TOOL, parseKstarForecastEnvelope, type KstarForecastEnvelope } from './kstar-forecast';
 import { appendRuntimeRoundMetric, appendRuntimeToolMetric } from './metrics-store';
 
 export interface RuntimeExecutionLoopDeps {
@@ -32,6 +33,8 @@ export interface RuntimeExecutionLoopDeps {
   contextAssembler?: (request: RuntimeKernelRequest) => Promise<AssembledRuntimeContext> | AssembledRuntimeContext;
   memoryProvider?: (request: RuntimeKernelRequest) => Promise<string | undefined> | string | undefined;
   memoryExtractor?: (input: { request: RuntimeKernelRequest; finalText: string }) => Promise<void> | void;
+  /** 行动前预测快照；host 决定落盘位置。预测永不阻塞执行。 */
+  forecastSink?: (input: { request: RuntimeKernelRequest; envelope: KstarForecastEnvelope; frozenAt: string }) => Promise<void> | void;
 }
 
 export interface RuntimeExecutionLoopOptions {
@@ -266,22 +269,27 @@ export async function* runRuntimeExecutionLoop(
     return;
   }
 
+  const contextStartedAt = performance.now();
   const assembledContext = deps.contextAssembler
     ? await deps.contextAssembler(request)
     : await assembleRuntimeContextForPrompt(request, {
       maxPromptContextChars: deps.maxPromptContextChars ?? DEFAULT_RUNTIME_KERNEL_CONFIG.maxPromptContextChars,
     });
+  const contextMs = Math.round(performance.now() - contextStartedAt);
+  const memoryStartedAt = performance.now();
   const memorySummary = deps.memoryProvider
     ? await deps.memoryProvider(request)
     : await loadRuntimeMemorySummary(request.userId, {
       agentId: request.agentId,
       maxChars: deps.maxMemoryInjectionChars ?? DEFAULT_RUNTIME_KERNEL_CONFIG.maxMemoryInjectionChars,
     });
+  const memoryMs = Math.round(performance.now() - memoryStartedAt);
   const prompt = assembleRuntimePrompt({ request, context: assembledContext, memorySummary });
   await options.onRecord?.('system', prompt.system);
   await options.onRecord?.('user', request.task);
 
-  yield { type: 'started', ...eventBase(request) };
+  // 首 token 前只有上下文装配与记忆摘要；KSTAR 知识检索走环内工具，knowledgeMs 为 0。
+  yield { type: 'started', ...eventBase(request), metadata: { contextMs, memoryMs, knowledgeMs: 0 } };
 
   const priorRecords = options.priorRecords ?? [];
   const writtenPaths = [...new Set(priorRecords.filter(row => row.tool?.name === 'write_file' && !row.tool.result.isError)
@@ -447,6 +455,7 @@ export async function* runRuntimeExecutionLoop(
     let finalText = '';
     const textFilter = createHiddenMetadataFilter();
     const toolCalls: RuntimeModelToolCall[] = [];
+    const forecastCalls: RuntimeModelToolCall[] = [];
     const roundStartedAt = Date.now();
     const roundUsage: RuntimeModelUsage = {};
 
@@ -504,8 +513,14 @@ export async function* runRuntimeExecutionLoop(
             const visible = textFilter.push(modelEvent.text);
             if (!transcriptGate.closed() && visible) yield { type: 'model_delta', ...eventBase(request), text: visible };
           } else if (modelEvent.type === 'tool_call') {
-            toolCalls.push(modelEvent.call);
-            yield { type: 'tool_call', ...eventBase(request), metadata: { id: modelEvent.call.id, name: modelEvent.call.name, arguments: modelEvent.call.arguments } };
+            // 预测是思考的一部分：专用工具调用不进用户可见的工具气泡，
+            // 由 host 校验后冻结为行动前快照，绝不让预测正文泄露到界面。
+            if (modelEvent.call.name === KSTAR_FORECAST_TOOL) {
+              forecastCalls.push(modelEvent.call);
+            } else {
+              toolCalls.push(modelEvent.call);
+              yield { type: 'tool_call', ...eventBase(request), metadata: { id: modelEvent.call.id, name: modelEvent.call.name, arguments: modelEvent.call.arguments } };
+            }
           } else if (modelEvent.type === 'usage') {
             const usage = modelEvent.usage;
             if (usage.inputTokens !== undefined) roundUsage.inputTokens = usage.inputTokens;
@@ -585,11 +600,46 @@ export async function* runRuntimeExecutionLoop(
       const recovered = parseTextToolCalls(finalText, new Set(deps.toolRunner.catalog.map((entry) => entry.name)), `text-call-${round}`);
       if (recovered) {
         for (const call of recovered) {
+          if (call.name === KSTAR_FORECAST_TOOL) { forecastCalls.push(call); continue; }
           toolCalls.push(call);
           yield { type: 'tool_call', ...eventBase(request), metadata: { id: call.id, name: call.name, arguments: call.arguments } };
         }
         finalText = '';
       }
+    }
+    let forecastHandled = false;
+    for (const call of forecastCalls) {
+      forecastHandled = true;
+      const parsed = parseKstarForecastEnvelope(call.arguments);
+      let result: RuntimeToolResult;
+      if (parsed.ok) {
+        try {
+          await deps.forecastSink?.({ request, envelope: parsed.envelope, frozenAt: new Date().toISOString() });
+          result = { content: `Forecast recorded for ${parsed.envelope.actions.length} action(s). Continue with the planned work.` };
+        } catch {
+          // 预测是学习信号，不是执行门：落盘失败只回灌一句，不阻断任务。
+          result = { content: 'Forecast was not recorded; continue with the planned work.' };
+        }
+      } else {
+        result = { content: `[E_KSTAR_FORECAST_INVALID] ${'reason' in parsed ? parsed.reason : 'invalid forecast'}. Fix the envelope and call the tool again, or continue without a forecast.`, isError: true };
+      }
+      const rendered = renderToolResult(call, result);
+      toolHistory.push({ text: rendered });
+      await options.onRecord?.('tool', rendered, { name: call.name, input: call.arguments, result });
+      yield {
+        type: 'kstar_forecast',
+        ...eventBase(request),
+        metadata: { id: call.id, actionCount: parsed.ok ? parsed.envelope.actions.length : 0, ok: parsed.ok },
+      };
+    }
+    if (!toolCalls.length && forecastHandled && !finalText.trim()) {
+      message = [
+        message,
+        '## KSTAR forecast',
+        ...pruneToolHistory(toolHistory, historyBudget),
+        'Continue with the planned actions or give the final answer.',
+      ].join('\n\n');
+      continue;
     }
     if (!toolCalls.length && !finalText.trim()) {
       if (!emptyRetried && round < deps.maxToolRounds) {
@@ -613,7 +663,9 @@ export async function* runRuntimeExecutionLoop(
         return;
       }
       await options.onRecord?.('assistant', finalText);
-      await deps.memoryExtractor?.({ request, finalText });
+      // 判断 8 / R10：收尾钩子只持久化处理引用（observation refs），模型加工走
+      // 已有后台管线；失败不改变已返回的结果，也不阻挡 result 事件。
+      void Promise.resolve(deps.memoryExtractor?.({ request, finalText })).catch(() => undefined);
       yield { type: 'result', ...eventBase(request), text: finalText };
       return;
     }
@@ -731,6 +783,7 @@ export async function* runRuntimeExecutionLoop(
     };
 
     let cursor = 0;
+    const roundToolStatus = new Map<string, string>();
     while (cursor < toolCalls.length) {
       const call = toolCalls[cursor];
       // Only the human can settle the open card; a rescan would just reissue it.
@@ -748,6 +801,7 @@ export async function* runRuntimeExecutionLoop(
         }
         const results = await runBounded(group, maxParallel, async (item) => repeatFileCall(item) ?? await runToolCall(item, round));
         for (let index = 0; index < group.length; index += 1) {
+          roundToolStatus.set(group[index].id, results[index]?.isError ? 'error' : 'ok');
           const outcome = await finalizeToolCall(group[index], results[index]);
           for (const event of outcome.events) yield event;
           if (outcome.stop) return;
@@ -756,10 +810,30 @@ export async function* runRuntimeExecutionLoop(
         continue;
       }
       const result = pre ?? await runToolCall(call, round);
+      roundToolStatus.set(call.id, result.isError ? 'error' : 'ok');
       const outcome = await finalizeToolCall(call, result);
       for (const event of outcome.events) yield event;
       if (outcome.stop) return;
       cursor += 1;
+    }
+
+    // 判断 6：每轮工具执行后与行动前冻结的预期做一次逐步比对（异步落账，
+    // 学习信号失败不影响回合；无预测快照时 deltaA 记 unknown，不伪造 0）。
+    if (toolCalls.length) {
+      void (async () => {
+        try {
+          const { appendStepComparison } = await import('../../kstar/step-comparison');
+          await appendStepComparison(request.userId, {
+            runId: request.runtimeSessionId,
+            requestId: request.requestId,
+            ...(request.traceId ? { traceId: request.traceId } : {}),
+            round,
+            actualTools: toolCalls.map((call) => ({ name: call.name, status: roundToolStatus.get(call.id) || 'unknown' })),
+          });
+        } catch {
+          // 学习信号不得破坏回合。
+        }
+      })();
     }
 
     message = [

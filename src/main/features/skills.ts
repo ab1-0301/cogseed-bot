@@ -124,6 +124,9 @@ function _parseSkillFileAttrs(raw: string): { path?: string } {
 export type SkillSource = 'marketplace' | 'custom';
 type SkillSourceInput = SkillSource | 'builtin';
 
+/** 归属来源：形成管线结晶 / 旧资产迁移 / 用户手动纳入。 */
+export type SkillCognitionSource = 'formed' | 'migrated' | 'manual';
+
 export interface SkillListing {
   id: string;
   name: string;
@@ -157,6 +160,10 @@ export interface SkillListing {
   bundled?: boolean;
   /** Marketplace review lifecycle status. Custom skills read it from SKILL.md, marketplace skills from `_install.json`. */
   status?: string;
+  /** 是否属于认知技能（同一技能包上的归属标记，不是第二套存储）。
+   *  只对 custom 技能有意义；平台/外部/Agent 私有技能不会带这个标记。 */
+  cognitionOwned?: boolean;
+  cognitionSource?: SkillCognitionSource;
   /** Owning agent's `agent_id` when the skill is agent-private (SKILL.md
    *  frontmatter `ownerAgent`). Set only on entries returned by
    *  `listAgentPrivateSkills`; `listSkills` filters these out entirely. */
@@ -378,6 +385,8 @@ function _hasSkillSidecarPatch(patch: SkillCogSeedMeta): boolean {
     patch.category
     || patch.status
     || patch.state
+    || typeof patch.cognition_owned === 'boolean'
+    || patch.cognition_source
     || (patch.descriptions && Object.keys(patch.descriptions).length)
     || patch.description_zh
     || patch.description_en
@@ -429,6 +438,9 @@ export interface SkillCogSeedMeta {
   };
   status?: string;
   state?: string;
+  /** 认知技能 归属标记；只写自建技能侧车，不写 SKILL.md frontmatter。 */
+  cognition_owned?: boolean;
+  cognition_source?: SkillCognitionSource;
   [key: string]: unknown;
 }
 
@@ -612,6 +624,16 @@ function writeSkillCogSeedMetaSync(dir: string, patch: SkillCogSeedMeta): void {
     if (clean) next.state = clean;
     else delete next.state;
   }
+  // 认知归属是显式三态：true / false / 未写。false 必须落盘，启动对账才能
+  // 区分「用户明确不要」与「旧数据还没迁移」，不会反复推导或复活指针。
+  if (Object.prototype.hasOwnProperty.call(patch, 'cognition_owned')) {
+    next.cognition_owned = patch.cognition_owned === true;
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'cognition_source')) {
+    const source = patch.cognition_source;
+    if (source === 'formed' || source === 'migrated' || source === 'manual') next.cognition_source = source;
+    else delete next.cognition_source;
+  }
   writeJsonSync(skillMetaFile(dir), next);
 }
 
@@ -621,6 +643,46 @@ function _stripSkillSidecarDescriptions(meta: SkillCogSeedMeta): SkillCogSeedMet
   delete next.description_zh;
   delete next.description_en;
   return next;
+}
+
+export interface SkillCognitionMeta {
+  cognitionOwned: boolean;
+  /** false 表示旧数据尚无显式标记；启动对账只对这类数据做一次性推导。 */
+  hasMarker: boolean;
+  cognitionSource?: SkillCognitionSource;
+}
+
+/** 读取自建技能包的认知归属标记；不读正文，不推断。 */
+export function readSkillCognitionMetaForUser(userId: string, skillId: string): SkillCognitionMeta {
+  if (!safeId(userId) || !safeId(skillId)) return { cognitionOwned: false, hasMarker: false };
+  const meta = readSkillCogSeedMetaSync(customSkillDirForUser(userId, skillId));
+  return {
+    cognitionOwned: meta.cognition_owned === true,
+    hasMarker: typeof meta.cognition_owned === 'boolean',
+    ...(meta.cognition_source ? { cognitionSource: meta.cognition_source } : {}),
+  };
+}
+
+/** 写自建技能包的认知归属标记；只动 `_meta.json`，不动 SKILL.md 正文。 */
+export function setSkillCognitionMetaForUser(
+  userId: string,
+  skillId: string,
+  patch: { cognitionOwned: boolean; cognitionSource?: SkillCognitionSource },
+): boolean {
+  if (!safeId(userId) || !safeId(skillId)) return false;
+  const dir = customSkillDirForUser(userId, skillId);
+  try {
+    if (!fs.statSync(path.join(dir, 'SKILL.md')).isFile()) return false;
+  } catch { return false; }
+  writeSkillCogSeedMetaSync(dir, {
+    cognition_owned: patch.cognitionOwned === true,
+    ...(patch.cognitionOwned === true && patch.cognitionSource
+      ? { cognition_source: patch.cognitionSource }
+      : { cognition_source: undefined }),
+  });
+  _invalidateSkillListCacheForUser(userId);
+  invalidateCoreAgentSkills().catch(() => { /* runner may not be loaded yet */ });
+  return true;
 }
 
 function writeSkillCogSeedMetaFullSync(dir: string, meta: SkillCogSeedMeta): void {
@@ -639,19 +701,28 @@ export function markSkillForkedFromSync(
   forkedFrom: { content_id: string; version: string },
 ): void {
   const current = readSkillCogSeedMetaSync(dir);
-  writeJsonSync(skillMetaFile(dir), { ...current, forked_from: forkedFrom });
+  const next: SkillCogSeedMeta = { ...current, forked_from: forkedFrom };
+  // fork 出来的是新的能力副本，不继承认知归属；否则同一内容会出现第二个
+  // 认知条目。需要时由用户在认知页手动纳入。
+  delete next.cognition_owned;
+  delete next.cognition_source;
+  writeJsonSync(skillMetaFile(dir), next);
 }
 
 function markSkillImportDraftSync(dir: string, source: 'url' | 'dir'): void {
   const current = readSkillCogSeedMetaSync(dir);
-  writeJsonSync(skillMetaFile(dir), {
+  const next: SkillCogSeedMeta = {
     ...current,
     _import: {
       draft: true,
       source,
       created_at: nowIso(),
     },
-  });
+  };
+  // 导入的是第三方内容，不是用户认知；不让源树里的归属标记带进来。
+  delete next.cognition_owned;
+  delete next.cognition_source;
+  writeJsonSync(skillMetaFile(dir), next);
 }
 
 function isMarkedImportDraftDirSync(dir: string): boolean {
@@ -660,6 +731,25 @@ function isMarkedImportDraftDirSync(dir: string): boolean {
     && typeof marker === 'object'
     && !Array.isArray(marker)
     && (marker as Record<string, unknown>).draft === true;
+}
+
+/**
+ * 自建技能判定（判断 E1）：只有本机自己建的技能包允许自进化。
+ *
+ * 只看「技能目录里有 SKILL.md」不够——导入线的技能写在同一个目录下，
+ * 会把第三方内容当成自建放行。导入草稿标记与 Hub fork 记录都是第三方
+ * 血统的证据，一律排除。
+ */
+export function isSelfBuiltSkillForUser(userId: string, skillId: string): boolean {
+  if (!safeId(userId) || !safeId(skillId)) return false;
+  const dir = customSkillDirForUser(userId, skillId);
+  try {
+    if (!fs.statSync(path.join(dir, 'SKILL.md')).isFile()) return false;
+  } catch { return false; }
+  const meta = readSkillCogSeedMetaSync(dir);
+  if (meta._import) return false;
+  if (meta.forked_from) return false;
+  return true;
 }
 
 function clearSkillImportDraftMarkerSyncForUser(userId: string, skillId: string): void {
@@ -682,7 +772,8 @@ function removeSkillSidecarDescriptionsSync(dir: string): void {
 }
 
 // Module-level cache for `listSkills`.
-const SKILL_CATALOG_CACHE_VERSION = 3;
+// v4：SkillListing 增加 cognitionOwned/cognitionSource，旧持久化清单必须失效。
+const SKILL_CATALOG_CACHE_VERSION = 4;
 const SKILL_PERSISTED_TRUST_MS = 2_000;
 
 interface SkillListCache {
@@ -933,6 +1024,8 @@ async function _allSkillListingsCached(userId = getActiveUserId()): Promise<Skil
         let defaultInstall: boolean | undefined;
         let isOpenSource: boolean | undefined;
         let ownerAgent = '';
+        let cognitionOwned = false;
+        let cognitionSource: SkillCognitionSource | undefined;
         if (fs.existsSync(skillMd)) {
           try {
             const meta = parseSkillFrontmatter(fs.readFileSync(skillMd, 'utf8'));
@@ -942,6 +1035,11 @@ async function _allSkillListingsCached(userId = getActiveUserId()): Promise<Skil
             category = _resolveSkillCategory(meta, sidecar);
             status = _resolveSkillStatus(meta, sidecar) || undefined;
             ownerAgent = typeof meta.ownerAgent === 'string' ? meta.ownerAgent.trim() : '';
+            // 认知归属只属于自建技能；平台安装包/外部技能不允许带这枚标记。
+            if (!isMarketplaceSource(source) && sidecar.cognition_owned === true) {
+              cognitionOwned = true;
+              cognitionSource = sidecar.cognition_source;
+            }
           } catch { /* ignore */ }
         }
         // Marketplace-installed skills carry `_install.json` with `version`. Author uid may also
@@ -981,6 +1079,7 @@ async function _allSkillListingsCached(userId = getActiveUserId()): Promise<Skil
           ...(typeof defaultInstall === 'boolean' ? { default_install: defaultInstall } : {}),
           ...(typeof isOpenSource === 'boolean' ? { is_open_source: isOpenSource } : {}),
           ...(ownerAgent ? { ownerAgent } : {}),
+          ...(cognitionOwned ? { cognitionOwned: true, ...(cognitionSource ? { cognitionSource } : {}) } : {}),
           ...(isMarketplaceSource(source) && isBundledSkillId(name) ? { bundled: true } : {}),
         });
       }
@@ -1297,6 +1396,24 @@ export async function listSkillsForUser(
 ): Promise<SkillListing[]> {
   if (!safeId(userId)) return [];
   return _overlaySkillSecurity(await listSkillCatalogForUser(userId, opts), userId);
+}
+
+/** 认知技能 的子集：同一套自建技能包里挂上归属标记的那些。
+ *  只扫描 cloud/skills 缓存，不拉外部/全局技能；平台安装包和未标记工具技能都不算。 */
+export async function listCognitionSkillsForUser(userId: string): Promise<SkillListing[]> {
+  if (!safeId(userId)) return [];
+  const internal = _overlaySkillEnabled(
+    (await _allSkillListingsCached(userId)).filter((s) => !s.ownerAgent),
+    userId,
+  );
+  const rows = internal.filter((s) => s.source === 'custom'
+    && s.cognitionOwned === true
+    && s.category !== 'external');
+  const { readCurrentSkillVersionForUser } = await import('./skills/version-store');
+  return Promise.all(rows.map(async (skill) => {
+    const current = await readCurrentSkillVersionForUser(userId, skill.id);
+    return current.version ? { ...skill, version: current.version } : skill;
+  }));
 }
 
 /** Dev-only: the agent-private (`ownerAgent`) skills hidden from `listSkills`.

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
@@ -7,7 +8,7 @@ import { safeId, writeJson } from '../../storage';
 import { fileEditLock } from '../../util/locks';
 import { snapshotSkillFiles, type SkillSnapshotFile } from './snapshot-service';
 
-export type SkillVersionOperation = 'install' | 'upgrade' | 'manual_edit' | 'rollback' | 'migration';
+export type SkillVersionOperation = 'install' | 'upgrade' | 'manual_edit' | 'rollback' | 'migration' | 'evolution';
 export type SkillRollbackScope = 'full_tree' | 'skill_md_only';
 
 export interface SkillVersionSecurity {
@@ -20,12 +21,16 @@ export interface SkillVersionSecurity {
 }
 
 export interface SkillVersionSource {
-  kind: 'recall_asset' | 'manual_edit' | 'rollback' | 'migration';
+  kind: 'recall_asset' | 'manual_edit' | 'rollback' | 'migration' | 'skill_evolution';
   assetId?: string;
   assetVersion?: string;
   draftHash?: string;
   restoredFromVersion?: string;
   runId?: string;
+  proposalId?: string;
+  cardId?: string;
+  reviewIds?: string[];
+  baseRevisionId?: string;
 }
 
 export interface SkillVersionRecord {
@@ -52,6 +57,8 @@ export interface SkillVersionEnvelope {
   currentRevisionId?: string;
   records: SkillVersionRecord[];
   legacy?: boolean;
+  /** Create rollback keeps the ledger but records why the live package retired. */
+  retirement?: { at: string; reason: string; proposalId?: string };
 }
 
 export interface AppendFullSkillVersionInput {
@@ -161,6 +168,9 @@ async function readEnvelopeUnlocked(uid: string, skillId: string): Promise<Skill
         skillId,
         ...(typeof raw.currentRevisionId === 'string' ? { currentRevisionId: raw.currentRevisionId } : {}),
         records,
+        ...(raw.retirement && typeof raw.retirement === 'object' && !Array.isArray(raw.retirement)
+          ? { retirement: raw.retirement as { at: string; reason: string; proposalId?: string } }
+          : {}),
       };
     }
   }
@@ -200,8 +210,51 @@ export async function readSkillVersion(
     || records.find((record) => record.version === revisionOrVersion);
 }
 
-export function nextVersion(records: SkillVersionRecord[]): string {
-  const highest = records.reduce((max, record) => {
+/** Asynchronous sibling of readCurrentSkillVersionSync for normal callers. */
+export async function readCurrentSkillVersionForUser(uid: string, skillId: string): Promise<{
+  version: string;
+  revisionId?: string;
+  manifestHash?: string;
+}> {
+  try {
+    const envelope = await readSkillVersionEnvelope(uid, skillId);
+    const current = envelope.records.find((record) => record.revisionId === envelope.currentRevisionId)
+      || envelope.records[0];
+    if (!current) return { version: '' };
+    return {
+      version: current.version || '',
+      ...(current.revisionId ? { revisionId: current.revisionId } : {}),
+      ...(current.manifestHash ? { manifestHash: current.manifestHash } : {}),
+    };
+  } catch {
+    return { version: '' };
+  }
+}
+
+/** Synchronous read for signal/metric call sites that cannot await. */
+export function readCurrentSkillVersionSync(uid: string, skillId: string): {
+  version: string;
+  revisionId?: string;
+  manifestHash?: string;
+} {
+  try {
+    if (!safeId(uid) || !safeId(skillId)) return { version: '' };
+    const raw = fsSync.readFileSync(skillVersionsPath(uid, skillId), 'utf8');
+    const envelope = JSON.parse(raw) as SkillVersionEnvelope;
+    const current = envelope.records.find((record) => record.revisionId === envelope.currentRevisionId)
+      || envelope.records[0];
+    if (!current) return { version: '' };
+    return {
+      version: current.version || '',
+      ...(current.revisionId ? { revisionId: current.revisionId } : {}),
+      ...(current.manifestHash ? { manifestHash: current.manifestHash } : {}),
+    };
+  } catch {
+    return { version: '' };
+  }
+}
+
+export function nextVersion(records: SkillVersionRecord[]): string {  const highest = records.reduce((max, record) => {
     const value = /^[0-9]+$/.test(record.version) ? Number(record.version) : 0;
     return Number.isSafeInteger(value) ? Math.max(max, value) : max;
   }, 0);

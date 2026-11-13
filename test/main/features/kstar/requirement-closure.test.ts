@@ -150,6 +150,25 @@ describe('KSTAR requirement closure', () => {
     expect(second.aar?.candidateSeed).toBeTruthy();
   });
 
+  it('lets a user verdict override an evidence-inferred closed review', async () => {
+    const { store, requirement } = await seedRequirement();
+    const forecastId = await seedWorldModelForecast(requirement.id);
+    await store.replaceKstarRequirement('user-a', { ...requirement, forecastId });
+    await writeCompletedEpisode();
+    const closure = await import('../../../../src/main/features/kstar/requirement-closure');
+
+    const inferred = await closure.closeKstarRequirement('user-a', { requirementId: requirement.id });
+    expect(inferred.prmReview).toMatchObject({ outcome: 'met_expected', source: 'completion_evidence' });
+
+    const corrected = await closure.closeKstarRequirement('user-a', {
+      requirementId: requirement.id,
+      userFeedback: { verdict: 'not_met', text: '回归测试其实没跑过' },
+    });
+    expect(corrected.prmReview).toMatchObject({
+      outcome: 'worse_than_expected', deltaR: -1, confidence: 1, source: 'user_feedback',
+    });
+  });
+
   it('closes idempotently without rewriting an existing review', async () => {
     const { requirement } = await seedRequirement();
     const closure = await import('../../../../src/main/features/kstar/requirement-closure');

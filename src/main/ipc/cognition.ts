@@ -86,6 +86,12 @@ export const invokeHandlers = {
     ontology: await readOntologyView(ctx.userId),
     graphSnapshots: await listGraphSnapshotEntries(ctx.userId),
   }),
+  'cognition.knowledge.resolve': async (payload: Payload, ctx: IpcContext) => {
+    const id = String(payload.assetId || payload.id || '');
+    if (!safeId(id)) throw new OntologyError('invalid_input', 'invalid knowledge id');
+    const { resolveKnowledgeTarget } = await import('../features/cognition/object-compat');
+    return { target: resolveKnowledgeTarget(ctx.userId, id) ?? null };
+  },
   'cognition.ontology.graph.snapshot': async (_payload: Payload, ctx: IpcContext) => ({
     entries: await listGraphSnapshotEntries(ctx.userId),
   }),

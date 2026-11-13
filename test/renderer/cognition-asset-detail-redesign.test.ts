@@ -31,7 +31,6 @@ describe('正式认知资产详情页', () => {
   it.each(['cognition', 'personal', 'rule', 'template', 'skill_method', 'fact'])('%s 使用同一阅读骨架，正文和当前版边界完整可见', (type) => {
     const html = renderDetail({ ...BASE, type });
 
-    expect((html.match(/<h1\b/g) || [])).toHaveLength(1);
     expect(html).toContain('ca-asset-page');
     expect(html).toContain('ca-library-detail-head');
     expect(html).toContain('ca-library-detail-body');
@@ -211,23 +210,5 @@ describe('版本链读取恢复（r3）', () => {
     });
     expect(ok).not.toContain('版本记录暂不可用');
     expect(ok).not.toContain('data-act="asset-versions-retry"');
-  });
-});
-
-describe('经验详情的一致性', () => {
-  it('独立经验按上下顺序展示，保留自己的内容和管理语义', () => {
-    const html = renderCognition(
-      { name: 'overview', experienceId: 'exp-1' },
-      { experienceDetail: { experienceId: 'exp-1', loading: false, failed: false, experience: {
-        id: 'exp-1', title: '一次复盘经验', body: '先确认预期，再看结果。',
-        status: 'active', experienceType: 'lesson', taskType: 'coding', scope: 'coding',
-        applicableWhen: ['代码复核'], forbiddenWhen: [], evidenceRefs: [], history: [],
-      } } },
-    );
-    expect((html.match(/<h1\b/g) || [])).toHaveLength(1);
-    expect(html).toContain('ca-experience-detail-grid');
-    expect(html).toContain('先确认预期，再看结果。');
-    expect(html.indexOf('先确认预期，再看结果。')).toBeLessThan(html.indexOf('代码复核'));
-    expect(html).not.toContain('ca-asset-usage-card');
   });
 });

@@ -1,23 +1,17 @@
 /**
- * Recall ability-asset search tool injected into every main-conv runner.
+ * Recall tool suite injected into every main-conv runner.
  *
- *   - `search_ability_assets` — 三种用法：
- *     ① 不带 query、不带 assetIds → **目录模式**：返回全量在用资产目录
- *        （一行一条：id/标题/类型/范围/成熟度/版本/使用次数/适用与禁用场景），
- *        模型自己看着目录判断要用哪几条 —— "目录在手，按需取用"；
- *     ② 带 assetIds → **正文模式**：按目录里的 id 取完整正文（≤6 条/次）；
- *     ③ 带 query → **混合检索**。搜索结果只记展示；按 ID 读完整正文
- *     才写 `agent_read` 注入回执与使用流水。
- *
- * 引用（自动注入 / 预载投影）只显示本空间产生的
- * 资产；全局资产池（所有空间产生的 + 全局资产）的使用交给 LLM 的主动检索
- * ——即本工具。只读，无需 localExec 权限（与 kb 工具一致）。
+ * Knowledge bodies are read through the ontology surface
+ * (`cognition_ontology_query`) or the original SKILL.md mechanism; the legacy
+ * ability-asset read tools are retired. This suite keeps the ontology relation
+ * navigator and the adoption report used by the KSTAR evidence chain.
  */
 
 import type { AgentTool } from '#core-agent';
 import { createLogger } from '../../logger';
 import { logErrorRef, maskId } from '../../util/log-redact';
-import { createSearchAbilityAssetsTool, type AssetSearchOptions } from '../../features/recall/asset-search';
+import type { AssetSearchOptions } from '../../features/recall/asset-search';
+import { createSearchAbilityAssetsTool } from '../../features/recall/asset-search';
 import { catalogSnapshot } from '../../features/recall/catalog-engine';
 import { recordCatalogObservations } from '../../features/recall/catalog-observation';
 import {
@@ -39,6 +33,9 @@ const log = createLogger('recall-tools');
 
 export interface RecallToolsOpts extends AssetSearchOptions {
   userId: string;
+  /** Main conversation retires legacy asset reads; keep the tool only for
+   *  callers that still exercise the legacy store (runtime/tests). */
+  includeLegacyAssetSearch?: boolean;
   onAssetUsageClaim?: (claim: AssetUsageClaim) => void | Promise<void>;
   suppliedAbilityAssets?: Array<{ assetId: string; assetVersion: string }>;
   /** Evidence from assets already injected by the host before the model run. */
@@ -73,7 +70,7 @@ function createOntologyQueryTool(opts: RecallToolsOpts, evidence: RecallTurnEvid
       '按用户已沉淀的认知资产关系查询可复用资产，并返回可核对的关系证据路径。',
       '适合“哪些资产依赖 X”“X 依赖哪些资产”“哪些资产替代/细化/冲突于 X”等问题；支持最多 4 跳。',
       '查询只在当前回合资产目录已经通过状态、来源、Agent、项目、空间和使用规则准入的正式资产上执行，不会绕过治理边界。',
-      '结果只含资产元数据和关系路径；采用资产前仍用 search_ability_assets 的 assetIds 模式读取正文，长期使用再用 attach_assets_to_task。',
+      '结果只含本体记录元数据和关系路径；需要正文时用 cognition_ontology_query(recordId) 读取。',
     ].join(''),
     inputSchema: {
       type: 'object',
@@ -157,7 +154,7 @@ function createOntologyQueryTool(opts: RecallToolsOpts, evidence: RecallTurnEvid
         return { content: JSON.stringify({ schemaVersion: 1, query, ...result }, null, 2) };
       } catch (error) {
         log.warn('ontology asset query failed', { userId: maskId(opts.userId), error: logErrorRef(error as Error) });
-        return { content: 'ontology_query: 本体资产关系查询暂不可用，请改用 search_ability_assets', isError: true };
+        return { content: 'ontology_query: 本体关系查询暂不可用，请改用 cognition_ontology_query', isError: true };
       }
     },
   };
@@ -183,7 +180,7 @@ export function createRecallToolSuite(opts: RecallToolsOpts): RecallToolSuite {
     isRequired: () => semanticaEnabled && (evidence.assets.size > 0 || evidence.relations.length > 0),
     validate: async ({ text, signal }) => {
       // The legacy recall path must remain behaviorally unchanged while
-      // Semantica is off, even if search_ability_assets read asset bodies.
+      // Semantica is off, even if a legacy asset body was read.
       if (!semanticaEnabled) return { text };
       const input = {
         query: String(opts.initialEvidence?.taskText || opts.taskText || ''),
@@ -218,7 +215,9 @@ export function createRecallToolSuite(opts: RecallToolsOpts): RecallToolSuite {
   };
   return {
     tools: [
-      createSearchAbilityAssetsTool(opts.userId, opts, evidence.assets),
+      ...(opts.includeLegacyAssetSearch === false
+        ? []
+        : [createSearchAbilityAssetsTool(opts.userId, opts, evidence.assets)]),
       ...(semanticaEnabled ? [createOntologyQueryTool(opts, evidence)] : []),
       ...createAssetUsageReportTools(opts),
     ],
@@ -230,7 +229,7 @@ function createAssetUsageReportTools(opts: RecallToolsOpts): AgentTool[] {
   const tools: AgentTool[] = [];
   if (opts.onAssetUsageClaim && opts.turnId) tools.push({
     name: 'report_ability_asset_usage',
-    description: '报告本轮确实采用的一条资产及读到的版本。完成产出后、最终回复前调用，outputExcerpt 必须是本轮最终消息或已发布文件中的原文片段（12至500字），具体体现这条资产如何影响产出。文件无需再贴入聊天；不能转义换行、改写引文或引用工具过程。只读取、列目录、提及名称不算采用。此工具只登记待核验报告；主进程核对当轮供应或主动读取记录（search_ability_assets 的 assetIds 正文模式）及实际持久化成果后才留下采用回执，不代表效果已验证。无法核验则只记采用未知，不改变成果正文。不采用则不要调用。多条资产分别报告，不要把同一工具成功算给所有引用。',
+    description: '报告本轮确实采用的一条资产及读到的版本。完成产出后、最终回复前调用，outputExcerpt 必须是本轮最终消息或已发布文件中的原文片段（12至500字），具体体现这条资产如何影响产出。文件无需再贴入聊天；不能转义换行、改写引文或引用工具过程。只读取、列目录、提及名称不算采用。此工具只登记待核验报告；主进程核对当轮供应或既有读取记录及实际持久化成果后才留下采用回执，不代表效果已验证。无法核验则只记采用未知，不改变成果正文。不采用则不要调用。多条资产分别报告，不要把同一工具成功算给所有引用。',
     inputSchema: {
       type: 'object', properties: {
         assetId: { type: 'string' }, assetVersion: { type: 'string', description: '读到的版本，例如 1 或 v1。' },
@@ -243,7 +242,7 @@ function createAssetUsageReportTools(opts: RecallToolsOpts): AgentTool[] {
         await opts.onAssetUsageClaim!(claim);
         return { content: '采用报告已登记，等待最终消息持久化后核验；尚未生成采用回执，也未验证效果。' };
       } catch {
-        return { content: '未登记：需要本轮已供应或已读正文（search_ability_assets 的 assetIds 模式）的资产及版本、12至500字的最终产出原文片段；没有生成采用回执。', isError: true };
+        return { content: '未登记：需要本轮已供应或既有读取记录的资产及版本、12至500字的最终产出原文片段；没有生成采用回执。', isError: true };
       }
     },
   });

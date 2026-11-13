@@ -179,7 +179,7 @@ function validateTask(userId: string, raw: Record<string, unknown>): KstarTaskRe
     !Array.isArray(raw.requirementIds) || raw.requirementIds.some((item) => typeof item !== 'string' || !safeId(item)) ||
     (raw.workspaceId !== undefined && (typeof raw.workspaceId !== 'string' || !safeId(raw.workspaceId))) ||
     (raw.currentRequirementId !== undefined && (typeof raw.currentRequirementId !== 'string' || !safeId(raw.currentRequirementId))) ||
-    (raw.closeReason !== undefined && !['user_complete', 'topic_switch', 'aborted'].includes(String(raw.closeReason))) ||
+    (raw.closeReason !== undefined && !['user_complete', 'topic_switch', 'aborted', 'auto_close', 'model_finish'].includes(String(raw.closeReason))) ||
     (raw.aggregateReviewId !== undefined && typeof raw.aggregateReviewId !== 'string') ||
     (raw.candidateRunId !== undefined && typeof raw.candidateRunId !== 'string') ||
     (raw.cogseedTaskId !== undefined && (typeof raw.cogseedTaskId !== 'string' || !safeId(raw.cogseedTaskId))) ||
@@ -209,13 +209,36 @@ function validCompletionEvidence(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   if (
-    (record.finalStatus !== undefined && !['completed', 'failed', 'cancelled', 'timed_out'].includes(String(record.finalStatus)))
+    (record.finalStatus !== undefined && !['completed', 'failed', 'cancelled', 'timed_out', 'waiting_confirmation'].includes(String(record.finalStatus)))
     || (record.finalText !== undefined && (typeof record.finalText !== 'string' || record.finalText.length > MAX_GOAL))
     || (record.closeReason !== undefined && (typeof record.closeReason !== 'string' || record.closeReason.length > 1_000))
   ) return false;
   for (const field of ['producedFiles', 'acceptanceEvidence'] as const) {
     const list = record[field];
     if (!Array.isArray(list) || list.length > 50 || list.some((item) => typeof item !== 'string' || !item.trim() || item.length > 1_000)) return false;
+  }
+  if (record.evidenceItems !== undefined) {
+    const items = record.evidenceItems;
+    if (!Array.isArray(items) || items.length > 24 || items.some((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return true;
+      const row = item as Record<string, unknown>;
+      return !['artifact', 'reply_excerpt', 'check', 'general'].includes(String(row.kind))
+        || typeof row.text !== 'string' || !row.text.trim() || row.text.length > 1_000;
+    })) return false;
+  }
+  if (record.forecastCheck !== undefined) {
+    const check = record.forecastCheck;
+    if (!check || typeof check !== 'object' || Array.isArray(check)) return false;
+    const row = check as Record<string, unknown>;
+    if (!['met', 'not_met', 'unknown', 'partial'].includes(String(row.verdict))) return false;
+    if (!Array.isArray(row.items) || !row.items.length || row.items.length > 24) return false;
+    if (row.items.some((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return true;
+      const entry = item as Record<string, unknown>;
+      return typeof entry.signal !== 'string' || !entry.signal.trim() || entry.signal.length > 300
+        || !['met', 'not_met', 'unknown'].includes(String(entry.verdict))
+        || (entry.evidence !== undefined && (typeof entry.evidence !== 'string' || !entry.evidence.trim() || entry.evidence.length > 1_000));
+    })) return false;
   }
   return true;
 }
@@ -405,6 +428,13 @@ export async function listKstarRequirementsForTask(userId: string, taskId: strin
     .map((record) => validateRequirement(userId, normalizeRequirementForRead(record as Record<string, unknown>)))
     .filter((record) => record.taskId === taskId)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+export async function listKstarRequirements(userId: string): Promise<KstarRequirementRecord[]> {
+  const records = await listKstarJsonRecords(userId, 'requirements');
+  return records
+    .map((record) => validateRequirement(userId, normalizeRequirementForRead(record as Record<string, unknown>)))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 

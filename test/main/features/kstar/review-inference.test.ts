@@ -1,6 +1,28 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { KstarEpisodeRecord } from '../../../../src/main/features/kstar/types';
 
+vi.mock('../../../../src/main/features/recall/standing-preference-guidance', () => ({
+  readOntologyAssetGuidance: () => ({
+    source: 'ontology', status: 'active',
+    body: 'Keep every architecture decision in the shared decision log.',
+    applicableWhen: [], forbiddenWhen: [],
+  }),
+}));
+vi.mock('../../../../src/main/features/kstar/knowledge-audit', () => ({
+  auditKstarKnowledge: vi.fn(async () => ({
+    schemaVersion: 1,
+    status: 'partial',
+    basis: 'read',
+    declared: { basis: 'read', refs: [{ kind: 'ontology', id: 'rule-a' }] },
+    ontologyRead: [],
+    ontologyMissing: [{ id: 'rule-a' }],
+    skillRead: [],
+    skillsMissing: [],
+    skillsUnverified: [],
+    noneDeclaredWithCandidates: [],
+  })),
+}));
+
 vi.mock('../../../../src/main/features/recall/asset-service', () => ({
   readAbilityAsset: vi.fn(async (userId: string, assetId: string) => ({
     id: assetId, title: 'Decision log rule', type: 'rule', status: 'active',
@@ -70,7 +92,7 @@ describe('KSTAR review inference', () => {
     expect(result.review.actualResult).toContain('auth.test.ts');
   });
 
-  it('does not feed ordinary cognition assets into isolated review input（2026-09-16 版本组）', async () => {
+  it('把任务引用的在用版资产带进复盘输入（版本组归因依据）', async () => {
     const inference = await import('../../../../src/main/features/kstar/review-inference');
     let capturedMessage = '';
     const runModel = vi.fn(async ({ message }: { message: string }) => {
@@ -81,9 +103,12 @@ describe('KSTAR review inference', () => {
       k: { memoryRefs: [], contextRefs: [], abilityAssetRefs: ['asset-fuse-1'] },
     }), { runModel });
 
-    expect(capturedMessage).not.toContain('referencedAssets');
-    expect(capturedMessage).not.toContain('asset-fuse-1');
-    expect(capturedMessage).not.toContain('decision log');
+    // 隔离布尔已拆除：复盘需要看到任务当时用的资产，才能判断
+    // asset_outdated 这类归因；读取失败的资产静默跳过，结构仍然在。
+    expect(capturedMessage).toContain('referencedAssets');
+    // 资产正文随引用一起进复盘输入（此前被隔离布尔挡掉）。
+    expect(capturedMessage).toContain('asset-fuse-1');
+    expect(capturedMessage).toContain('Decision log rule');
   });
 
   it('uses strict model analysis for a completed task without objective verification', async () => {
@@ -337,4 +362,22 @@ describe('KSTAR review inference', () => {
       source: 'deterministic',
     }]);
   });
+  it('把预测声明的知识与读取回执核对结果带进复盘', async () => {
+    const inference = await import('../../../../src/main/features/kstar/review-inference');
+    const runModel = vi.fn(async () => JSON.stringify({
+      outcome: 'worse_than_expected', attribution: 'knowledge_gap', deltaR: -0.4, deltaA: 0.5,
+      reason: 'The rule the forecast declared was never read.', confidence: 0.8, needsConfirmation: false,
+    }));
+    const forecast = {
+      aHat: { plan: ['Apply rule'], expectedTools: ['read_file'], expectedActors: ['commander'] },
+      rHat: { summary: 'Rule applied', acceptanceSignals: [], predictedFiles: [] },
+      predictedRisks: [],
+      knowledge: { basis: 'read' as const, refs: [{ kind: 'ontology' as const, id: 'rule-a' }] },
+    };
+    const result = await inference.inferKstarReview('user-a', episode(), { forecast, runModel });
+    expect(result.review.knowledgeAudit).toMatchObject({ status: 'partial', ontologyMissing: [{ id: 'rule-a' }] });
+    const message = JSON.parse(runModel.mock.calls[0][0].message);
+    expect(message.knowledgeAudit).toMatchObject({ status: 'partial', ontologyMissing: [{ id: 'rule-a' }] });
+  });
+
 });

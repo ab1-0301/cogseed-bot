@@ -25,14 +25,14 @@ describe('内容分类接入我的认知与系统活动', () => {
     const original = JSON.stringify(assets);
     const loaded = loadCognitionAssets({ assets }, { name: 'overview' });
     expect(loaded.ns.library.filtered()).toHaveLength(17);
-    for (const [value, ids] of [['rule', ['old-abstract-rule', 'rule']], ['preference', ['habit', 'preference', 'preference-suffix']], ['template', ['template']], ['method', ['method', 'old-method', 'semantic-method']], ['lesson', ['semantic']], ['unclassified', ['explicit', 'fact', 'new', 'old-abstract-unknown', 'old-fact', 'old-method-unknown', 'personal']]] as const) {
-      await loaded.ns.library.handleInput({ target: { dataset: { libraryFilter: 'contentCategory' }, value } });
-      expect(loaded.ns.library.filtered().map((item: any) => item.id)).toEqual(ids);
-      expect(loaded.render()).toContain('<th>分类</th>');
-    }
-    expect(JSON.stringify(assets)).toBe(original);
+    // 分类是浏览元数据：它出现在列表列与详情/编辑表单里，但**不是**库的
+    // 筛选维度（库只按 状态/所属/范围/排序 筛）。旧分类兼容规则只在
+    // 「展示成哪个分类」这一层生效，不改记录、不参与归属。
+    expect(loaded.render(), '分类仍需作为标签展示').toMatch(/未分类|规则|偏好|模板|方法|经验/);
+    await loaded.ns.library.handleInput({ target: { dataset: { libraryFilter: 'contentCategory' }, value: 'rule' } });
+    expect(loaded.ns.library.filtered(), '分类不得成为库筛选').toHaveLength(17);
+    expect(JSON.stringify(assets), '分类展示不得改写记录').toBe(original);
     await loaded.ns.library.handleClick({ dataset: { act: 'library-clear' } });
-    expect(loaded.ns.library.state.contentCategory).toBe('');
     expect(loaded.ns.library.filtered()).toHaveLength(17);
   });
 

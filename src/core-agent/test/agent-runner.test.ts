@@ -871,6 +871,134 @@ describe("AgentRunner", () => {
     expect(done?.result.text).not.toContain("must not be reached");
   });
 
+  it("finalizeWithPrompt closes the tool phase and generates the reply afterwards", async () => {
+    const requests: CompletionParams[] = [];
+    const mockProvider = createMockProvider([
+      {
+        content: [
+          { type: "text", text: "working notes — trace, not the reply" },
+          { type: "tool_use", id: "k1", name: "kstar_finish", input: {} },
+          { type: "tool_use", id: "w1", name: "write_after", input: {} },
+        ],
+        stopReason: "tool_use",
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        model: "mock-model",
+      },
+      {
+        content: [{ type: "text", text: "FINAL ANSWER: the complete deliverable." }],
+        stopReason: "end_turn",
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        model: "mock-model",
+      },
+    ], (params) => requests.push(params));
+
+    const registry = new ProviderRegistry();
+    registry.registerFactory("mock", () => mockProvider);
+
+    let finishExecuted = false;
+    let writeExecuted = false;
+    const finishTool = defineTool({
+      name: "kstar_finish",
+      description: "Close the loop",
+      inputSchema: { type: "object", properties: {} },
+      async execute() {
+        finishExecuted = true;
+        return {
+          content: JSON.stringify({ ok: true }),
+          finalizeWithPrompt: "KSTAR loop closed. Write the final reply now.",
+        };
+      },
+    });
+    const writeAfterTool = defineTool({
+      name: "write_after",
+      description: "Must not run after the loop closed",
+      inputSchema: { type: "object", properties: {} },
+      async execute() {
+        writeExecuted = true;
+        return { content: "wrote" };
+      },
+    });
+
+    const config = createConfig({ agent: { defaultProvider: "mock", defaultModel: "mock-model" } });
+    const runner = new AgentRunner({ config, providers: registry, tools: [finishTool, writeAfterTool] });
+    const events: any[] = [];
+    for await (const ev of runner.runStream({ message: "do the task" })) events.push(ev);
+
+    expect(finishExecuted).toBe(true);
+    expect(writeExecuted).toBe(false);
+    // Round 0 = work (text + finish), round 1 = tool-free delivery.
+    expect(requests).toHaveLength(2);
+    expect(requests[1].tools).toBeUndefined();
+    expect(JSON.stringify(requests[1].messages)).toContain("KSTAR loop closed. Write the final reply now.");
+    const skipped = events.find((ev) => ev.type === "tool_end" && ev.id === "w1");
+    expect(skipped).toMatchObject({ name: "write_after", isError: true });
+    expect(String(skipped?.result || '')).toContain("closed the execution loop");
+    const done = events.find((ev) => ev.type === "done");
+    expect(done?.result.text).toBe("FINAL ANSWER: the complete deliverable.");
+    expect(done?.result.text).not.toContain("working notes");
+  });
+
+  it("stops a long premature answer while the tracked task is still open", async () => {
+    const requests: CompletionParams[] = [];
+    const longPremature = "premature answer ".repeat(80);
+    const mockProvider = createMockProvider([
+      {
+        content: [{ type: "text", text: longPremature }],
+        stopReason: "end_turn",
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        model: "mock-model",
+      },
+      {
+        content: [{ type: "tool_use", id: "k1", name: "kstar_finish", input: {} }],
+        stopReason: "tool_use",
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        model: "mock-model",
+      },
+      {
+        content: [{ type: "text", text: "FINAL ANSWER: " + "complete deliverable ".repeat(40) }],
+        stopReason: "end_turn",
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        model: "mock-model",
+      },
+    ], (params) => requests.push(params));
+
+    const registry = new ProviderRegistry();
+    registry.registerFactory("mock", () => mockProvider);
+    const workGate = defineTool({
+      name: "work_gate",
+      description: "Marks the run as starting in an open tracked task",
+      inputSchema: { type: "object", properties: {} },
+      workPhase: true,
+      async execute() { return { content: "noop" }; },
+    });
+    const finishTool = defineTool({
+      name: "kstar_finish",
+      description: "Close the loop",
+      inputSchema: { type: "object", properties: {} },
+      async execute() {
+        return {
+          content: JSON.stringify({ ok: true }),
+          finalizeWithPrompt: "KSTAR loop closed. Write the final reply now.",
+          workPhase: false,
+        };
+      },
+    });
+
+    const config = createConfig({ agent: { defaultProvider: "mock", defaultModel: "mock-model" } });
+    const runner = new AgentRunner({ config, providers: registry, tools: [workGate, finishTool] });
+    const events: any[] = [];
+    for await (const ev of runner.runStream({ message: "do the task" })) events.push(ev);
+
+    // Round 0 = premature text-only answer (stopped mid-stream), round 1 =
+    // finish while the task is open, round 2 = the one delivery reply.
+    expect(requests).toHaveLength(3);
+    expect(JSON.stringify(requests[1].messages)).toContain("premature answer");
+    expect(requests[2].tools).toBeUndefined();
+    const done = events.find((ev) => ev.type === "done");
+    expect(done?.result.text).toContain("FINAL ANSWER:");
+    expect(done?.result.text).not.toContain("premature answer");
+  });
+
   it("handles unknown tool gracefully", async () => {
     const mockProvider = createMockProvider([
       {

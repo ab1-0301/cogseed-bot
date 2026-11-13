@@ -3602,6 +3602,49 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   color: var(--text-body);
   word-break: break-word;
 }
+/* 技能自进化提案（业务内容列表；布局只做间距，控件全部走共享组件）。 */
+.skills-evolution-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.skills-evolution-item {
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-card);
+  padding: var(--space-3);
+  background: var(--surface-card);
+}
+.skills-evolution-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.skills-evolution-file {
+  font-size: var(--font-size-caption);
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+}
+.skills-evolution-rationale {
+  margin-top: var(--space-2);
+  font-size: var(--font-size-body);
+}
+.skills-evolution-gates {
+  margin-top: var(--space-1);
+  font-size: var(--font-size-caption);
+  color: var(--text-tertiary);
+}
+.skills-evolution-actions {
+  margin-top: var(--space-2);
+  display: flex;
+  gap: var(--space-2);
+}
+.skills-evolution-hint {
+  font-size: var(--font-size-caption);
+  color: var(--text-tertiary);
+}
 #skills-detail-body.skills-detail-body:not(.skills-detail-editing),
 .skills-usage-section > .skills-doc-section-body.markdown-body {
   max-width: var(--layout-resource-detail-width);
@@ -8693,6 +8736,7 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
 }
 .chat-file-viewer-add-library,
 .chat-file-viewer-save-app,
+.chat-file-viewer-office-pdf,
 .chat-file-viewer-reveal {
   height: 28px;
   border-radius: 8px;
@@ -8719,16 +8763,23 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   width: 28px;
   padding: 0;
 }
+.chat-file-viewer-office-pdf {
+  width: 28px;
+  padding: 0;
+}
 .chat-file-viewer-add-library:disabled,
-.chat-file-viewer-save-app:disabled {
+.chat-file-viewer-save-app:disabled,
+.chat-file-viewer-office-pdf:disabled {
   cursor: default;
   opacity: 0.72;
 }
 .chat-file-viewer-reveal:hover,
+.chat-file-viewer-office-pdf:hover:not(:disabled),
 .chat-file-viewer-add-library:hover:not(:disabled),
 .chat-file-viewer-save-app:hover:not(:disabled) { background: #e2e8f0; color: var(--color-overlay-ink); }
 .chat-file-viewer-add-library svg,
 .chat-file-viewer-save-app svg,
+.chat-file-viewer-office-pdf svg,
 .chat-file-viewer-reveal svg { display: block; }
 .chat-file-viewer-actions > button[data-tooltip] {
   position: relative;
@@ -10230,7 +10281,7 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0 4px 4px 4px;
+  margin: 0 4px 2px 4px;
   line-height: 1.4;
 }
 .chat-msg-avatar-slot { display: inline-flex; flex-shrink: 0; }
@@ -20659,6 +20710,15 @@ body:has(#panel-settings.active) .main-top-actions {
   font-family: inherit;
 }
 .memory-entry-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow-card-hover); }
+/* 认知资产暂停服务：入口卡置灰禁用态。 */
+.memory-entry-card:disabled,
+.memory-entry-card.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+.memory-entry-card:disabled:hover,
+.memory-entry-card.is-disabled:hover { border-color: var(--line-default); box-shadow: none; }
 .memory-entry-icon {
   flex: 0 0 auto;
   width: var(--control-height-lg);
@@ -21935,8 +21995,6 @@ body:has(#panel-settings.active) .main-top-actions {
 .chat-kstar-title { font-weight: 650; }
 .chat-kstar-status { font-size: 12px; color: var(--muted); }
 .chat-kstar-actions,
-.chat-kstar-experience { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.chat-kstar-experience { padding-top: 8px; border-top: 1px solid var(--border); font-size: 12px; }
 .chat-kstar-review[data-busy="1"] { opacity: .72; }
 
 /* 资产审批卡片：按字段值类型分密度。短值（标签/场景）一行 chip 增删，

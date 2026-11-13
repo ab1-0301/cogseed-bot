@@ -1,7 +1,9 @@
 import { nowIso, safeId } from '../../storage';
+import { createLogger } from '../../logger';
 import { normalizeCognitionSourceRefs } from '../recall/source-service';
 import { readKstarEpisode } from './episode-store';
 import { inferKstarReview, type KstarReviewInferenceResult } from './review-inference';
+import { collectTaskSkillUsage } from './skill-usage';
 import { readWorldModelForecast } from '../recall/world-model';
 import { readKstarRequirement, replaceKstarRequirement } from './requirement-store';
 import type { KstarOutcome } from './types';
@@ -17,6 +19,8 @@ export interface CloseKstarRequirementInput {
   requirementId: string;
   userFeedback?: { verdict: 'met' | 'partial' | 'not_met' | 'skip'; text?: string };
 }
+
+const log = createLogger('kstar.requirement-closure');
 
 function clampScore(value: number): number {
   if (!Number.isFinite(value)) throw new Error('invalid kstar prm score');
@@ -80,6 +84,7 @@ function prmFromInferredReview(requirement: KstarRequirementRecord, result: Ksta
     ...(review.actionDelta ? { actionDelta: review.actionDelta } : {}),
     ...(review.resultDelta ? { resultDelta: review.resultDelta } : {}),
     evidenceRefs: normalizeCognitionSourceRefs(review.evidenceRefs),
+    source: 'completion_evidence',
   };
 }
 
@@ -97,8 +102,15 @@ async function prmFromCompletionEvidence(userId: string, requirement: KstarRequi
   const forecast = requirement.forecastId
     ? await readWorldModelForecast(userId, requirement.forecastId)
     : undefined;
+  const skillUsage = await collectTaskSkillUsage(userId, episode).catch(() => undefined);
   const inferred = await inferKstarReview(userId, episode, {
     allowProvisionalEvidenceFallback: true,
+    requirement: {
+      goalText: requirement.goalText,
+      ...(requirement.rHat ? { rHat: requirement.rHat } : {}),
+      ...(requirement.completionEvidence ? { completionEvidence: requirement.completionEvidence } : {}),
+    },
+    ...(skillUsage ? { skillUsage } : {}),
     ...(forecast ? {
       forecast: forecast.forecast,
       selectedAssetTypes: (forecast.input.k.abilityAssets || []).map((asset) => asset.type),
@@ -127,6 +139,7 @@ function prmFromFeedback(requirement: KstarRequirementRecord, input: CloseKstarR
       reason: feedback || 'The user confirmed that the requirement met the expected result.',
       confidence: 1,
       evidenceRefs: refs,
+      source: 'user_feedback',
     };
   }
   if (verdict === 'partial') {
@@ -143,6 +156,7 @@ function prmFromFeedback(requirement: KstarRequirementRecord, input: CloseKstarR
       reason: feedback || 'The user confirmed that the requirement was only partially satisfied.',
       confidence: 1,
       evidenceRefs: refs,
+      source: 'user_feedback',
     };
   }
   if (verdict === 'not_met') {
@@ -159,6 +173,7 @@ function prmFromFeedback(requirement: KstarRequirementRecord, input: CloseKstarR
       reason: feedback || 'The user confirmed that the requirement did not meet the expected result.',
       confidence: 1,
       evidenceRefs: refs,
+      source: 'user_feedback',
     };
   }
   const scores = { accuracy: 0.5, completeness: 0.5, usefulness: 0.5, clarity: 0.5 };
@@ -174,6 +189,7 @@ function prmFromFeedback(requirement: KstarRequirementRecord, input: CloseKstarR
     reason: feedback || 'No explicit reusable requirement outcome was confirmed.',
     confidence: 0,
     evidenceRefs: refs,
+    source: 'user_feedback',
   };
 }
 
@@ -207,6 +223,8 @@ export async function closeKstarRequirement(
     && requirement.prmReview
     && requirement.aar
     && hasRequirementLearningSignal(requirement.prmReview)
+    // 用户判定是验收权威（R04）：可覆盖证据推断的收口；用户判定之间保持幂等。
+    && (!input.userFeedback || requirement.prmReview.source === 'user_feedback')
   ) return requirement;
   const prmReview = input.userFeedback
     ? prmFromFeedback(requirement, input)
@@ -219,5 +237,19 @@ export async function closeKstarRequirement(
     closedAt: requirement.closedAt || nowIso(),
     updatedAt: nowIso(),
   };
-  return replaceKstarRequirement(userId, closed);
+  const saved = await replaceKstarRequirement(userId, closed);
+  // 演进卡片在复盘/需求收口之后创建；这里只建卡，不做模型调用或写入。
+  try {
+    const { notifyRequirementSettled } = await import('./evolution-card');
+    await notifyRequirementSettled(userId, saved.id, 'requirement_closed');
+    const { scheduleKstarEvolution } = await import('./evolution-evaluate');
+    scheduleKstarEvolution(userId, saved.id, 'requirement_closed');
+  } catch (error) {
+    log.warn('kstar evolution card settle degraded', {
+      userId,
+      requirementId: saved.id,
+      error: (error as Error).message,
+    });
+  }
+  return saved;
 }

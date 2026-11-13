@@ -298,7 +298,7 @@ describe('organization content purge', () => {
     failure.mockRestore();
     expect((await e.assets.readAbilityAsset(uid, 'source-a')).status).toBe('purged');
     const paths = await import('../../../../src/main/features/recall/paths');
-    fs.rmSync(path.dirname(paths.recallJsonlPath(uid, 'ability-asset-versions', 'source-a')), { recursive: true, force: true });
+    fs.rmSync(path.dirname(paths.assetVersionLedgerPath(uid, 'source-a')), { recursive: true, force: true });
     if (recovery === 'retry') await e.assets.purgeAbilityAsset(uid, 'source-a', { actor: 'user', reason: 'Synthetic retry' });
     else await e.assets.sweepPurgedAbilityAssetVersionStreams(uid);
     expect((await e.candidates.readRecallCandidate(uid, candidate.id)).contentPurgedAt).toEqual(expect.any(String));

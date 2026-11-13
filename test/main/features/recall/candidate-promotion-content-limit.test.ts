@@ -74,7 +74,8 @@ describe('晋升内容契约', () => {
 
     const assets = await import('../../../../src/main/features/recall/asset-service');
     expect(await assets.listAbilityAssets(UID)).toHaveLength(0);
-    const versionDir = path.join(tmpDir, UID, 'cloud', 'recall', 'jsonl', 'ability-asset-versions');
+    const paths = await import('../../../../src/main/features/recall/paths');
+    const versionDir = path.dirname(paths.assetVersionLedgerPath(UID, 'placeholder'));
     expect(fs.existsSync(versionDir) ? fs.readdirSync(versionDir) : []).toEqual([]);
   });
 

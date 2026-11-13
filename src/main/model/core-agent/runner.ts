@@ -18,6 +18,7 @@
  */
 
 import type { AgentTool, HistoryResource, LLMProvider, ToolContext, ToolResult } from '#core-agent';
+import type { SkillInvokeTrigger } from '../../features/expert_signals/types';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -78,10 +79,10 @@ import { createKbTools } from './kb-tools';
 import { createTranscriptGlossaryTools } from './transcript-glossary-tools';
 import { createRecallToolSuite } from './recall-tools';
 import type { OntologyAnswerEvidenceBundle } from '../../features/recall/ontology-answer-validation';
-import { createAssetStewardTools } from './asset-steward-tools';
 import { createCognitionEditTools } from './cognition-edit-tools';
+import { createCognitionSkillEditTools } from './cognition-skill-edit-tools';
+import { createCognitionSkillProposalTools } from './cognition-skill-proposal-tools';
 import { createCognitionCreateTools } from './cognition-create-tools';
-import { createExperienceTools } from './experience-tools';
 import { createPersonalOntologyTools } from './personal-ontology-tools';
 import { createMeetingOntologyTools } from './meeting-ontology-tools';
 import { createCognitionKernelTools } from './cognition-kernel-tools';
@@ -379,8 +380,9 @@ export interface BuildRunnerParams {
    *  sees the prompt). Bus collects per turn for `skill_advertised`. */
   onSkillAdvertised?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B') => void;
   /** Fires when `read_file` resolves to a SKILL.md path inside any of the
-   *  three skill roots. Bus collects per turn for `skill_invoked`. */
-  onSkillInvoked?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B', trigger: 'read_file') => void;
+   *  three skill roots, or when a successful bash command references a
+   *  concrete skill package path. Bus collects per turn for `skill_invoked`. */
+  onSkillInvoked?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B', trigger: SkillInvokeTrigger) => void;
   /** Fires when the pi-ai onPayload hook injects a vendor native web search
    *  tool schema for this call. Used by client.ts to record a synthetic
    *  `progress/native_search/injected` event into the devtools archive.
@@ -1012,6 +1014,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}),
     ...(params.beforeWriteApproval ? { beforeWriteApproval: params.beforeWriteApproval } : {}),
     ...(params.beforeShellApproval ? { beforeShellApproval: params.beforeShellApproval } : {}),
+    ...(params.onSkillInvoked ? { onSkillInvoked: params.onSkillInvoked } : {}),
     ...(params.turnId ? { turnId: params.turnId } : {}),
     ...(agentId ? { agentId } : {}),
     ...(agentName ? { agentName } : {}),
@@ -1087,19 +1090,19 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     })
     : [];
 
-  // Recall ability-asset tools (search_ability_assets: 目录 / 取正文 / 语义检索).
-  // Read-only, no localExec required. Injected for every main conv + group_chat
-  // actor so the LLM can actively consult the authorized global asset pool.
-  // 模型自己取用的资产要写 agent_read 注入回执
-  // 与使用流水（turnId），并以当前消息文本做适用/禁用场景匹配（taskText）。
+  // Recall tool suite: ontology relation navigator + KSTAR adoption report.
+  // Knowledge bodies are read through cognition_ontology_query or SKILL.md.
   const recallRoleId = params.roleId
     || (uid && params.spaceId ? await readSpacePrimaryTemplateId(uid, params.spaceId) : undefined);
   // A trusted reception turn gets none of the receiver-private read lanes below
-  // (asset bodies, task experiences, personal ontology, cognition/transcript
+  // (asset bodies, personal ontology, cognition/transcript
   // queries). The contract exempts only the explicitly authorized Library KB, so
   // every other private read surface is closed here and again by name below.
   const recallToolSuite = uid && !params.disableTools && !receptionMode ? createRecallToolSuite({
     userId: uid,
+    // Main conversation reads knowledge through ontology/SKILL only; the
+    // legacy asset reader remains available to other callers/tests.
+    includeLegacyAssetSearch: false,
     ...(params.onAssetUsageClaim ? { onAssetUsageClaim: params.onAssetUsageClaim } : {}),
     ...(params.suppliedAbilityAssets ? { suppliedAbilityAssets: params.suppliedAbilityAssets } : {}),
     ...(agentId ? { agentId } : {}),
@@ -1114,36 +1117,6 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(params.recallAnswerEvidence ? { initialEvidence: params.recallAnswerEvidence } : {}),
   }) : undefined;
   const recallTools = recallToolSuite?.tools || [];
-
-  // 资产管家工具：全量浏览、读全文、按用户指令改动。
-  // 与 search_ability_assets 分开：那是任务执行期的取用（写 agent_read 回执与
-  // 使用流水），这是管理视角（看全貌、改内容），读也不该记成"任务用了它"。
-  // 同样注入给主会话与 group_chat 各 actor，且**不进只读白名单**（见下）。
-  const assetStewardTools = uid && !params.disableTools && !receptionMode ? createAssetStewardTools({
-    userId: uid,
-    ...(agentId ? { agentId } : {}),
-    ...(params.projectId ? { projectId: params.projectId } : {}),
-    ...(params.turnId ? { turnId: params.turnId } : {}),
-    ...(params.cid ? { cid: params.cid } : {}),
-    ...(params.spaceId ? { spaceId: params.spaceId } : {}),
-    ...(params.userMessage ? { taskText: params.userMessage } : {}),
-    sourceMessageFromUser: params.sourceMessageFromUser === true,
-    sourceMessageId: params.sourceMessageId,
-  }) : [];
-
-  // 任务经验目录工具：list_task_experiences +
-  // read_task_experience，2 读 0 写、无 localExec。与上面两族（资产取用/资产
-  // 管家）分属两套集合（exp- vs aa-，完全隔离），但注入条件同源：主会话与
-  // group_chat 各 actor 都拿到，读正文写 agent_read 回执与使用流水（turnId）、
-  // 以当前消息做准入匹配（taskText）。同样**不进只读白名单**（见上）。
-  const experienceTools = uid && !params.disableTools && !receptionMode ? createExperienceTools({
-    userId: uid,
-    ...(agentId ? { agentId } : {}),
-    ...(params.turnId ? { turnId: params.turnId } : {}),
-    ...(params.cid ? { cid: params.cid } : {}),
-    ...(params.spaceId ? { spaceId: params.spaceId } : {}),
-    ...(params.userMessage ? { taskText: params.userMessage } : {}),
-  }) : [];
 
   // Legacy personal-ontology template field lookup. Task ontology reads use the
   // scope-filtered cognition_ontology_query registered with cognition-kernel tools.
@@ -1350,20 +1323,19 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     'create_docx', 'create_xlsx', 'create_pptx', 'edit_office', 'office_render', 'office_read',
     'edit_ability_asset', 'delete_ability_asset', 'merge_ability_assets', 'rollback_ability_asset',
     'archive_ability_asset', 'restore_ability_asset', 'attach_assets_to_task',
-    'create_cognition', 'edit_cognition',
+    'create_cognition', 'edit_cognition', 'edit_cognition_skill',
     // cross-session / private stores outside the root
     'chat_search', 'chat_read', 'cross_session_memory', 'metacognition', 'project_instructions',
     // persisted output spool + promoted background runs (local/ tree)
     'tool_result_search', 'tool_result_read_chunk',
     'background_list', 'background_output', 'background_stop',
     // receiver-private read-only surfaces outside the root (the contract
-    // exempts only the explicitly authorized Library KB): asset bodies, task
-    // experiences, personal ontology, cognition/transcript queries, automation
-    // task configuration. Closed both by construction above and by name here.
+    // exempts only the explicitly authorized Library KB): asset bodies,
+    // personal ontology, cognition/transcript queries, automation task
+    // configuration. Closed both by construction above and by name here.
     'search_ability_assets', 'ontology_query', 'report_ability_asset_usage',
-    'list_task_experiences', 'read_task_experience',
     'personal_ontology_fields', 'personal_fields_check',
-    'cognition_ontology_query', 'transcript_corrections_query',
+    'cognition_ontology_query', 'read_cognition_status', 'transcript_corrections_query',
     'auto_tasks_list',
     // destructive / write tools without a per-action receiver approval hook
     'delete_file', 'markdown_to_pdf', 'html_to_pdf',
@@ -1421,12 +1393,14 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...kbTools,
     ...transcriptGlossaryTools,
     ...recallTools,
-    ...assetStewardTools,
     ...(uid && !params.disableTools && !receptionMode ? createCognitionCreateTools({ userId: uid, cid: params.cid, turnId: params.turnId,
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
     ...(uid && !params.disableTools && !receptionMode ? createCognitionEditTools({ userId: uid, cid: params.cid, turnId: params.turnId,
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
-    ...experienceTools,
+    ...(uid && !params.disableTools && !receptionMode ? createCognitionSkillEditTools({ userId: uid, cid: params.cid, turnId: params.turnId,
+      sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
+    ...(uid && !params.disableTools && !receptionMode ? createCognitionSkillProposalTools({ userId: uid, cid: params.cid,
+      ...(params.projectId ? { projectId: params.projectId } : {}) }) : []),
     ...personalOntologyTools,
     ...cognitionKernelTools,
     ...meetingOntologyTools,

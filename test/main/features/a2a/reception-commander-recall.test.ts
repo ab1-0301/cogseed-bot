@@ -118,7 +118,6 @@ const PEER_ACTOR_ID = 'a2a_cs_s1recallpeer';
 
 const ENV_KEYS = [
   'COGSEED_WORKSPACE_ROOT',
-  'COGSEED_KSTAR_HOST_ROUTING',
   'COGSEED_P3394_WAKE_GATE',
   'COGSEED_LEGACY_RUN_WORKER_TEST',
 ] as const;
@@ -131,7 +130,6 @@ beforeEach(async () => {
   tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-s1-recall-'));
   for (const key of ENV_KEYS) previousEnv[key] = process.env[key];
   process.env.COGSEED_WORKSPACE_ROOT = tmpRoot;
-  process.env.COGSEED_KSTAR_HOST_ROUTING = '0';
   process.env.COGSEED_P3394_WAKE_GATE = '0';
   process.env.COGSEED_LEGACY_RUN_WORKER_TEST = '0';
   probe.recallCalls = 0;

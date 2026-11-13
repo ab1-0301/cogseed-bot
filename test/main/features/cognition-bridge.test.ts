@@ -45,7 +45,7 @@ describe('认知主档切换与恢复', () => {
     const { migration, kernel, store } = await modules();
     expect((await migration.migrateLegacyCognition(uid, { activate: true })).errors).toEqual([]);
     expect(kernel.loadCognitionStoreSync(uid).objects['aa-cognition']).toMatchObject({
-      kind: 'assertion', home: 'cognition', statement: '有依据的认识保留条件和局限。',
+      kind: 'assertion', home: 'ontology', statement: '有依据的认识保留条件和局限。',
     });
     expect(kernel.loadCognitionStoreSync(uid).objects['aa-cognition'].fieldName).toBeUndefined();
     expect(await store.readRecallJsonRecord(uid, 'ability-assets', 'aa-cognition')).toMatchObject({ type: 'cognition' });
@@ -223,7 +223,7 @@ describe('认知主档切换与恢复', () => {
   });
   it('已有内核手工对象冲突必须显式拒绝，不能用导入静默覆盖', async () => {
     seed(); const { migration, kernel } = await modules(); const { buildDelta } = await import('../../../src/main/features/cognition_kernel/delta');
-    await kernel.applyCognitionDeltas(uid, [buildDelta({ op: 'add', target: { home: 'template', objectId: 'aa-template' }, origin: 'user', after: '内核手工内容', status: 'applied' })]);
+    await kernel.applyCognitionDeltas(uid, [buildDelta({ op: 'add', target: { home: 'ontology', objectId: 'aa-template' }, origin: 'user', after: '内核手工内容', status: 'applied' })]);
     expect((await migration.migrateLegacyCognition(uid, { activate: true })).errors.join()).toContain('conflicts');
     expect(kernel.loadCognitionStoreSync(uid).objects['aa-template'].statement).toBe('内核手工内容');
   });

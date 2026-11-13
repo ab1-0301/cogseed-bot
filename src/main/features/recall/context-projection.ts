@@ -1083,7 +1083,7 @@ export async function buildRecallView(userId: string, input: ProjectionInput, op
   const purpose = normalizeTerm(input.purpose, 'purpose', 120);
   const taskText = normalizeOptionalTerm(input.taskText, 'task text', Number.MAX_SAFE_INTEGER);
   const purposeContext = [purpose, taskText].filter(Boolean).join('\n');
-  const assets = await listAbilityAssets(userId);
+  const assets = await listAbilityAssets(userId, { includeLegacyAliases: true });
   const refs = input.workspaceId ? await listWorkspaceAssetReferences(userId) : [];
   const refsByAsset = new Map(refs.filter((ref) => !input.workspaceId || ref.workspaceId === input.workspaceId).map((ref) => [ref.assetId, ref]));
   const includedAssets: RecallAbilityAssetRecord[] = [];
@@ -1369,9 +1369,11 @@ export async function createAutomaticContextProjection(
   // both automatic reuse paths are disabled.
   const generalSelectionEnabled = !standingOnly && (baselineEnabled || isSemanticaEnabled(userId));
   const { isStandingPreferenceAsset, hasUserAuthorizedStandingPreference } = await import('./standing-preference');
+  const { readStandingPreferenceGuidance } = await import('./standing-preference-guidance');
+  const { evaluateStandingPreferenceApplicability } = await import('./standing-preference-applicability');
 
   const sourcesAvailable = createAssetSourceAvailability(userId);
-  const allAssets = await listAbilityAssets(userId);
+  const allAssets = await listAbilityAssets(userId, { includeLegacyAliases: true });
   const workspaceRefs = workspaceId ? await listWorkspaceAssetReferences(userId) : [];
   const workspaceRefsByAsset = new Map(
     workspaceRefs
@@ -1381,11 +1383,20 @@ export async function createAutomaticContextProjection(
   const eligibleAssets: RecallAbilityAssetRecord[] = [];
   const standingPreferences: RecallAbilityAssetRecord[] = [];
   const omittedRefs: OmittedAssetRef[] = [];
+  const standingOmissions: Array<{
+    asset: RecallAbilityAssetRecord;
+    reason: 'not_applicable_context' | 'forbidden_context' | 'asset_paused' | 'asset_archived';
+  }> = [];
   for (const asset of allAssets) {
     if (!generalSelectionEnabled && !isStandingPreferenceAsset(asset)) continue;
     const inactiveReason = inactiveAssetOmissionReason(asset.status);
     if (inactiveReason) {
       omittedRefs.push({ assetId: asset.id, reason: inactiveReason });
+      continue;
+    }
+    const guidance = readStandingPreferenceGuidance(userId, asset);
+    if (guidance.source !== 'ontology') {
+      omittedRefs.push({ assetId: asset.id, reason: 'source_unavailable' });
       continue;
     }
     const workspaceRef = workspaceRefsByAsset.get(asset.id);
@@ -1415,13 +1426,55 @@ export async function createAutomaticContextProjection(
       ...(fileKinds !== undefined ? { fileKinds } : {}),
     }, sourcesAvailable);
     if (!runtime.eligible) {
-      omittedRefs.push({ assetId: asset.id, reason: RUNTIME_OMISSION_REASON[runtime.reasons[0]] || 'source_unavailable' });
+      const reason = RUNTIME_OMISSION_REASON[runtime.reasons[0]] || 'source_unavailable';
+      omittedRefs.push({ assetId: asset.id, reason });
+      // 禁用条件由 runtime 闸门先命中；长期偏好同样要留可审的省略回执，
+      // 不能只留在投影的 omittedRefs 里。
+      if (reason === 'forbidden_context' && isStandingPreferenceAsset(asset)
+        && await hasUserAuthorizedStandingPreference(userId, asset)) {
+        standingOmissions.push({ asset, reason: 'forbidden_context' });
+      }
       continue;
     }
-    if (await hasUserAuthorizedStandingPreference(userId, asset)) standingPreferences.push(asset);
-    else if (generalSelectionEnabled) eligibleAssets.push(asset);
+    if (await hasUserAuthorizedStandingPreference(userId, asset)) {
+      if (guidance.status !== 'active') {
+        const reason = guidance.status === 'paused' ? 'asset_paused' : 'asset_archived';
+        omittedRefs.push({ assetId: asset.id, reason });
+        standingOmissions.push({ asset, reason });
+        continue;
+      }
+      // 未知（任务文本为空）仍带条件进入，由模型在回答时判断；只有明确的
+      // 非适用/禁用命中才不进入本轮投影。
+      const applicability = evaluateStandingPreferenceApplicability(guidance, taskText);
+      if (applicability === 'forbidden' || applicability === 'not_applicable') {
+        const reason = applicability === 'forbidden' ? 'forbidden_context' : 'not_applicable_context';
+        omittedRefs.push({ assetId: asset.id, reason });
+        standingOmissions.push({ asset, reason });
+        continue;
+      }
+      standingPreferences.push(asset);
+    } else if (generalSelectionEnabled) eligibleAssets.push(asset);
   }
-  if (!eligibleAssets.length && !standingPreferences.length) return undefined;
+  const recordStandingOmissions = async (projectionId?: string): Promise<void> => {
+    if (!standingOmissions.length) return;
+    const { recordInjectionReceipt } = await import('./injection-receipt');
+    for (const omission of standingOmissions) {
+      await recordInjectionReceipt(userId, {
+        taskRunId,
+        ...(projectionId ? { projectionId } : {}),
+        assetId: omission.asset.id,
+        assetVersion: abilityAssetActiveVersion(omission.asset),
+        status: 'omitted',
+        boundary: 'real',
+        channel: 'projection',
+        reason: omission.reason,
+      });
+    }
+  };
+  if (!eligibleAssets.length && !standingPreferences.length) {
+    await recordStandingOmissions();
+    return undefined;
+  }
 
   const selection: SemanticSelection = eligibleAssets.length
     ? await applySemanticSelection(userId, eligibleAssets, taskText, options, omittedRefs, input.taskText, workspaceId, projectId,
@@ -1446,7 +1499,10 @@ export async function createAutomaticContextProjection(
         status: 'omitted', boundary: 'real', channel: 'projection', reason: 'prompt_budget' });
     }
   }
-  if (!selectedAssets.length) return undefined;
+  if (!selectedAssets.length) {
+    await recordStandingOmissions();
+    return undefined;
+  }
 
   const now = projectionNowIso();
   const selectedIds = new Set(selectedAssets.map((asset) => asset.id));
@@ -1478,6 +1534,7 @@ export async function createAutomaticContextProjection(
     decidedAt: now,
   };
   await writeRecallJsonRecord(userId, 'projections', record.id, record);
+  await recordStandingOmissions(record.id);
   if (overflow.length) {
     const { recordInjectionReceipt } = await import('./injection-receipt');
     for (const asset of overflow) await recordInjectionReceipt(userId, { taskRunId, projectionId: record.id,
@@ -1905,7 +1962,7 @@ export async function listAvailableProjectionAssets(userId: string, projectionId
   const projection = await readContextProjection(userId, projectionId);
   if (projection.status !== 'preview') return [];
   const included = new Set(projection.assetIds);
-  const assets = await listAbilityAssets(userId);
+  const assets = await listAbilityAssets(userId, { includeLegacyAliases: true });
   const out: AvailableProjectionAssetSummary[] = [];
   for (const asset of assets) {
     if (included.has(asset.id) || asset.status !== 'active') continue;

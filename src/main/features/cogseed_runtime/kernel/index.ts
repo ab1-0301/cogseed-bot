@@ -34,6 +34,8 @@ export function createCogSeedAgentKernel(deps: CogSeedAgentKernelDeps = {}): Cog
       ...(deps.maxParallelToolCalls !== undefined ? { maxParallelToolCalls: deps.maxParallelToolCalls } : {}),
       ...(deps.toolTimeoutMs !== undefined ? { toolTimeoutMs: deps.toolTimeoutMs } : {}),
       ...(deps.toolHistoryBudget !== undefined ? { toolHistoryBudget: deps.toolHistoryBudget } : {}),
+      ...(deps.forecastSink ? { forecastSink: deps.forecastSink } : {}),
+      ...(deps.memoryExtractor ? { memoryExtractor: deps.memoryExtractor } : {}),
     })
     : null;
   const active = new Map<string, AbortController>();

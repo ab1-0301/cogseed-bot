@@ -1,0 +1,265 @@
+/**
+ * KSTAR evolution card：一个 requirement 一张，记录复盘后对本体/SKILL 的演进决定。
+ *
+ * 卡片在 review 落盘后的收口接缝创建，而不是在 finish() 创建；这样本轮
+ * review 一定已经存在，避免 finish 时拿不到 episode/review 的竞态。
+ */
+import { createHash } from 'node:crypto';
+
+import { createLogger } from '../../logger';
+import { nowIso, safeId } from '../../storage';
+import { fileEditLock } from '../../util/locks';
+import { kstarRecordPath } from './paths';
+import {
+  listKstarJsonRecords,
+  readKstarJsonRecord,
+  replaceKstarJsonRecord,
+  readKstarEpisode,
+} from './episode-store';
+import { readKstarRequirement } from './requirement-store';
+import { readKstarReview } from './review-service';
+import type { KstarJsonRecord } from './types';
+
+const log = createLogger('kstar.evolution-card');
+
+export type KstarEvolutionTrigger =
+  | 'requirement_closed'
+  | 'requirement_abandoned'
+  | 'review_confirmed'
+  | 'nightly_catchup'
+  | 'manual';
+
+export type KstarEvolutionCardStatus =
+  | 'collecting'
+  | 'evaluating'
+  | 'awaiting_confirmation'
+  | 'applied'
+  | 'no_change'
+  | 'blocked'
+  | 'failed'
+  | 'superseded';
+
+export type KstarEvolutionRiskClass = 'none' | 'content' | 'structural' | 'skill' | 'mixed';
+
+export type KstarEvolutionTargetStatus =
+  | 'applied'
+  | 'awaiting_confirmation'
+  | 'rejected'
+  | 'skipped'
+  | 'failed'
+  | 'rolled_back';
+
+export interface KstarEvolutionOntologyTarget {
+  kind: 'ontology';
+  candidateId: string;
+  commandId: string;
+  baselineRevision: number;
+  appliedRevision?: number;
+  recordIds: string[];
+  box: 'content' | 'structural';
+  autoApply: boolean;
+  status: KstarEvolutionTargetStatus;
+  failureCode?: string;
+  /** 校验失败的具体字段/原因；旧卡片缺省。 */
+  failureDetails?: Array<{ code: string; message?: string }>;
+}
+
+export interface KstarEvolutionSkillTarget {
+  kind: 'skill';
+  skillId: string;
+  proposalId: string;
+  mode?: 'patch' | 'create';
+  skillTitle?: string;
+  baseRevisionId?: string;
+  baseManifestHash?: string;
+  promotedVersion?: string;
+  promotedRevisionId?: string;
+  status: KstarEvolutionTargetStatus;
+  failureCode?: string;
+}
+
+export type KstarEvolutionTarget = KstarEvolutionOntologyTarget | KstarEvolutionSkillTarget;
+
+export interface KstarEvolutionAttempt {
+  attempt: number;
+  trigger: KstarEvolutionTrigger;
+  at: string;
+  fingerprint: string;
+  reviewIds: string[];
+  episodeIds: string[];
+  outcome: 'applied' | 'awaiting_confirmation' | 'no_change' | 'blocked' | 'failed';
+  reasons: string[];
+  targets: KstarEvolutionTarget[];
+}
+
+export interface KstarEvolutionCardRecord extends KstarJsonRecord {
+  schemaVersion: 1;
+  requirementId: string;
+  taskId?: string;
+  conversationId?: string;
+  status: KstarEvolutionCardStatus;
+  riskClass: KstarEvolutionRiskClass;
+  reviewIds: string[];
+  evidence: {
+    episodeIds: string[];
+    anchorEpisodeId?: string;
+    projectionId?: string;
+    forecastId?: string;
+  };
+  targets: KstarEvolutionTarget[];
+  attempts: KstarEvolutionAttempt[];
+  fingerprint?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function evolutionCardId(requirementId: string): string {
+  if (!safeId(requirementId)) throw new Error('invalid kstar requirement id');
+  return `kev-${requirementId}`;
+}
+
+/** 同一张卡累计失败/阻塞达到上限后停止自动重试，避免每天重复同一失败。 */
+export const MAX_EVOLUTION_ATTEMPTS = 3;
+
+export function isEvolutionRetryExhausted(card: KstarEvolutionCardRecord): boolean {
+  if (card.status !== 'blocked' && card.status !== 'failed') return false;
+  const failedAttempts = card.attempts
+    .filter((attempt) => attempt.outcome === 'blocked' || attempt.outcome === 'failed').length;
+  return failedAttempts >= MAX_EVOLUTION_ATTEMPTS;
+}
+
+function cardPath(userId: string, cardId: string): string {
+  return kstarRecordPath(userId, 'evolution-cards', cardId);
+}
+
+function isCardRecord(value: unknown): value is KstarEvolutionCardRecord {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const card = value as Record<string, unknown>;
+  return card.schemaVersion === 1
+    && typeof card.requirementId === 'string'
+    && typeof card.status === 'string'
+    && Array.isArray(card.reviewIds)
+    && Array.isArray(card.targets)
+    && Array.isArray(card.attempts)
+    && !!card.evidence && typeof card.evidence === 'object'
+    && Array.isArray((card.evidence as Record<string, unknown>).episodeIds)
+    && typeof card.createdAt === 'string'
+    && typeof card.updatedAt === 'string';
+}
+
+export async function readEvolutionCard(userId: string, cardId: string): Promise<KstarEvolutionCardRecord | null> {
+  const record = await readKstarJsonRecord(userId, 'evolution-cards', cardId);
+  if (!record) return null;
+  if (!isCardRecord(record)) throw new Error('malformed kstar evolution card');
+  return record;
+}
+
+export async function listEvolutionCards(userId: string): Promise<KstarEvolutionCardRecord[]> {
+  const records = await listKstarJsonRecords(userId, 'evolution-cards');
+  const cards: KstarEvolutionCardRecord[] = [];
+  for (const record of records) {
+    if (!isCardRecord(record)) {
+      log.warn('skipping malformed kstar evolution card', { cardId: record.id });
+      continue;
+    }
+    cards.push(record);
+  }
+  return cards.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+async function writeCard(userId: string, card: KstarEvolutionCardRecord): Promise<KstarEvolutionCardRecord> {
+  return replaceKstarJsonRecord(userId, 'evolution-cards', card);
+}
+
+function cardFingerprint(input: {
+  requirementId: string;
+  status: string;
+  closedAt?: string;
+  episodeIds: string[];
+  reviewIds: string[];
+  reviewStamp: string;
+}): string {
+  return createHash('sha256').update(JSON.stringify({
+    requirementId: input.requirementId,
+    status: input.status,
+    closedAt: input.closedAt || '',
+    episodeIds: [...input.episodeIds].sort(),
+    reviewIds: [...input.reviewIds].sort(),
+    reviewStamp: input.reviewStamp,
+  })).digest('hex');
+}
+
+/**
+ * 收口通知：只建/更新卡片，不做模型调用和写入。真正的演进评估在
+ * evolution-evaluate 里异步执行。重复触发按 fingerprint 幂等。
+ */
+export async function notifyRequirementSettled(
+  userId: string,
+  requirementId: string,
+  trigger: KstarEvolutionTrigger,
+): Promise<KstarEvolutionCardRecord | null> {
+  const requirement = await readKstarRequirement(userId, requirementId);
+  if (!requirement) return null;
+  const episodeIds = [...new Set(requirement.episodeIds || [])];
+  const reviews: Array<{ id: string; updatedAt: string; episodeId: string }> = [];
+  for (const episodeId of episodeIds) {
+    const episode = await readKstarEpisode(userId, episodeId).catch(() => null);
+    if (episode?.requirementId && episode.requirementId !== requirementId) continue;
+    const review = await readKstarReview(userId, episodeId).catch(() => null);
+    if (review) reviews.push({ id: review.id, updatedAt: review.updatedAt, episodeId });
+  }
+  const reviewIds = [...new Set(reviews.map((review) => review.id))].sort();
+  const reviewStamp = reviews.map((review) => `${review.id}:${review.updatedAt}`).sort().join('|');
+  const fingerprint = cardFingerprint({
+    requirementId,
+    status: requirement.status,
+    closedAt: requirement.closedAt,
+    episodeIds,
+    reviewIds,
+    reviewStamp,
+  });
+  const cardId = evolutionCardId(requirementId);
+  const lock = fileEditLock(`${cardPath(userId, cardId)}.evolution`);
+  return lock.runExclusive(async () => {
+    const existing = await readEvolutionCard(userId, cardId);
+    if (existing && existing.fingerprint === fingerprint && existing.status !== 'failed' && existing.status !== 'blocked') {
+      return existing;
+    }
+    const now = nowIso();
+    const next: KstarEvolutionCardRecord = {
+      schemaVersion: 1,
+      ownerId: userId,
+      id: cardId,
+      requirementId,
+      ...(requirement.taskId ? { taskId: requirement.taskId } : {}),
+      ...(requirement.conversationId ? { conversationId: requirement.conversationId } : {}),
+      status: existing?.status === 'applied' || existing?.status === 'awaiting_confirmation'
+        ? existing.status
+        : 'collecting',
+      riskClass: existing?.riskClass || 'none',
+      reviewIds: [...new Set([...(existing?.reviewIds || []), ...reviewIds])].sort(),
+      evidence: {
+        episodeIds: [...new Set([...(existing?.evidence.episodeIds || []), ...episodeIds])],
+        ...(requirement.projectionId ? { projectionId: requirement.projectionId } : {}),
+        ...(requirement.forecastId ? { forecastId: requirement.forecastId } : {}),
+        ...(episodeIds[0] ? { anchorEpisodeId: episodeIds[0] } : {}),
+      },
+      targets: existing?.targets || [],
+      attempts: existing?.attempts || [],
+      fingerprint,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+    const saved = await writeCard(userId, next);
+    log.info('kstar evolution card settled', { requirementId, trigger, status: saved.status });
+    return saved;
+  });
+}
+
+export async function replaceEvolutionCard(
+  userId: string,
+  card: KstarEvolutionCardRecord,
+): Promise<KstarEvolutionCardRecord> {
+  const next: KstarEvolutionCardRecord = { ...card, updatedAt: nowIso() };
+  return writeCard(userId, next);
+}

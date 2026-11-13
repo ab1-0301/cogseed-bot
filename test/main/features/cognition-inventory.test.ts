@@ -177,9 +177,8 @@ describe('source-qualified owner content inventory', () => {
       () => store.updateRecallJsonRecord(uid, 'ability-assets', 'aa-task-source', old => ({ ...old })));
     const { createOntologyTools } = await import('../../../src/main/model/core-agent/ontology-tools');
     const task = createOntologyTools({ userId: uid, turnId: 'task-large-query', context: { taskText: '普通任务，不是管理盘点' } })[0];
-    const raw = await task.execute({ query: '合成', at: '2026-10-16' });
-    const { capToolResult } = await import('../../../src/main/util/tool-result-cap');
-    expect(capToolResult('cognition_ontology_query', raw, { state: {} }, { maxInlineTokens: 8_000, toolResultsDir: path.join(root, 'results') }).isError).toBe(true);
+    const raw = JSON.parse((await task.execute({ query: '合成', at: '2026-10-16' })).content);
+    expect(raw).toMatchObject({ contentState: 'requires_chunk_read', managementRead: { mode: 'task', query: '合成', contentCursor: 0 } });
     let cursor: string | number = 0, text = '', firstCursor: string | undefined;
     do { const result = await task.execute({ query: '合成', at: '2026-10-16', contentCursor: cursor }); expect(result.isError).toBeUndefined();
       const part = JSON.parse(result.content); expect(part.mode).toBe('task'); expect(part.contentRange.start).toBe(text.length);
@@ -191,5 +190,29 @@ describe('source-qualified owner content inventory', () => {
     expect(revoked.isError).toBe(true); expect(revoked.content).not.toContain('任务范围完整正文');
     expect(fs.existsSync(path.join(root, 'results'))).toBe(false);
     expect((await task.execute({ recordId: 'task-rule' })).isError).toBe(true);
+  });
+
+  it('filters inventory by module subtree and kind with a filter-bound cursor', async () => {
+    const env = await setup();
+    await env.ontology.commitOntologyCommand(uid, { commandId: 'filter-setup', expectedRevision: 0, actions: [
+      create('module-a', { ...moduleRecord(), name: '甲模块' }),
+      create('module-b', { ...moduleRecord(), name: '乙模块' }),
+      create('rule-a', rule('module-a', '甲规则')),
+      create('rule-b', rule('module-b', '乙规则')),
+    ] });
+    const subtree = JSON.parse((await env.tool.execute({ moduleId: 'module-a' })).content);
+    expect(subtree.filter).toEqual({ moduleId: 'module-a' });
+    expect(subtree.records.map((row: any) => row.record?.id ?? row.id).sort()).toEqual(['module-a', 'rule-a']);
+    expect(subtree.counts.total).toBe(2);
+    const rules = JSON.parse((await env.tool.execute({ moduleId: 'module-a', kind: 'rule' })).content);
+    expect(rules.filter).toEqual({ moduleId: 'module-a', kind: 'rule' });
+    expect(rules.records).toHaveLength(1);
+    expect(rules.records[0].record.id).toBe('rule-a');
+    expect((await env.tool.execute({ moduleId: 'missing-module' })).isError).toBe(true);
+    const first = JSON.parse((await env.tool.execute({ moduleId: 'module-a', limit: 1 })).content);
+    expect(first.page.nextCursor).toBeTruthy();
+    const crossFilter = await env.tool.execute({ moduleId: 'module-b', cursor: first.page.nextCursor });
+    expect(crossFilter.isError).toBe(true);
+    expect(JSON.parse((await env.tool.execute({ kind: 'module' })).content).records).toHaveLength(2);
   });
 });

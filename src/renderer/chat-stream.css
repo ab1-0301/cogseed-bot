@@ -8,7 +8,7 @@
      不显式占满宽度的话，流宽会被超长的 nowrap 行撑到容器之外
      （真机：命令横穿整个窗口）。width:100% 让行内省略在消息宽度内生效。 */
   width: 100%;
-  margin: 2px 0 6px;
+  margin: 2px 0 2px;
   display: flex;
   flex-direction: column;
   font-size: var(--font-size-3);
@@ -31,10 +31,45 @@
 }
 /* 展开态（diff/输出/思考全文）回到全宽：块级展开区需要整行宽可读。 */
 .cs-row.cs-open { align-self: stretch; }
-/* 运行中紧凑态（COGSEED-497）：思考/工具/输出行默认收在徽章后面。
-   不能整块隐藏 .cs-flow-body —— 运行中的回答边生成边写在这里，
-   回合收尾才交回气泡，所以只收过程行，正文段与审批/提问卡保留。 */
-.cs-flow.cs-compact .cs-flow-body > .cs-row:not([data-cs-live="1"]) { display: none; }
+/* 整块收起（data-cs-collapsed=1）没有可见内容，不占间距。 */
+.cs-flow[data-cs-collapsed="1"] { margin: 0; }
+/* 同一批模型输出里的并行工具：一行内并列，不另起缩进块/标题行，
+   避免把并行关系画成“先读后列”的层级结构。 */
+.cs-tool-group {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.cs-tool-group-head {
+  padding: 0;
+  color: var(--color-stream-dim);
+  font-size: var(--font-size-2);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.cs-tool-group-head:empty { display: none; }
+.cs-tool-group-body {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.cs-tool-group-body > .cs-row {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 4px;
+}
+.cs-tool-group-body > .cs-row.cs-open {
+  display: block;
+  width: 100%;
+}
 /* 正文段时间线段保持全宽：markdown 段落的排版基线与消息正文一致。 */
 .cs-text { width: 100%; }
 
@@ -232,15 +267,19 @@
   display: block; position: absolute; inset: 0;
   overflow: clip; pointer-events: none; user-select: none;
 }
+/* 亮色副本必须与暗色正文逐字对齐：只让遮罩带移动，文本层不动。
+   早期实现给文本层加 translate，遮罩跟着文本走，等于把同一句话
+   平移到旁边再画一遍——动画任何一步都出现重影（11-12 真机反馈）。 */
 .cs-think-shimmer-sweep {
   position: absolute; inset: 0; overflow: hidden; color: var(--color-stream-chip-2);
-  mask-image: linear-gradient(105deg, transparent 0%, var(--color-black) 40% 60%, transparent 100%);
-  transform: translate(-100%);
+  mask-image: linear-gradient(105deg, transparent 0%, var(--color-black) 45% 55%, transparent 100%);
+  mask-size: 300% 100%;
+  mask-repeat: no-repeat;
   animation: cs-think-sweep 1.5s steps(48, end) .3s infinite;
 }
 @keyframes cs-think-sweep {
-  0% { transform: translate(-100%); }
-  66.6667%, 100% { transform: translate(100%); }
+  0% { mask-position: 100% 0; }
+  66.6667%, 100% { mask-position: 0% 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .cs-think-live[data-streaming] .cs-think-shimmer { display: none; }
@@ -278,9 +317,7 @@
   word-break: break-word;
 }
 
-/* ── 用量行 ── */
-.cs-usage-row { padding: 2px 6px; color: var(--color-stream-chip-2); font-size: var(--font-size-2); }
-.cs-ctx-warn { color: var(--color-stream-warn); font-weight: 600; }
+/* ── 用量行已移除：单条回复不再显示 token 明细，只保留底栏会话统计 ── */
 
 /* ── 加载中指示：时间线末尾（order 兜底永远最后），终态移除 ── */
 .cs-loading {
@@ -352,7 +389,6 @@
   .cs-file-dir { color: var(--color-stream-dir); }
   .cs-target { color: var(--color-stream-chip); }
   .cs-text { color: var(--text, var(--color-stream-fallback)); }
-  .cs-usage-row { color: var(--color-stream-chip); }
   .cs-loading { color: var(--color-stream-chip); }
   /* 输出块与浅色模式同构：无底色卡，竖线引导（浅色 2026-09-08 21:10
      改法同步——此前暗色仍残留 rgba(0,0,0,.28) 深底卡）。 */

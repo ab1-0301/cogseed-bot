@@ -28,6 +28,7 @@ import {
 import { listAssetChangeProposals } from '../recall/asset-approval-service';
 import { decideAssetChangeProposal } from '../recall/asset-approval-service';
 import { RECALL_CANDIDATE_TERMINAL_ERROR_CODE } from '../recall/candidate-capabilities';
+import { assertProductionCandidateTarget } from '../recall/production-target';
 import {
   decideCleanupUncertainItem,
   listCleanupReports,
@@ -191,6 +192,7 @@ export async function resolveCognitionInboxItem(
       const conflicting = recallCandidateConflictingTypes(candidates);
       const mine = candidates.find((candidate) => candidate.id === candidateId);
       if (!mine) throw inboxResolveError('unsupported_item_kind', '这条冲突待办指向的候选已经不存在了。');
+      assertProductionCandidateTarget(userId, mine.proposalTarget);
       // 竞态加固：终态候选（rejected/ignored/expired——与 promote 锁内抛
       // RecallCandidateStateError 的集合一致）已不在待办里（needsUserAction=
       // false）；id 仍被直接提交时提前如实拒绝，也避免先把 others 拒掉造成
@@ -291,46 +293,14 @@ export async function resolveCognitionInboxItem(
 
   // AI 提议的实质变化：清单里的「稍后处理」项在这里处置。
   if (id.startsWith('proposal:')) {
-    const proposalId = id.slice('proposal:'.length);
-    if (!safeId(proposalId)) throw inboxResolveError('invalid_item_id', `待办 id 里的提议编号不合法：${proposalId}`);
-    if (action !== 'accept' && action !== 'reject' && action !== 'defer') {
-      throw inboxResolveError('unsupported_action', `提议类待办支持 accept / reject / defer，收到 ${action || '(空)'}`);
-    }
-    const result = await decideAssetChangeProposal(
-      userId,
-      proposalId,
-      action === 'accept' ? 'confirm' : action === 'reject' ? 'reject' : 'defer',
-    );
-    // 服务层拒绝、版本冲突或已处置结果不得转成成功，否则界面会误删待办行。
-    if (!result.ok) {
-      if (result.tagConflict) {
-        throw inboxResolveError('tags_conflict', result.message || '这条资产的标签在你看过之后被改过，提议已作废，请基于最新标签重新确认');
-      }
-      if (result.versionConflict) {
-        throw inboxResolveError('version_conflict', result.message || '这条资产刚被别的改动更新过（版本冲突），提议已作废，AI 会基于最新内容重新提议');
-      }
-      throw inboxResolveError('unsupported_item_kind', result.message || '这条提议已经处置过了。');
-    }
-    return { ok: true, target: 'asset_change_proposal', status: result.state };
+    throw inboxResolveError('unsupported_item_kind', '旧资产变更提议已下线；请使用本体或 SKILL。');
   }
 
   // 大扫除拿不准项：处置 = 给个意见，不是执行某个动作。
   // 「不管它」= reject（从清单移走、报告留档）；「回头再看」= defer。
   // accept 没有对应动作：当初就是因为我拿不准才没动手，凭空"接受"等于让我瞎猜。
   if (id.startsWith('cleanup:')) {
-    const [, reportId, assetId] = id.split(':');
-    if (!safeId(reportId) || !safeId(assetId)) throw inboxResolveError('invalid_item_id', `待办 id 不合法：${id}`);
-    if (action === 'accept') {
-      throw inboxResolveError(
-        'unsupported_action',
-        '这条待办没有可执行的建议动作——当初就是因为拿不准才没动手。请到资产详情里直接改，或选「拒绝」把它从清单移走。',
-      );
-    }
-    if (action !== 'reject' && action !== 'defer') {
-      throw inboxResolveError('unsupported_action', `大扫除拿不准项支持 reject / defer，收到 ${action || '(空)'}`);
-    }
-    await decideCleanupUncertainItem(userId, reportId, assetId, action === 'reject' ? 'dismissed' : 'deferred');
-    return { ok: true, target: 'cleanup_uncertain', status: action === 'reject' ? 'dismissed' : 'deferred' };
+    throw inboxResolveError('unsupported_item_kind', '旧资产清理报告已下线；请使用本体或 SKILL。');
   }
 
   // 后台巡检的发现：默认处置的是
@@ -338,6 +308,9 @@ export async function resolveCognitionInboxItem(
   // 处置完把 finding.key 记入 dismissedFindingKeys（**当轮即从清单消失**，不等
   // 下一轮巡检）。名单由主进程从自己的巡检记录重算，不信任客户端。
   if (id.startsWith('inspection:')) {
+    if (action === 'keep' || action === 'merge') {
+      throw inboxResolveError('unsupported_item_kind', '旧资产巡检选边/合并已下线；请使用本体或 SKILL。');
+    }
     const key = id.slice('inspection:'.length);
     if (!key) throw inboxResolveError('invalid_item_id', `待办 id 不合法：${id}`);
     if (action === 'keep' || action === 'merge') {
@@ -418,6 +391,9 @@ export async function resolveCognitionInboxItem(
   // ── 缺边界：就地补条件─────────────────────────
   // 通过判据 = 产生待办的**同一道闸门**（validatePromotionByAssetType，system
   // 档）：不通过就拒绝且**不落库**——不允许"先存进来再说"的坏规则。
+  if (id.startsWith('rule-boundary:')) {
+    throw inboxResolveError('unsupported_item_kind', '旧资产边界编辑已下线；请使用本体或 SKILL。');
+  }
   if (id.startsWith('rule-boundary:')) {
     const assetId = id.slice('rule-boundary:'.length);
     if (!safeId(assetId)) throw inboxResolveError('invalid_item_id', `待办 id 不合法：${id}`);

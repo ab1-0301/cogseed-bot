@@ -2928,9 +2928,18 @@ document.addEventListener('click', (e) => {
   if (!el) return;
   const assetId = el.dataset.assetCitation;
   if (!assetId) return;
+  const home = String(el.dataset.citationHome || '');
+  const targetId = String(el.dataset.citationTarget || assetId);
   const open = () => {
-    if (typeof window.openCognitionAssetById !== 'function') return;
-    window.openCognitionAssetById(assetId);
+    if (home === 'skill' && typeof window.openSkillHomeById === 'function') {
+      window.openSkillHomeById(targetId);
+      return;
+    }
+    if (home === 'ontology' && typeof window.openCognitionObjectById === 'function') {
+      window.openCognitionObjectById(targetId);
+      return;
+    }
+    if (typeof window.openCognitionAssetById === 'function') window.openCognitionAssetById(assetId);
   };
   if (typeof window.openCognitionAssetById === 'function') {
     open();
@@ -10440,12 +10449,6 @@ function _refreshSessionStats() {
   if (f.cacheHitText) segs.push({ k: t('chat.stats.cacheK'), v: f.cacheHitText });
   // 上下文段独立加框突出（2026-09-11 需求）：总窗口 + 占用量一眼可辨。
   if (f.ctxText) segs.push({ k: t('chat.stats.ctxK'), v: f.ctxText, hot: f.ctxHot, cls: 'ctx' });
-  segs.push({
-    k: t('chat.stats.tokK'),
-    v: f.cacheReadText
-      ? t('chat.stats.tokVCache', { i: f.inFreshText, c: f.cacheReadText, h: f.cacheHitText, o: f.outText })
-      : t('chat.stats.tokV', { i: f.inText, o: f.outText }),
-  });
   if (f.costText) segs.push({ v: t('chat.stats.cost', { c: f.costText }) });
   box.innerHTML = '';
   box.hidden = false;
@@ -11026,6 +11029,7 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
           actorName: String(message.from || message._from || message.actor || ''),
           turnId: message.turn_id || (message._msg_id ? `m:${message._msg_id}` : undefined),
           expanded,
+          metrics: message.metrics,
         })) {
       // 面板已重建，跳过老 details 渲染。
     } else {
@@ -11296,13 +11300,12 @@ function _renderKstarResultReviewCard(card, review) {
   const declaredSource = String(review.expectedSource || '');
   const expectedText = String(review.expectedResult || '').trim();
   // 判据：只认下发值。三档之外的取值说明这是本次扩展前落库的历史消息（当年没有这个
-  // 字段），按旧版行为呈现：有正文就当预期行照常显示，没有就不摆。
+  // 字段），按旧版行为呈现：有正文就当用户说过的预期。
   const source = (declaredSource === 'user' || declaredSource === 'inferred' || declaredSource === 'none')
     ? declaredSource
     : (expectedText ? 'user' : 'none');
-  // 有来源声明却没有正文（主进程不会这么发）时只省掉预期行、**不改档位**：
-  // 没有内容可核对，就别摆一行空的"预期"。
-  const hasExpected = source !== 'none' && Boolean(expectedText);
+  // 只有用户确实说过的预期才展示；系统推断的预期不摆出来让用户核对。
+  const hasExpected = source === 'user' && Boolean(expectedText);
   const status = String(review.status || 'pending');
   const disposed = status !== 'pending';
   card.dataset.busy = '';
@@ -11310,22 +11313,11 @@ function _renderKstarResultReviewCard(card, review) {
   card.dataset.expectedSource = source;
   card.className = `chat-kstar-review chat-kstar-result-review is-${status}`;
   card.dataset.kstarReviewId = String(review.reviewId || '');
-  // user：预期行照常；inferred：标签就写明"系统推断的预期"，不与用户自述同形；none：不摆预期行。
   const expected = hasExpected
-    ? `<div class="chat-kstar-status"><strong>${escapeHtml(source === 'inferred' ? t('kstar.review.expected_inferred_label') : t('kstar.review.expected'))}</strong> ${escapeHtml(expectedText)}</div>`
+    ? `<div class="chat-kstar-status"><strong>${escapeHtml(t('kstar.review.expected'))}</strong> ${escapeHtml(expectedText)}</div>`
     : '';
-  const expectedNote = source === 'inferred'
-    ? `<div class="chat-kstar-status">${escapeHtml(t('kstar.review.expected_inferred_note'))}</div>`
-    : source === 'none'
-      ? `<div class="chat-kstar-status">${escapeHtml(t('kstar.review.expected_none_note'))}</div>`
-      : '';
   const actual = review.actualResult
     ? `<div class="chat-kstar-status"><strong>${escapeHtml(t('kstar.review.actual'))}</strong> ${escapeHtml(review.actualResult)}</div>` : '';
-  // 没有预期可比时不摆"Agent 评估"（`none` 档，或声明了来源却没有正文）：
-  // 这时"系统已根据预期与实际判定差异"这句本身就是空话（契约 §一：只显示实际结果 + 处置）。
-  const evaluation = hasExpected
-    ? `<div class="chat-kstar-status"><strong>${escapeHtml(t('kstar.review.agent_eval', 'Agent 评估'))}</strong> ${escapeHtml(t('kstar.review.agent_eval_hint', '系统已根据预期与实际自动判定差异；你只需确认事实是否准确。'))}</div>`
-    : '';
   // 已处置态：控件留在原位但**禁用**（不是消失，用户回看时看得见自己处置过什么），
   // 并写明已记录。刷新/历史重放走同一条渲染路径（见 _mountKstarResultReviewCard）。
   const actions = disposed
@@ -11338,7 +11330,7 @@ function _renderKstarResultReviewCard(card, review) {
         ${uiButton({ label: t('kstar.review.confirm'), role: 'primary', size: 'sm', attrs: { 'data-kstar-result-action': 'confirm' } })}
         ${uiButton({ label: t('kstar.review.correct'), size: 'sm', attrs: { 'data-kstar-result-action': 'correct' } })}
       </div>`;
-  card.innerHTML = `<div class="chat-kstar-title">${escapeHtml(t('kstar.review.card_title'))}</div>${evaluation}${expected}${expectedNote}${actual}${actions}`;
+  card.innerHTML = `<div class="chat-kstar-title">${escapeHtml(t('kstar.review.card_title'))}</div>${expected}${actual}<div class="chat-kstar-status">${escapeHtml(t('kstar.review.feedback_use'))}</div>${actions}`;
   // 已处置的卡不再绑处置回调：按钮已 disabled，绑上也只是死按钮。
   if (disposed) return;
   for (const button of card.querySelectorAll('[data-kstar-result-action]')) {
@@ -11348,11 +11340,25 @@ function _renderKstarResultReviewCard(card, review) {
 
 async function _resolveKstarResultReview(card, review, action) {
   if (!card || card.dataset.busy === '1') return;
+  // 「没达到」先补一句原因；取消则保持待处理，不落任何判定。
+  let verdict = 'met';
+  let reason = '';
+  if (action === 'correct') {
+    const input = typeof uiPrompt === 'function'
+      ? await uiPrompt(t('kstar.review.not_met_prompt'), '')
+      : null;
+    if (input === null || input === undefined) return;
+    verdict = 'not_met';
+    reason = String(input).trim().slice(0, 1000);
+  }
   card.dataset.busy = '1';
   card.querySelectorAll('button').forEach((button) => { button.disabled = true; });
   try {
-    const verdict = action === 'correct' ? 'skip' : 'met';
-    const result = await window.cogseed.invoke('kstar.review.confirm', { episodeId: review.episodeId, verdict });
+    const result = await window.cogseed.invoke('kstar.review.confirm', {
+      episodeId: review.episodeId,
+      verdict,
+      ...(reason ? { reason } : {}),
+    });
     if (!result?.ok) throw new Error(result?.error || 'kstar review confirmation failed');
     // 落终态后按「已处置」重绘：控件进禁用态 + 显示已记录（失败则回到可点，见 catch）。
     _renderKstarResultReviewCard(card, { ...review, status: 'confirmed' });

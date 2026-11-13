@@ -1,9 +1,10 @@
 import { TRANSCRIPT_TOOL_DEFINITIONS, type TranscriptToolName } from '../../../transcript-tool-contract';
 import { MEETING_RECORD_TEMPLATE } from '../../../meeting-record-contract';
+import { KSTAR_FORECAST_PARAMETERS, KSTAR_FORECAST_TOOL } from '../kstar-forecast';
 import type { RuntimeModelToolDefinition } from '../model-adapter';
 import type { RuntimeToolPolicy } from '../types';
 
-export type RuntimeToolName = TranscriptToolName | 'stat_file' | 'read_file' | 'search_files' | 'grep_files' | 'write_file' | 'edit_file' | 'bash' | 'run_skill' | 'list_connector_tools' | 'call_connector_tool' | 'search_mate_kb' | 'read_mate_kb' | 'office_read' | 'office_create' | 'office_edit' | 'office_render' | 'browser_open' | 'browser_snapshot' | 'browser_click' | 'browser_type' | 'browser_screenshot' | 'cogseed_delegate' | 'cogseed_join' | 'cogseed_tasks' | 'publish_outputs' | 'cogseed_cancel' | 'cogseed_retry_step' | 'cogseed_skip_step' | 'cogseed_resume_workflow' | 'cogseed_workflow' | 'messaging_list_targets' | 'messaging_send' | 'p3394_send' | 'ontology_graph_read' | 'ontology_projection_apply' | 'ontology_task_query' | 'search_ability_assets';
+export type RuntimeToolName = TranscriptToolName | 'stat_file' | 'read_file' | 'search_files' | 'grep_files' | 'write_file' | 'edit_file' | 'bash' | 'run_skill' | 'list_connector_tools' | 'call_connector_tool' | 'search_mate_kb' | 'read_mate_kb' | 'office_read' | 'office_create' | 'office_edit' | 'office_render' | 'browser_open' | 'browser_snapshot' | 'browser_click' | 'browser_type' | 'browser_screenshot' | 'cogseed_delegate' | 'cogseed_join' | 'cogseed_tasks' | 'publish_outputs' | 'cogseed_cancel' | 'cogseed_retry_step' | 'cogseed_skip_step' | 'cogseed_resume_workflow' | 'cogseed_workflow' | 'messaging_list_targets' | 'messaging_send' | 'p3394_send' | 'ontology_graph_read' | 'ontology_projection_apply' | 'ontology_task_query' | 'search_ability_assets' | typeof KSTAR_FORECAST_TOOL;
 
 export interface RuntimeToolCatalogEntry {
   name: RuntimeToolName;
@@ -164,7 +165,7 @@ export const TOOL_CATALOG = Object.freeze<readonly RuntimeToolCatalogEntry[]>([
   },
   {
     name: 'ontology_task_query',
-    summary: 'Query the task-scoped cognitive ontology for facts, rules and conflicts. Read-only; the host re-derives task scope from the persisted session and records a query read receipt. Returns the JSON query result with citations.',
+    summary: 'Query the task-scoped cognitive ontology for facts, rules and conflicts. Read-only; the host re-derives task scope from the persisted session and records a query read receipt. Returns the JSON query result with citations. A fact whose conflictedWith is non-empty is disputed: do not treat it as a single settled fact — surface the conflict or ask, never pick one side silently.',
     kind: 'host',
     parameters: {
       type: 'object',
@@ -198,6 +199,12 @@ export const TOOL_CATALOG = Object.freeze<readonly RuntimeToolCatalogEntry[]>([
       },
       additionalProperties: false,
     },
+  },
+  {
+    name: KSTAR_FORECAST_TOOL,
+    summary: 'Before acting, record a structured prediction of the next actions and expected result. The host freezes it as a pre-action snapshot for later ΔA/ΔR learning; it never gates execution and is never shown to the user.',
+    kind: 'host',
+    parameters: KSTAR_FORECAST_PARAMETERS,
   },
 ]);
 

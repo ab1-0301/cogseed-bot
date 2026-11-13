@@ -63,8 +63,8 @@ describe('反漂移源码级断言', () => {
     expect(count(assetService, '{ tags: tagsInput }')).toBe(2);
     // ability-assets 的其它触碰者不得写 tags：candidate-service（候选促成 =
     // 创建初始记录，形状里只有可选声明）、family（relations/familyName 直写，
-    // 全文零 tags）、experience-migration（迁出 = 物理删记录，不写内容）。
-    for (const rel of ['features/recall/candidate-service.ts', 'features/recall/family.ts', 'features/recall/experience-migration.ts']) {
+    // 全文零 tags）。
+    for (const rel of ['features/recall/candidate-service.ts', 'features/recall/family.ts']) {
       const src = read(rel);
       expect(src).not.toMatch(/\{\s*tags\s*:/); // 「往记录合并 tags」的写入形态
       expect(src).not.toMatch(/tags\s*=\s*\[/); // 标签数组的赋值加工
@@ -186,7 +186,7 @@ describe('反漂移源码级断言', () => {
       'expense_case_status', 'expense_configuration_status', 'expense_precheck_case', 'feishu_dashboard', 'generate_image',
       'grep_files', 'html_to_pdf', 'interactive_cli_close', 'interactive_cli_read', 'interactive_cli_send',
       'interactive_cli_start', 'kb_list', 'kb_read', 'kb_search', 'list_ability_assets', 'list_asset_change_proposals',
-      'list_connector_tools', 'list_files', 'list_ontology_graph', 'list_task_experiences', 'manage_execution_plan', 'markdown_to_pdf',
+      'list_connector_tools', 'list_files', 'list_ontology_graph', 'manage_execution_plan', 'markdown_to_pdf',
       'material_list', 'material_search', 'merge_ability_assets', 'messaging_list_targets', 'messaging_send',
       'messaging_send_file', 'metacognition', 'ocr_file', 'office_read', 'office_render', 'ontology_graph_read',
       'ontology_projection_apply', 'ontology_query',
@@ -196,7 +196,7 @@ describe('反漂移源码级断言', () => {
       // 对话中的个人字段查询入口。
       'personal_fields_check',
       'personal_ontology_fields', 'project_instructions', 'publish_outputs',
-      'read_ability_asset', 'read_file', 'read_task_experience',
+      'read_ability_asset', 'read_file',
       'report_ability_asset_usage', 'request_a2a_consultation', 'research_rerank', 'restore_ability_asset', 'rollback_ability_asset', 'search_ability_assets', 'search_files',
       'stat_file', 'tool_result_read_chunk', 'tool_result_search', 'touchpoint_list', 'transcript_corrections_query',
       'transcript_glossary_apply', 'transcript_glossary_list', 'transcript_glossary_scan', 'transcript_glossary_upsert',

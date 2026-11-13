@@ -94,7 +94,7 @@ function loadCognition(options: {
       name: 'overview', category: '', assetId: '', candidateId: '', proofEventId: '',
       captureBucket: '', captureId: '', sourceIssueOpen: '', kstarEpisodeId: '',
       assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '',
-      assetView: '', experienceId: '',
+      assetView: '',
       tagFilter: '', tagMode: '', tagUntagged: '', tagSelect: '', tagOverlay: '',
       ...(options.route || {}),
     },

@@ -64,6 +64,7 @@ function loadCategoryRenderers() {
       'agents.placeholder_unset': '未设置',
       'agents.unnamed': '未命名',
       'skills.custom_group': '自定义',
+      'skills.cognition_asset_chip': '认知资产',
       'skills.builtin_group': '平台',
       'skills.use_tooltip': '使用',
       'skills.more_actions': '更多',
@@ -1109,6 +1110,35 @@ describe('S4 我的智能体 / 我的技能（specs/009 FR-017～021）', () => 
     expect(html.indexOf('Own Skill')).toBeLessThan(html.indexOf('Pkg'));
     expect(html.indexOf('Pkg')).toBeLessThan(html.indexOf('Global Helper'));
     expect(html).not.toContain('Platform Skill');
+  });
+
+  it('我的技能只数自建；认知技能带认知资产标，本机已有单独计数', () => {
+    const { context, el } = loadCategoryRenderers();
+    vm.runInContext(`
+      _skillsSubView = 'mine';
+      _skillsMineOrigin = '';
+      _openSkillsCache = [{ id: 'helper', name: 'Global Helper', source: 'global', enabled: true }];
+    `, context);
+    context.renderSkillsGrid([{ id: 'own', name: 'Own Skill', source: 'custom', category: 'general', enabled: true, cognitionOwned: true }]);
+    expect(el('skills-grid').innerHTML).toContain('认知资产');
+    expect(el('skills-categories').innerHTML).toContain('自定义 · 1');
+    expect(el('skills-categories').innerHTML).toContain('本机已有 · 1');
+  });
+
+  it('自定义筛选不把外部扫描混进来', () => {
+    const { context, el } = loadCategoryRenderers();
+    vm.runInContext(`
+      _skillsSubView = 'mine';
+      _skillsMineOrigin = 'custom';
+      _openSkillsCache = [];
+      _packagesCache = [];
+    `, context);
+    context.renderSkillsGrid([
+      { id: 'own', name: 'Own Skill', source: 'custom', category: 'general', enabled: true },
+      { id: 'ext', name: 'External Skill', source: 'custom', category: 'external', enabled: true },
+    ]);
+    expect(el('skills-grid').innerHTML).toContain('Own Skill');
+    expect(el('skills-grid').innerHTML).not.toContain('External Skill');
   });
 
   it('按来源筛：全部 / 自定义 / 本机已有，不按分类', () => {

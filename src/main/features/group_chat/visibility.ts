@@ -34,6 +34,8 @@ export interface ChatUseSelection {
 
 export interface RecallMessageCitation {
   asset_id: string;
+  /** 本体记录 ID；旧引用未归位时缺失。 */
+  record_id?: string;
   title: string;
   type: 'cognition' | 'personal' | 'rule' | 'template' | 'skill_method' | 'fact';
   version: string;
@@ -42,6 +44,12 @@ export interface RecallMessageCitation {
   forecast_id?: string;
   match_score?: number;
   match_method: 'semantic' | 'ontology' | 'semantic_ontology' | 'recency_fallback' | 'manual' | 'standing_preference';
+  /** 两家归属：实时写入与历史补全同一口径。 */
+  home?: 'ontology' | 'skill';
+  home_label?: string;
+  home_kind?: 'assertion' | 'rule' | 'bundle';
+  home_id?: string;
+  home_title?: string;
 }
 
 /** The confirmed projection was not applied to this turn; automatic retrieval

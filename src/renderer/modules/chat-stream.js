@@ -178,6 +178,21 @@ function _csFmtTaskDur(ms) {
   return `${Math.floor(sec / 60)} 分 ${sec % 60} 秒`;
 }
 
+/** 整轮耗时独立成段：思考行的「持续了 N 秒」只是某一段思考，不是整轮。
+ *  历史/实时都可由 turn.completed 的 durationMs 补齐（无 t0 也不编造）。 */
+function _csSetFlowDuration(flow, durationMs) {
+  const badge = flow && flow._csBadge;
+  const ms = Number(durationMs);
+  if (!badge || !Number.isFinite(ms) || ms < 0) return;
+  let elapsed = badge.querySelector('.cs-badge-elapsed');
+  if (!elapsed) {
+    elapsed = document.createElement('span');
+    elapsed.className = 'cs-badge-elapsed';
+    badge.appendChild(elapsed);
+  }
+  elapsed.textContent = `整轮 ${_csFmtTaskDur(ms)}`;
+}
+
 // ── 活动流骨架（每回合一个，无外框；计时/收起徽章挂消息头） ────────────────
 
 function _csStopTicker(flow) {
@@ -248,25 +263,22 @@ function _csUpgradeFlowForLive(flow, startedAtMs) {
   }
   _csSetBadgeLive(flow, true);
   _csStartTicker(flow, startedAtMs);
-  // 重放流被 live 事件复活时补上运行中的默认紧凑态（首次升级才设，之后
-  // 用户手动开合的选择不被事件流覆盖）。重放默认整块收起，必须先恢复
-  // body，才能让紧凑态只隐藏过程行、保留新正文。用户开合已设置 csCompact。
-  if (flow.dataset.csCompact === undefined) {
+  // 重放流被 live 事件复活时恢复展开（首次升级才设，之后用户手动开合
+  // 的选择不被事件流覆盖）。历史重放默认整块收起，live 事件到达要先
+  // 恢复正文与过程行。
+  if (flow.dataset.csLiveUpgraded !== '1') {
+    flow.dataset.csLiveUpgraded = '1';
     _csSetCollapsed(flow, false);
-    _csSetCompact(flow, true);
   }
 }
 
-/** 活动流里的工具调用行数——徽章「N 次工具调用」的唯一口径。 */
+/** 活动流里的工具调用行数——徽章「N 次工具调用」的唯一口径。
+ *  工具行可能包在并行组里，按整棵过程树计数。 */
 function _csBadgeToolCount(flow) {
   const body = flow && flow.querySelector('.cs-flow-body');
-  let count = 0;
-  if (body && body.children) {
-    for (let i = 0; i < body.children.length; i += 1) {
-      if (String(body.children[i].className || '').includes('cs-toolExecution')) count += 1;
-    }
-  }
-  return count;
+  return body && typeof body.querySelectorAll === 'function'
+    ? body.querySelectorAll('.cs-toolExecution').length
+    : 0;
 }
 
 /** 工具数与状态拆开展示（交互设计 2026-09-08：「已完成 4个工具」混杂不清，
@@ -297,30 +309,11 @@ function _csSetCollapsed(flow, collapsed) {
   if (!body) return;
   body.style.display = collapsed ? 'none' : '';
   flow.dataset.csCollapsed = collapsed ? '1' : '0';
-  // 展开即恢复完整过程：紧凑只是「运行中的默认收起」，用户手动展开后
-  // 不该再被紧凑规则藏掉工具行。
-  if (!collapsed) _csSetCompact(flow, false);
   const badge = flow._csBadge;
   if (badge) {
     badge.dataset.csCollapsed = collapsed ? '1' : '0';
     badge.setAttribute('aria-expanded', String(!collapsed));
     badge.setAttribute('aria-label', collapsed ? '展开过程' : '收起过程');
-  }
-}
-
-/** 运行中紧凑态（COGSEED-497）：过程行收在徽章后面，正文段与审批/提问卡保留。
- *  不能直接复用 _csSetCollapsed——运行中的回答是边生成边写进 .cs-flow-body 的
- *  （回合收尾才交回气泡渲染），整块 display:none 会把正在生成的正文一起藏掉。 */
-function _csSetCompact(flow, compact) {
-  if (!flow) return;
-  const on = !!compact;
-  flow.classList.toggle('cs-compact', on);
-  flow.dataset.csCompact = on ? '1' : '0';
-  const badge = flow._csBadge;
-  // 收起态已整块隐藏，aria 跟随显隐即可；紧凑态下过程行确实不可见。
-  if (badge && flow.dataset.csCollapsed !== '1') {
-    badge.setAttribute('aria-expanded', String(!on));
-    badge.setAttribute('aria-label', on ? '展开过程' : '收起过程');
   }
 }
 
@@ -380,11 +373,9 @@ function _csCreateBadge(flow, opts) {
     badge.appendChild(elapsed);
   }
   badge.addEventListener('click', () => {
-    // 三态：紧凑（运行中默认）→ 展开 → 收起 → 展开…
-    // 紧凑态点一次先展开过程行；再点整块收起（用户明确要求让开版面）。
-    if (flow.dataset.csCollapsed === '1') { _csSetCollapsed(flow, false); return; }
-    if (flow.dataset.csCompact === '1') { _csSetCompact(flow, false); return; }
-    _csSetCollapsed(flow, true);
+    // 用户开合优先于 live 升级时的默认展开：标记后复活不再覆盖选择。
+    flow.dataset.csLiveUpgraded = '1';
+    _csSetCollapsed(flow, flow.dataset.csCollapsed !== '1');
   });
   flow._csBadge = badge;
   // 运行态徽章自带旋转指示（历史/终态徽章没有）。
@@ -447,6 +438,7 @@ function _csCreateFlow(cid, turnId, opts) {
   const flow = document.createElement('div');
   flow.className = 'cs-flow running';
   flow.dataset.csTurn = turnId;
+  flow.dataset.csCollapsed = '0';
   if (cid) flow.dataset.csCid = cid;
   if (opts && opts.actorId) flow.dataset.csActor = String(opts.actorId);
 
@@ -469,8 +461,6 @@ function _csCreateFlow(cid, turnId, opts) {
     // 停止按钮已覆盖完整 abort 链，此副本平时不可达）；徽章单独挂载。
     _csMountBadgeInHost(host, badge, null);
     _csStartTicker(flow, opts && opts.startedAtMs);
-    // 运行中默认紧凑：思考/工具行收进徽章，正文与交互卡照常可见（COGSEED-497）。
-    _csSetCompact(flow, true);
   } else {
     // 历史/完成态：徽章只做收起开关（无计时数据不编造时长）。
     _csMountBadgeInHost(host, _csCreateBadge(flow, { terminalLabel: true, noElapsed: true }), null);
@@ -607,18 +597,17 @@ function _csSetFlowState(flow, status, error, endedAtMs, opts) {
       const localAnchor = flow._csLocalSendMs;
       const effT0 = Number.isFinite(localAnchor) && localAnchor > 0 ? localAnchor : t0;
       const end = Number(endedAtMs) || Date.now();
-      elapsed.textContent = effT0 ? _csFmtTaskDur(Math.max(0, end - effT0)) : '';
+      elapsed.textContent = effT0 ? `整轮 ${_csFmtTaskDur(Math.max(0, end - effT0))}` : '';
     }
   }
   if (status !== 'completed') {
-    // 失败/取消保留展开：需要能看出是哪一步挂的，所以把紧凑态的过程行放出来
+    // 失败/取消保留当前展开状态：需要能看出是哪一步挂的
     // （收起态是用户自己的选择，不替用户展开）。
-    _csSetCompact(flow, false);
     return;
   }
-  // 完成即收尾：过程区块默认收起——运行中展开跟踪、
-  // 完成后自动折叠成徽章摘要行，点击徽章可再展开回看。
-  if (flow.dataset.csCollapsed !== '1') _csSetCollapsed(flow, true);
+  // 历史重放收尾折叠成徽章摘要行；live 回合保留运行时的完整过程，
+  // 不因完成而突然缩回一行。用户想收起可点徽章。
+  if (opts && (opts.replay || opts.collapse) && flow.dataset.csCollapsed !== '1') _csSetCollapsed(flow, true);
   // 纯文字回合（无任何动作行）连流壳+徽章一起撤，不留空壳。
   const body = flow.querySelector('.cs-flow-body');
   if (!body || !body.children.length) {
@@ -667,7 +656,7 @@ function _csMarkHandedOff(flow) {
     const elapsed = badge.querySelector('.cs-badge-elapsed');
     const t0 = Number(flow.dataset.csT0);
     if (elapsed && Number.isFinite(t0) && t0 > 0) {
-      elapsed.textContent = _csFmtTaskDur(Math.max(0, Date.now() - t0));
+      elapsed.textContent = `整轮 ${_csFmtTaskDur(Math.max(0, Date.now() - t0))}`;
     }
   }
   // 收成摘要行：主 Agent 的移交过程不占版面，只有真正在跑的 actor 是活动元素。
@@ -712,14 +701,65 @@ window.chatStreamYieldFloor = function chatStreamYieldFloor(cid, floorActorId) {
 
 // ── 行渲染（无边框：一行一动作） ──────────────────────────────────────────
 
+function _csActiveToolGroup(body) {
+  const group = body && body._csActiveToolGroup;
+  if (!group || group.parentNode !== body || group.dataset.csToolGroupOpen !== '1') return null;
+  return group;
+}
+
+/** 非工具条目（思考/正文/文件变更/usage）一到，工具组就结束：
+ *  下一批工具必须另起一组，不能跨模型步合并。 */
+function _csCloseToolGroup(body) {
+  const group = body && body._csActiveToolGroup;
+  if (!group) return;
+  group.dataset.csToolGroupOpen = '0';
+  body._csActiveToolGroup = null;
+}
+
+/** 组头只在一批里出现多个工具时显示「并行 N 个工具」；单工具保持原样。
+ *  所有工具都结束后关闭本组，之后开始的工具另起一组。 */
+function _csRefreshToolGroup(group) {
+  if (!group) return;
+  const rows = group.querySelectorAll('.cs-toolExecution');
+  const head = group.querySelector('.cs-tool-group-head');
+  if (head) head.textContent = rows.length > 1 ? `并行 ${rows.length} 个工具` : '';
+  // NodeList 没有 Array.prototype.some；真机（非测试 stub）必须转数组。
+  const active = Array.from(rows).some((row) => row.dataset.csToolStatus !== 'completed' && row.dataset.csToolStatus !== 'failed');
+  if (!active) {
+    group.dataset.csToolGroupOpen = '0';
+    const body = group.parentNode;
+    if (body && body._csActiveToolGroup === group) body._csActiveToolGroup = null;
+  }
+}
+
 function _csEnsureItemRow(body, itemId, kind) {
   let row = body.querySelector(`[data-cs-item="${CSS.escape(itemId)}"]`);
   if (row) return row;
+  if (kind !== 'toolExecution') _csCloseToolGroup(body);
+  let host = body;
+  if (kind === 'toolExecution') {
+    let group = _csActiveToolGroup(body);
+    if (!group) {
+      group = document.createElement('div');
+      group.className = 'cs-tool-group';
+      group.dataset.csToolGroupOpen = '1';
+      const head = document.createElement('div');
+      head.className = 'cs-tool-group-head';
+      const rows = document.createElement('div');
+      rows.className = 'cs-tool-group-body';
+      group.appendChild(head);
+      group.appendChild(rows);
+      body.appendChild(group);
+      body._csActiveToolGroup = group;
+    }
+    host = group.querySelector('.cs-tool-group-body') || group;
+  }
   // cs-row 提供行布局基座（flex/间距/hover）；cs-{kind} 供测试与定制区分。
   row = document.createElement('div');
   row.className = `cs-row cs-item cs-${kind}`;
   row.dataset.csItem = itemId;
-  body.appendChild(row);
+  host.appendChild(row);
+  if (kind === 'toolExecution') _csRefreshToolGroup(host.parentNode);
   return row;
 }
 
@@ -807,6 +847,9 @@ function _csRenderToolRow(row, payload, status) {
       row.classList.toggle('cs-open');
     });
   }
+  row.dataset.csToolStatus = String(status || '');
+  const group = row.closest ? row.closest('.cs-tool-group') : null;
+  if (group) _csRefreshToolGroup(group);
 }
 
 function _csRenderDiffRow(row, payload) {
@@ -838,39 +881,6 @@ function _csRenderDiffRow(row, payload) {
       row.classList.toggle('cs-open');
     });
   }
-}
-
-function _csRenderUsageRow(row, payload) {
-  const p = payload || {};
-  const tokens = window.conversationMetrics.tokenUsageMetrics(p);
-  const bits = [];
-  // Reuse the message/session contract. Keep known uncached input as the main
-  // readout only for a complete prompt; partial observations are lower bounds.
-  if (tokens.hasUsage) {
-    const inText = tokens.completeInputBreakdown ? tokens.inputTokens.toLocaleString() : tokens.inText;
-    bits.push(`↑${inText}`);
-    bits.push(`↓${tokens.outputTokens !== null ? tokens.outputTokens.toLocaleString() : '—'}`);
-  }
-  if (tokens.cacheBadgeText) bits.push(tokens.cacheBadgeText);
-  if (p.estimatedCost != null && tokens.completeInputBreakdown && tokens.outputTokens !== null) bits.push(`≈$${p.estimatedCost}`);
-  if (numOr0(p.contextWindowRatio) > 0) {
-    const pct = Math.round(p.contextWindowRatio * 100);
-    bits.push(`ctx ${pct}%`);
-    if (pct >= 85) bits.push('<span class="cs-ctx-warn">上下文接近上限</span>');
-  }
-  // A later unknown observation must not leave a previous exact ratio visible.
-  if (!bits.length) { row.innerHTML = ''; return; }
-  const detail = [];
-  if (tokens.inputTokens !== null) detail.push(`裸输入 ${tokens.inputTokens.toLocaleString()}`);
-  if (tokens.cacheReadTokens !== null) detail.push(`缓存读 ${tokens.cacheReadTokens.toLocaleString()}`);
-  if (tokens.cacheWriteTokens !== null) detail.push(`缓存写 ${tokens.cacheWriteTokens.toLocaleString()}`);
-  if (tokens.outputTokens !== null) detail.push(`输出 ${tokens.outputTokens.toLocaleString()}`);
-  const title = detail.join(' · ');
-  row.innerHTML = `<div class="cs-usage-row"${title ? ` title="${_csEscapeHtml(title)}"` : ''}>${bits.join(' · ')}</div>`;
-}
-
-function numOr0(v) {
-  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0;
 }
 
 // ── 思考行（合并连续片段为一行，收行时结算时长） ──────────────────────────
@@ -961,7 +971,19 @@ function _csBuildThinkRow(row) {
 
   row.appendChild(line);
   row.appendChild(body);
-  return { line, dur, live, liveText, sweepText, body };
+  return { line, dur, verb, live, liveText, sweepText, body };
+}
+
+/** 多段思考按发生顺序标号；只有一段时保持「思考」。整轮耗时在徽章上，
+ *  避免把第一段思考的时长误读成整轮时长。 */
+function _csRefreshThinkLabels(body) {
+  const rows = body && typeof body.querySelectorAll === 'function'
+    ? body.querySelectorAll('.cs-row-think')
+    : [];
+  rows.forEach((row, index) => {
+    const verb = row._csThink && row._csThink.verb;
+    if (verb) verb.textContent = rows.length > 1 ? `思考 ${index + 1}` : '思考';
+  });
 }
 
 function _csRenderThinkRow(row) {
@@ -976,7 +998,7 @@ function _csRenderThinkRow(row) {
   parts.body.textContent = full;
   if (running) {
     parts.live.dataset.streaming = '1';
-    // 紧凑态唯一保留的过程行：正在流式的那条思考（DSH 运行中也是一行实时思考）。
+    // 当前正在流式的思考行：标记给高亮/扫光使用。
     row.dataset.csLive = '1';
   } else {
     delete parts.live.dataset.streaming;
@@ -1011,8 +1033,32 @@ function _csPaintTextSeg(seg) {
   }
 }
 
+/** 旧回合曾把历史压缩状态写进 reasoning（投影缺陷，已修）；重放时剥掉
+ *  这些宿主状态短语，折叠摘要才显示模型真实思考而不是“正在整理历史上下文”。 */
+let _csHostStatusRe = null;
+function _csStripHostStatus(text) {
+  if (!_csHostStatusRe) {
+    const phrases = [
+      _csT('chat.stream.context_history_start', '正在整理历史上下文'),
+      _csT('chat.stream.context_history_done', '历史上下文整理完成'),
+      // 旧数据可能来自其它界面语言，固定中文原文一并剥除。
+      '正在整理历史上下文',
+      '历史上下文整理完成',
+    ];
+    const escaped = Array.from(new Set(phrases)).filter(Boolean)
+      .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    _csHostStatusRe = new RegExp(
+      `(?:${escaped.join('|')}|compacted\\s+\\d+→\\d+\\s+tokens)\\.{0,3}`,
+      'g',
+    );
+  }
+  return String(text || '').replace(_csHostStatusRe, '');
+}
+
 /** 追加思考片段：最近一行思考行仍开着就续写，否则新开一行。 */
 function _csAppendReasoning(body, text) {
+  const clean = _csStripHostStatus(text);
+  if (!clean) return null;
   let row = null;
   const kids = body.children;
   const last = kids[kids.length - 1];
@@ -1036,8 +1082,9 @@ function _csAppendReasoning(body, text) {
     });
     body.appendChild(row);
   }
-  if (text) row.dataset.csFull = (row.dataset.csFull || '') + text;
+  row.dataset.csFull = (row.dataset.csFull || '') + clean;
   _csRenderThinkRow(row);
+  _csRefreshThinkLabels(body);
   return row;
 }
 
@@ -1272,6 +1319,8 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
     if (chatEvent.type === 'chat.item') {
       const { kind, status, itemId, payload, turnId } = chatEvent;
       const { flow, body } = _csEnsureFlow(cid, anchor, turnId);
+      // 工具组只覆盖同一批并行调用；任何非工具条目到达即结束本组。
+      if (kind !== 'toolExecution') _csCloseToolGroup(body);
       // 话权回到该 actor（它又开始产出）→ 撤掉「已移交」冻结，恢复运行态。
       const floorNow = String(streamOpts.floorActor || '');
       if (floorNow && floorNow === String((flow && flow.dataset.csActor) || '')) _csResumeFromHandoff(flow);
@@ -1282,7 +1331,7 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
         // 文字段，遇其它 item 关段；回合收尾只把「开放段」（最终正文）
         // 交回 conversation 原管道渲染（markdown/结构块不损失），已关闭
         // 段（中间叙述）留在时间线按原时序展示。
-        _csCloseThinkRow(body);
+        _csCloseThinkRow(body, _csReplayDepth > 0);
         const piece = String((payload && payload.delta) || '');
         const kids = body.children;
         const last = kids[kids.length - 1];
@@ -1340,23 +1389,26 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
         }
         return;
       }
-      _csCloseThinkRow(body);
+      _csCloseThinkRow(body, _csReplayDepth > 0);
+      // 单条回复不再展示用量行：用量只保留在底栏会话统计里。
+      if (kind === 'usage') return;
       const row = _csEnsureItemRow(body, itemId, kind);
       if (kind === 'toolExecution') {
         _csRenderToolRow(row, payload, status);
         _csUpdateRunningBadge(flow, '工具执行中');
       }
       else if (kind === 'fileChange') _csRenderDiffRow(row, payload);
-      else if (kind === 'usage') _csRenderUsageRow(row, payload);
       return;
     }
     if (chatEvent.type === 'chat.turn.completed') {
       const flow = _csPanels.get(_csPanelKey(cid, chatEvent.turnId));
       if (flow) {
-        _csCloseThinkRow(flow.querySelector('.cs-flow-body') || flow);
+        _csCloseToolGroup(flow.querySelector('.cs-flow-body') || flow);
+        _csCloseThinkRow(flow.querySelector('.cs-flow-body') || flow, _csReplayDepth > 0);
         _csFinalizePanelText(flow);
         _csSetFlowState(flow, chatEvent.status, chatEvent.error,
           chatEvent.endedAt ? Date.parse(chatEvent.endedAt) : undefined);
+        if (Number.isFinite(chatEvent.durationMs)) _csSetFlowDuration(flow, chatEvent.durationMs);
       }
       return;
     }
@@ -1595,6 +1647,20 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
           if (Number.isFinite(d)) lastDurMs = d;
         }
       }
+      // 老/新历史条目都可能只落 process、不带 turn.completed；消息自己的
+      // metrics 就是权威时长来源（usage 行也用它）。只补时长，不伪造状态。
+      const messageMetrics = opts && opts.metrics;
+      if (messageMetrics && typeof messageMetrics === 'object') {
+        if (!Number.isFinite(startedAtMs) && Number.isFinite(messageMetrics.startedAt)) {
+          startedAtMs = messageMetrics.startedAt;
+        }
+        if (!Number.isFinite(endedAtMs) && Number.isFinite(messageMetrics.completedAt)) {
+          endedAtMs = messageMetrics.completedAt;
+        }
+        if (!Number.isFinite(lastDurMs) && Number.isFinite(messageMetrics.startedAt) && Number.isFinite(messageMetrics.completedAt)) {
+          lastDurMs = Math.max(0, messageMetrics.completedAt - messageMetrics.startedAt);
+        }
+      }
       if (!turnId) turnId = (opts && opts.turnId) || '';
       if (!turnId) turnId = (msgDiv.dataset && msgDiv.dataset.msgId) || ('hist-' + Date.now());
       const replayKey = _csPanelKey(cid, turnId);
@@ -1760,9 +1826,11 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
         _csRenderToolRow(row, payload, status);
         continue;
       }
-      // progress 纯文本与其余事件流（context/compaction/runtime…）→ 思考行。
-      const rawText = (item && typeof item.text === 'string' && item.text)
-        || (evt && evt.stream ? `[${evt.stream}] ${String((evt.data && evt.data.phase) || '')}`.trim() : '');
+      // 状态事件（context/compaction/runtime/provider…）只走老过程轨，
+      // 不进思考行；模型思考的 progress 没有 event 附件。
+      if (evt) continue;
+      // progress 纯文本 → 思考行。
+      const rawText = (item && typeof item.text === 'string' && item.text) || '';
       const text = rawText.replace(/<context-patch>[\s\S]*?(?:<\/context-patch>|$)/gi, '')
         .replace(/<\/?(?:agent|commander)-result\b[^>]*(?:>|$)/gi, '').trim();
       if (!text) continue;
@@ -1790,7 +1858,7 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
         }
       }
     }
-    _csSetFlowState(flow, terminalStatus);
+    _csSetFlowState(flow, terminalStatus, undefined, undefined, { collapse: true });
     // 历史重建流同样挂在消息内部（消息头之后、正文容器之前），与
     // 实时路径同位。
     const bubble = msgDiv.querySelector('.chat-bubble, [data-role="final"]');

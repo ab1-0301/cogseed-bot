@@ -45,7 +45,8 @@ export async function commitOntologyCommand(userId: string, input: unknown, sour
             || ['archive', 'delete', 'restore', 'undo_command'].includes(action.intent)))
           throw new OntologyError('shared_body_requires_cognition', 'shared rule text and lifecycle must be changed with its cognition');
       }
-      const compatibility = loadCognitionStoreSync(userId).compatibility;
+      const store = loadCognitionStoreSync(userId);
+      const compatibility = store.compatibility;
       if (compatibility && command.actions.some(action => action.intent !== 'create' && action.intent !== 'change' && action.intent !== 'correct')) {
         const previewOutcome = applyOntologyCommand(current, command, new Date().toISOString(), sourceOverride);
         const preview = previewOutcome.document;
@@ -55,9 +56,11 @@ export async function commitOntologyCommand(userId: string, input: unknown, sour
           if (!changed.has(record.id) && !(record.kind !== 'module' && changedModules.has(record.moduleId))) continue;
           const assetId = record.source.refs?.find(ref => ref.kind === 'asset')?.id
             ?? (record.source.kind === 'candidate' && record.source.recordId
-              ? compatibility.records.candidates[record.source.recordId]?.promotedAssetId : undefined);
+              ? compatibility.records.candidates?.[record.source.recordId]?.promotedAssetId : undefined);
           if (typeof assetId !== 'string') continue;
-          const policy = compatibility.records['ability-assets'][assetId]?.scopePolicy as RecallAbilityAssetScopePolicy | undefined;
+          // 退休后兼容表里已没有 ability-assets；范围策略改读本体对象。
+          const policy = (compatibility.records['ability-assets']?.[assetId]?.scopePolicy
+            ?? store.objects?.[assetId]?.scopePolicy) as RecallAbilityAssetScopePolicy | undefined;
           if (ontologyScopeViolations(preview, [record], policy).length)
             throw new OntologyError('formation_blocked', 'ontology edits would exceed the linked cognition scope');
         }

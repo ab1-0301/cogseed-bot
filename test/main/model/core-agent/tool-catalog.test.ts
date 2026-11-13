@@ -24,7 +24,6 @@ import { createAssetStewardTools } from '../../../../src/main/model/core-agent/a
 import { createCognitionCreateTools } from '../../../../src/main/model/core-agent/cognition-create-tools';
 import { createCognitionEditTools } from '../../../../src/main/model/core-agent/cognition-edit-tools';
 import { createPersonalOntologyTools } from '../../../../src/main/model/core-agent/personal-ontology-tools';
-import { createExperienceTools } from '../../../../src/main/model/core-agent/experience-tools';
 import { createChatHistoryTools } from '../../../../src/main/model/core-agent/chat-history-tools';
 import { createMessagingTools } from '../../../../src/main/model/core-agent/messaging-tools';
 import { createImageGenTool } from '../../../../src/main/model/core-agent/image-gen-tool';
@@ -121,8 +120,6 @@ function enumerateAllInjectedTools(): AgentTool[] {
   tools.push(...createCognitionCreateTools({ userId: 'testuid' }));
   tools.push(...createCognitionEditTools({ userId: 'testuid' }));
   tools.push(...createPersonalOntologyTools({ userId: 'testuid' }));
-  // 经验目录工厂：同样必须枚举，漏了它 catalog 少两行也不会红。
-  tools.push(...createExperienceTools({ userId: 'testuid' }));
   tools.push(...createChatHistoryTools({ userId: 'testuid' }));
   tools.push(...createMessagingTools({ userId: 'testuid', cid: 'testcid' }));
   tools.push(createImageGenTool({ userId: 'testuid', cid: 'testcid' }));

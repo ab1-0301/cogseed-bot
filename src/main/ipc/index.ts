@@ -1,5 +1,6 @@
 import { requireContentCategory } from '../features/recall/content-category';
 import type { OldContentPlanOp } from '../features/recall/old-content-plan-contract';
+import { createHash } from 'node:crypto';
 /**
  * IPC wiring — replaces `bridge/routes.py` for the Electron era.
  *
@@ -73,10 +74,8 @@ import { deferRecallCandidate } from '../features/recall/candidate-defer';
 import { projectActivityCandidates, projectLegacyActivityCandidates } from '../features/recall/activity-projection';
 import { withRecallCandidateCapabilities, projectReviewQueueCandidates } from '../features/recall/candidate-capabilities';
 import * as recallAssets from '../features/recall/asset-service';
-import * as recallExperiences from '../features/recall/experience-service';
-import * as recallExperienceMigration from '../features/recall/experience-migration';
-import * as recallExperienceReference from '../features/recall/experience-reference';
-import { cognitionSourceRefMetadataOnly } from '../features/recall/source-service';
+import { RETIRED_ASSET_WRITE_CHANNELS, retiredLegacyAssetWrite } from '../features/recall/legacy-asset-contract';
+import { assertProductionCandidateTarget } from '../features/recall/production-target';
 import * as recallAssetApproval from '../features/recall/asset-approval-service';
 import * as recallRelatedOverflow from '../features/recall/related-overflow-service';
 import * as recallCleanup from '../features/recall/cleanup-report-service';
@@ -219,8 +218,9 @@ import {
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import { officeCliAvailable } from '../features/office/office_engine';
 import { shell } from 'electron';
-import { DEFAULT_USER_WORKSPACE, WS_ROOT, projectFilesDir, userContextsDir, userMarketplaceSkillDir, userSkillsDir } from '../paths';
+import { DEFAULT_USER_WORKSPACE, WS_ROOT, officeCliBinaryPath, projectFilesDir, userContextsDir, userLocalRoot, userMarketplaceSkillDir, userSkillsDir } from '../paths';
 import {
   chatAttachmentDirForConversation,
   chatAttachmentRelPath,
@@ -247,6 +247,8 @@ import {
   officePreviewKindForExt,
   wrapOfficePreviewHtml,
 } from '../util/office-preview';
+import { buildOfficePreview } from '../features/office/office_preview';
+import { renderOfficeToPdf } from '../features/office/office_render';
 
 const log = createLogger('ipc');
 
@@ -544,18 +546,29 @@ async function resolveKbFileAbsPath(
 
 // 卡片视图会为可视卡片批量请求 Office 预览：按 path+size+mtime 做进程内
 // LRU 缓存（上限 24 条），同一文件重复预览/卡片来回滚动不重复解析。
-const _officePreviewCache = new Map<string, { at: number; html: string; kind: string }>();
+const _officePreviewCache = new Map<string, { at: number; html: string; kind: string; renderedBy?: string; fallbackReason?: string; slideCount?: number; renderedPages?: number }>();
 const OFFICE_PREVIEW_CACHE_MAX = 24;
 
-function _officePreviewCacheGet(key: string): { html: string; kind: string } | null {
+function _officePreviewCacheGet(key: string): { html: string; kind: string; renderedBy?: string; fallbackReason?: string; slideCount?: number; renderedPages?: number } | null {
   const hit = _officePreviewCache.get(key);
   if (!hit) return null;
   hit.at = Date.now();
-  return { html: hit.html, kind: hit.kind };
+  return { html: hit.html, kind: hit.kind, ...(hit.renderedBy ? { renderedBy: hit.renderedBy } : {}), ...(hit.fallbackReason ? { fallbackReason: hit.fallbackReason } : {}), ...(hit.slideCount !== undefined ? { slideCount: hit.slideCount } : {}), ...(hit.renderedPages !== undefined ? { renderedPages: hit.renderedPages } : {}) };
 }
 
-function _officePreviewCachePut(key: string, html: string, kind: string): void {
-  _officePreviewCache.set(key, { at: Date.now(), html, kind });
+function _officePreviewCachePut(
+  key: string,
+  preview: { html: string; kind: string; renderedBy?: string; fallbackReason?: string; slideCount?: number; renderedPages?: number },
+): void {
+  _officePreviewCache.set(key, {
+    at: Date.now(),
+    html: preview.html,
+    kind: preview.kind,
+    ...(preview.renderedBy ? { renderedBy: preview.renderedBy } : {}),
+    ...(preview.fallbackReason ? { fallbackReason: preview.fallbackReason } : {}),
+    ...(preview.slideCount !== undefined ? { slideCount: preview.slideCount } : {}),
+    ...(preview.renderedPages !== undefined ? { renderedPages: preview.renderedPages } : {}),
+  });
   if (_officePreviewCache.size <= OFFICE_PREVIEW_CACHE_MAX) return;
   let oldestKey = '';
   let oldestAt = Infinity;
@@ -563,6 +576,36 @@ function _officePreviewCachePut(key: string, html: string, kind: string): void {
     if (v.at < oldestAt) { oldestAt = v.at; oldestKey = k; }
   }
   if (oldestKey) _officePreviewCache.delete(oldestKey);
+}
+
+/** OfficeCLI availability/mtime participates in the preview cache key: a
+ *  binary installed or updated after a text-only fallback must not keep
+ *  serving the stale text preview. */
+function _officePreviewEngineStamp(): string {
+  try {
+    if (!officeCliAvailable() || !officeCliBinaryPath()) return 'missing';
+    return fs.statSync(officeCliBinaryPath()!).mtimeMs.toString();
+  } catch {
+    return 'missing';
+  }
+}
+
+/** Disk cache for officePreviewPdf is bounded: keep the newest 16 PDFs. */
+const OFFICE_PREVIEW_PDF_CACHE_MAX = 16;
+
+function _pruneOfficePreviewPdfDir(dir: string): void {
+  try {
+    const entries = fs.readdirSync(dir)
+      .filter((name) => name.endsWith('.pdf'))
+      .map((name) => {
+        const full = path.join(dir, name);
+        return { full, at: fs.statSync(full).mtimeMs };
+      })
+      .sort((a, b) => b.at - a.at);
+    for (const stale of entries.slice(OFFICE_PREVIEW_PDF_CACHE_MAX)) {
+      try { fs.rmSync(stale.full, { force: true }); } catch { /* best effort */ }
+    }
+  } catch { /* best effort */ }
 }
 
 /** Build the allowed-roots list for the file-class IPC sandbox: workspace ∪
@@ -924,52 +967,6 @@ function _isRecipientOrigin(value: unknown): value is 'user_selection' | 'cli_fa
   return value === 'user_selection' || value === 'cli_fallback' || value === 'active_floor';
 }
 
-// ── 经验目录通道的载荷投影──────────────────────────
-// 列表行是目录行：**不含 body、不含 evidenceRefs 明细**（受限正文边界）；
-// 排序不在这里做——listExperiences 已按 updatedAt 倒序给出。
-function recallExperienceListItem(exp: recallExperiences.ExperienceRecord) {
-  return {
-    id: exp.id,
-    title: exp.title,
-    experienceType: exp.experienceType,
-    taskType: exp.source.taskType,
-    scope: exp.scope,
-    outcome: exp.verification.outcome,
-    verificationState: exp.verification.state,
-    status: exp.status,
-    // goal 截 200：与 kstar.episodes.summaries 的既有口径一致。
-    sourceTask: {
-      episodeId: exp.source.episodeId,
-      goal: String(exp.source.taskGoal || '').slice(0, 200),
-      taskStatus: exp.source.taskStatus,
-    },
-    updatedAt: exp.updatedAt,
-  };
-}
-
-// 详情侧：正文给（单条 ≤4000 在写入侧已硬校验），证据只回 kind/id/title
-// 且过滤绝对路径标题（可读名解析是渲染层 resolveSourceRef 的职责）；mergedFrom
-// 只回 id/title/mergedAt——source/evidenceRefs 快照留在主进程，不随详情外溢。
-function recallExperienceDetail(exp: recallExperiences.ExperienceRecord) {
-  return {
-    ...recallExperienceListItem(exp),
-    body: exp.body,
-    ...(exp.expected !== undefined ? { expected: exp.expected } : {}),
-    ...(exp.actual !== undefined ? { actual: exp.actual } : {}),
-    ...(exp.applicableWhen !== undefined ? { applicableWhen: exp.applicableWhen } : {}),
-    ...(exp.forbiddenWhen !== undefined ? { forbiddenWhen: exp.forbiddenWhen } : {}),
-    verification: exp.verification,
-    evidenceRefs: exp.evidenceRefs.map((ref) => {
-      const meta = cognitionSourceRefMetadataOnly(ref);
-      return { kind: meta.kind, id: meta.id, ...(meta.title ? { title: meta.title } : {}) };
-    }),
-    mergedIntoExperienceId: exp.mergedIntoExperienceId ?? null,
-    mergedFrom: (exp.mergedFrom || []).map((entry) => ({ id: entry.id, title: entry.title, mergedAt: entry.mergedAt })),
-    history: exp.history || [],
-    createdAt: exp.createdAt,
-  };
-}
-
 // 旧个人本体直写通道已关闭：po.* 写通道曾留给兼容层，但唯一
 // 渲染消费方（旧 personal-ontology 页）已退役（深链归一化到 recall），新本体工作台是唯一
 // 入口且把旧记录当只读投影＋送审候选。为防止绕过共同本体命令服务直改旧文档，
@@ -1225,9 +1222,13 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         Number.isSafeInteger(requestedBefore) && requestedBefore >= 0 ? requestedBefore : undefined,
         resolvedProjectId,
       );
+    // 引用卡归属两家：历史引用行（aa-*）按本体对象/SKILL 指针对应到新家，
+    // 旧消息同样生效；解析不到的保留原文案。
+    const { enrichHistoryCitationHomes } = await import('../features/cognition/citation-homes');
+    const history = enrichHistoryCitationHomes(ctx.userId, page.history as Array<{ recall_citations?: unknown }>);
     return {
       conversation: { ...conv, ...runtime, agent_enabled },
-      history: page.history,
+      history,
       next_cursor: page.nextCursor,
       ...(hasAroundIndex && 'pageStart' in page && 'historyIndexes' in page ? {
         page_start: page.pageStart,
@@ -2674,7 +2675,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       ok: true,
       settings,
       modelSelection: await readRecallCaptureModelSelection(ctx.userId, settings.modelCandidates),
-      capabilities: { autoApproval: true },
+      capabilities: { autoApproval: false },
       model: {
         ...model,
         configured: runtime.apiConfigured,
@@ -2696,18 +2697,19 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       window: recallCaptures.captureWindowStatus(settings, sweep, runtime, budget?.failureGuard?.held === true) };
   },
 
-  // 手动触发立即返回；扫描在后台跑，进度经 sweep 集合的写通知推给渲染层。
+  // 手动触发 KSTAR 夜间演进：只补跑 evolution card，不再创建 capture 候选。
   'recall.captures.sweep.run': async (_input, ctx) => {
-    if (recallCaptures.readRecallNightlySweepRuntime(ctx.userId).running) {
-      return { ok: true, ran: false, reason: 'sweep_in_flight' };
-    }
-    void recallCaptures.runManualCaptureSweep(ctx.userId).catch((error) => {
-      log.warn('manual recall capture sweep failed', { error: (error as Error).message });
+    const { runNightlyEvolution } = await import('../features/kstar/nightly-evolution');
+    void runNightlyEvolution(ctx.userId, 'manual').catch((error) => {
+      log.warn('manual kstar nightly evolution failed', { error: (error as Error).message });
     });
-    return { ok: true, ran: true };
+    return { ok: true, ran: true, mode: 'kstar-evolution', trigger: 'manual' };
   },
 
-  'recall.captures.sweep.stop': async (_input, ctx) => ({ ok: true, ...await recallCaptures.stopRecallCaptureSweep(ctx.userId) }),
+  'recall.captures.sweep.stop': async () => {
+    const { stopKstarNightlyEvolution } = await import('../features/kstar/nightly-evolution');
+    return { ok: true, stopped: stopKstarNightlyEvolution(), mode: 'kstar-evolution' };
+  },
 
   // 关联超过上限的候选不建假候选：列出关联身份，用户合并或保留后记录处置。
   'recall.captures.relatedOverflow.list': async ({ runId } = {}, ctx) => {
@@ -2732,6 +2734,56 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'recall.captures.settings.update': async (input = {}, ctx) => {
     const settings = await recallCaptureSettings.updateRecallCaptureSettings(ctx.userId, input);
     return { ok: true, settings };
+  },
+
+  // KSTAR 夜间子链控制台：设置、窗口、运行态、上一轮逐条结果与最近轮索引。
+  'kstar.nightly.status': async (_input, ctx) => {
+    const { readNightlyStatus } = await import('../features/kstar/nightly-evolution');
+    const status = await readNightlyStatus(ctx.userId);
+    const [model, runtime] = await Promise.all([
+      auth.getConfigForUser(ctx.userId),
+      recallCaptures.readRecallCaptureModelRuntime(ctx.userId),
+    ]);
+    const { readRecallCaptureModelSelection } = await import('../features/recall/capture-model-selection');
+    return {
+      ok: true,
+      now: new Date().toISOString(),
+      ...status,
+      modelSelection: await readRecallCaptureModelSelection(ctx.userId, status.settings.modelCandidates),
+      model: { ...model, configured: runtime.apiConfigured, ...runtime },
+    };
+  },
+
+  'kstar.nightly.run.read': async ({ runId } = {}, ctx) => {
+    if (typeof runId !== 'string' || !safeId(runId)) throw new Error('invalid kstar nightly run id');
+    const { readNightlyRun } = await import('../features/kstar/nightly-evolution');
+    const run = await readNightlyRun(ctx.userId, runId);
+    if (!run) throw new Error('kstar nightly run not found');
+    return { ok: true, run };
+  },
+
+  'kstar.nightly.settings.update': async (input = {}, ctx) => {
+    const settings = await recallCaptureSettings.updateRecallCaptureSettings(ctx.userId, input);
+    const { readRecallCaptureModelSelection } = await import('../features/recall/capture-model-selection');
+    const { notifyCognitionWrite } = await import('../features/recall/store-events');
+    notifyCognitionWrite(ctx.userId, 'evolution-nightly', 'update');
+    return {
+      ok: true,
+      settings,
+      modelSelection: await readRecallCaptureModelSelection(ctx.userId, settings.modelCandidates),
+    };
+  },
+
+  'kstar.nightly.run': async (_input, ctx) => {
+    const { startNightlyEvolution } = await import('../features/kstar/nightly-evolution');
+    const started = await startNightlyEvolution(ctx.userId, 'manual');
+    return { ok: true, accepted: started.accepted, runId: started.runId, reason: started.reason };
+  },
+
+  'kstar.nightly.stop': async (_input, ctx) => {
+    const { stopKstarNightlyEvolution, activeNightlyRunId } = await import('../features/kstar/nightly-evolution');
+    const stopping = stopKstarNightlyEvolution();
+    return { ok: true, stopping, runId: activeNightlyRunId() };
   },
 
   'recall.candidates.read': async ({ candidateId } = {}, ctx) => {
@@ -2975,6 +3027,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'recall.candidates.promote': async ({ candidateId, riskAcknowledged, profileTarget, forceCreateSimilar, confirmBaselineVersion, organizationOutputs } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
     const organization = await recallCandidates.readRecallCandidate(ctx.userId, candidateId);
+    assertProductionCandidateTarget(ctx.userId, organization.proposalTarget);
     if (organization.contentOrganization) {
       if (profileTarget || forceCreateSimilar || confirmBaselineVersion) throw new Error(t('cognition.organization.permission_overrides'));
       if (!Array.isArray(organizationOutputs)) throw new Error(t('cognition.organization.review_all'));
@@ -3270,132 +3323,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     });
   },
 
-  // ── 经验目录：与 recall.assets.* 平级的独立段，
-  // 但**零调用**任何资产写函数（隔离边界）——读写全走 experience-service。
-  // 列表（只读）：目录行不含正文/证据；status 缺省 active（归档/合并后
-  // 自然零出现），'all' 才给全量；limit 上限 200、offset 只做分页不影响 total。
-  'recall.experiences.list': async ({ type, taskType, status, offset, limit } = {}, ctx) => {
-    if (type !== undefined && !['lesson', 'workflow', 'gap', 'uncategorized'].includes(type)) throw new Error('invalid recall experience type');
-    if (taskType !== undefined && !['report', 'code', 'review', 'product', 'general'].includes(taskType)) throw new Error('invalid recall experience task type');
-    if (status !== undefined && !['active', 'paused', 'archived', 'merged', 'all'].includes(status)) throw new Error('invalid recall experience status');
-    if (offset !== undefined && (!Number.isInteger(offset) || offset < 0)) throw new Error('invalid recall experience offset');
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 200)) throw new Error('invalid recall experience limit');
-    const all = await recallExperiences.listExperiences(ctx.userId);
-    const wanted = status === 'all' ? status : (status || 'active');
-    const filtered = all.filter((exp) => (
-      (wanted === 'all' || exp.status === wanted)
-      && (type === undefined || exp.experienceType === type)
-      && (taskType === undefined || exp.source.taskType === taskType)
-    ));
-    const start = offset ?? 0;
-    const page = filtered.slice(start, start + (limit ?? 50));
-    return { ok: true, total: filtered.length, experiences: page.map(recallExperienceListItem) };
-  },
-  // 详情（只读）：不存在 → ok:false 带 not found 语义（不返回空壳）。
-  'recall.experiences.read': async ({ experienceId } = {}, ctx) => {
-    if (typeof experienceId !== 'string' || !safeId(experienceId) || !experienceId.startsWith('exp-')) throw new Error('invalid recall experience id');
-    const exp = await recallExperiences.readExperience(ctx.userId, experienceId);
-    if (!exp) throw new Error('experience not found');
-    return { ok: true, experience: recallExperienceDetail(exp) };
-  },
-  // 开关（写）：pause/resume + 台账；终态拒绝在 feature 层（错误即语义）。
-  'recall.experiences.setStatus': async ({ experienceId, action, note } = {}, ctx) => {
-    if (typeof experienceId !== 'string' || !safeId(experienceId) || !experienceId.startsWith('exp-')
-      || (action !== 'pause' && action !== 'resume')
-      || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall experience status action');
-    return { ok: true, experience: recallExperienceListItem(await recallExperiences.setExperienceStatus(ctx.userId, experienceId, action, note)) };
-  },
-  // 类型调整（写）：uncategorized 是合法目标；台账留 from/to。
-  'recall.experiences.setType': async ({ experienceId, experienceType, note } = {}, ctx) => {
-    if (typeof experienceId !== 'string' || !safeId(experienceId) || !experienceId.startsWith('exp-')
-      || !['lesson', 'workflow', 'gap', 'uncategorized'].includes(experienceType)
-      || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall experience type');
-    return { ok: true, experience: recallExperienceListItem(await recallExperiences.setExperienceType(ctx.userId, experienceId, experienceType, note)) };
-  },
-  // 同类合并（写）：同类型拒绝跨并、source 置 merged 不删；回 target
-  // （含 mergedFrom——合并后来源可见）与 source 的 {id, status}。
-  'recall.experiences.merge': async ({ sourceExperienceId, targetExperienceId, note } = {}, ctx) => {
-    for (const id of [sourceExperienceId, targetExperienceId]) {
-      if (typeof id !== 'string' || !safeId(id) || !id.startsWith('exp-')) throw new Error('invalid recall experience merge');
-    }
-    if (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000)) throw new Error('invalid recall experience merge');
-    const merged = await recallExperiences.mergeExperiences(ctx.userId, sourceExperienceId, targetExperienceId, note);
-    return {
-      ok: true,
-      experience: {
-        ...recallExperienceListItem(merged.target),
-        mergedFrom: (merged.target.mergedFrom || []).map((entry) => ({ id: entry.id, title: entry.title, mergedAt: entry.mergedAt })),
-      },
-      source: { id: merged.source.id, status: merged.source.status },
-    };
-  },
-  // 归档（写）：reason 必填（≤1000 字）——「清理=有口径可追溯」，不是删数据。
-  'recall.experiences.archive': async ({ experienceId, reason } = {}, ctx) => {
-    if (typeof experienceId !== 'string' || !safeId(experienceId) || !experienceId.startsWith('exp-')
-      || typeof reason !== 'string' || !reason.trim() || reason.length > 1_000) throw new Error('invalid recall experience archive');
-    return { ok: true, experience: recallExperienceListItem(await recallExperiences.archiveExperience(ctx.userId, experienceId, reason)) };
-  },
-
-  // ── 存量迁移：存量 KSTAR 经验类资产迁入经验目录。
-  // run 必须显式传 assetIds（≤200）——禁止隐式「一键全迁」：迁移是用户数据
-  // 形态变化，批量和范围都由用户在预览清单上逐条勾选后显式给出。
-  // 通道本身只做入参校验与转调；顺序保证（冻结→写经验→迁出→
-  // 台账）全部在 experience-migration.ts，这里不复制任何迁移逻辑。
-  // preview（只读）：稳定跳过理由码（界面按码翻人话），不改盘。
-  'recall.experiences.migration.preview': async (_payload, ctx) => {
-    return { ok: true, ...(await recallExperienceMigration.previewExperienceMigration(ctx.userId)) };
-  },
-  // run（写）：显式 assetIds、≤200、逐条 safeId；不传/空/超限一律 invalid。
-  'recall.experiences.migration.run': async ({ assetIds } = {}, ctx) => {
-    if (!Array.isArray(assetIds) || assetIds.length === 0
-      || assetIds.length > recallExperienceMigration.EXPERIENCE_MIGRATION_MAX_ASSETS
-      || assetIds.some((id) => typeof id !== 'string' || !safeId(id))) {
-      throw new Error('invalid recall experience migration asset ids');
-    }
-    return { ok: true, ...(await recallExperienceMigration.runExperienceMigration(ctx.userId, assetIds)) };
-  },
-  // status（只读）：最近一次迁移的结果与失败明细；从未跑过 → migrationId:null。
-  'recall.experiences.migration.status': async (_payload, ctx) => {
-    return { ok: true, ...(await recallExperienceMigration.latestExperienceMigrationStatus(ctx.userId)) };
-  },
-
-  // ── 经验集引用：@ 历史任务带入其经验集。
-  // 通道只做入参校验与转调；准入、快照冻结、防双注入的保证全部在
-  // experience-reference.ts，这里不复制任何判定。撤销复用既有
-  // conversations.taskRefs.remove，不新增撤销通道。
-  // sourceTasks（只读）：episode 维度聚合（只列有经验的来源任务，非全部
-  // 会话）；载荷不含正文；limit ≤100、缺省 50。
-  'recall.experiences.sourceTasks': async ({ query, limit } = {}, ctx) => {
-    if (query !== undefined && (typeof query !== 'string' || query.length > 200)) throw new Error('invalid recall experience source task query');
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > recallExperienceReference.EXPERIENCE_SOURCE_TASKS_LIMIT_MAX)) {
-      throw new Error('invalid recall experience source task limit');
-    }
-    return { ok: true, ...(await recallExperienceReference.listExperienceSourceTasks(ctx.userId, {
-      ...(query !== undefined ? { query } : {}),
-      ...(limit !== undefined ? { limit } : {}),
-    })) };
-  },
-  // attachToTask（写）：准入在主进程跑；通过者写 task_references
-  // （kind:'experience_set'，含快照）；全被拦 → ok:false + 稳定码 + 逐条规则名。
-  // agentId 可选（接收方已知时一并送进准入，目标 Agent 白名单当场生效）。
-  'recall.experiences.attachToTask': async ({ conversationId, episodeId, agentId } = {}, ctx) => {
-    if (typeof conversationId !== 'string' || !safeId(conversationId)) throw new Error('invalid cid');
-    if (typeof episodeId !== 'string' || !safeId(episodeId) || !episodeId.startsWith('kse-')) throw new Error('invalid recall experience episode');
-    if (agentId !== undefined && (typeof agentId !== 'string' || !safeId(agentId))) throw new Error('invalid recall experience attach agent');
-    return recallExperienceReference.attachExperienceSetToTask(ctx.userId, conversationId, episodeId, {
-      ...(agentId ? { agentId } : {}),
-    });
-  },
-  // omissions（只读）：已挂载但最近一轮被准入拦下的经验——只回标题与
-  // 规则码（无正文）；未挂载经验集的会话返回空数组。
-  'recall.experiences.omissions': async ({ cid, limit } = {}, ctx) => {
-    if (typeof cid !== 'string' || !safeId(cid)) throw new Error('invalid cid');
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > recallExperienceReference.EXPERIENCE_OMISSIONS_LIMIT_MAX)) {
-      throw new Error('invalid recall experience omission limit');
-    }
-    return { ok: true, omissions: await recallExperienceReference.listExperienceOmissions(ctx.userId, cid, limit ?? recallExperienceReference.EXPERIENCE_OMISSIONS_LIMIT_DEFAULT) };
-  },
-
   // 大扫除与整理报告。run 是用户发起的批量整理；
   // report/list 是读口——报告要能被逐项核对，所以读口与实体同批落地。
   'recall.cleanup.run': async ({ trigger, scope, round } = {}, ctx) => {
@@ -3598,12 +3525,18 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'recall.projections.confirmAndApproveWake': async ({ cid, projectionId, wakeRequestId } = {}, ctx) => { if (!safeId(cid) || !safeId(projectionId) || !safeId(wakeRequestId)) throw new Error('invalid projection wake confirmation'); return recallProjection.confirmAndApproveWake(ctx.userId, { cid, projectionId, wakeRequestId }); },
   'recall.projections.defer': async ({ projectionId, note } = {}, ctx) => { if (!safeId(projectionId) || (note !== undefined && (typeof note !== 'string' || note.length > 1_000))) throw new Error('invalid projection id'); return { ok: true, projection: await recallProjection.deferContextProjection(ctx.userId, projectionId, note) }; },
   'recall.projections.reject': async ({ projectionId, cid, note } = {}, ctx) => { if (!safeId(projectionId) || !safeId(cid) || (note !== undefined && (typeof note !== 'string' || note.length > 1_000))) throw new Error('invalid projection id'); return { ok: true, ...(await kstarProjectionDecision.rejectProjectionAndResumeCommander(ctx.userId, { projectionId, cid, note })) }; },
-  'kstar.review.confirm': async ({ episodeId, verdict } = {}, ctx) => {
+  'kstar.review.confirm': async ({ episodeId, verdict, reason } = {}, ctx) => {
     if (!safeId(episodeId) || !['met', 'partial', 'not_met', 'skip'].includes(String(verdict))) {
       return { ok: false, error: 'invalid kstar review input' };
     }
+    if (reason !== undefined && (typeof reason !== 'string' || reason.length > 1_000)) {
+      return { ok: false, error: 'invalid kstar review input' };
+    }
     try {
-      await kstarTaskClosure.confirmKstarReview(ctx.userId, episodeId, { verdict });
+      await kstarTaskClosure.confirmKstarReview(ctx.userId, episodeId, {
+        verdict: verdict as 'met' | 'partial' | 'not_met' | 'skip',
+        ...(typeof reason === 'string' && reason.trim() ? { reason: reason.trim() } : {}),
+      });
       return { ok: true };
     } catch (error) {
       return { ok: false, error: (error as Error).message };
@@ -3672,18 +3605,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
           durationMs: episode.r && typeof episode.r.durationMs === 'number' ? episode.r.durationMs : null,
         })),
       };
-    } catch (error) {
-      return { ok: false, error: (error as Error).message };
-    }
-  },
-  'kstar.experiences.list': async ({ limit } = {}, ctx) => {
-    try {
-      const n = Number(limit);
-      const result = await kstarReviewService.listKstarExperiences(
-        ctx.userId,
-        Number.isFinite(n) && n > 0 ? n : undefined,
-      );
-      return { ok: true, total: result.total, experiences: result.experiences };
     } catch (error) {
       return { ok: false, error: (error as Error).message };
     }
@@ -3854,6 +3775,47 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, assets: bounded ? all.slice(0, bounded) : all, total: all.length };
   },
 
+  'cognition.twoHomes.read': async ({ home, query, limit } = {}, ctx) => {
+    if (home !== undefined && home !== 'ontology' && home !== 'skill') throw new Error('invalid knowledge home');
+    const { readTwoHomes } = await import('../features/cognition/two-homes');
+    const bounded = Number(limit);
+    return { ok: true, result: await readTwoHomes(ctx.userId, {
+      ...(home ? { home } : {}),
+      ...(typeof query === 'string' && query.trim() ? { query: query.trim().slice(0, 200) } : {}),
+      ...(Number.isFinite(bounded) && bounded > 0 ? { limit: Math.min(bounded, 500) } : {}),
+    }) };
+  },
+
+  'cognition.skills.mark': async ({ skillId, source } = {}, ctx) => {
+    if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
+    const allowed = source === 'formed' || source === 'migrated' || source === 'manual';
+    const { markSkillCognitionForUser } = await import('../features/cognition/skill-home');
+    const ok = await markSkillCognitionForUser(ctx.userId, skillId, allowed ? source : 'manual');
+    return { ok };
+  },
+
+  'cognition.skills.unmark': async ({ skillId } = {}, ctx) => {
+    if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
+    const { unmarkSkillCognitionForUser } = await import('../features/cognition/skill-home');
+    const ok = await unmarkSkillCognitionForUser(ctx.userId, skillId);
+    return { ok };
+  },
+
+  /** 认知技能的使用效果：只读最近 7 天的调用与出错计数。 */
+  'cognition.skillUsage': async (_args, ctx) => {
+    const { aggregateSkillMetrics } = await import('../features/skill_metrics');
+    return { ok: true, report: await aggregateSkillMetrics({ sinceDays: 7 }) };
+  },
+
+  // 两家一致性巡检的只读结果：open 是待处理，resolved 保留历史。
+  'cognition.twoHomes.inspection': async (_args, ctx) => {
+    const { readTwoHomesInspectionReport } = await import('../features/cognition/two-homes-inspection');
+    const report = readTwoHomesInspectionReport(ctx.userId);
+    return { ok: true, report: report ?? null,
+      open: report?.issues.filter(row => row.status === 'open') ?? [],
+      resolved: report?.issues.filter(row => row.status === 'resolved') ?? [] };
+  },
+
   // 「待我处理」的唯一读口。判断规则在 formal-assets/inbox.ts，与晋升 gate、
   // Runtime gate 复用同一批函数——渲染层不再自己判断什么算待办。
   'cognition.inbox.list': async (_args, ctx) => {
@@ -3899,23 +3861,23 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     });
   },
 
-  'cognition.skills.summary': async ({ skillId } = {}, ctx) => {
+  'skills.versions.summary': async ({ skillId } = {}, ctx) => {
     if (!safeId(skillId)) throw new Error('invalid skill id');
     return { ok: true, summary: await cognition.getSkillCognitionSummary(ctx.userId, skillId) };
   },
 
-  'cognition.skills.diff': async ({ skillId, fromVersion, toVersion } = {}, ctx) => {
+  'skills.versions.diff': async ({ skillId, fromVersion, toVersion } = {}, ctx) => {
     if (!safeId(skillId) || typeof fromVersion !== 'string' || !fromVersion.trim()
       || typeof toVersion !== 'string' || !toVersion.trim()) throw new Error('invalid skill diff request');
     return { ok: true, diff: await cognition.diffSkillCognitionVersions(ctx.userId, skillId, fromVersion.trim(), toVersion.trim()) };
   },
 
-  'cognition.skills.rollback.preview': async ({ skillId, version } = {}, ctx) => {
+  'skills.versions.rollback.preview': async ({ skillId, version } = {}, ctx) => {
     if (!safeId(skillId) || typeof version !== 'string' || !version.trim() || !safeId(version.trim())) throw new Error('invalid skill rollback preview');
     return { ok: true, preview: await cognition.previewSkillCognitionRollback(ctx.userId, skillId, version.trim()) };
   },
 
-  'cognition.skills.rollback': async ({ skillId, version, expectedManifestHash, expectedRevisionId, allowPartialLegacy } = {}, ctx) => {
+  'skills.versions.rollback': async ({ skillId, version, expectedManifestHash, expectedRevisionId, allowPartialLegacy } = {}, ctx) => {
     if (!safeId(skillId)) throw new Error('invalid skill id');
     if (typeof version !== 'string' || !version.trim() || !safeId(version.trim())) throw new Error('invalid skill version');
     if (expectedManifestHash !== undefined && (typeof expectedManifestHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedManifestHash))) throw new Error('invalid skill manifest hash');
@@ -4897,6 +4859,61 @@ const invokeHandlers: Record<string, InvokeHandler> = {
    *  preserving: no shape escalation, no refusal receipt — the caller decides
    *  what to do with the verdict (the import paths already rolled back or
    *  kept content in main). */
+  /** SKILL 自进化：列表 / 提交有界补丁 / 人工确认。
+   *  补丁永远只落 staged 灰度，不覆盖生产正文；确认必须带用户实际点击的
+   *  时间戳，没有它就当没确认。 */
+  'skills.evolution.list': async ({ skillId, limit } = {}, ctx) => {
+    const { listSkillEvolutionProposals } = await import('../features/skill_evolution/service');
+    return { proposals: listSkillEvolutionProposals(ctx.userId, {
+      ...(typeof skillId === 'string' && skillId ? { skillId } : {}),
+      ...(Number.isFinite(Number(limit)) ? { limit: Math.min(Math.max(Number(limit), 1), 200) } : {}),
+    }) };
+  },
+
+  'skills.evolution.propose': async ({ skillId, rationale, evidenceRefs, baseVersion, patch } = {}, ctx) => {
+    if (typeof skillId !== 'string' || !skillId) throw new Error('invalid skill id');
+    if (typeof rationale !== 'string' || !rationale.trim()) throw new Error('rationale is required');
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('invalid patch');
+    const { proposeSkillEvolution } = await import('../features/skill_evolution/service');
+    return { result: await proposeSkillEvolution(ctx.userId, {
+      skillId,
+      rationale: rationale.slice(0, 2_000),
+      ...(Array.isArray(evidenceRefs)
+        ? { evidenceRefs: evidenceRefs.filter((row): row is string => typeof row === 'string').slice(0, 32) } : {}),
+      ...(typeof baseVersion === 'string' && baseVersion ? { baseVersion } : {}),
+      patch: patch as never,
+    }) };
+  },
+
+  'skills.evolution.confirm': async ({ skillId, proposalId, acknowledgedAt } = {}, ctx) => {
+    if (typeof skillId !== 'string' || !skillId) throw new Error('invalid skill id');
+    if (typeof proposalId !== 'string' || !proposalId) throw new Error('invalid proposal id');
+    if (typeof acknowledgedAt !== 'string' || !acknowledgedAt.trim()) throw new Error('explicit user acknowledgement is required');
+    const { confirmSkillEvolution } = await import('../features/skill_evolution/service');
+    return { result: await confirmSkillEvolution(ctx.userId, skillId, proposalId, { userId: ctx.userId },
+      { rendererAcknowledgement: { acknowledgedAt } }) };
+  },
+
+  /** 显式晋升：confirmed 补丁经用户再次确认后落 live 正文（封顶语义不变：
+   *  自动链路永远到 staged 为止，晋升是独立用户动作）。 */
+  'skills.evolution.promote': async ({ skillId, proposalId, acknowledgedAt } = {}, ctx) => {
+    if (typeof skillId !== 'string' || !skillId) throw new Error('invalid skill id');
+    if (typeof proposalId !== 'string' || !proposalId) throw new Error('invalid proposal id');
+    if (typeof acknowledgedAt !== 'string' || !acknowledgedAt.trim()) throw new Error('explicit user acknowledgement is required');
+    const { promoteConfirmedSkillEvolution } = await import('../features/skill_evolution/service');
+    return { result: await promoteConfirmedSkillEvolution(ctx.userId, skillId, proposalId, { acknowledgedAt }) };
+  },
+
+  'skills.evolution.rollback': async ({ skillId, proposalId } = {}, ctx) => {
+    if (typeof skillId !== 'string' || !skillId) throw new Error('invalid skill id');
+    if (typeof proposalId !== 'string' || !proposalId) throw new Error('invalid proposal id');
+    const { rollbackSkillEvolutionForKstar } = await import('../features/skill_evolution/service');
+    return {
+      ok: true,
+      ...await rollbackSkillEvolutionForKstar(ctx.userId, skillId, proposalId, 'user rollback from cognition skill page'),
+    };
+  },
+
   'skills.admit': async ({ skillId }, ctx) => {
     if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
     const { admitCustomSkill } = await import('../features/security/custom-skill-admission');
@@ -5087,6 +5104,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (!skills.isValidSkillId(id)) throw new Error('invalid skill id');
     if (typeof enabled !== 'boolean') throw new Error('enabled must be boolean');
     skills.setSkillEnabledForUser(ctx.userId, id, enabled);
+    // 认知技能的本体指针跟随能力开关：启用 active / 停用 paused。
+    // 非认知技能没有指针，sync 内部直接 no-op。
+    void import('../features/cognition/skill-home')
+      .then((m) => m.syncSkillReferenceStatusForUser(ctx.userId, id, enabled))
+      .catch(() => undefined);
     return { ok: true, enabled };
   },
 
@@ -5918,29 +5940,39 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         const st = fs.statSync(abs);
         const MAX_OFFICE = 50 * 1024 * 1024;
         if (st.size > MAX_OFFICE) return { ok: false, error: 'too_large', size: st.size };
-        const cacheKey = `${abs}:${st.size}:${st.mtimeMs}:kb`;
+        const cacheKey = `${abs}:${st.size}:${st.mtimeMs}:kb:${_officePreviewEngineStamp()}`;
         const cached = _officePreviewCacheGet(cacheKey);
-        if (cached) return { ok: true, kind: 'office', officeKind: cached.kind, name, path: display, html: cached.html, ...spaceField };
+        if (cached) {
+          return {
+            ok: true,
+            kind: 'office',
+            officeKind: cached.kind,
+            name,
+            path: display,
+            html: cached.html,
+            ...(cached.renderedBy ? { renderedBy: cached.renderedBy } : {}),
+            ...(cached.fallbackReason ? { fallbackReason: cached.fallbackReason } : {}),
+            ...(cached.slideCount !== undefined ? { slideCount: cached.slideCount } : {}),
+            ...(cached.renderedPages !== undefined ? { renderedPages: cached.renderedPages } : {}),
+            ...spaceField,
+          };
+        }
         try {
-          const buf = fs.readFileSync(abs);
-          let fragment = '';
-          if (officeKind === 'word') {
-            const { docxBufferToHtml } = await import('../util/extract-docx');
-            fragment = await docxBufferToHtml(buf);
-          } else if (officeKind === 'spreadsheet') {
-            const { xlsxBufferToHtml } = await import('../util/extract-office');
-            fragment = xlsxBufferToHtml(buf);
-          } else {
-            const { pptxBufferToHtml } = await import('../util/extract-office');
-            fragment = pptxBufferToHtml(buf);
-          }
-          // 转换结果里可能一个字都提不出来（扫描件、旧版 .doc 以嵌入对象塞进
-          // docx 的"壳文件"等）。这时给一句能照做的说明，而不是空白页——文案
-          // 与其它 Office 预览出口（资料面板 / 聊天文件）共用同一份。
-          const bodyHtml = officeFragmentHasText(fragment) ? fragment : officeEmptyBodyHtml(officeKind, buf);
-          const html = wrapOfficePreviewHtml(officeKind, name, bodyHtml);
-          _officePreviewCachePut(cacheKey, html, officeKind);
-          return { ok: true, kind: 'office', officeKind, name, path: display, html, ...spaceField };
+          const preview = await buildOfficePreview({ absPath: abs, kind: officeKind, title: name });
+          _officePreviewCachePut(cacheKey, preview);
+          return {
+            ok: true,
+            kind: 'office',
+            officeKind,
+            name,
+            path: display,
+            html: preview.html,
+            renderedBy: preview.renderedBy,
+            ...(preview.fallbackReason ? { fallbackReason: preview.fallbackReason } : {}),
+            ...(preview.slideCount !== undefined ? { slideCount: preview.slideCount } : {}),
+        ...(preview.renderedPages !== undefined ? { renderedPages: preview.renderedPages } : {}),
+            ...spaceField,
+          };
         } catch (err) {
           return { ok: false, error: String((err as Error).message || 'preview failed'), name };
         }
@@ -7482,30 +7514,81 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (st.size > MAX_OFFICE_PREVIEW_BYTES) {
       return { ok: false, error: 'too_large', size: st.size, cap: MAX_OFFICE_PREVIEW_BYTES };
     }
-    const cacheKey = `${norm}:${st.size}:${st.mtimeMs}:${payload?.mode === 'card' ? 'card' : 'full'}`;
+    const cacheKey = `${norm}:${st.size}:${st.mtimeMs}:${payload?.mode === 'card' ? 'card' : 'full'}:${_officePreviewEngineStamp()}`;
     const cached = _officePreviewCacheGet(cacheKey);
-    if (cached) return { ok: true, html: cached.html, kind: cached.kind, size: st.size, cached: true };
+    if (cached) {
+      return {
+        ok: true,
+        html: cached.html,
+        kind: cached.kind,
+        size: st.size,
+        cached: true,
+        ...(cached.renderedBy ? { renderedBy: cached.renderedBy } : {}),
+        ...(cached.fallbackReason ? { fallbackReason: cached.fallbackReason } : {}),
+        ...(cached.slideCount !== undefined ? { slideCount: cached.slideCount } : {}),
+            ...(cached.renderedPages !== undefined ? { renderedPages: cached.renderedPages } : {}),
+      };
+    }
     const compact = payload?.mode === 'card';
 
     try {
-      const buf = fs.readFileSync(norm);
-      let fragment = '';
-      if (kind === 'word') {
-        const { docxBufferToHtml } = await import('../util/extract-docx');
-        fragment = await docxBufferToHtml(buf);
-      } else if (kind === 'spreadsheet') {
-        const { xlsxBufferToHtml } = await import('../util/extract-office');
-        fragment = xlsxBufferToHtml(buf);
-      } else {
-        const { pptxBufferToHtml } = await import('../util/extract-office');
-        fragment = pptxBufferToHtml(buf);
-      }
-      const html = wrapOfficePreviewHtml(kind, path.basename(norm), fragment || '<p class="office-muted">(no previewable content)</p>', { compact });
-      _officePreviewCachePut(cacheKey, html, kind);
-      return { ok: true, html, kind, size: st.size };
+      const preview = await buildOfficePreview({
+        absPath: norm,
+        kind,
+        title: path.basename(norm),
+        compact,
+      });
+      _officePreviewCachePut(cacheKey, preview);
+      return {
+        ok: true,
+        html: preview.html,
+        kind,
+        size: st.size,
+        renderedBy: preview.renderedBy,
+        ...(preview.fallbackReason ? { fallbackReason: preview.fallbackReason } : {}),
+        ...(preview.slideCount !== undefined ? { slideCount: preview.slideCount } : {}),
+        ...(preview.renderedPages !== undefined ? { renderedPages: preview.renderedPages } : {}),
+      };
     } catch (err) {
       return { ok: false, error: String((err as Error).message || 'preview failed') };
     }
+  },
+
+  // Full-deck OfficeCLI PDF export for the office viewer header button.
+  // Same path scope as produced.officePreviewHtml. The PDF lands in a
+  // per-user cache dir keyed by source identity + engine binary mtime (same
+  // stamp as the HTML preview cache, so an officecli upgrade invalidates
+  // stale PDFs) and is then opened with the OS PDF viewer.
+  'produced.officePreviewPdf': async (payload, ctx) => {
+    const target = payload?.path;
+    if (typeof target !== 'string' || !target) {
+      throw new Error('missing path');
+    }
+    const norm = path.resolve(target);
+    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm)) {
+      throw new Error('path is outside the user workspace');
+    }
+    const kind = officePreviewKindForExt(path.extname(norm).toLowerCase());
+    if (!kind) return { ok: false, error: 'unsupported' };
+    let st: fs.Stats;
+    try { st = fs.statSync(norm); }
+    catch { return { ok: false, error: 'not_found' }; }
+    if (!st.isFile()) return { ok: false, error: 'not_found' };
+    const key = `${norm}:${st.size}:${st.mtimeMs}:${_officePreviewEngineStamp()}`;
+    const stem = createHash('sha256').update(key).digest('hex').slice(0, 16);
+    const outPath = path.join(userLocalRoot(ctx.userId), 'office-preview', `${stem}.pdf`);
+    try {
+      if (!fs.existsSync(outPath)) {
+        const rendered = await renderOfficeToPdf({ absPath: norm, outPath });
+        if ('error' in rendered) return { ok: false, error: rendered.error };
+        _pruneOfficePreviewPdfDir(path.dirname(outPath));
+      }
+    } catch (err) {
+      return { ok: false, error: String((err as Error).message || 'pdf failed') };
+    }
+    const openErr = await shell.openPath(outPath);
+    if (openErr) return { ok: false, error: openErr };
+    return { ok: true, path: outPath };
   },
 
   // Write a UTF-8 text file into the workspace (or current cid's attachment
@@ -7636,6 +7719,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   // P3394 TaskContinuationSnapshot and ContextReuseReceipt handlers for
 };
+
+// 旧资产生产契约已全局下线：无论账号是否迁移，所有写入通道一律只读。
+for (const channel of RETIRED_ASSET_WRITE_CHANNELS) {
+  if (!(channel in invokeHandlers)) throw new Error(`missing retired asset channel: ${channel}`);
+  invokeHandlers[channel] = async () => retiredLegacyAssetWrite();
+}
 
 // ── Stream handlers ──────────────────────────────────────────────────────
 // Contract: `async function*(payload, ctx) yielding SSE-shape events`.

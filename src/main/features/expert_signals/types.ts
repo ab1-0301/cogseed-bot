@@ -35,9 +35,9 @@ export type SignalType =
  *  the agent's own SkillStore (`cloud/agents/<aid>/skills/`). */
 export type SkillSystem = 'A.custom' | 'A.platform' | 'B';
 
-/** How a skill body was reached. Reserved enum — phase 2 template system
- *  may add `subagent_load`. */
-export type SkillInvokeTrigger = 'read_file';
+/** How a skill body was reached. `bash_path`: the shell command referenced a
+ *  concrete skill package path (read/execute via bash), emitted after success. */
+export type SkillInvokeTrigger = 'read_file' | 'bash_path';
 
 /** Source layer of the extractor. Phase 0 is all `event`; phase 1 adds
  *  semantic and `event_then_semantic` (LLM-corrected event signal). */
@@ -67,8 +67,10 @@ export interface SignalDelta {
   skill_ids?: string[];
   /** skill_invoked: which skill was read. (`skill_ids` is plural for advertised; this is singular for invoked.) */
   skill_id?: string;
-  /** skill_invoked: how the body was reached. */
+  /** skill_invoked: how the body was reached (`read_file` or `bash_path`). */
   trigger?: SkillInvokeTrigger;
+  /** skill_invoked: current package version at read time; absent for old signals. */
+  skill_version?: string;
   /** agent_dispatched: ready steps the commander considered this dispatch round (aids). */
   candidates?: string[];
   /** agent_dispatched: subset actually woken in this dispatch round. */
@@ -117,6 +119,8 @@ export interface Signal {
    *  (skill_invoked × correction, retry × tool_failure, …). See
    *  `Common/docs/plans/expert-signals-skill-attribution.md` §3.4. */
   turn_id: string;
+  /** KSTAR task run id this signal belongs to (bus item.turnId). */
+  task_run_id?: string;
   pre?: SignalTextSlice;
   post?: SignalTextSlice;
   delta?: SignalDelta;
@@ -135,6 +139,10 @@ export interface SignalFilter {
   aid?: string | null;
   cid?: string;
   turn_id?: string;
+  /** KSTAR task run id (item.turnId), not the agent message id. */
+  task_run_id?: string;
+  /** Optional owner override for background jobs; defaults to active user. */
+  uid?: string;
   limit?: number;           // default 1000; hard cap 10_000
 }
 

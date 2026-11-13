@@ -208,7 +208,7 @@ it('startup compensation sweeps version streams even when a retained run cannot 
  await expect(e.assets.purgeAbilityAsset(uid,aid,{actor:'user',reason:'Synthetic purge'})).rejects.toThrow('synthetic inspection failure');
  // Simulate a crash residual written before the tombstone boundary was visible.
  const paths=await import('../../../../src/main/features/recall/paths');
- const stream=paths.recallJsonlPath(uid,'ability-asset-versions',aid);
+ const stream=paths.assetVersionLedgerPath(uid,aid);
  fs.mkdirSync(path.dirname(stream),{recursive:true});
  fs.writeFileSync(stream,JSON.stringify({schemaVersion:1,ownerId:uid,id:aid+'-v1',assetId:aid,version:'1',at:new Date().toISOString(),snapshot:{title:marker,statement:marker}})+'\n');
  await expect(e.assets.sweepPurgedAbilityAssetVersionStreams(uid)).rejects.toThrow('cleanup remains incomplete');

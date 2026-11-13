@@ -363,7 +363,7 @@ vi.mock("../../../../src/main/features/local_agents/runner", () => ({
 let tmpDir: string;
 let prevWs: string | undefined;
 let prevWakeGate: string | undefined;
-let prevHostRouting: string | undefined;
+
 const TEST_UID = "u1";
 const AGENT_ID = "b8c7d6a5e4f3";
 const AGENT_NAME = "Writer";
@@ -530,12 +530,8 @@ beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cogseed-int-"));
   prevWs = process.env.COGSEED_WORKSPACE_ROOT;
   prevWakeGate = process.env.COGSEED_P3394_WAKE_GATE;
-  prevHostRouting = process.env.COGSEED_KSTAR_HOST_ROUTING;
   process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
   process.env.COGSEED_P3394_WAKE_GATE = "0";
-  // Host routing off by default in bus tests: dispatch-mechanism tests are
-  // not governance tests. The dedicated host-routing describe enables it.
-  process.env.COGSEED_KSTAR_HOST_ROUTING = "0";
   process.env.COGSEED_LEGACY_RUN_WORKER_TEST = "0";
   _resetScripts();
   _recordedCalls.length = 0;
@@ -560,22 +556,6 @@ beforeEach(async () => {
   modelSessionActiveMock.mockReturnValue(true);
   cidsToDrop.clear();
   vi.resetModules();
-  // Default host-routing judge: non-trivial messages are tasks; a new task
-  // never continues an open one (each task-shaped message opens/closes
-  // cleanly). Individual tests may override via _setHostRoutingJudgeForTest.
-  const busModule = await import("../../../../src/main/features/group_chat/bus");
-  busModule._setHostRoutingJudgeForTest(async (message) => ({
-    isTask: true,
-    continuation: false,
-  }));
-  // Default auto-forecast generator: two plausible candidates so host
-  // routing + dispatch tests never hit the real model runner. Individual
-  // tests may override via _setAutoForecastGeneratorForTest.
-  const autoForecast = await import("../../../../src/main/features/kstar/auto-forecast");
-  autoForecast._setAutoForecastGeneratorForTest(async () => JSON.stringify([
-    { id: 'c1', plan: ['Inspect', 'Verify'], expectedTools: ['read_file'], expectedActors: ['commander'], predictedResult: { summary: 'done' } },
-    { id: 'c2', plan: ['Draft', 'Deliver'], expectedTools: ['write_file'], expectedActors: ['commander'], predictedResult: { summary: 'done too' } },
-  ]));
   const users = await import("../../../../src/main/features/users");
   users.activateUser(TEST_UID);
 
@@ -597,9 +577,6 @@ beforeEach(async () => {
 }, BUS_TEST_TIMEOUT_MS);
 
 afterEach(async () => {
-  if (prevHostRouting === undefined) delete process.env.COGSEED_KSTAR_HOST_ROUTING;
-  else process.env.COGSEED_KSTAR_HOST_ROUTING = prevHostRouting;
-
   // Drop conv state so workers terminate before the tmpDir is rm'd —
   // otherwise a half-finished worker writes after dir removal and we get
   // ENOENT log noise.
@@ -3234,10 +3211,14 @@ describe("group_chat bus integration › in-process dispatch (run_worker / dispa
     expect(agentCall!.systemPrompt).toContain(asset.title);
     // ...and NEVER the host-side confirmed-assets block.
     expect(agentCall!.systemPrompt).not.toContain("<confirmed-ability-assets>");
-    // The Commander itself still gets automatic Recall injection.
+    // The Commander itself still knows the host-confirmed selection — now as
+    // pointers only (judgment 7): knowledge retrieval happens in-loop.
     const commanderCall = [..._recordedCalls].reverse().find((c) => c.sid === state.buildGconvSessionId(cid));
     expect(commanderCall).toBeTruthy();
-    expect(commanderCall!.systemPrompt).toContain("<confirmed-ability-assets>");
+    expect(commanderCall!.systemPrompt).toContain("### Task-confirmed knowledge pointers");
+    expect(commanderCall!.systemPrompt).toContain(asset.id);
+    expect(commanderCall!.systemPrompt).not.toContain("<confirmed-ability-assets>");
+    expect(commanderCall!.systemPrompt).not.toContain("Never leak asset context into delegated turns unless the Commander grants it.");
 
     // The dispatched grant landed in the usage ledger with outcome 'dispatched'.
     const usage = await import("../../../../src/main/features/recall/usage-service");
@@ -6963,8 +6944,8 @@ describe("group_chat bus integration › in-process dispatch (run_worker / dispa
 });
 
 
-describe("group_chat bus integration › Recall asset usage receipt", () => {
-  it("attaches the injected assets as a read-only citation receipt on the commander reply and records usage", async () => {
+describe("group_chat bus integration › Retired asset projection", () => {
+  it("keeps a confirmed legacy projection but omits it from injection and usage when it has no ontology record", async () => {
     const cid = newCid();
     const state = await import("../../../../src/main/features/group_chat/state");
     const bus = await import("../../../../src/main/features/group_chat/bus");
@@ -7007,14 +6988,15 @@ describe("group_chat bus integration › Recall asset usage receipt", () => {
     const messages = await readConversationMessages(cid);
     const reply = messages.find((message) => message.from === "commander" && message.text === "done with receipt");
     expect(reply).toBeTruthy();
-    expect(reply!.recall_citations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ asset_id: asset.id, projection_id: preview.id }),
-      ]),
+    // 旧资产没有本体记录：投影本身保留，但不再注入正文或记 citation。
+    expect(reply!.recall_citations).toBeUndefined();
+    const commanderSid = state.buildGconvSessionId(cid);
+    const commanderCall = [..._recordedCalls].reverse().find((call) => call.sid === commanderSid);
+    expect(commanderCall?.suppliedAbilityAssets || []).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ assetId: asset.id })]),
     );
     const usage = await import("../../../../src/main/features/recall/usage-service");
-    const records = await usage.listRecallUsage(TEST_UID, asset.id);
-    expect(records.length).toBeGreaterThanOrEqual(1);
+    expect(await usage.listRecallUsage(TEST_UID, asset.id)).toHaveLength(0);
   }, BUS_TEST_TIMEOUT_MS);
 
   it("persists the confirmed-projection fallback on the commander reply", async () => {
@@ -7070,17 +7052,15 @@ describe("group_chat bus integration › Recall asset usage receipt", () => {
   }, BUS_TEST_TIMEOUT_MS);
 });
 
-describe("group_chat bus integration › deterministic host routing (task turn)", () => {
-  it("opens a governed KStar task + confirmed projection for a task-shaped user message before the model turn", async () => {
-    process.env.COGSEED_KSTAR_HOST_ROUTING = "1";
+describe("group_chat bus integration › model-judged task routing (kstar_task in the turn)", () => {
+  it("opens a governed KStar task + confirmed projection in-turn via the kstar_task tool", async () => {
     const cid = newCid();
     const state = await import("../../../../src/main/features/group_chat/state");
     const bus = await import("../../../../src/main/features/group_chat/bus");
 
-    // The host asks the Commander for a routing judgement first; the script
-    // answers is_task:true (a governed task should open), then the real turn.
+    // 判定属于主回复：模型的第一条动作是 kstar_task open，然后正常回复。
     _setScript(state.buildGconvSessionId(cid), [
-      { type: "final", text: '<kstar-judge>{"is_task":true,"continuation":false}</kstar-judge>' },
+      { type: "__call_tool__", name: "kstar_task", input: { action: "open", goal: "审查一下 bus.ts 的守卫实现" } },
       { type: "final", text: "I will review it." },
     ]);
     await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "审查一下 bus.ts 的守卫实现" });
@@ -7094,35 +7074,37 @@ describe("group_chat bus integration › deterministic host routing (task turn)"
     const projections = await import("../../../../src/main/features/recall/context-projection");
     const projection = await projections.readContextProjection(TEST_UID, requirement!.projectionId!);
     expect(projection.status).toBe("confirmed");
+    expect(taskState?.routingDecisions?.some((d) => d.kind === "model_tool_open")).toBe(true);
   }, BUS_TEST_TIMEOUT_MS);
 
-  it("continues an open task without a routing model call", async () => {
-    process.env.COGSEED_KSTAR_HOST_ROUTING = "1";
+  it("explicit continuation and a no-tool turn never disturb the open task", async () => {
     const cid = newCid();
     const state = await import("../../../../src/main/features/group_chat/state");
     const bus = await import("../../../../src/main/features/group_chat/bus");
     const store = await import("../../../../src/main/features/kstar/requirement-store");
-    _setScript(state.buildGconvSessionId(cid), [{ type: "final", text: "I will review it." }]);
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: "__call_tool__", name: "kstar_task", input: { action: "open", goal: "审查一下 bus.ts 的守卫实现" } },
+      { type: "final", text: "I will review it." },
+    ]);
     await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "审查一下 bus.ts 的守卫实现" });
     await waitForQuiescent(TEST_UID, cid);
     const opened = await store.readConversationTaskState(TEST_UID, cid);
-    const judge = vi.fn(async () => ({ isTask: true, continuation: false }));
-    bus._setHostRoutingJudgeForTest(judge);
+    // 显式延续：确定性层零成本放行，模型无需再调 kstar_task。
     _setScript(state.buildGconvSessionId(cid), [{ type: "final", text: "Continuing." }]);
     await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "继续处理这个任务" });
     await waitForQuiescent(TEST_UID, cid);
     const after = await store.readConversationTaskState(TEST_UID, cid);
-    expect(judge).not.toHaveBeenCalled();
     expect(after?.currentTaskId).toBe(opened?.currentTaskId);
-    expect(after?.routingDecisions?.some(d => d.kind === 'explicit_continuation')).toBe(true);
+    expect(after?.routingDecisions?.some((d) => d.kind === 'explicit_continuation')).toBe(true);
+    // 模型自判不开新任务（脚本不调工具）：状态纹丝不动。
     _setScript(state.buildGconvSessionId(cid), [{ type: "final", text: "New task." }]);
     await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "继续开发另一个系统" });
     await waitForQuiescent(TEST_UID, cid);
-    expect(judge).toHaveBeenCalledOnce();
+    const final = await store.readConversationTaskState(TEST_UID, cid);
+    expect(final?.currentTaskId).toBe(opened?.currentTaskId);
   }, BUS_TEST_TIMEOUT_MS);
 
   it("leaves greetings untouched — the trivial gate opens nothing and writes no task state", async () => {
-    process.env.COGSEED_KSTAR_HOST_ROUTING = "1";
     const cid = newCid();
     const state = await import("../../../../src/main/features/group_chat/state");
     const bus = await import("../../../../src/main/features/group_chat/bus");
@@ -7143,14 +7125,16 @@ describe("group_chat bus integration › deterministic host routing (task turn)"
   }, BUS_TEST_TIMEOUT_MS);
 
   it("records an obviously trivial mid-task message without disturbing the open task", async () => {
-    process.env.COGSEED_KSTAR_HOST_ROUTING = "1";
     const cid = newCid();
     const state = await import("../../../../src/main/features/group_chat/state");
     const bus = await import("../../../../src/main/features/group_chat/bus");
     const store = await import("../../../../src/main/features/kstar/requirement-store");
 
-    // Open a governed task first; the beforeEach stub judges it a task.
-    _setScript(state.buildGconvSessionId(cid), [{ type: "final", text: "I will review it." }]);
+    // Open a governed task first: the scripted model calls kstar_task.
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: "__call_tool__", name: "kstar_task", input: { action: "open", goal: "审查一下 bus.ts 的守卫实现" } },
+      { type: "final", text: "I will review it." },
+    ]);
     await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "审查一下 bus.ts 的守卫实现" });
     await waitForQuiescent(TEST_UID, cid);
     const opened = await store.readConversationTaskState(TEST_UID, cid);
@@ -7171,16 +7155,18 @@ describe("group_chat bus integration › deterministic host routing (task turn)"
   }, BUS_TEST_TIMEOUT_MS);
 
   it("still governs a task-shaped request that merely mentions progress", async () => {
-    process.env.COGSEED_KSTAR_HOST_ROUTING = "1";
     const cid = newCid();
     const state = await import("../../../../src/main/features/group_chat/state");
     const bus = await import("../../../../src/main/features/group_chat/bus");
 
     // The status pattern is unanchored, so "进度" matched anywhere in the
-    // message and this request was filtered as obvious trivia: no model call,
-    // no governed task, no requirement. It carries a goal verb, so it has to
-    // reach the judge.
-    _setScript(state.buildGconvSessionId(cid), [{ type: "final", text: "I will compile it." }]);
+    // message and this request was filtered as obvious trivia. It carries a
+    // goal verb, so the deterministic gate must pass it through to the model,
+    // which opens the task with kstar_task.
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: "__call_tool__", name: "kstar_task", input: { action: "open", goal: "整理一下这个季度的进度报告" } },
+      { type: "final", text: "I will compile it." },
+    ]);
     await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "整理一下这个季度的进度报告" });
     await waitForQuiescent(TEST_UID, cid);
 
@@ -7189,74 +7175,6 @@ describe("group_chat bus integration › deterministic host routing (task turn)"
     expect(taskState?.currentTaskId).toBeTruthy();
     const kinds = (taskState?.routingDecisions ?? []).map((decision) => decision.kind);
     expect(kinds).not.toContain("obviously_trivial");
-  }, BUS_TEST_TIMEOUT_MS);
-
-  it("records an unavailable judge mid-task instead of leaving the skipped turn invisible", async () => {
-    const prevKey = process.env.ANTHROPIC_API_KEY;
-    // `hasConfiguredModel()` also counts an ambient key, so the test pins the
-    // "no model configured" state instead of inheriting the developer's shell.
-    delete process.env.ANTHROPIC_API_KEY;
-    try {
-      process.env.COGSEED_KSTAR_HOST_ROUTING = "1";
-      const cid = newCid();
-      const state = await import("../../../../src/main/features/group_chat/state");
-      const bus = await import("../../../../src/main/features/group_chat/bus");
-      const store = await import("../../../../src/main/features/kstar/requirement-store");
-
-      _setScript(state.buildGconvSessionId(cid), [{ type: "final", text: "I will review it." }]);
-      await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "审查一下 bus.ts 的守卫实现" });
-      await waitForQuiescent(TEST_UID, cid);
-      const opened = await store.readConversationTaskState(TEST_UID, cid);
-      expect(opened?.currentTaskId).toBeTruthy();
-
-      // The judge cannot answer: no configured model. That is a normal
-      // configuration state, not a failure — but the skipped turn has to be
-      // visible, otherwise it looks identical in the trace to a judged one.
-      bus._setHostRoutingJudgeForTest(null);
-      _setScript(state.buildGconvSessionId(cid), [{ type: "final", text: "Still here." }]);
-      await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "再检查一下 recall 的投影实现" });
-      await waitForQuiescent(TEST_UID, cid, 6000);
-
-      const after = await store.readConversationTaskState(TEST_UID, cid);
-      const unavailable = (after?.routingDecisions ?? []).filter((decision) => decision.kind === "routing_unavailable");
-      expect(unavailable).toHaveLength(1);
-      expect(unavailable[0].reason).toContain("no configured model");
-      // The safe default is preserved: an unjudged turn opens nothing and
-      // leaves the tracked task alone.
-      expect(after?.currentTaskId).toBe(opened?.currentTaskId);
-    } finally {
-      if (prevKey === undefined) delete process.env.ANTHROPIC_API_KEY;
-      else process.env.ANTHROPIC_API_KEY = prevKey;
-    }
-  }, BUS_TEST_TIMEOUT_MS);
-
-
-  it("records a judge failure instead of dropping the turn's governance silently", async () => {
-    process.env.COGSEED_KSTAR_HOST_ROUTING = "1";
-    const cid = newCid();
-    const state = await import("../../../../src/main/features/group_chat/state");
-    const bus = await import("../../../../src/main/features/group_chat/bus");
-
-    // The judge never answers (runner error / timeout). This used to return
-    // `openedTask:false` with nothing recorded, so a task-shaped message lost
-    // its governance with no trace anywhere.
-    bus._setHostRoutingJudgeForTest(async () => null);
-
-    _setScript(state.buildGconvSessionId(cid), [
-      { type: "final", text: "Answered anyway." },
-    ]);
-    await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "审查一下 bus.ts 的守卫实现" });
-    await waitForQuiescent(TEST_UID, cid, 6000);
-
-    const store = await import("../../../../src/main/features/kstar/requirement-store");
-    const taskState = await store.readConversationTaskState(TEST_UID, cid);
-
-    // No task is opened — guessing "task" could strand a task the user never
-    // asked for — but the gap is now visible to the trace.
-    expect(taskState?.currentTaskId).toBeFalsy();
-    const failed = (taskState?.routingDecisions ?? []).filter((decision) => decision.kind === "routing_failed");
-    expect(failed).toHaveLength(1);
-    expect(failed[0].reason).toContain("routing judge unavailable");
   }, BUS_TEST_TIMEOUT_MS);
 });
 
@@ -12095,70 +12013,3 @@ describe("group_chat bus integration › model-selected asset attachment", () =>
   }, 20_000);
 });
 
-describe("group_chat bus integration › experience catalog hint ", () => {
-  it("并列注入资产与经验两段目录，且互不污染：资产块零经验条目、经验块零资产条目、正文不硬注入", async () => {
-    const cid = newCid();
-    const state = await import("../../../../src/main/features/group_chat/state");
-    const bus = await import("../../../../src/main/features/group_chat/bus");
-    // 一条在用资产（资产目录可见）+ 一条同类型经验（"报告"命中消息文本的任务类型）。
-    const candidates = await import("../../../../src/main/features/recall/candidate-service");
-    const candidate = await createNightlyCandidateFixture(TEST_UID, {
-      judgment: "Report asset: lead with the conclusion, then evidence.",
-      summary: "report-first rule",
-      suggestedType: "rule",
-      suggestedScope: "review",
-      sourceRefs: [{ kind: "execution", id: "exec-exp-catalog" }],
-    });
-    await candidates.promoteRecallCandidate(TEST_UID, candidate.id, { actor: "user" });
-    const experienceService = await import("../../../../src/main/features/recall/experience-service");
-    const now = new Date().toISOString();
-    await experienceService.createExperience(TEST_UID, {
-      id: "exp-bus-catalog1",
-      source: {
-        episodeId: "kse-exp-bus-catalog1",
-        taskGoal: "写竞品调研报告",
-        taskType: "report",
-        taskStatus: "confirmed",
-      },
-      experienceType: "lesson",
-      title: "报告先给结论再给依据",
-      body: "报告类经验正文：经验正文只应经 read_task_experience 自取，不得硬注入提示词。",
-      scope: "report",
-      verification: { state: "confirmed", outcome: "better_than_expected", deltaR: 0.3, confidence: 0.8 },
-      evidenceRefs: [{ kind: "conversation", id: "conv-exp-bus-1" }],
-      learningProvenance: {
-        projectionId: "prj-exp-bus-1",
-        episodeId: "kse-exp-bus-catalog1",
-        ruleRefs: [],
-        attribution: "execution_gap",
-      },
-      status: "active",
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    _setScript(state.buildGconvSessionId(cid), [{ type: "final", text: "done" }]);
-    await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "写一份竞品调研报告" });
-    await waitForQuiescent(TEST_UID, cid, 6000);
-
-    const commanderCall = [..._recordedCalls].reverse().find((c) => c.sid === state.buildGconvSessionId(cid));
-    expect(commanderCall).toBeTruthy();
-    const prompt = String(commanderCall!.systemPrompt || "");
-    // 两段目录都在、并列追加（资产块在前，经验块在后）。
-    const assetIdx = prompt.indexOf("Asset catalog");
-    const expIdx = prompt.indexOf("Experience catalog");
-    expect(assetIdx).toBeGreaterThan(-1);
-    expect(expIdx).toBeGreaterThan(assetIdx);
-    // 互不污染：资产块里零经验条目、经验块里零资产条目（各自只含自家引用前缀）。
-    const assetBlock = prompt.slice(assetIdx, expIdx);
-    const expBlock = prompt.slice(expIdx);
-    expect(assetBlock).not.toContain("[exp:");
-    expect(expBlock).not.toContain("[asset:");
-    // 模型能看见经验清单（单行条目），但正文仍需自取。
-    expect(expBlock).toContain("[exp:exp-bus-catalog1]");
-    expect(expBlock).toContain("read_task_experience");
-    expect(prompt).not.toContain("报告类经验正文：经验正文只应经");
-    // 资产那条仍在资产块里（资产目录不受经验接入影响）。
-    expect(assetBlock).toContain("[asset:");
-  }, BUS_TEST_TIMEOUT_MS);
-});

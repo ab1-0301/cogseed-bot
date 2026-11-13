@@ -44,7 +44,6 @@ const _rendererFeatureManifest = Object.freeze({
     { src: './modules/kb-picker.js' },
   ],
   skills: [
-    { src: './modules/recall-information-architecture.js' },
     { src: './modules/import-check-modal.js' },
     { src: './modules/skills.js' },
     // Hub 贡献整页（registry HUBC-PV-001~003）：样式、纯函数模型与页面模块同随技能库懒加载。
@@ -56,7 +55,6 @@ const _rendererFeatureManifest = Object.freeze({
     { src: './modules/skills-bindings.js' },
   ],
   recall: [
-    { src: './modules/recall-information-architecture.js' },
     { src: './modules/cognition-assets/core.js' },
     { src: './modules/cognition-assets/vocabulary.js' },
     { src: './modules/cognition-assets/settings.js' },

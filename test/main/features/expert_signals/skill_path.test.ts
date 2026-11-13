@@ -102,6 +102,25 @@ describe('expert_signals.skill_path › negatives', () => {
   });
 });
 
+describe('expert_signals.skill_path › skillReferencesInText', () => {
+  it('extracts distinct custom, platform and agent skill paths from a command', async () => {
+    const { skillReferencesInText } = await import('../../../../src/main/features/expert_signals/skill_path');
+    const rows = skillReferencesInText(
+      'SKD="$HOME/.cogseed/data/uid/cloud/skills/ppt-visual-design"; cat "$SKD/SKILL.md"; ls .cogseed/data/uid/local/marketplace/skills/cognition-editor; cp x .cogseed/data/uid/cloud/agents/w1/skills/helper',
+    );
+    expect(rows).toEqual([
+      { system: 'A.custom', skill_id: 'ppt-visual-design' },
+      { system: 'A.platform', skill_id: 'cognition-editor' },
+      { system: 'B', skill_id: 'helper', agent_id: 'w1' },
+    ]);
+  });
+
+  it('ignores bare skill-root listings and variable-only references', async () => {
+    const { skillReferencesInText } = await import('../../../../src/main/features/expert_signals/skill_path');
+    expect(skillReferencesInText('ls cloud/skills; cat "$SKD/SKILL.md"')).toEqual([]);
+  });
+});
+
 describe('expert_signals.skill_path › isSkillMdPath delegates to parseSkillPath', () => {
   it('returns true for an A.custom path', async () => {
     const { isSkillMdPath } = await import('../../../../src/main/features/expert_signals/skill_path');

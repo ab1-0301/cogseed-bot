@@ -5,6 +5,7 @@ export type RuntimeKernelEventType =
   | 'model_delta'
   | 'tool_call'
   | 'tool_result'
+  | 'kstar_forecast'
   | 'result'
   | 'error'
   | 'cancelled';

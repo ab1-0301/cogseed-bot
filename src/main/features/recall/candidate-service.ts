@@ -1,5 +1,5 @@
-import { withCognitionCommitLifetime, assertCognitionCommitActive } from '../cognition_kernel/store';
-import { withCognitionTransition } from '../cognition_bridge';
+import { withCognitionCommitLifetime, assertCognitionCommitActive, loadCognitionStoreSync } from '../cognition_kernel/store';
+import { withCognitionTransition, cognitionAbilityAssetsRetired } from '../cognition_bridge';
 import { t } from '../../i18n';
 import { purgedOrganizationRecord } from './organization-content-lifecycle';
 import { verifyContentOrganization, type ContentOrganizationPlan, type ContentOrganizationReceipt } from './content-organization';
@@ -11,10 +11,10 @@ import { bindOldContentPlan, oldContentPlanProjection, readOldContentPlan } from
 import { isDeepStrictEqual } from 'node:util';
 import { bindOntologyFormationPlan, normalizeOntologyFormationPlan, withOntologyFormationPromotion, withOntologyOnlyFormation, type OntologyFormationPlan } from './ontology-formation';
 import { withRecallAutoApprovalLock } from './capture-settings';
-import { evaluateNightlyAutomaticApproval, NightlyAutomaticApprovalHeldError, requireNightlyAutomaticApproval } from './nightly-automatic-approval';
 import { requireContentCategory, readContentCategory, type CognitionContentCategory, type StoredCognitionContentCategory } from './content-category';
 import type { AutomaticCandidateReview } from './automatic-review-history';
 import { CaptureFormationSourceUnavailableError, normalizeCaptureProvenance, verifyCaptureProvenanceForWrite, type RecallCaptureProvenance } from './capture-provenance';
+import { normalizeKstarFormationProvenance, verifyKstarFormationCandidate, type KstarFormationProvenance } from './kstar-formation-provenance';
 import { normalizeHumanInstructionProvenance, verifyHumanInstructionCandidate, verifyCandidateFormationForPromotion, type HumanInstructionProvenance } from '../cognition/human-instruction-provenance';
 import * as fs from 'node:fs/promises';
 import { describeRoleTemplateFieldRef } from '../personal_ontology_contract';
@@ -115,6 +115,14 @@ export type RecallCandidateAction = 'create' | 'update' | 'limit_scope' | 'pause
 export type RecallCandidateRisk = 'low' | 'medium' | 'high';
 export type RecallAbilityAssetLifecycleStatus = 'user_confirmed_unverified' | 'automatically_extracted_unverified' | 'system_precipitated_unverified';
 
+export {
+  assertProductionCandidateTarget,
+  isProductionCandidateTarget,
+  TWO_HOMES_TARGET_RETIRED_CODE,
+  type RecallCandidateProductionTarget,
+} from './production-target';
+import { TWO_HOMES_TARGET_RETIRED_CODE } from './production-target';
+
 const DEFAULT_CANDIDATE_TTL_MS = 90 * 24 * 60 * 60 * 1_000;
 /** Legacy aggregate markers stay on disk for audit; the boot runner below
  *  audits actual records instead of trusting them. */
@@ -145,7 +153,7 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
   contentOrganization?: ContentOrganizationPlan;
   organizationReceipt?: ContentOrganizationReceipt;
   id: string;
-  proposalTarget?: 'cognition' | 'ontology' | 'joint';
+  proposalTarget?: 'cognition' | 'ontology' | 'joint' | 'skill';
   formationProposalId?: string;
   /** Canonical content fields below are stable across every candidate producer. */
   contentFormatVersion: 1;
@@ -174,6 +182,7 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
   /** Capture submissions merged into this candidate, committed with the merge. */
   captureReceiptKeys?: string[];
   captureProvenance?: RecallCaptureProvenance;
+  kstarProvenance?: KstarFormationProvenance;
   stockOrganizationProvenance?: StockOrganizationProvenance;
   humanInstructionProvenance?: HumanInstructionProvenance;
   /** 统一来源标记：读取时由 learningProvenance/
@@ -199,6 +208,14 @@ export interface RecallCandidateRecord extends RecallJsonRecord {
   /** 执行可见范围。与 spaceId 的来源归属不同，此字段是读取权限限制。 */
   scopePolicy?: RecallAbilityAssetScopePolicy;
   cooldownUntil?: string;
+  /** 该候选经 KSTAR 结晶单入口受控准入（不是旁路写入）。 */
+  kstarAdmitted?: true;
+  /** 提交时算定的结晶授权等级（能力域 + 风险 + 证据）。
+   *  落盘是为了让「SKILL 正文恒人工确认」「能力域未定留池」在后续
+   *  晋升/夜间自动审批时真实生效，而不是提交瞬间算完就丢。 */
+  crystallizationGate?: CrystallizationGateStamp;
+  /** 两家一致性巡检的修正建议来源（宿主巡检，不是对话抓取）。 */
+  inspectionProvenance?: RecallInspectionProvenance;
   expiresAt: string;
   taskRunId?: string;
   targetAssetId?: string;
@@ -335,6 +352,12 @@ export interface RecallAbilityAssetRecord extends RecallJsonRecord {
   organizationResultIds?: string[];
   /** 空间归属：资产由某空间的候选确认而来（随 recall 全局存储，不随空间删）。 */
   spaceId?: string;
+  /** 两家归属：缺省按 type 判；SKILL 合成记录显式标记只读家。 */
+  home?: 'ontology' | 'skill';
+  /** 家内形态：陈述/规则/技能包。 */
+  homeKind?: 'assertion' | 'rule' | 'bundle';
+  /** SKILL 合成记录指向的技能 id；正文仍在技能包。 */
+  skillId?: string;
   /** Provenance for assets learned from conversation sources. */
   sourceSessionIds?: string[];
   /** Independent cross-task effectiveness evidence. Legacy assets may omit these. */
@@ -348,7 +371,7 @@ export interface RecallAbilityAssetRecord extends RecallJsonRecord {
 
 export interface SaveRecallCandidateInput {
   contentOrganization?: ContentOrganizationPlan;
-  proposalTarget?: 'cognition' | 'ontology' | 'joint';
+  proposalTarget?: 'cognition' | 'ontology' | 'joint' | 'skill';
   formationProposalId?: string;
   ontologyFormation?: OntologyFormationPlan;
   judgment: string;
@@ -376,6 +399,7 @@ export interface SaveRecallCandidateInput {
   learningProvenance?: KstarLearningProvenance;
   captureKey?: string;
   captureProvenance?: RecallCaptureProvenance;
+  kstarProvenance?: KstarFormationProvenance;
   stockOrganizationProvenance?: StockOrganizationProvenance;
   humanInstructionProvenance?: HumanInstructionProvenance;
   /** 「记一条」手动新建标记：手动候选没有对话
@@ -398,6 +422,51 @@ export interface SaveRecallCandidateInput {
   forbiddenWhen?: string[];
   /** Internal extraction gate: preserve evidence without creating user review work. */
   forceWeakObservation?: boolean;
+  /** 单入口受控准入令牌：仅 cognition/candidate-submission 在 KSTAR 结晶
+   *  来源/证据/epoch 核验通过后注入；普通调用方不得设置。 */
+  admittedKstarCrystallization?: { episodeId: string; forecastId?: string; admittedAt: string };
+  /** 结晶授权戳：由统一候选入口按能力域与风险算定后注入。 */
+  crystallizationGate?: CrystallizationGateStamp;
+  /** 两家一致性巡检产出的修正建议来源（宿主巡检，不是对话抓取）。 */
+  inspectionProvenance?: RecallInspectionProvenance;
+}
+
+/** 巡检修正建议的来源证明：按 issue 键幂等，并记录是哪一轮巡检提出的。
+ *  巡检不是抓取线，因此不带 captureProvenance；这条证明替代它。 */
+export interface RecallInspectionProvenance {
+  kind: 'two_homes_inspection';
+  schemaVersion: 1;
+  ownerId: string;
+  issueKey: string;
+  issueId: string;
+  generatedAt: string;
+}
+
+function verifyInspectionProvenance(
+  userId: string, value: unknown, captureKey: string | undefined,
+): RecallInspectionProvenance {
+  const proof = value as Partial<RecallInspectionProvenance> | undefined;
+  if (!proof || proof.kind !== 'two_homes_inspection' || proof.schemaVersion !== 1
+    || proof.ownerId !== userId || !safeId(String(proof.issueId ?? ''))
+    || typeof proof.issueKey !== 'string' || !proof.issueKey.trim()
+    || typeof proof.generatedAt !== 'string' || !proof.generatedAt.trim()) {
+    throw new Error('inspection provenance is incomplete');
+  }
+  // 巡检候选按 issue 幂等：捕获键必须由同一个 issueId 派生。不绑定这一步，
+  // 任何调用方都能自造一份「巡检来源」拿到免抓取证据的通道。
+  if (captureKey !== `two-homes-inspection-${String(proof.issueId)}`) {
+    throw new Error('inspection provenance does not match its capture key');
+  }
+  return proof as RecallInspectionProvenance;
+}
+
+/** 授权门结论的持久化形态。`level` 只三档，语义与
+ *  `cognition/authorization-gate.ts` 的 `CrystallizationGateLevel` 一致。 */
+export interface CrystallizationGateStamp {
+  level: 'auto' | 'confirm' | 'blocked';
+  reason: string;
+  domain: 'ontology' | 'skill' | 'unknown';
+  decidedAt: string;
 }
 
 export interface RecallAssetHandoffReceipt {
@@ -435,23 +504,43 @@ export interface RecallOntologyCandidateConfirmation {
   ontologyHandoff: RecallCandidateOntologyHandoff;
 }
 
+export interface RecallOntologyKstarBinding {
+  cardId: string;
+  requirementId: string;
+  attempt: number;
+  commandId: string;
+}
+
 /** Individual confirmation uses the existing pool mutex and source checks;
  * candidate completion and all T/R/A changes are one authoritative commit. */
 export async function confirmRecallOntologyCandidate(userId: string, candidateId: string,
-  options: { riskAcknowledged?: boolean; actor?: 'user' | 'system'; signal?: AbortSignal } = {}): Promise<RecallOntologyCandidateConfirmation> {
-  if (options.actor === 'system') {
+  options: { riskAcknowledged?: boolean; actor?: 'user' | 'system'; signal?: AbortSignal; kstar?: RecallOntologyKstarBinding } = {}): Promise<RecallOntologyCandidateConfirmation> {
+  if (options.kstar) {
     const candidate = await readRecallCandidate(userId, candidateId);
-    if (candidate.status === 'integrated' && candidate.ontologyHandoff) return { candidate, ontologyHandoff: candidate.ontologyHandoff };
-    const review = await evaluateNightlyAutomaticApproval(userId, candidate, { signal: options.signal });
-    if (!review.eligible) throw new NightlyAutomaticApprovalHeldError(review.reasons);
+    const provenance = candidate.kstarProvenance;
+    if (!provenance
+      || provenance.cardId !== options.kstar.cardId
+      || provenance.requirementId !== options.kstar.requirementId
+      || provenance.attempt !== options.kstar.attempt
+      || provenance.target !== 'ontology'
+      || candidate.ontologyFormation?.commandId !== options.kstar.commandId) {
+      throw new Error('KSTAR ontology confirmation binding mismatch');
+    }
+    if (candidate.ontologyFormation?.requiresTReview || candidate.ontologyFormation?.blockedReasons?.length) {
+      throw new Error('KSTAR ontology structure requires user confirmation');
+    }
+    await verifyKstarFormationCandidate(userId, candidate);
     return withCognitionCommitLifetime(userId, options.signal, () =>
       withRecallAutoApprovalLock(userId, () => confirmRecallOntologyCandidateWithGrant(userId, candidateId, options)));
+  }
+  if (options.actor === 'system') {
+    throw new Error('automatic ontology confirmation is retired; use KSTAR evolution');
   }
   return confirmRecallOntologyCandidateWithGrant(userId, candidateId, options);
 }
 
 async function confirmRecallOntologyCandidateWithGrant(userId: string, candidateId: string,
-  options: { riskAcknowledged?: boolean; actor?: 'user' | 'system' }): Promise<RecallOntologyCandidateConfirmation> {
+  options: { riskAcknowledged?: boolean; actor?: 'user' | 'system'; kstar?: RecallOntologyKstarBinding }): Promise<RecallOntologyCandidateConfirmation> {
   return withRecallCandidatePromotionLock(userId, async () => {
     let saved: RecallCandidateRecord | undefined;
     const preliminary = await readRecallCandidate(userId, candidateId);
@@ -472,12 +561,13 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
       if (Date.parse(candidate.expiresAt) <= Date.now()) throw new Error('candidate expired');
       if (candidate.uncertainty?.trim()) throw recallCandidateError('ontology_meaning_unresolved', 'ontology proposal has unresolved meaning');
       if (candidate.risk === 'high' && !options.riskAcknowledged) throw new Error('high-risk ontology changes require individual acknowledgment');
-      const automaticReview = options.actor === 'system' ? await requireNightlyAutomaticApproval(userId, candidate) : undefined;
+      const automaticReview = undefined;
       assertCognitionCommitActive(userId);
       const decision = await writeReviewDecision(userId, { targetRef: `recall_candidate:${candidate.id}`, decisionType: 'modify',
         decision: 'integrate_to_ontology', antecedentRef: candidate.id, scope: candidate.suggestedScope,
-        reason: options.actor === 'system' ? 'Explicit nightly grant and independent source checks permit this ontology change.'
-          : 'User confirmed the complete source-grounded independent ontology proposal.', actor: options.actor === 'system' ? 'system' : 'user',
+        reason: options.kstar ? `KSTAR evolution card ${options.kstar.cardId} attempt ${options.kstar.attempt} with bound evidence.`
+          : options.actor === 'system' ? 'Explicit nightly grant and independent source checks permit this ontology change.'
+            : 'User confirmed the complete source-grounded independent ontology proposal.', actor: options.actor === 'system' ? 'system' : 'user',
         modifiedContent: candidate.judgment, idempotencyKey: `ontology-${candidate.ontologyFormation!.commandId}` });
       const now = new Date().toISOString();
       saved = { ...candidate, status: 'integrated', reviewDecisionId: decision.decision_id,
@@ -1048,7 +1138,7 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
       summary: t('cognition.content_purged'), judgment: '',
     } as RecallCandidateRecord;
   }
-  if (value.proposalTarget !== undefined && !['cognition', 'ontology', 'joint'].includes(String(value.proposalTarget)))
+  if (value.proposalTarget !== undefined && !['cognition', 'ontology', 'joint', 'skill'].includes(String(value.proposalTarget)))
     throw new Error('malformed formation proposal target');
   if (value.formationProposalId !== undefined && (!safeId(value.formationProposalId) || String(value.formationProposalId).length > 160))
     throw new Error('malformed formation proposal identity');
@@ -1085,6 +1175,7 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
   const scopePolicy = normalizeAbilityAssetScopePolicy(value.scopePolicy);
   const ontologyHandoff = normalizeOntologyHandoff(value.ontologyHandoff);
   const captureProvenance = normalizeCaptureProvenance(value.captureProvenance);
+  const kstarProvenance = normalizeKstarFormationProvenance(value.kstarProvenance);
   const humanInstructionProvenance = normalizeHumanInstructionProvenance(value.humanInstructionProvenance);
   const stockOrganizationProvenance = normalizeStockOrganizationProvenance(value.stockOrganizationProvenance);
   const oldContentPlanId = value.oldContentPlanId === undefined ? undefined
@@ -1095,7 +1186,7 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
   const oldContentReceipt = value.oldContentReceipt === undefined ? undefined
     : oldContentReceiptSchema.parse(value.oldContentReceipt);
   if (oldContentReceipt && !oldContentPlan && !oldContentPlanId) throw new Error('old-content receipt has no plan');
-  if ([captureProvenance, humanInstructionProvenance, stockOrganizationProvenance].filter(Boolean).length > 1) throw new Error('ambiguous candidate formation origin');
+  if ([captureProvenance, kstarProvenance, humanInstructionProvenance, stockOrganizationProvenance].filter(Boolean).length > 1) throw new Error('ambiguous candidate formation origin');
   if ((status === 'integrated') !== (ontologyHandoff?.status === 'integrated')
     || (ontologyHandoff?.status === 'in_progress' && isTerminalCandidate(status))) {
     throw new Error('malformed recall candidate ontology handoff state');
@@ -1143,6 +1234,7 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
     ...(scopePolicy ? { scopePolicy } : {}),
     ...(ontologyHandoff ? { ontologyHandoff } : {}),
     ...(captureProvenance ? { captureProvenance } : {}),
+    ...(kstarProvenance ? { kstarProvenance } : {}),
     ...(humanInstructionProvenance ? { humanInstructionProvenance } : {}),
     ...(stockOrganizationProvenance ? { stockOrganizationProvenance } : {}),
     ...(oldContentPlanId ? { oldContentPlanId } : {}),
@@ -1167,6 +1259,7 @@ function deriveCandidateOrigin(
   if (value.contentOrganization) return 'organization';
   if (value.stockOrganizationProvenance) return 'stock_organization';
   if (value.humanInstructionProvenance) return 'human_instruction';
+  if (value.kstarProvenance) return 'kstar';
   // 手动标记优先于一切前缀推导：「记一条」候选落盘即带 origin='manual'，
   // 读回时保住它（否则会被兜底推成 'capture'），豁免链全靠这个识别。
   if ((value as { origin?: unknown }).origin === 'manual') return 'manual';
@@ -1657,13 +1750,19 @@ export async function readRecallCandidate(userId: string, candidateId: string): 
   return withOldContentPlanProjection(userId, asCandidate(record));
 }
 
+/** 内层历史/测试写入入口。生产候选必须经 submitCognitionCandidate
+ *  或已收口的专用生产者；新调用必须在 legacy-asset-contract 守卫中登记。 */
 export async function saveRecallCandidate(userId: string, input: SaveRecallCandidateInput): Promise<RecallCandidateRecord> {
-  if (input.manual === true || input.learningSignal !== undefined || input.learningProvenance !== undefined) {
+  const kstarAdmitted = input.admittedKstarCrystallization !== undefined
+    && input.learningProvenance?.episodeId === input.admittedKstarCrystallization.episodeId;
+  if (input.manual === true || ((input.learningSignal !== undefined || input.learningProvenance !== undefined) && !kstarAdmitted)) {
     throw new Error('retired candidate producer cannot create a nightly suggestion');
   }
   if (input.contentOrganization) await verifyContentOrganization(userId, input, true);
   else if (input.stockOrganizationProvenance) await verifyStockOrganizationCandidate(userId, input, { newWrite: true });
   else if (input.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, input, { newWrite: true });
+  else if (input.kstarProvenance) await verifyKstarFormationCandidate(userId, input, { newWrite: true });
+  else if (input.inspectionProvenance) verifyInspectionProvenance(userId, input.inspectionProvenance, input.captureKey);
   else await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, normalizeCognitionSourceRefsForWrite(input.sourceRefs));
   // 更新型候选的类型必须取自目标资产；否则确认闸门会永久拒绝。
   const alignedType = await alignUpdateCandidateType(userId, {
@@ -1687,7 +1786,7 @@ export async function saveRecallCandidate(userId: string, input: SaveRecallCandi
 }
 
 async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCandidateInput): Promise<RecallCandidateRecord> {
-  if (input.proposalTarget !== undefined && !['cognition', 'ontology', 'joint'].includes(input.proposalTarget)) throw new Error('invalid formation target');
+  if (input.proposalTarget !== undefined && !['cognition', 'ontology', 'joint', 'skill'].includes(input.proposalTarget)) throw new Error('invalid formation target');
   if (input.formationProposalId !== undefined && (!safeId(input.formationProposalId) || input.formationProposalId.length > 160)) throw new Error('invalid formation identity');
   if (input.proposalTarget === 'joint' && !input.ontologyFormation) throw new Error('joint suggestion requires ontology changes');
   if (input.proposalTarget === 'ontology' && (!input.ontologyFormation || (!input.ontologyFormation.actions.length && !input.ontologyFormation.blockedReasons.length) || input.targetAssetId
@@ -1710,9 +1809,11 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ? await verifyHumanInstructionCandidate(userId, input, { newWrite: true }) : undefined;
   const stockOrganizationProvenance = input.stockOrganizationProvenance
     ? await verifyStockOrganizationCandidate(userId, input, { newWrite: true }) : undefined;
+  const kstarProvenance = input.kstarProvenance
+    ? await verifyKstarFormationCandidate(userId, input, { newWrite: true }) : undefined;
   const oldContentPlan = input.oldContentPlan ? formationOldContentPlanSchema.parse(input.oldContentPlan) : undefined;
   if (input.contentOrganization) await verifyContentOrganization(userId, input, true);
-  const captureProvenance = input.contentOrganization || humanInstructionProvenance || stockOrganizationProvenance ? undefined : await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, sourceRefs);
+  const captureProvenance = input.contentOrganization || kstarProvenance || humanInstructionProvenance || stockOrganizationProvenance || input.inspectionProvenance ? undefined : await verifyCaptureProvenanceForWrite(userId, input.captureProvenance, sourceRefs);
   const hasExplicitValue = Object.prototype.hasOwnProperty.call(input, 'value');
   const hasExplicitAction = Object.prototype.hasOwnProperty.call(input, 'suggestedAction');
   const suggestedAction = requireCandidateAction(input.suggestedAction);
@@ -1730,13 +1831,14 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     learningSignal ? JSON.stringify(learningSignal) : undefined,
     learningProvenance ? JSON.stringify(learningProvenance) : undefined,
     captureProvenance ? JSON.stringify(captureProvenance) : undefined,
+    kstarProvenance ? JSON.stringify(kstarProvenance) : undefined,
     input.formationComparison ? JSON.stringify(input.formationComparison) : undefined,
     oldContentPlan ? JSON.stringify(oldContentPlan) : undefined,
   ]);
   const captureKey = input.captureKey === undefined
     ? undefined
     : boundedText(input.captureKey, 'capture key', 160, true);
-  const persistedOrigin = input.contentOrganization ? 'organization' as const : stockOrganizationProvenance ? 'stock_organization' as const : humanInstructionProvenance ? 'human_instruction' as const : 'capture' as const;
+  const persistedOrigin = input.admittedKstarCrystallization || kstarProvenance ? 'kstar' as const : input.contentOrganization ? 'organization' as const : stockOrganizationProvenance ? 'stock_organization' as const : humanInstructionProvenance ? 'human_instruction' as const : 'capture' as const;
   if (captureKey && !safeId(captureKey)) throw new Error('invalid capture key');
   if (humanInstructionProvenance && (!captureKey || candidateIdForCaptureKey(captureKey) !== humanInstructionProvenance.candidateId)) throw new Error('human creation candidate identity mismatch');
   // One pool snapshot serves the captureKey resume, fingerprint dedupe and the
@@ -1902,14 +2004,18 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     ...(captureKey ? { captureKey } : {}),
     ...(input.contentOrganization ? { contentOrganization: input.contentOrganization } : {}),
     ...(captureProvenance ? { captureProvenance } : {}),
+    ...(kstarProvenance ? { kstarProvenance } : {}),
     ...(humanInstructionProvenance ? { humanInstructionProvenance } : {}),
     ...(stockOrganizationProvenance ? { stockOrganizationProvenance } : {}),
+    ...(input.inspectionProvenance ? { inspectionProvenance: input.inspectionProvenance } : {}),
     // 写入侧显式落 origin：新记录落盘即带统一
     // 来源标记，读时推导只服务旧记录；与推导规则同源（provenance > 前缀 >
     // 教学引用 > capture），两处规则由 deriveCandidateOrigin 单点维护。
     ...(persistedOrigin ? { origin: persistedOrigin } : {}),
     ...(input.spaceId && safeId(input.spaceId) ? { spaceId: input.spaceId } : {}),
     ...(scopePolicy ? { scopePolicy } : {}),
+    ...(input.admittedKstarCrystallization || kstarProvenance ? { kstarAdmitted: true as const } : {}),
+    ...(input.crystallizationGate ? { crystallizationGate: input.crystallizationGate } : {}),
     ...(taskRunId ? { taskRunId } : {}),
     ...(targetAssetId ? { targetAssetId } : {}),
     ...(targetVersionUsed ? { targetVersionUsed } : {}),
@@ -3116,22 +3222,91 @@ export function recoverRecallCandidatePromotion(userId: string, candidateId: str
   return withRecallCandidatePromotionLock(userId, () => recoverCommittedCandidatePromotion(userId, candidateId));
 }
 
+/** 两家模型（2026-11-11 拍板）：template/skill_method 候选确认时改道进 SKILL 家，
+ *  不再走 ability-assets（迁移后只读）。返回的 asset 是只读投影——落盘正文在
+ *  技能包目录，本体只存 reference 指针。 */
+async function promoteSkillDomainCandidate(
+  userId: string,
+  candidate: RecallCandidateRecord,
+): Promise<RecallCandidatePromotionResult> {
+  const { writeSkillFromCandidate } = await import('../cognition/skill-formation');
+  const formed = await writeSkillFromCandidate(userId, candidate);
+  const targetRef = `recall_candidate:${candidate.id}`;
+  const decisionId = candidate.reviewDecisionId
+    ?? (await listReviewDecisions(userId, targetRef)).find((row) => row.idempotency_key === `skill-formation-${candidate.id}`)?.decision_id
+    ?? `rd_${genId12()}`;
+  const existingDecision = (await listReviewDecisions(userId, targetRef)).find((row) => row.decision_id === decisionId);
+  const decision = existingDecision ?? await writeReviewDecision(userId, {
+    targetRef,
+    decisionId,
+    decisionType: 'accept',
+    decision: 'confirm_skill_formation',
+    actor: 'user',
+    scope: candidate.suggestedScope,
+    idempotencyKey: `skill-formation-${candidate.id}`,
+  });
+  const row = await updateRecallJsonRecord(userId, 'candidates', candidate.id, (current) => {
+    if (!current) throw recallCandidateError('recall_candidate_not_found', 'recall candidate not found');
+    const saved = asCandidate(current);
+    if (saved.status === 'confirmed' || saved.status === 'integrated') return saved;
+    return { ...saved, status: 'confirmed' as const, promotedAssetId: formed.skillId, reviewDecisionId: decisionId, updatedAt: new Date().toISOString() };
+  });
+  const saved = asCandidate(row);
+  const now = new Date().toISOString();
+  const asset = {
+    schemaVersion: 2, ownerId: userId, id: formed.skillId, candidateId: candidate.id,
+    type: candidate.suggestedType, title: candidate.summary, statement: candidate.judgment,
+    evidenceRefs: candidate.evidenceRefs,
+    ...(candidate.applicableWhen?.length ? { applicableWhen: candidate.applicableWhen } : {}),
+    ...(candidate.forbiddenWhen?.length ? { forbiddenWhen: candidate.forbiddenWhen } : {}),
+    scope: candidate.suggestedScope, status: 'active', lifecycleStatus: 'user_confirmed_unverified', maturity: 'bud',
+    version: '1', activeVersion: '1', createdAt: now, updatedAt: now,
+  } as unknown as RecallAbilityAssetRecord;
+  return {
+    candidate: saved,
+    asset,
+    decision,
+    receipt: {
+      assetId: formed.skillId, assetType: candidate.suggestedType, version: '1',
+      lifecycleStatus: 'user_confirmed_unverified', scope: candidate.suggestedScope,
+      sourceRefs: candidate.sourceRefs, reviewDecisionId: decisionId,
+    },
+  };
+}
+
 export async function promoteRecallCandidate(
   userId: string,
   candidateId: string,
   options: PromoteRecallCandidateOptions & AbilityAssetRelationContract = {},
 ): Promise<RecallCandidatePromotionResult> {
+  // SKILL 家改道（仅两家迁移生效后）：迁移前 ability-assets 仍可写、旧行为不变；
+  // 迁移后 template/skill_method 候选确认改写技能包（夜间 system 角色不放行，
+  // SKILL 正文人工门恒 confirm）。
+  {
+    const migrated = loadCognitionStoreSync(userId).compatibility?.twoHomes !== undefined;
+    const preliminary = migrated ? await readRecallCandidate(userId, candidateId).catch(() => undefined) : undefined;
+    if (preliminary
+      && (preliminary.suggestedType === 'template' || preliminary.suggestedType === 'skill_method')
+      && preliminary.proposalTarget !== 'ontology') {
+      if (options.actor === 'system') {
+        throw recallCandidateError('skill_candidate_requires_user_confirmation', 'SKILL 正文结晶需人工确认，夜间不自动写入');
+      }
+      return promoteSkillDomainCandidate(userId, preliminary);
+    }
+  }
+  // 两家迁移完成后，资产晋升分支不再接受任何新确认。已确认的历史候选只走
+  // 只读恢复；未完成候选必须重新生成为 ontology/skill 提案。
+  if (cognitionAbilityAssetsRetired(userId)) {
+    const current = await readRecallCandidate(userId, candidateId);
+    if (!(current.status === 'confirmed' && current.promotedAssetId)) {
+      throw recallCandidateError(
+        TWO_HOMES_TARGET_RETIRED_CODE,
+        '资产库已退役：这条候选不能再确认为资产。请从本体或 SKILL 入口重新保存。',
+      );
+    }
+  }
   if (options.actor === 'system') {
-    // Repair an existing commit without granting new work or spending model
-    // calls after opt-out. Fresh semantic assessment happens before the grant
-    // lock; the locked write path accepts only its unchanged proof.
-    const recovered = await recoverRecallCandidatePromotion(userId, candidateId);
-    if (recovered) return recovered;
-    const candidate = await readRecallCandidate(userId, candidateId);
-    const review = await evaluateNightlyAutomaticApproval(userId, candidate, { signal: options.signal });
-    if (!review.eligible) throw new NightlyAutomaticApprovalHeldError(review.reasons);
-    return withCognitionCommitLifetime(userId, options.signal, () =>
-      withRecallAutoApprovalLock(userId, () => promoteRecallCandidateWithGrant(userId, candidateId, options)));
+    throw new Error('automatic asset promotion is retired; use KSTAR evolution');
   }
   return promoteRecallCandidateWithGrant(userId, candidateId, options);
 }
@@ -3260,10 +3435,7 @@ async function promoteRecallCandidateWithGrant(
     throw error;
   }
   if (options.actor === 'system') {
-    if (options.forceCreateSimilar || options.confirmBaselineVersion || options.decisionType === 'modify'
-      || options.ontologyRefs || options.scopePolicy || options.causalRule || options.profileTarget
-      || Object.keys(optionSemantics).length || Object.keys(relationContract).length) throw new PromotionPausedError('automatic_confirmation_cannot_override_candidate');
-    await requireNightlyAutomaticApproval(userId, preflight);
+    throw new PromotionPausedError('automatic asset promotion is retired');
   }
   // 版本组防分裂闸门：用户确认 create 候选时若与现有资产语义
   // 高度相似，先问一句（专用错误码）——前端提示"新条目还是改为更新"，确认
@@ -3356,7 +3528,7 @@ async function promoteRecallCandidateWithGrant(
       preferredTitle: preflight.summary || '',
       statement: plannedCreateStatement,
       type: preflight.suggestedType,
-        reviewedTitle: options.actor !== 'system' && (preflight.origin === 'stock_organization' || preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
+        reviewedTitle: (preflight.origin === 'stock_organization' || preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
     })
     : undefined;
   let plannedUpdate: { statement: string; title: string } | undefined;
@@ -3368,7 +3540,7 @@ async function promoteRecallCandidateWithGrant(
         preferredTitle: preflight.summary || '',
         statement: plannedUpdateStatement,
         type: preflight.suggestedType,
-        reviewedTitle: options.actor !== 'system' && (preflight.origin === 'stock_organization' || preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
+        reviewedTitle: (preflight.origin === 'stock_organization' || preflight.origin === 'manual' || preflight.origin === 'human_instruction' || Boolean(preflight.userModifiedAt)),
       }),
     };
   }
@@ -3489,7 +3661,7 @@ async function promoteRecallCandidateWithGrant(
     if (candidate.status === 'confirmed') throw new Error('confirmed candidate has no recoverable committed asset');
     assertPromotionContentWithinContract(candidate);
     await verifyCandidateFormationForPromotion(userId, candidate);
-    const automaticReview = options.actor === 'system' ? await requireNightlyAutomaticApproval(userId, candidate) : undefined;
+    const automaticReview = undefined;
     assertCandidateNotInOntologyHandoff(candidate);
     if (isTerminalCandidate(candidate.status)) {
       throw new RecallCandidateStateError(RECALL_CANDIDATE_TERMINAL_ERROR_CODE, 'recall candidate is terminal', candidate.status);

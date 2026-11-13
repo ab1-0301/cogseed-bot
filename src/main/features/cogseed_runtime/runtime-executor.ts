@@ -133,6 +133,22 @@ export function createNativeRuntimeExecutor(deps: NativeRuntimeExecutorDeps = {}
       ...(deps.modelAdapter ? { modelAdapter: deps.modelAdapter } : {}),
       ...(toolRunner ? { toolRunner } : {}),
       maxToolRounds: deps.maxToolRounds ?? maxToolRoundsForRuntimeRequest(request),
+      forecastSink: async ({ request: kernelRequest, envelope, frozenAt }) => {
+        const { appendActionSnapshots } = await import('../kstar/action-snapshot');
+        await appendActionSnapshots(kernelRequest.userId, kernelRequest, envelope, { frozenAt });
+      },
+      memoryExtractor: async ({ request: kernelRequest, finalText }) => {
+        const { appendRuntimeObservationRef, listActionSnapshots } = await import('../kstar/action-snapshot');
+        const snapshots = await listActionSnapshots(kernelRequest.userId, kernelRequest.runtimeSessionId);
+        await appendRuntimeObservationRef(kernelRequest.userId, {
+          runtimeSessionId: kernelRequest.runtimeSessionId,
+          requestId: kernelRequest.requestId,
+          ...(kernelRequest.traceId ? { traceId: kernelRequest.traceId } : {}),
+          forecastIds: snapshots.map((snapshot) => snapshot.id),
+          finalTextChars: finalText.length,
+          observationRefs: [`runtime:${kernelRequest.runtimeSessionId}:${kernelRequest.requestId}`],
+        });
+      },
     });
     for await (const event of kernel.run(kernelRequest, opts)) {
       yield kernelEventToRuntimeEnvelope(event);

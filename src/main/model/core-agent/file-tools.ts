@@ -61,6 +61,7 @@ import { sensitivePathReasons } from '../../features/local_access_policy';
 import { requestBashDecision } from './bash-permissions';
 import { macosTccSensitivePath } from '../../util/macos-tcc';
 import { parseSkillPath } from '../../features/expert_signals/skill_path';
+import type { SkillInvokeTrigger } from '../../features/expert_signals/types';
 import { isSkillEnabled } from '../../features/component_enabled';
 import { recordRead } from './read-tracker';
 import { logErrorRef, logPathRef, maskId } from '../../util/log-redact';
@@ -136,7 +137,7 @@ export interface FileToolsOpts {
    *  three skill roots (System A.custom / A.platform / B). Bus collects
    *  per turn for the `skill_invoked` signal. Pure callback — exceptions
    *  swallowed, never blocks the tool result. */
-  onSkillInvoked?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B', trigger: 'read_file') => void;
+  onSkillInvoked?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B', trigger: SkillInvokeTrigger) => void;
 }
 
 /**

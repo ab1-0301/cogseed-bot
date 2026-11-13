@@ -4,6 +4,7 @@ import { checkedStockOrganizationRevision } from './stock-organization-provenanc
 import { z } from 'zod';
 import { withCognitionSourceDependency } from '../cognition_bridge';
 import { applyOntologyCommand, intervalsOverlap, moduleCanUse, sameValue, validateOntologyCommand, type OntologyAction } from '../cognition/ontology/commands';
+import { attachOntologyCandidateAlias } from '../cognition/ontology/ontology-candidate-alias';
 import { boundedJson, emptyOntologyDocument, isCalendarDate, OntologyError, validateOntologyId, validateOntologyRecord, type OntologyAssertion, type OntologyDocument, type OntologyRecord, type OntologyValue } from '../cognition/ontology/model';
 import { readOntologyDocument } from '../cognition/ontology/service';
 import { normalizeAbilityAssetOntologyRefs, type CanonicalAbilityAssetOntologyRef } from './ontology-refs';
@@ -13,6 +14,7 @@ import { ontologyModuleVisibleToTask } from '../cognition/ontology/query';
 import { tokenize } from '../search/tokenize';
 import { ontologyScopeViolations as scopeViolations } from '../cognition/ontology/cognition-scope';
 import { ONTOLOGY_RULE_SEMANTICS } from './ontology-rule-semantics';
+import type { RecallCandidateRecord } from './candidate-service';
 
 export interface OntologyBlockedDetail { code: string; message?: string }
 export interface OntologyFormationPlan {
@@ -463,6 +465,8 @@ export async function withOntologyOnlyFormation<T>(userId: string, input: Ontolo
       throw new OntologyError('capacity_exceeded', 'ontology group exceeds confirmation receipt bounds');
     candidate.ontologyHandoff = { status: 'integrated', commandId: plan.commandId,
       recordIds: result.receipt.changedIds, moduleIds, ontologyRevision: result.receipt.revision, committedAt: result.receipt.recordedAt };
+    attachOntologyCandidateAlias(store, candidate as unknown as RecallCandidateRecord,
+      result.receipt.changedIds, result.document, actor);
     if (!result.duplicate) {
       store.pendingJournal ??= [];
       store.pendingJournal.push({ key: `ontology-${plan.commandId}`, line: { at: now, kind: 'ontology', receipt: result.receipt } });

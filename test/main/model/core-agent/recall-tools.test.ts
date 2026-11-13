@@ -71,6 +71,20 @@ async function seedAsset(
 }
 
 describe('recall search_ability_assets tool', () => {
+  it('main conversation suite omits the legacy asset reader but keeps ontology relations and adoption reporting', async () => {
+    const { createRecallToolSuite } = await import('../../../../src/main/model/core-agent/recall-tools');
+    const suite = createRecallToolSuite({
+      userId: TEST_UID,
+      turnId: 'turn-main-surface',
+      onAssetUsageClaim: () => {},
+      includeLegacyAssetSearch: false,
+    });
+    const names = suite.tools.map((tool) => tool.name);
+    expect(names).not.toContain('search_ability_assets');
+    expect(names).toContain('ontology_query');
+    expect(names).toContain('report_ability_asset_usage');
+  });
+
   it('returns and validates the complete long cognition including its final restrictions before recording a full-version read', async () => {
     const tail = '末尾限制：仅用于人工审核，不授权发布；证据不足时应停止判断。';
     const body = '逐项保存本次判断的原始依据，并标明不能确定的部分。'.repeat(110) + tail;

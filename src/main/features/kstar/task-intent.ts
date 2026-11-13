@@ -6,11 +6,13 @@ import { createLogger } from '../../logger';
  * must not rely on the user phrasing requests as "formal tasks": ordinary
  * user wording like "审查一下 X" must still surface a routing hint.
  *
- * This is DETERMINISTIC and advisory only: it never writes KStar state and
- * never blocks anything. It detects task-shaped user messages (goal +
- * deliverable/action signal, not greeting/thanks/status/trivia) so the
- * host can nudge the Commander to consider KStar tracking instead of
- * silently skipping it (the observed default).
+ * This is DETERMINISTIC and advisory only: detection never writes KStar
+ * state and never blocks anything. It detects task-shaped user messages
+ * (goal + deliverable/action signal, not greeting/thanks/status/trivia) so
+ * the host can nudge the Commander to consider KStar tracking instead of
+ * silently skipping it (the observed default). The one deterministic write
+ * is closeOpenTaskFromClosingIntent: the user's own closing words are the
+ * acceptance evidence, executed through the unified control entry.
  */
 
 const log = createLogger('kstar.task-intent');
@@ -34,6 +36,19 @@ const TASK_SIGNALS = [
   /(审查|分析|检查|修复|实现|开发|编写|创建|生成|总结|调研|评估|设计|重构|优化|迁移|部署|测试|验证|对比|梳理|整理|翻译|解释|排查|调试|构建|写|做|完成|处理|解决|研究|规划|评审|验收|输出|提交|推送)/,
   /(report|review|analy|fix|implement|build|create|write|design|refactor|optimize|migrate|deploy|test|verify|investigat|debug|summar|draft|prepare|audit|evaluate|research|plan|document)/i,
 ];
+
+/** 文档型研究请求：问句形态（「你看过…文件吗」「你看下这份文档」）同样是有
+ *  交付物的任务——读完给结论。名词必须落在文件/文档类上，避免「看一下天气」
+ *  这类随口问答被误当任务。 */
+const RESEARCH_SIGNALS = [
+  /(看|读|查|翻)(过|一下|下|一遍)?[^。！？\n]{0,40}(文件|文档|资料|目录|材料|报告|规范|说明|方案|文章)/,
+  /(文件|文档|资料|目录|材料|报告|规范|说明|方案|文章)[^。！？\n]{0,20}(里|中)[^。！？\n]{0,20}(核心|要点|重点|结论|思想|思路|内容|怎么)/,
+  /(read|look at|check|review|go through)[^.!?\n]{0,40}(file|document|doc|folder|material|report|spec|article)/i,
+];
+
+function hasTaskSignal(text: string): boolean {
+  return TASK_SIGNALS.some((pattern) => pattern.test(text)) || RESEARCH_SIGNALS.some((pattern) => pattern.test(text));
+}
 
 /** Closing intent: the user says the open task is DONE. Deterministic and
  *  checked BEFORE the trivial filter so "完成/搞定/结束" closes the open
@@ -75,7 +90,7 @@ export function isObviouslyTrivial(text: string | undefined): boolean {
   // "分析一下竞品的进度报告怎么写"). A message carrying a goal verb or a
   // deliverable noun is never OBVIOUSLY trivial: one extra judge round trip
   // is cheap, silently dropping the task's governance is not.
-  return !TASK_SIGNALS.some((pattern) => pattern.test(trimmed));
+  return !hasTaskSignal(trimmed);
 }
 
 /** Closed set of yes/no acknowledgements. Trailing particles (了/吧/呀) and
@@ -143,34 +158,25 @@ export function isAnswerLikeConfirmation(text: string | undefined): boolean {
 export function detectTaskIntent(text: string | undefined): TaskIntentResult {
   const trimmed = String(text || '').replace(/\s+/g, ' ').trim();
   if (isObviouslyTrivial(trimmed)) return { isTask: false };
-  const signal = TASK_SIGNALS.find((pattern) => pattern.test(trimmed));
-  if (!signal) return { isTask: false };
+  if (!hasTaskSignal(trimmed)) return { isTask: false };
   if (trimmed.length < MIN_TASK_TEXT) return { isTask: false };
   return { isTask: true, reason: 'task signal detected' };
 }
 
 /** Render the routing note appended to the Commander system prompt.
- *  `hostOpenedTask` must reflect what host routing ACTUALLY did for this
- *  turn's user message. The world model owns the whole governed lifecycle:
- *  task, projection, and forecast are all host-side (auto-forecast), so the
- *  note only informs the Commander — it never instructs a kstar_control
- *  call (that tool is no longer in the Commander's surface). When the host
- *  did NOT open a task, the note must not claim tracked state that doesn't
- *  exist. */
-export function taskIntentHint(
-  text: string | undefined,
-  opts?: { hostOpenedTask?: boolean },
-): string {
+ *  Advisory only: routing is the Commander's own decision, made by the
+ *  result this turn must deliver — it reasons the message in its thinking
+ *  and acts via the kstar_task tool. The note marks messages that may
+ *  need a verifiable result so the decision is made consciously, never as
+ *  a mandate. */
+export function taskIntentHint(text: string | undefined): string {
   try {
     const detected = detectTaskIntent(text);
     if (!detected.isTask) return '';
-    const hostOpened = opts?.hostOpenedTask === true;
     return [
       '',
       '## Host routing note',
-      hostOpened
-        ? 'The host has already tracked this task (KStar task + confirmed projection + world-model forecast). Governance is handled automatically — just execute the work.'
-        : 'This message looks task-shaped. The host did not open a governed KStar task for it (routing judged it non-task or the judgement was unavailable), so this turn runs ungoverned.',
+      'This message may require a verifiable/persistent result (reading files or documents to analyze counts). If this turn will deliver such a result, open the KSTAR loop with the kstar_task tool BEFORE the first tool call (or finish the open one); a transient answer stays direct — the decision is yours, not the host\'s.',
       '',
     ].join('\n');
   } catch (error) {
@@ -186,4 +192,44 @@ export function isExplicitTaskContinuation(text: string | undefined): boolean {
   const value = String(text || '').trim();
   return /^(?:请)?(?:继续|接着)(?:处理|修复|完成|执行)?(?:当前|这个|上面的?)任务[。.!！]?$/u.test(value)
     || /^continue (?:the )?current task[.!]?$/i.test(value);
+}
+
+/** 确定性收尾：用户自己的结束语就是验收依据（R04 验收由用户定），原文带
+ *  消息 id 记入 acceptanceEvidence，走统一 finish 入口；无开放任务则无操作。 */
+export async function closeOpenTaskFromClosingIntent(
+  uid: string,
+  cid: string,
+  messageText: string | undefined,
+  sourceMessageId: string | undefined,
+  workspaceId?: string,
+): Promise<void> {
+  const { readKstarTaskLifecycle } = await import('./lifecycle-adapter');
+  const lifecycle = await readKstarTaskLifecycle(uid, cid);
+  const openRequirement = lifecycle.requirement && lifecycle.requirement.status === 'open'
+    ? lifecycle.requirement
+    : undefined;
+  if (!openRequirement) return;
+  const { executeKstarControl } = await import('./control-service');
+  const excerpt = String(messageText || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+  await executeKstarControl(
+    {
+      userId: uid,
+      conversationId: cid,
+      ...(sourceMessageId ? { sourceMessageId } : {}),
+      ...(workspaceId ? { workspaceId } : {}),
+      allowedToolNames: new Set(['kstar_control']),
+    },
+    {
+      operation: 'finish',
+      idempotencyKey: `host-close-${cid}-${sourceMessageId || Date.now()}`,
+      result: {
+        finalStatus: 'completed',
+        finalText: String(messageText || '').slice(0, 4_000),
+        producedFiles: [],
+        acceptanceEvidence: [`用户收尾消息${sourceMessageId ? `（${sourceMessageId}）` : ''}：${excerpt}`],
+        closeReason: 'user_complete',
+      },
+    },
+  );
+  log.info('kstar closing intent closed open task', { requirementId: openRequirement.id });
 }

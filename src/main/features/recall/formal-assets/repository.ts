@@ -33,6 +33,7 @@ export function toFormalAsset(record: RecallAbilityAssetRecord): FormalAbilityAs
   return {
     assetId: record.id,
     assetType: record.type,
+    ...(record.home ? { home: record.home, homeKind: record.homeKind ?? (record.home === 'skill' ? 'bundle' : 'assertion') } : {}),
     owner: record.ownerId,
     version: record.version,
     lifecycleStatus: record.lifecycleStatus,
@@ -79,7 +80,8 @@ export async function listFormalAssets(
   const raw = filter.spaceId
     ? await listAbilityAssetsForSpace(userId, filter.spaceId)
     : await listAbilityAssets(userId);
-  let records = keepFormalOnly(raw);
+  // 旧资产壳只服务历史 citation / 投影 / 授权，不再作为资产库条目出现。
+  let records = keepFormalOnly(raw.filter((record) => record.legacyAlias !== true));
   if (filter.assetType) records = records.filter((record) => record.type === filter.assetType);
   if (filter.activeOnly) records = records.filter((record) => record.status === 'active');
   return records.map(toFormalAsset);

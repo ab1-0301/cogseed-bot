@@ -55,6 +55,9 @@ function validateEpisode(userId: string, episodeId: string, value: unknown): Kst
     (record.reuseTurnIdsTruncated !== undefined && record.reuseTurnIdsTruncated !== true) ||
     (record.taskId !== undefined && (typeof record.taskId !== 'string' || !safeId(record.taskId))) ||
     (record.requirementId !== undefined && (typeof record.requirementId !== 'string' || !safeId(record.requirementId))) ||
+    // 新引用字段同样要过完整性闸：坏 id 让复盘/归因按悬空引用查空。
+    (record.forecastId !== undefined && (typeof record.forecastId !== 'string' || !safeId(record.forecastId))) ||
+    (record.runtimeSessionId !== undefined && (typeof record.runtimeSessionId !== 'string' || !safeId(record.runtimeSessionId))) ||
     typeof record.t.userGoal !== 'string' || !record.t.userGoal ||
     !Array.isArray(record.k.memoryRefs) ||
     !Array.isArray(record.k.contextRefs) ||

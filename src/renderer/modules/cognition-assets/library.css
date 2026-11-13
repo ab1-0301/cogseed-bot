@@ -97,3 +97,6 @@
 #ca-root .ca-layout-overview:has(.ca-library-detail.is-drawer-open) { contain:none; }
 #ca-root .ca-app button.ca-library-scrim.ui-button { background:var(--color-scrim); box-shadow:none; padding:0; border-radius:0; }
 #ca-root .ca-app .ca-library-detail .btn:disabled { opacity:.45; cursor:not-allowed; }
+#ca-root .ca-app .ca-skill-detail { padding:var(--space-4); overflow:auto; max-height:70vh; }
+#ca-root .ca-app .ca-skill-detail .ca-detail-head { display:flex; align-items:flex-start; justify-content:space-between; gap:var(--space-3); }
+#ca-root .ca-app .ca-skill-body { white-space:pre-wrap; word-break:break-word; font-family:var(--font-mono, monospace); font-size:var(--font-size-2); border:1px solid var(--ca-line); border-radius:var(--radius-card); padding:var(--space-3); max-height:52vh; overflow:auto; }

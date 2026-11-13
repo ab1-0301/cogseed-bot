@@ -28,7 +28,7 @@ describe('shared complete cognition content', () => {
     expect(html).toContain(asset.statement);
     expect(html).not.toContain(live.statement);
     loaded.ns.api.call = vi.fn();
-    await loaded.ns.activityController.handleClick({ dataset: { act: 'activity-approval', id: proposal.id, decision: 'confirm' }, getAttribute: () => null });
+    await loaded.ns.activityController.handleClick({ dataset: { act: 'activity-approval', id: proposal.id, decision: 'confirm' }, getAttribute: () => null, setAttribute: () => undefined });
     expect(loaded.ns.api.call).not.toHaveBeenCalled();
   });
   it('keeps a missing baseline unavailable and retains defer/reject actions', () => {
@@ -65,7 +65,7 @@ describe('shared complete cognition content', () => {
     const loaded = loadCognitionAssets({ assets: [{ ...asset, activeVersion: '1' }], assetApprovals: [proposal],
       assetVersions: { assetId: asset.id, versions: [{ version: '2', snapshot: asset }] } }, { name: 'activity', approvalId: proposal.id });
     loaded.ns.api.call = vi.fn();
-    await loaded.ns.activityController.handleClick({ dataset: { act: 'activity-approval', id: proposal.id, decision: 'confirm' }, getAttribute: () => null });
+    await loaded.ns.activityController.handleClick({ dataset: { act: 'activity-approval', id: proposal.id, decision: 'confirm' }, getAttribute: () => null, setAttribute: () => undefined });
     expect(loaded.ns.api.call).not.toHaveBeenCalled();
   });
   it('shows a saved candidate from its decision snapshot, with the same source and boundary sections', () => {
@@ -104,7 +104,7 @@ it('does not replace an unavailable version read with the live record', async ()
       assetVersions: { assetId: asset.id, ...state } }, { name: 'activity', approvalId: proposal.id });
     expect(loaded.render()).toContain('原版本内容不可用');
     loaded.ns.api.call = vi.fn();
-    await loaded.ns.activityController.handleClick({ dataset: { act: 'activity-approval', id: proposal.id, decision: 'confirm' }, getAttribute: () => null });
+    await loaded.ns.activityController.handleClick({ dataset: { act: 'activity-approval', id: proposal.id, decision: 'confirm' }, getAttribute: () => null, setAttribute: () => undefined });
     expect(loaded.ns.api.call).not.toHaveBeenCalled();
   }
 });

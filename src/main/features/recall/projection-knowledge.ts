@@ -200,7 +200,7 @@ export async function loadOntologyAssets(
   let hasPersonalAssetRecords = false;
   try {
     const { listAbilityAssets } = await import('./asset-service');
-    const personalRecords: RecallAbilityAssetRecord[] = (await listAbilityAssets(userId))
+    const personalRecords: RecallAbilityAssetRecord[] = (await listAbilityAssets(userId, { includeLegacyAliases: true }))
       .filter((asset) => asset.type === 'personal');
     personalAssetStoreRead = true;
     hasPersonalAssetRecords = personalRecords.length > 0;

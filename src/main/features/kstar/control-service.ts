@@ -20,7 +20,9 @@ import {
 import type {
   KstarCompletionEvidence,
   KstarConversationTaskStateRecord,
+  KstarEvidenceItem,
   KstarExpectedResult,
+  KstarForecastCheck,
   KstarRequirementRecord,
   KstarTaskRecord,
 } from './requirement-types';
@@ -198,11 +200,48 @@ function forecastProposal(value: unknown): KstarForecastProposal {
   };
 }
 
+function evidenceItems(value: unknown): KstarEvidenceItem[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || !value.length || value.length > 24) throw new ControlInputError('result.evidenceItems is invalid');
+  return value.map((item) => {
+    if (!plain(item)) throw new ControlInputError('result.evidenceItems is invalid');
+    const kind = String(item.kind || '');
+    if (!['artifact', 'reply_excerpt', 'check', 'general'].includes(kind)) throw new ControlInputError('result.evidenceItems.kind is invalid');
+    const body = text(item.text, 'result.evidenceItems.text', 1_000, true)!;
+    return { kind: kind as KstarEvidenceItem['kind'], text: body };
+  });
+}
+
+function forecastCheck(value: unknown): KstarForecastCheck | undefined {
+  if (value === undefined) return undefined;
+  if (!plain(value)) throw new ControlInputError('result.forecastCheck is invalid');
+  const verdict = String(value.verdict || '');
+  if (!['met', 'not_met', 'unknown', 'partial'].includes(verdict)) throw new ControlInputError('result.forecastCheck.verdict is invalid');
+  if (!Array.isArray(value.items) || !value.items.length || value.items.length > 24)
+    throw new ControlInputError('result.forecastCheck.items is invalid');
+  const items = value.items.map((item) => {
+    if (!plain(item)) throw new ControlInputError('result.forecastCheck.items is invalid');
+    const itemVerdict = String(item.verdict || '');
+    if (!['met', 'not_met', 'unknown'].includes(itemVerdict)) throw new ControlInputError('result.forecastCheck.items.verdict is invalid');
+    return {
+      signal: text(item.signal, 'result.forecastCheck.signal', 300, true)!,
+      verdict: itemVerdict as KstarForecastCheckItemVerdict,
+      ...(text(item.evidence, 'result.forecastCheck.evidence', 1_000) ? { evidence: text(item.evidence, 'result.forecastCheck.evidence', 1_000) } : {}),
+    };
+  });
+  const computed = items.every((item) => item.verdict === 'met') ? 'met'
+    : items.some((item) => item.verdict === 'not_met') ? 'not_met'
+      : items.every((item) => item.verdict === 'unknown') ? 'unknown' : 'partial';
+  if (computed !== verdict) throw new ControlInputError('result.forecastCheck.verdict does not match its items');
+  return { verdict: verdict as KstarForecastCheck['verdict'], items };
+}
+type KstarForecastCheckItemVerdict = KstarForecastCheck['items'][number]['verdict'];
+
 function resultProposal(value: unknown): KstarResultProposal | undefined {
   if (value === undefined) return undefined;
   if (!plain(value)) throw new ControlInputError('result proposal is invalid');
   const finalStatus = value.finalStatus;
-  if (finalStatus !== undefined && !['completed', 'failed', 'cancelled', 'timed_out'].includes(String(finalStatus))) {
+  if (finalStatus !== undefined && !['completed', 'failed', 'cancelled', 'timed_out', 'waiting_confirmation'].includes(String(finalStatus))) {
     throw new ControlInputError('result.finalStatus is invalid');
   }
   return {
@@ -214,6 +253,8 @@ function resultProposal(value: unknown): KstarResultProposal | undefined {
     ...(stringList(value.acceptanceEvidence, 'result.acceptanceEvidence', 24, 1_000)
       ? { acceptanceEvidence: stringList(value.acceptanceEvidence, 'result.acceptanceEvidence', 24, 1_000) }
       : {}),
+    ...(evidenceItems(value.evidenceItems) ? { evidenceItems: evidenceItems(value.evidenceItems) } : {}),
+    ...(forecastCheck(value.forecastCheck) ? { forecastCheck: forecastCheck(value.forecastCheck) } : {}),
     ...(text(value.closeReason, 'result.closeReason', 1_000) ? { closeReason: text(value.closeReason, 'result.closeReason', 1_000) } : {}),
   };
 }
@@ -369,16 +410,6 @@ async function upsertState(
     if (!title || !goalText) throw new ControlInputError('Task title and Requirement goal are required');
 
     if (requirement && requirement.status === 'open') {
-      try {
-        const { precipitateRequirementLevel } = await import('./task-level-precipitation');
-        await precipitateRequirementLevel(context.userId, requirement);
-      } catch (error) {
-        log.warn('requirement-level precipitation on task switch degraded', {
-          userId: context.userId,
-          requirementId: requirement.id,
-          error: (error as Error).message,
-        });
-      }
       assertKstarTransition('requirement', requirement.status, 'waiting_review');
       await replaceKstarRequirement(context.userId, {
         ...requirement,
@@ -607,10 +638,27 @@ async function finish(
   const { task, requirement } = await currentRecords(context, state);
   if (!task || !requirement) throw new ControlInputError('an active Task and Requirement are required');
   const now = nowIso();
+  const producedFiles = result?.producedFiles || [];
+  const acceptanceEvidence = result?.acceptanceEvidence || [];
+  // R04/C2：completed 是验收断言，没有验收依据只能记 unknown（unknown≠成功）；
+  // 负向终态（failed/cancelled/timed_out）是确定拒绝，不需要证据。
+  // 模型自己的收口校准说“有信号未达成”时，也不能记 completed。
+  let finalStatus = result?.finalStatus === 'completed' && producedFiles.length === 0 && acceptanceEvidence.length === 0
+    ? undefined
+    : result?.finalStatus;
+  if (finalStatus === 'completed' && result?.forecastCheck?.verdict === 'not_met') finalStatus = 'waiting_confirmation';
+  if (result?.finalStatus === 'completed' && !finalStatus) {
+    log.info('kstar.finish completed claim without acceptance basis recorded as unknown', {
+      cid: maskId(context.conversationId),
+      requirement: maskId(requirement.id),
+    });
+  }
   const completionEvidence: KstarCompletionEvidence = {
-    producedFiles: result?.producedFiles || [],
-    acceptanceEvidence: result?.acceptanceEvidence || [],
-    ...(result?.finalStatus ? { finalStatus: result.finalStatus } : {}),
+    producedFiles,
+    acceptanceEvidence,
+    ...(result?.evidenceItems?.length ? { evidenceItems: result.evidenceItems } : {}),
+    ...(result?.forecastCheck ? { forecastCheck: result.forecastCheck } : {}),
+    ...(finalStatus ? { finalStatus } : {}),
     ...(result?.finalText ? { finalText: result.finalText } : {}),
     ...(result?.closeReason ? { closeReason: result.closeReason } : {}),
   };
@@ -623,7 +671,11 @@ async function finish(
   await replaceKstarTask(context.userId, {
     ...task,
     status: 'closing',
-    closeReason: 'user_complete',
+    // 任务级 closeReason 是枚举；自由文本原因留在 completionEvidence。
+    closeReason: result?.closeReason === 'auto_close_quiet' ? 'auto_close'
+      : result?.closeReason === 'model_finish' ? 'model_finish'
+      : result?.closeReason === 'user moved to a new task' ? 'topic_switch'
+      : 'user_complete',
     updatedAt: now,
   });
   state = {
@@ -634,18 +686,6 @@ async function finish(
     updatedAt: now,
   };
   await replaceConversationTaskState(context.userId, state);
-  // B7: task closure precipitates requirement-level ability assets
-  // (evidence-gated, best-effort, never blocks the closure result).
-  try {
-    const { precipitateRequirementLevel } = await import('./task-level-precipitation');
-    await precipitateRequirementLevel(context.userId, requirement);
-  } catch (error) {
-    log.warn('requirement-level precipitation on finish degraded', {
-      userId: context.userId,
-      requirementId: requirement.id,
-      error: (error as Error).message,
-    });
-  }
   return {
     result: { ok: true, status: 'finished', taskId: task.id, requirementId: requirement.id },
     state,
@@ -691,14 +731,26 @@ async function abandon(
     updatedAt: now,
   };
   await replaceConversationTaskState(context.userId, state);
-  // B7: abandoned requirements still precipitate evidence-gated lessons
-  // (best-effort; failures must never surface from abandon).
+  // 放弃是一个终态，但只有已经形成复盘的 requirement 才有可评估的演进信号；
+  // 没有复盘时由后续补收口/夜间任务处理，不在 abandon 里凭空造卡片。
   if (requirement) {
     try {
-      const { precipitateRequirementLevel } = await import('./task-level-precipitation');
-      await precipitateRequirementLevel(context.userId, requirement);
+      const { readKstarReview } = await import('./review-service');
+      let hasReview = false;
+      for (const episodeId of requirement.episodeIds || []) {
+        if (await readKstarReview(context.userId, episodeId).catch(() => null)) {
+          hasReview = true;
+          break;
+        }
+      }
+      if (hasReview) {
+        const { notifyRequirementSettled } = await import('./evolution-card');
+        await notifyRequirementSettled(context.userId, requirement.id, 'requirement_abandoned');
+        const { scheduleKstarEvolution } = await import('./evolution-evaluate');
+        scheduleKstarEvolution(context.userId, requirement.id, 'requirement_abandoned');
+      }
     } catch (error) {
-      log.warn('requirement-level precipitation on abandon degraded', {
+      log.warn('kstar evolution settle on abandon degraded', {
         userId: context.userId,
         requirementId: requirement.id,
         error: (error as Error).message,
