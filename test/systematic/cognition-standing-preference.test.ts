@@ -32,6 +32,8 @@ async function promotedPreference(overrides: Partial<SaveRecallCandidateInput> =
       record: { kind: 'module', name: '隔离偏好模块', description: '', scope: { kind: 'personal' } } }],
   });
   const { parseOntologyFormationProposal } = await import('../../src/main/features/recall/ontology-formation');
+  const restrictedPolicy = Boolean(overrides.scopePolicy
+    && Object.keys(overrides.scopePolicy).some(key => !['projectIds', 'workspaceIds'].includes(key)));
   const plan = parseOntologyFormationProposal(ontology.readOntologyDocument(uid), 'temporary', {
     reason: '用户明确长期回答偏好', evidence: ['m1'],
     refs: [{ moduleId: 'personal-module', recordId: 'standing-rule', versionPolicy: 'current', sharedBody: true }],
@@ -39,7 +41,8 @@ async function promotedPreference(overrides: Partial<SaveRecallCandidateInput> =
       ? [{ intent: 'update', recordId: 'standing-rule', expectedVersion: ontology.readOntologyDocument(uid).records['standing-rule']!.version,
         sourceLabel: '用户更新长期偏好', patch: { requirement: statement, exception: '日常问候不要强制套用' } }]
       : [{ intent: 'create', recordId: 'standing-rule', sourceLabel: '用户长期偏好原文', record: { kind: 'rule', moduleId: 'personal-module', name: '复杂技术回答顺序',
-      requirement: statement, strength: 'default', condition: null, effect: { kind: 'note' }, exception: '日常问候不要强制套用' } }],
+      requirement: statement, strength: 'default', condition: null, effect: { kind: 'note' }, exception: '日常问候不要强制套用',
+      ...(restrictedPolicy ? { access: 'owner_only' as const } : {}) } }],
   }, statement)!;
   const prepared = await prepareNightlyCandidateInput(uid, { judgment: statement, summary: '复杂技术回答顺序', value: '长期组织复杂技术回答时，保持结论与依据的清晰顺序。',
     suggestedType: 'cognition', contentCategory: 'preference', suggestedScope: 'general', suggestedAction: 'create', sourceRefs: [], rawStatement: true,
@@ -122,7 +125,7 @@ describe('standing preference next ordinary turn', () => {
     expect(await listInjectionReceipts(uid, oldTurn.taskRunId)).toContainEqual(expect.objectContaining({ assetId: first.asset.id, assetVersion: '1', status: 'omitted', reason: 'version_changed' }));
   });
   it('requires current source, project/workspace/role/agent boundaries and forbidden contexts', async () => {
-    const { asset } = await promotedPreference({ ontologyFormation: undefined, scopePolicy: { projectIds: ['proj-a'], workspaceIds: ['space-a'], roleIds: ['role-a'], agentIds: ['commander'] } });
+    const { asset } = await promotedPreference({ scopePolicy: { projectIds: ['proj-a'], workspaceIds: ['space-a'], roleIds: ['role-a'], agentIds: ['commander'] } });
     const prompt = await import('../../src/main/features/recall/prompt-injection');
     const input = { cid: 'scoped-chat', taskRunId: 'scoped-turn', taskText: task, projectId: 'proj-a', workspaceId: 'space-a', roleId: 'role-a', agentId: 'commander' };
     expect((await prompt.buildRecallTurnPromptContext(uid, input)).citations[0]?.assetId).toBe(asset.id);
@@ -150,7 +153,7 @@ describe('standing preference next ordinary turn', () => {
     expect((await prompt.buildRecallTurnPromptContext(uid, { cid: 'edited-chat', taskRunId: 'edited-turn', taskText: task })).citations).toEqual([]);
   });
   it.each(['asset_pause', 'source_pause', 'scope_change'])('fails closed on real $0 while the human review proof is being read', async change => {
-    const { asset } = await promotedPreference({ ontologyFormation: undefined });
+    const { asset } = await promotedPreference();
     const review = await import('../../src/main/features/cognition/review-decision');
     const real = review.readReviewDecision;
     const assets = await import('../../src/main/features/recall/asset-service');
@@ -173,7 +176,7 @@ describe('standing preference next ordinary turn', () => {
     if (change === 'asset_pause') expect(await assets.readAbilityAsset(uid, asset.id)).toMatchObject({ status: 'paused' });
   });
   it('does not use a frozen-only standing snapshot after the live asset is removed', async () => {
-    const { asset } = await promotedPreference({ ontologyFormation: undefined });
+    const { asset } = await promotedPreference();
     const prompt = await import('../../src/main/features/recall/prompt-injection');
     const input = { cid: 'frozen-standing-chat', taskRunId: 'frozen-standing-turn', taskText: task };
     const first = await prompt.buildRecallTurnPromptContext(uid, input);
