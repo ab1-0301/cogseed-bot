@@ -338,7 +338,7 @@
           case 'go-review': router.go({ name: 'activity' }); break;
           case 'go-processed': router.go({ name: 'activity', activityView: 'done', activityDone: '1' }); break;
           case 'go-run-review': {
-            const runId = S.nightly?.lastRun?.runId;
+            const runId = id || S.nightly?.lastRun?.runId;
             if (runId) router.go({ name: 'activity', activityRunId: String(runId) });
             break;
           }

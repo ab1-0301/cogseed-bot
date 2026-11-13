@@ -2908,7 +2908,8 @@
     };
     const banner = bannerState ? `<div class="ca-run-banner is-warn" role="status"><strong>${esc(windowLabels[bannerState] || '')}</strong><span>${esc(bannerNotes[bannerState])}</span></div>` : '';
     const footer = Number(counts.awaiting) > 0 ? `<div class="actions">${window.uiButton({
-      label: T('cognition.nightly_view_awaiting', '查看本轮待确认'), role: 'primary', size: 'sm', attrs: { 'data-act': 'go-run-review' },
+      label: T('cognition.nightly_view_awaiting', '查看本轮待确认'), role: 'primary', size: 'sm',
+      attrs: { 'data-act': 'go-run-review', ...(runDetail?.runId ? { 'data-id': runDetail.runId } : {}) },
     })}</div>` : '';
     let recentBody;
     if (runLoading) recentBody = `<p class="note" role="status">${esc(T('cognition.nightly_loading', '正在读取运行记录…'))}</p>`;
