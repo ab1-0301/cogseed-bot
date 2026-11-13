@@ -6944,8 +6944,8 @@ describe("group_chat bus integration › in-process dispatch (run_worker / dispa
 });
 
 
-describe("group_chat bus integration › Recall asset usage receipt", () => {
-  it("attaches the injected assets as a read-only citation receipt on the commander reply and records usage", async () => {
+describe("group_chat bus integration › Retired asset projection", () => {
+  it("keeps a confirmed legacy projection but omits it from injection and usage when it has no ontology record", async () => {
     const cid = newCid();
     const state = await import("../../../../src/main/features/group_chat/state");
     const bus = await import("../../../../src/main/features/group_chat/bus");
@@ -6988,14 +6988,15 @@ describe("group_chat bus integration › Recall asset usage receipt", () => {
     const messages = await readConversationMessages(cid);
     const reply = messages.find((message) => message.from === "commander" && message.text === "done with receipt");
     expect(reply).toBeTruthy();
-    expect(reply!.recall_citations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ asset_id: asset.id, projection_id: preview.id }),
-      ]),
+    // 旧资产没有本体记录：投影本身保留，但不再注入正文或记 citation。
+    expect(reply!.recall_citations).toBeUndefined();
+    const commanderSid = state.buildGconvSessionId(cid);
+    const commanderCall = [..._recordedCalls].reverse().find((call) => call.sid === commanderSid);
+    expect(commanderCall?.suppliedAbilityAssets || []).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ assetId: asset.id })]),
     );
     const usage = await import("../../../../src/main/features/recall/usage-service");
-    const records = await usage.listRecallUsage(TEST_UID, asset.id);
-    expect(records.length).toBeGreaterThanOrEqual(1);
+    expect(await usage.listRecallUsage(TEST_UID, asset.id)).toHaveLength(0);
   }, BUS_TEST_TIMEOUT_MS);
 
   it("persists the confirmed-projection fallback on the commander reply", async () => {
@@ -12012,4 +12013,3 @@ describe("group_chat bus integration › model-selected asset attachment", () =>
   }, 20_000);
 });
 
-});
