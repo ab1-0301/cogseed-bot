@@ -218,9 +218,9 @@ import {
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
-import { officeCliAvailable, officeCliBinaryPath } from '../features/office/office_engine';
+import { officeCliAvailable } from '../features/office/office_engine';
 import { shell } from 'electron';
-import { DEFAULT_USER_WORKSPACE, WS_ROOT, projectFilesDir, userContextsDir, userLocalRoot, userMarketplaceSkillDir, userSkillsDir } from '../paths';
+import { DEFAULT_USER_WORKSPACE, WS_ROOT, officeCliBinaryPath, projectFilesDir, userContextsDir, userLocalRoot, userMarketplaceSkillDir, userSkillsDir } from '../paths';
 import {
   chatAttachmentDirForConversation,
   chatAttachmentRelPath,
@@ -7530,7 +7530,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     try {
       if (!fs.existsSync(outPath)) {
         const rendered = await renderOfficeToPdf({ absPath: norm, outPath });
-        if (!rendered.ok) return { ok: false, error: rendered.error };
+        if ('error' in rendered) return { ok: false, error: rendered.error };
         _pruneOfficePreviewPdfDir(path.dirname(outPath));
       }
     } catch (err) {
