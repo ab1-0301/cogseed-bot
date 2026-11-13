@@ -123,4 +123,73 @@ describe('KSTAR nightly evolution chain', () => {
     expect(run).toMatchObject({ trigger: 'manual', scanned: 1, evaluated: 1, aborted: true });
     expect(runEvaluate).toHaveBeenCalledTimes(1);
   });
+
+  it('writes a live runtime and a per-item receipt that the console can read', async () => {
+    const now = new Date().toISOString();
+    await seedRequirement('gconv-nightly-receipt', now);
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    const episodes = await import('../../../../src/main/features/kstar/episode-store');
+    const summary = await nightly.runNightlyEvolution(UID, 'manual');
+    const runtime = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'runtime');
+    expect(runtime).toMatchObject({ running: false, done: 1, total: 1 });
+    const receipt = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', summary.runId);
+    expect(receipt.items).toHaveLength(1);
+    expect(receipt.items[0]).toMatchObject({ outcome: 'applied' });
+    const status = await nightly.readNightlyStatus(UID);
+    expect(status.lastRun?.items).toHaveLength(1);
+    expect(status.recentRuns.length).toBeGreaterThan(0);
+    expect(status.window.state).toBe('completed');
+  });
+
+  it('rejects a second concurrent run (single flight)', async () => {
+    const now = new Date().toISOString();
+    await seedRequirement('gconv-nightly-single', now);
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
+    vi.mocked(evaluate.runKstarEvolutionForRequirement).mockImplementationOnce(
+      () => new Promise((resolve) => setTimeout(() => resolve({ status: 'applied' }), 200)),
+    );
+    const first = await nightly.startNightlyEvolution(UID, 'manual');
+    expect(first.accepted).toBe(true);
+    const second = await nightly.startNightlyEvolution(UID, 'manual');
+    expect(second.accepted).toBe(false);
+    expect(second.reason).toBe('already_running');
+    expect(second.runId).toBe(first.runId);
+    await first.pass;
+  });
+
+  it('recovers an interrupted run left by a restart', async () => {
+    const now = new Date().toISOString();
+    await seedRequirement('gconv-nightly-interrupt', now);
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    const episodes = await import('../../../../src/main/features/kstar/episode-store');
+    const runId = 'run-interrupted-test';
+    await episodes.replaceKstarJsonRecord(UID, 'evolution-nightly', {
+      schemaVersion: 1, ownerId: UID, id: runId, runId, trigger: 'nightly', windowKey: 'k', startedAt: now,
+      items: [], counts: { scanned: 0, evaluated: 0, awaiting: 0, skipped: 0, blocked: 0, failed: 0, declined: 0 },
+    });
+    await episodes.replaceKstarJsonRecord(UID, 'evolution-nightly', {
+      schemaVersion: 1, ownerId: UID, id: 'runtime', running: true, runId, trigger: 'nightly',
+      startedAt: now, total: 1, done: 0, stopRequested: false, updatedAt: now,
+    });
+    const recovered = await nightly.recoverInterruptedNightlyRun(UID);
+    expect(recovered).toBe(true);
+    const receipt = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', runId);
+    expect(receipt.interrupted).toBe(true);
+    const runtime = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'runtime');
+    expect(runtime.running).toBe(false);
+  });
+
+  it('broadcasts cognition changes for the nightly collection', async () => {
+    const now = new Date().toISOString();
+    await seedRequirement('gconv-nightly-broadcast', now);
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    const events = await import('../../../../src/main/features/recall/store-events');
+    const seen: Array<{ collection: string }> = [];
+    events.setCognitionChangeBroadcaster((notice) => { seen.push(notice); });
+    await nightly.runNightlyEvolution(UID, 'manual');
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    events.setCognitionChangeBroadcaster(null);
+    expect(seen.some((notice) => notice.collection === 'evolution-nightly')).toBe(true);
+  });
 });

@@ -221,7 +221,7 @@ function resetWorld(candidate: Record<string, unknown> = updateCandidate()) {
   // NS.isRouteLoading）。真机进候选详情前这些区块早已读过；夹具里没有真实
   // reload 的副作用可蹭，逐用例显式标成已读，否则渲染只有骨架、断言全变空断言。
   const blockStatus = Object.fromEntries(
-    ['assets', 'candidates', 'captures', 'settings', 'captureStats', 'timeline', 'inbox', 'ontology', 'oldContentPlans']
+    ['assets', 'candidates', 'captures', 'nightly', 'timeline', 'inbox', 'ontology', 'oldContentPlans']
       .map((name) => [name, { loaded: true, loading: false }]),
   );
   Object.assign(ns.store, {
@@ -250,7 +250,7 @@ function renderDetail(): string {
   ns.store.loaded = true;
   ns.store.loading = false;
   ns.store.blockStatus = ns.store.blockStatus || {};
-  for (const name of ['assets', 'candidates', 'captures', 'settings', 'captureStats', 'timeline', 'inbox', 'ontology', 'oldContentPlans']) {
+  for (const name of ['assets', 'candidates', 'captures', 'nightly', 'timeline', 'inbox', 'ontology', 'oldContentPlans']) {
     ns.store.blockStatus[name] = { loaded: true, loading: false };
   }
   domRoot.innerHTML = '';

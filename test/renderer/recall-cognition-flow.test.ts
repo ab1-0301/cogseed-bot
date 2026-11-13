@@ -71,7 +71,7 @@ describe('cognition-assets snapshot and routing', () => {
     // 资产、整理、设置和候选读失败都进显式错误态，不再把「没读到」软降级成空列表。
     for (const channel of [
       'recall.assets.list', 'recall.captures.list',
-      'recall.captures.settings.get', 'recall.candidates.list',
+      'kstar.nightly.status', 'recall.candidates.list',
     ]) expect(core).toContain(`api.call('${channel}'`);
     expect(core).toContain("api.soft('recall.sources.list'");
     expect(core).toContain('store.assetsError');
@@ -231,9 +231,9 @@ describe('source issues', () => {
 });
 
 describe('capture tasks', () => {
-  it('maps capture actions to typed channels', () => {
-    expect(core).toContain("'recall.captures.sweep.run'");
-    expect(core).toContain("'recall.captures.sweep.stop'");
+  it('maps nightly run actions to typed channels', () => {
+    expect(core).toContain("'kstar.nightly.run'");
+    expect(core).toContain("'kstar.nightly.stop'");
     // 批量「立即整理」前端不暴露：渲染层不再触达 batchRunNow。
     expect(core).not.toContain("'recall.captures.batchRunNow'");
   });

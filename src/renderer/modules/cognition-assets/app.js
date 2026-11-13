@@ -760,22 +760,12 @@
     return panel.classList.contains('active') && !panel.hidden;
   }
 
-  // 夜间演进运行中：事件驱动即时刷新之外，页面可见时 5s 兜底轮询；
-  // 运行结束（running:true→false）时汇总提示一次。离开页面/隐藏即停。
-  let nightlyPollTimer = null;
+  // 夜间演进状态由 cognition:changed 事件驱动；运行结束（running:true→false）
+  // 时汇总提示一次。不做定时轮询。
   let nightlyWasRunning = false;
   let nightlyLastRunId = '';
-  function syncNightlyPoll() {
-    const runtime = S.nightly?.runtime;
-    const running = Boolean(runtime?.running);
-    const shouldPoll = panelVisible() && S.route.name === 'settings' && running;
-    if (shouldPoll && !nightlyPollTimer && typeof setInterval === 'function') {
-      nightlyPollTimer = setInterval(() => { void NS.loadBlocks(['nightly'], true); }, 5000);
-    }
-    if (!shouldPoll && nightlyPollTimer) {
-      clearInterval(nightlyPollTimer);
-      nightlyPollTimer = null;
-    }
+  function syncNightlyState() {
+    const running = Boolean(S.nightly?.runtime?.running);
     if (nightlyWasRunning && !running && S.nightly?.lastRun) {
       const run = S.nightly.lastRun;
       if (run.runId !== nightlyLastRunId) {
@@ -937,7 +927,7 @@
     if (S.route.name === 'settings') {
       void NS.assetSettings.loadModels();
     }
-    syncNightlyPoll();
+    syncNightlyState();
     const captureId = String(S.route.captureId || '');
     if (captureId && (!S.captureContext || S.captureContext.captureId !== captureId)) {
       void NS.loadCaptureContext(captureId);

@@ -9,12 +9,12 @@ describe('认知收敛后的单一治理入口', () => {
     ns.router.go({ name: 'review', candidateId: 'c1' });
     expect(ns.store.route).toMatchObject({ name: 'activity', candidateId: 'c1' });
   });
-  it('SKILL 页签呈现技能包描述与指针，不复制正文', () => {
+  it('认知技能页签呈现技能包描述与指针，不复制正文', () => {
     const { ns, render } = loadCognitionAssets({}, { name: 'skill' });
     ns.store.skillHome = { loaded: true, items: [{ id: 'rmb-uppercase', title: '人民币大写', description: '把金额转成中文大写。', version: '3', status: 'active' }] };
     const html = render();
     expect(html).toContain('人民币大写');
-    expect(html).toContain('SKILL');
+    expect(html).toContain('认知技能');
     expect(html).toContain('把金额转成中文大写');
   });
   it('SKILL 页只呈现已纳入认知的技能，并给出纳入/移出与技能库入口', () => {
@@ -89,12 +89,19 @@ describe('认知收敛后的单一治理入口', () => {
     expect(html).toContain('部分变化未能读取，请重试');
     expect(html).not.toContain('这条建议已不在');
   });
-  it('设置保留夜间发现主线，确认规则默认人工且能力未读到时禁用自动确认', () => {
-    const html = renderCognition({ name: 'settings' }, { captureSettings: { enabled: true, executionPolicy: 'nightly' }, captureModel: { configured: true } });
-    expect(html).toContain('夜间发现');
-    expect(html).toMatch(/aria-checked="false"[^>]*disabled[^>]*data-act="auto-approval-toggle"/);
-    expect(html).toContain('依据完整、范围明确且无冲突的更新可自动保存');
+  it('运行总控台保留夜间开关与模型顺序，旧自动确认入口下线', () => {
+    const html = renderCognition({ name: 'settings' }, { nightly: {
+      settings: { enabled: true, nightlyStart: '02:00', nightlyEnd: '06:00', modelCandidates: [] },
+      window: { state: 'scheduled', withinWindow: false, nextRunAt: '2026-01-02T02:00:00.000Z' },
+      runtime: { running: false, total: 0, done: 0, stopRequested: false },
+      lastRun: null, recentRuns: [], modelSelection: null, model: { configured: true },
+    } });
+    expect(html).toContain('夜间演进');
     expect(html).toContain('data-act="nightly-toggle"');
+    expect(html).toContain('data-act="nightly-run-now"');
+    expect(html).toContain('模型顺序');
+    expect(html).not.toContain('data-act="auto-approval-toggle"');
+    expect(html).not.toContain('依据完整、范围明确且无冲突的更新可自动保存');
     expect(html).not.toContain('data-act="nightly-time"');
     expect(html).not.toContain('KSTAR');
     expect(html).not.toContain('定期检查');

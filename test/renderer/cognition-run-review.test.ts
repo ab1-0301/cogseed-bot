@@ -5,83 +5,41 @@ import { nightlyFormation } from './helpers/nightly-candidate';
 const candidate = (id: string, summary: string) => ({ ...nightlyFormation(), id, summary, judgment: summary,
   suggestedType: 'cognition', suggestedScope: 'general', status: 'pending_review',
   capabilities: { countsAsPending: true, needsUserAction: true, canPromote: true, canEdit: true, canReject: true } });
-const receipt = { runId: 'run-1', candidateIds: ['in-run'], findingKeys: ['duplicate:a:b'], captureIds: [], items: [] };
+
+const counts = (overrides: Record<string, number> = {}) => ({ scanned: 0, evaluated: 0, awaiting: 0, skipped: 0, blocked: 0, failed: 0, declined: 0, ...overrides });
+const nightlyRun = (items: Array<Record<string, unknown>>, runId = 'run-1') => ({
+  runId, trigger: 'manual', startedAt: '2026-11-13T02:00:00.000Z', lastRunAt: '2026-11-13T02:00:00.000Z',
+  finishedAt: '2026-11-13T02:05:00.000Z', counts: counts({ scanned: items.length }), items,
+});
+const ontologyItem = (requirementId: string, title: string, candidateId: string) => ({
+  requirementId, title, outcome: 'awaiting_confirmation', reasons: [], at: '2026-11-13T02:01:00.000Z',
+  targets: [{ kind: 'ontology', candidateId, status: 'awaiting_confirmation' }],
+});
 
 describe('本轮处理结果', () => {
-  it('本轮只展示回执关联的候选和巡检发现，不按创建时间包含其他建议', () => {
+  it('本轮只展示演进收据关联的候选，不按创建时间包含其他建议', () => {
     const loaded = loadCognitionAssets({ candidates: [candidate('in-run', '本轮会议要求'), candidate('other', '其他对话要求')],
-      inbox: [{ id: 'inspection:duplicate:a:b', kind: 'inspection_finding', title: '本轮重复', assetIds: ['a', 'b'] },
-        { id: 'inspection:duplicate:c:d', kind: 'inspection_finding', title: '其他重复', assetIds: ['c', 'd'] }],
-      captureStats: { sweep: { receipt } } }, { name: 'activity', activityRunId: 'run-1' });
+      nightly: { lastRun: nightlyRun([ontologyItem('r1', '本轮任务', 'in-run')]), recentRuns: [] } },
+    { name: 'activity', activityRunId: 'run-1' });
     const html = loaded.render();
     expect(html).toContain('本轮会议要求');
-    expect(html).toContain('本轮重复');
     expect(html).not.toContain('其他对话要求');
-    expect(html).not.toContain('其他重复');
     expect(html).toContain('查看全部建议');
   });
-  it('空回执和旧轮次失配都不回退到全部建议', () => {
+  it('空收据和旧轮次失配都不回退到全部建议', () => {
     for (const runId of ['run-1', 'older']) {
       const loaded = loadCognitionAssets({ candidates: [candidate('other', '不属于本轮')],
-        captureStats: { sweep: { receipt: { ...receipt, candidateIds: [], findingKeys: [] } } } },
+        nightly: { lastRun: nightlyRun([]), recentRuns: [] } },
       { name: 'activity', activityRunId: runId });
       const html = loaded.render();
       expect(html).not.toContain('不属于本轮');
       expect(html).toContain(runId === 'older' ? '本轮记录暂不可用' : '本轮没有此类建议');
     }
   });
-  it('设置页展示部分完成、单项原因和续做方式，不将进入处理数说成建议数', () => {
-    const loaded = loadCognitionAssets({ captureSettings: { enabled: true }, assets: [{ id: 'a', title: '旧会议要求' }, { id: 'b', title: '未查的要求' }, { id: 'c', title: '不可读取的要求' }],
-      captures: [{ id: 'failed-1', conversationTitle: '会议讨论' }],
-      captureStats: { sweep: { phase: 'partial_complete', discovery: { ranges: 3, queued: 2 },
-        lastResult: { scanned: 3, queued: 2, failed: 1 }, inspection: { error: 'inspection_baseline_stale', coverage: { total: 10, evaluated: 4, remaining: 6, unavailable: 1 },
-          coveredAssetIds: ['a'], evaluatedAssetIds: ['a'], pendingAssetIds: ['b', 'c'], unavailableAssetIds: ['c'] },
-        stock: { total: 1, checked: 0, proposed: 0, saved: 0, noChange: 0, insufficient: 0, failed: 1, remaining: 1,
-          items: { 'asset-a': { status: 'failed', errorCode: 'stock_model_unavailable' } } },
-        receipt: { ...receipt, items: [{ captureId: 'failed-1', status: 'failed', errorCode: 'invalid_model_output' },
-          { captureId: 'ok', status: 'completed' }, { captureId: 'later', status: 'pending' }] } } } }, { name: 'settings' });
-    // 概览页签：横幅给出部分完成与续做方式，指标、覆盖与巡检错误各归其位。
-    const overview = loaded.render();
-    for (const text of ['部分完成', '3 场对话', '初筛保留 2 场继续价值判断', '本轮未全部完成',
-      '检查对话', '形成建议', '整理已有内容', '2 段进入处理', '检查期间内容发生变化',
-      '累计检查 4/10 条', '剩余 6 条', '其中 1 条不可读取', '查看本轮建议', '查看全部建议']) expect(overview).toContain(text);
-    expect(overview).not.toContain('生成 2 条建议');
-    expect(overview).not.toContain('不可读取的要求');
-    // 已有内容页签：失败的存量项保留原因，未处理的资产名不再铺开成清单。
-    loaded.ns.assetSettings.setRunTab('existing');
-    const existing = loaded.render();
-    for (const text of ['存量整理', '0/1', '旧会议要求', '模型连接失败']) expect(existing).toContain(text);
-    expect(existing).not.toContain('未查的要求');
-    expect(existing).not.toContain('不可读取的要求');
-    // 对话页签：逐条状态用表格，不再拼一句“完成 1，失败 1，待处理 1”。
-    loaded.ns.assetSettings.setRunTab('conversations');
-    const conversations = loaded.render();
-    for (const text of ['会议讨论', '失败', '待处理', '已完成']) expect(conversations).toContain(text);
-    expect(conversations).not.toContain('完成 1，失败 1，待处理 1');
-    // 失败页签：逐条原因与阶段。
-    loaded.ns.assetSettings.setRunTab('failures');
-    const failures = loaded.render();
-    for (const text of ['会议讨论', '对话处理', '模型结果无法识别', '失败项会在下次运行继续']) expect(failures).toContain(text);
-  });
-  it('已有内容默认展开需要关注项，其余条目折叠在滚动区内', () => {
-    const loaded = loadCognitionAssets({ captureSettings: { enabled: true },
-      assets: [{ id: 'fail', title: '需要核对的资产' }, { id: 'calm', title: '无需修改的资产' }],
-      captureStats: { sweep: { phase: 'complete', lastResult: { scanned: 0, queued: 0, failed: 0 },
-        inspection: { scanned: 0 },
-        stock: { total: 2, checked: 2, proposed: 0, saved: 0, noChange: 1, insufficient: 0, failed: 1, remaining: 0,
-          items: { 'asset-fail': { status: 'failed', errorCode: 'stock_model_unavailable' }, 'asset-calm': { status: 'completed' } } },
-        receipt: { ...receipt, items: [] } } } }, { name: 'settings' });
-    loaded.ns.assetSettings.setRunTab('existing');
-    const html = loaded.render();
-    expect(html).toMatch(/<details class="ca-run-group" open><summary><span>需要关注<\/span>/);
-    expect(html).toMatch(/<details class="ca-run-group"><summary><span>无需修改<\/span>/);
-    expect(html).toContain('ca-run-scroll');
-    expect(html).toContain('需要核对的资产');
-    expect(html).toContain('无需修改的资产');
-  });
   it('实际路由在选择、切换视图、筛选、翻页与搜索后保留本轮范围', async () => {
     const loaded = loadCognitionAssets({ candidates: [candidate('in-run', '本轮会议要求'), candidate('other', '其他对话要求')],
-      captureStats: { sweep: { receipt } } }, { name: 'activity', activityRunId: 'run-1' }, { setTimeout, clearTimeout });
+      nightly: { lastRun: nightlyRun([ontologyItem('r1', '本轮任务', 'in-run')]), recentRuns: [] } },
+    { name: 'activity', activityRunId: 'run-1' }, { setTimeout, clearTimeout });
     loaded.render();
     const button = (act: string, id: string) => ({ dataset: { act, id }, disabled: false, getAttribute: () => null });
     for (const [act, id] of [['activity-select', 'candidate:in-run'], ['activity-tab', 'done'], ['activity-tab', 'attention'],
@@ -95,39 +53,21 @@ describe('本轮处理结果', () => {
     expect(loaded.store.route.activityQuery).toBe('会议');
     expect(loaded.render()).not.toContain('其他对话要求');
   });
-  it.each([
-    ['summary_output_invalid', '对话摘要未通过检查'],
-    ['summary_budget_exhausted', '对话摘要过长'],
-    ['extraction_context_too_large', '对话内容过长'],
-    ['candidate_save_failed', '建议未能保存'],
-    ['formation_baseline_unavailable', '相关认知或版本不可读取'],
-    ['related_assets_overflow', '关联认知超过当前处理上限'],
-  ])('失败原因 %s 显示对应说明和处理方式', (errorCode, message) => {
-    const loaded = loadCognitionAssets({ captureSettings: { enabled: true }, captureStats: { sweep: {
-      phase: 'partial_complete', reconcile: { error: 'reconcile_failed' }, lastResult: { failed: 1 },
-      receipt: { ...receipt, items: [{ captureId: 'failure', status: 'failed', errorCode }] },
-    } } }, { name: 'settings' });
-    const overview = loaded.render();
-    expect(overview).toContain('结果汇总未完成');
-    expect(overview).toContain('点击“立即扫描”继续');
-    loaded.ns.assetSettings.setRunTab('failures');
-    expect(loaded.render()).toContain(message);
-  });
-  it('单场对话部分完成时保留已形成建议，并逐项说明失败原因', () => {
-    const partial = { captureId: 'partial-1', status: 'partial', candidateIds: ['in-run'], failures: [
-      { candidateIndex: 0, stage: 'grounding', reason: 'related_assets_overflow' },
-      { candidateIndex: 2, stage: 'uncertainty', reason: 'uncertainty_model_unavailable' },
-    ] };
-    const loaded = loadCognitionAssets({ captureSettings: { enabled: true }, candidates: [candidate('in-run', '已保留的建议')],
-      captures: [{ id: 'partial-1', conversationTitle: '会议记录' }], captureStats: { sweep: { phase: 'partial_complete',
-        receipt: { ...receipt, items: [partial] }, lastResult: { failed: 1 } } } }, { name: 'settings' });
-    const overview = loaded.render();
-    for (const text of ['部分完成', '点击“立即扫描”继续']) expect(overview).toContain(text);
-    loaded.ns.assetSettings.setRunTab('failures');
-    const failures = loaded.render();
-    for (const text of ['会议记录', '依据核对', '不确定内容核对', '关联认知超过当前处理上限', '模型暂不可用', '1 条']) expect(failures).toContain(text);
-    loaded.ns.router.go({ name: 'activity', activityRunId: 'run-1' });
-    expect(loaded.render()).toContain('已保留的建议');
+  it('运行总控台展示六格计数与逐条明细，阻塞项给出原因', () => {
+    const loaded = loadCognitionAssets({
+      nightly: {
+        settings: { enabled: true, nightlyStart: '02:00', nightlyEnd: '06:00', modelCandidates: [] },
+        window: { state: 'completed', withinWindow: false, nextRunAt: '2026-11-14T02:00:00.000Z' },
+        runtime: { running: false, total: 2, done: 2, stopRequested: false },
+        lastRun: { ...nightlyRun([
+          ontologyItem('r1', '本轮会议要求', 'in-run'),
+          { requirementId: 'r2', title: '阻塞的任务', outcome: 'blocked', reasons: ['retry_exhausted', 'invalid_ontology_proposal'], targets: [], at: '2026-11-13T02:02:00.000Z' },
+        ]), counts: counts({ scanned: 2, evaluated: 0, awaiting: 1, blocked: 1 }) },
+        recentRuns: [], modelSelection: { configured: [] }, model: { configured: true },
+      },
+    }, { name: 'settings' });
+    const html = loaded.render();
+    for (const text of ['夜间演进', '最近运行', '扫描任务', '待确认', '阻塞', '本轮会议要求', '阻塞的任务', '已达重试上限', '去确认']) expect(html).toContain(text);
   });
   it('关联旧内容需要核对时显示版本，不回显未经当前权限核对的旧片段', () => {
     const related = candidate('in-run', '会议要求');

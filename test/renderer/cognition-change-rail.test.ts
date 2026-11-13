@@ -28,7 +28,7 @@ describe('cognition change rail', () => {
     ns.changeRailVisible(true);
     await ns.flushPendingRefresh();
     expect(invoke.mock.calls.map(([channel]) => channel)).toEqual(['recall.assets.list', 'recall.candidates.list',
-      'recall.captures.stats', 'recall.oldContent.plan.list']);
+      'recall.oldContent.plan.list']);
   });
 
   it('source pause and restore invalidate all loaded detail views, with no hidden reads', async () => {
@@ -54,10 +54,10 @@ describe('cognition change rail', () => {
     expect(invoke.mock.calls.map(([channel]) => channel)).toEqual(['recall.assets.list', 'recall.candidates.list', 'recall.timeline.list']);
   });
 
-  it('refreshes nightly status on sweep notices and queues completion behind an in-flight running read', async () => {
+  it('refreshes nightly status on evolution notices and queues completion behind an in-flight running read', async () => {
     const handlers = new Map<string, (notice: Notice) => void>();
     const pendingReads: Array<(value: unknown) => void> = [];
-    const invoke = vi.fn((channel: string) => channel === 'recall.captures.stats'
+    const invoke = vi.fn((channel: string) => channel === 'kstar.nightly.status'
       ? new Promise(resolve => pendingReads.push(resolve))
       : Promise.resolve({ ok: true }));
     const { ns, store } = loadCognitionAssets({}, { name: 'overview' }, {
@@ -67,15 +67,15 @@ describe('cognition change rail', () => {
       } },
     });
     ns.setupChangeRail(() => true);
-    handlers.get('cognition:changed')!({ collection: 'capture-sweep', generation: 1 });
+    handlers.get('cognition:changed')!({ collection: 'evolution-nightly', generation: 1 });
     await vi.waitFor(() => expect(pendingReads).toHaveLength(1));
-    handlers.get('cognition:changed')!({ collection: 'capture-sweep', generation: 2 });
-    pendingReads[0]({ ok: true, runtime: { running: true } });
+    handlers.get('cognition:changed')!({ collection: 'evolution-nightly', generation: 2 });
+    pendingReads[0]({ ok: true, settings: { enabled: true }, runtime: { running: true } });
     await vi.waitFor(() => expect(pendingReads).toHaveLength(2));
-    const completed = { ok: true, runtime: { running: false }, sweep: { lastResult: { scanned: 2, queued: 1 } } };
+    const completed = { ok: true, settings: { enabled: true }, runtime: { running: false }, lastRun: { runId: 'r', counts: { scanned: 2 } }, recentRuns: [] };
     pendingReads[1](completed);
-    await vi.waitFor(() => expect(store.captureStats).toEqual(completed));
-    expect(invoke.mock.calls.map(([channel]) => channel)).toEqual(['recall.captures.stats', 'recall.captures.stats']);
+    await vi.waitFor(() => expect(store.nightly).toEqual(completed));
+    expect(invoke.mock.calls.map(([channel]) => channel)).toEqual(['kstar.nightly.status', 'kstar.nightly.status']);
   });
 
   it('queues a second change that arrives while the same block is being read', async () => {

@@ -158,8 +158,13 @@ describe('系统活动与认知设置', () => {
   const baseStore = {
     sources: conversationSources,
     captures: [organizingCapture, failedCapture, silentCapture, waitingCapture],
-    captureSettings: { enabled: true, executionPolicy: 'smart', reviewPolicy: 'auto' },
   };
+  const nightlyState = (settings: Record<string, unknown> = {}) => ({
+    settings: { enabled: true, nightlyStart: '02:00', nightlyEnd: '06:00', modelCandidates: [], ...settings },
+    window: { state: 'scheduled', withinWindow: false, nextRunAt: '2026-01-02T02:00:00.000Z' },
+    runtime: { running: false, total: 0, done: 0, stopRequested: false },
+    lastRun: null, recentRuns: [], modelSelection: null, model: { configured: true },
+  });
 
   it('页首不重复显示整理设置按钮：页签「整理设置」是唯一入口', () => {
     const html = renderPage('organize', baseStore);
@@ -198,28 +203,23 @@ describe('系统活动与认知设置', () => {
     expect(html).not.toContain('新芽（待确认）');
   });
 
-  it('资产设置保留夜间开关，运行能力未确认时旧策略不能重开自动确认', () => {
+  it('资产设置保留夜间开关，旧自动确认入口彻底下线', () => {
     for (const enabled of [false, true]) {
-      const html = renderPage('settings', { captureSettings: { enabled, executionPolicy: 'manual', autoApproval: true } });
+      const html = renderPage('settings', { nightly: nightlyState({ enabled }) });
       expect(html).toContain('data-act="nightly-toggle"');
       expect(html).toContain(enabled ? 'aria-checked="true"' : 'aria-checked="false"');
-      expect(html).toMatch(/aria-checked="false"[^>]*disabled[^>]*data-act="auto-approval-toggle"/);
+      expect(html).not.toContain('data-act="auto-approval-toggle"');
       for (const action of ['auto-approval-boundary', 'run-maintenance', 'open-cleanup']) expect(html).not.toContain(`data-act="${action}"`);
-      expect(html).toContain('依据完整、范围明确且无冲突的更新可自动保存');
-      expect(html).toContain('查看已处理');
+      expect(html).not.toContain('查看已处理');
     }
   });
 
-  it('资产页不再提供标签库，资产设置说明增量窗口与真实通道', () => {
+  it('资产页不再提供标签库，运行设置说明增量窗口', () => {
     const html = renderPage('settings', {
-      captureSettings: {
-        enabled: true, executionPolicy: 'nightly', reviewPolicy: 'manual',
-        nightlyStart: '02:30', quietMinutes: 17,
-      },
-      captureModel: { channel: 'api', available: true, configured: true, authorizationRequired: false },
+      nightly: nightlyState({ nightlyStart: '02:30', nightlyEnd: '06:00' }),
     });
     expect(html).toContain('窗口 02:30–06:00 · 应用需保持运行');
-    expect(html).toContain('应用需保持运行，错过窗口不补扫；修改从下一轮生效。');
+    expect(html).toContain('应用需保持运行；关闭自动运行后仍可手动运行。修改从下一轮生效。');
     expect(html).not.toContain('ca-settings-model');
     expect(html).not.toContain('如有新消息，会重新计时');
     expect(html).not.toContain('ca-settings-model');
@@ -1094,7 +1094,7 @@ describe('资产详情（使用记录并入）', () => {
     // 设置页：入口恒为「完整整理」文案，不再按最近
     // 报告轮次切换导语（旧规则轮/重起轮只在报告页历史里区分）。
     const settings = renderPage('organize-settings', { cleanupReports: { loading: false, reports: [regenReport] } });
-    expect(settings).toContain('夜间发现');
+    expect(settings).toContain('夜间演进');
     expect(settings).not.toContain('由模型把不合格的标题重新拟一个简短的新标题');
     // 载体或以独立 trigger 值标记本轮（零项的重起报告也能分辨）——两种形态都认。
     const triggerOnly = { ...regenReport, id: 'cr-regen2', trigger: 'title_regen', items: [] };
