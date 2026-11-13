@@ -135,7 +135,7 @@
         assetIds: [...(plan.assetIds || [])],
       });
     }
-    const inspectionAt = S.captureStats?.sweep?.lastResult?.finishedAt || S.captureStats?.sweep?.lastRunAt || '';
+    const inspectionAt = '';
     for (const item of S.inbox || []) {
       if (item.kind !== 'inspection_finding') continue;
       if (runFilter && !runFilter.findings.has(String(item.id))) continue;
@@ -253,13 +253,23 @@
   function selectedActivityKey(route) {
     return route.approvalId ? 'approval:' + route.approvalId : route.candidateId ? 'candidate:' + route.candidateId : route.inboxId ? 'inbox:' + route.inboxId : route.planId ? 'plan:' + route.planId : route.poCandidateId ? 'legacy:' + route.poCandidateId : activitySelection;
   }
+  function nightlyRunById(runId) {
+    const id = String(runId || '');
+    if (S.nightly?.lastRun && String(S.nightly.lastRun.runId) === id) return S.nightly.lastRun;
+    return S.nightlyRuns?.[id]?.run || null;
+  }
   function activityModelForRoute(route) {
     if (!route.activityRunId) return activityModel();
-    const receipt = S.captureStats?.sweep?.receipt;
-    const matching = receipt && String(receipt.runId) === String(route.activityRunId);
-    const candidates = new Set(matching && Array.isArray(receipt.candidateIds) ? receipt.candidateIds.map(String) : []);
-    const findings = new Set(matching && Array.isArray(receipt.findingKeys) ? receipt.findingKeys.map(key => 'inspection:' + String(key)) : []);
-    return { ...activityModel({ candidates, findings }), runUnavailable: !matching };
+    const run = nightlyRunById(route.activityRunId);
+    const candidates = new Set();
+    for (const item of run?.items || []) {
+      for (const target of item.targets || []) {
+        if (target.kind === 'ontology' && target.candidateId) candidates.add(String(target.candidateId));
+      }
+    }
+    // 夜间子链不产巡检发现；按轮过滤只保留本轮演进产生的候选。
+    const findings = new Set();
+    return { ...activityModel({ candidates, findings }), runUnavailable: !run };
   }
   function activityRowsFor(route, model = activityModelForRoute(route)) {
     const processed = route.activityView === 'done' || route.activityDone === '1';

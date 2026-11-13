@@ -232,15 +232,11 @@
     captures: [],
     capturesError: '',
     captureCounts: {},
-    captureSettings: null,
-    captureModelSelection: null,
-    captureCapabilities: null,
-    /** 模型主快照读失败标记：settings 区块失败时 captureModel
-     *  为 null——视图不得把「没读到」伪装成「还没配置模型」的错误指引；
-     *  此标记让设置页如实显示读取失败。 */
-    captureModelError: '',
-    captureStats: null,
-    captureStatsError: '',
+    /** KSTAR 夜间子链控制台唯一数据面：设置/窗口/运行态/上一轮逐条结果/最近轮索引。 */
+    nightly: null,
+    nightlyError: '',
+    /** 历史轮详情按需读取：{runId: {loading, loaded, run, error}}。 */
+    nightlyRuns: {},
     /** 资产详情按需拉的版本链：{assetId, versions}。 */
     assetVersions: null,
     /** 单资产完整事实链：全局最近记录有数量上限，不能用来判断旧版本挂载是否仍有效。 */
@@ -348,7 +344,7 @@
     async snapshot() {
       store.errors = [];
       // 事件驱动刷新与冷启动共用具名 BLOCK_FETCHERS，避免位置解构导致区块错配。
-      await loadBlocks(['assets', 'ontology', 'candidates', 'captures', 'settings', 'captureStats', 'timeline', 'inbox', 'oldContentPlans'], true);
+      await loadBlocks(['assets', 'ontology', 'candidates', 'captures', 'nightly', 'timeline', 'inbox', 'oldContentPlans'], true);
       // 跨区块联动 stale（改复盘/沉淀/打标后回来别吃旧值）：按需加载器的
       // stale 守卫会跳过从未拉过的场景，这里只标记已存在的状态。
       if (store.improvementOutcomes) store.improvementOutcomes = { ...store.improvementOutcomes, stale: true };
@@ -541,54 +537,17 @@
         store.capturesError = String(error?.message || error || 'load_failed');
       }
     },
-    async settings() {
-      // 模型主快照读失败此前被 api.soft
-      // 兜成 {} → captureModel=null，视图把「没读到」伪装成「还没配置模型」
-      // 并给「去应用设置」的错误指引（误导力强于同屏横幅）。settings 半边
-      // 经复证实测不触发（兜底 {} truthy，整理页 warn 不出现），为保持该行为
-      // 不变：失败时 store 形状照旧（captureSettings={}、captureModel=null、
-      // errors 照记），只补 captureModelError 分区标记供视图区分。
-      const gen = beginBlockRead('settings');
-      let result = null;
-      let failed = false;
+    async nightly() {
+      const gen = beginBlockRead('nightly');
       try {
-        result = await api.call('recall.captures.settings.get', {});
+        const result = await api.call('kstar.nightly.status', {});
+        if (isStaleBlockRead('nightly', gen)) return;
+        if (!result || typeof result !== 'object' || !result.settings) throw new Error('invalid nightly status response');
+        store.nightly = result;
+        store.nightlyError = '';
       } catch (error) {
-        result = {};
-        failed = true;
-        // 过期响应（含失败）不落地：错误横幅也是「本次读取的产物」，由后发起
-        // 的读取负责，避免旧失败盖掉新成功。
-        if (isStaleBlockRead('settings', gen)) return;
-        store.errors.push({ channel: 'recall.captures.settings.get', message: String((error && error.message) || error) });
-      }
-      if (isStaleBlockRead('settings', gen)) return;
-      store.captureSettings = (result && result.settings) || result || null;
-      store.captureCapabilities = (result && result.capabilities) || null;
-      store.captureModelSelection = result?.modelSelection || null;
-      const model = (result && result.model) || null;
-      // A renderer reload can precede the main-process restart in source mode.
-      // The previous settings handler already proved API configuration and OAuth
-      // status, but had no channel field. Preserve that evidence; configured:false
-      // cannot rule out a CLI fallback and must remain unknown.
-      const legacyApiSnapshot = model && model.runtimeStatus === undefined && model.channel === undefined
-        && model.configured === true && typeof model.authorizationRequired === 'boolean';
-      store.captureModel = legacyApiSnapshot ? Object.assign({}, model, {
-        runtimeStatus: 'legacy', apiConfigured: true,
-        channel: model.authorizationRequired ? 'unavailable' : undefined,
-        available: model.authorizationRequired ? false : undefined,
-      }) : model;
-      store.captureModelError = failed ? 'load_failed' : '';
-    },
-    async captureStats() {
-      const gen = beginBlockRead('captureStats');
-      try {
-        const result = await api.call('recall.captures.stats', {});
-        if (isStaleBlockRead('captureStats', gen)) return;
-        store.captureStats = result;
-        store.captureStatsError = '';
-      } catch (error) {
-        if (isStaleBlockRead('captureStats', gen)) return;
-        store.captureStatsError = String(error?.message || error || 'load_failed');
+        if (isStaleBlockRead('nightly', gen)) return;
+        store.nightlyError = String(error?.message || error || 'load_failed');
       }
     },
     async sources() {
@@ -617,14 +576,14 @@
   function routeBlocks() {
     const route = store.route || {};
     if (route.name === 'ontology') return ['ontology', 'assets'];
-    if (route.name === 'settings') return ['settings', 'captureStats'];
+    if (route.name === 'settings') return ['nightly'];
     // 统一收件箱只在会展示它的页面读取：认知生长，或已打开资产详情的我的认知。
     if (route.name === 'overview') return [
       'assets',
       ...(store.libraryView?.sort === 'used' ? ['timeline'] : []),
       ...(route.assetId ? ['inbox'] : []),
     ];
-    return ['assets', 'candidates', 'captures', 'settings', 'captureStats', 'timeline', 'inbox', 'oldContentPlans'];
+    return ['assets', 'candidates', 'captures', 'nightly', 'timeline', 'inbox', 'oldContentPlans'];
   }
   async function loadBlocks(names, force = false) {
     let started = false;
@@ -663,7 +622,7 @@
     'ability-asset-versions': ['assets', 'candidates', 'inbox'],
     'ability-asset-audit': ['assets', 'timeline'],
     'source-controls': ['assets', 'candidates', 'sources', 'timeline', 'inbox'],
-    'candidates': ['candidates', 'captureStats', 'inbox', 'oldContentPlans'],
+    'candidates': ['candidates', 'inbox', 'oldContentPlans'],
     'old-content-plans': ['oldContentPlans', 'candidates', 'inbox'],
     // 旧停驻页退役：po 候选与 Recall 候选同住「待我处理」收件箱，
     // 广播改刷 candidates 区块（两个列表一并重拉），旧页面刷新入口已删除。
@@ -671,9 +630,8 @@
     'ontology': ['ontology', 'assets', 'inbox'],
     'ontology-graph': ['ontology'],
     'captures': ['captures'],
-    'capture-settings': ['settings', 'captureStats'],
-    'capture-sweep': ['captureStats'],
-    'capture-model-budgets': ['captureStats'],
+    'capture-settings': ['nightly'],
+    'evolution-nightly': ['nightly'],
     'usage-records': ['timeline'],
     'asset-usage-receipts': ['timeline'],
     'injection-receipts': ['timeline'],
@@ -2577,21 +2535,46 @@
       await loadBlocks(['inbox', 'assets', 'candidates'], true);
       return result;
     },
-    async updateCaptureSettings(patch, options = {}) {
-      const result = await api.call('recall.captures.settings.update', patch);
-      if (typeof patch.autoApproval === 'boolean' && result?.settings?.autoApproval !== patch.autoApproval) {
-        throw new Error(T('cognition.settings_auto_save_unconfirmed', '未收到自动批准设置的有效保存结果，请刷新页面核对。'));
-      }
+    async updateNightlySettings(patch, options = {}) {
+      const result = await api.call('kstar.nightly.settings.update', patch);
       if (Array.isArray(patch.modelCandidates) && JSON.stringify(result?.settings?.modelCandidates) !== JSON.stringify(patch.modelCandidates)) {
         throw new Error(T('cognition.settings_nightly_model_save_error', '未能保存模型列表，请重试。'));
       }
-      store.captureSettings = (result && result.settings) || store.captureSettings;
+      if (store.nightly) store.nightly = { ...store.nightly, settings: result.settings, modelSelection: result.modelSelection };
       if (!options?.silent) toast(T('common.saved', '已保存'));
-      await NS.reload();
+      await loadBlocks(['nightly'], true);
     },
-    async stopNightlyScan() { await api.call('recall.captures.sweep.stop', {}); await NS.reload(); },
-    async runNightlyScanNow() {
-      await api.call('recall.captures.sweep.run', {});
+    async stopNightlyRun() {
+      await api.call('kstar.nightly.stop', {});
+      await loadBlocks(['nightly'], true);
+    },
+    async runNightlyNow() {
+      const result = await api.call('kstar.nightly.run', {});
+      await loadBlocks(['nightly'], true);
+      if (result && result.accepted === false && result.reason === 'already_running') {
+        toast(T('cognition.nightly_already_running', '夜间演进正在运行，无需重复启动。'));
+      }
+      return result;
+    },
+    async loadNightlyRun(runId, force = false) {
+      const id = String(runId || '');
+      if (!id) return;
+      const states = store.nightlyRuns || (store.nightlyRuns = {});
+      if (!force && (states[id]?.loading || states[id]?.loaded)) return;
+      const state = states[id] = { loading: true, loaded: false, run: states[id]?.run || null, error: '' };
+      NS.notify();
+      try {
+        const result = await api.call('kstar.nightly.run.read', { runId: id });
+        if (states[id] !== state) return;
+        state.run = result?.run || null;
+        state.loaded = true;
+      } catch (error) {
+        if (states[id] !== state) return;
+        state.error = String(error?.message || error || 'load_failed');
+        state.loaded = true;
+      } finally {
+        if (states[id] === state) { state.loading = false; NS.notify(); }
+      }
     },
   };
   NS.actions = actions;

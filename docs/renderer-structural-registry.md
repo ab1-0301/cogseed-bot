@@ -391,7 +391,7 @@ Review trigger: ...
 
 ### `COG-PV-023` — 资产设置「需要你决定」处置清单
 
-- **Status**: Proposed（等待 reviewers 审批）
+- **Status**: Superseded（capture 夜间链路退役，运行总控台不再渲染关联溢出处置；`relatedOverflowSection` 与 `ca-overflow-*` 已随页面重建删除）
 - **Scope**: 认知资产设置页「运行设置」卡之后的页内区块（`cognition-assets/settings.js` 的 `relatedOverflowSection`，页面局部类 `ca-overflow-*`）。卡题为「需要你决定」，只在存在关联超限项或读取失败时出现，采用琥珀决策底色（`ca-decision-card`）。
 - **Boundary**: 每个溢出项按「对话/第几项 · 关联内容数」列出来源资产名称、版本与不可读取标记；待决定项只把可读内容放进共享 `uiSelect`（原生单选）作为合并目标，并提供共享按钮「合并并重新核对」与「保留全部」；两者都经 `NS.confirmUser` 的共享确认弹窗。已合并项展示重新核对中、失败与重试，已保留项只展示结果；记录不可读取时不给处置入口。区块只消费 `relatedOverflow.list` 返回的标题、版本、状态、类型、范围与可读性，不读取正文，也不在渲染层加载资产清单。窄窗口下卡头与目标字段改为纵向排布。
 - **Required shared seams**: `uiCard`（`settingCard`）、`uiButton`、`uiStatusPill`、`uiSelect`（`native:true`，单选用）、共享确认弹窗（`NS.confirmUser`）、i18n 和设计 token；不为单选另造第二套通用控件。
@@ -413,13 +413,13 @@ Review trigger: ...
 - **Related PR/issue**: TBD（本地实现）。
 
 
-### `COG-PV-025` — 资产设置「最近运行」结果卡
+### `COG-PV-025` — 运行总控台「最近运行」结果卡
 
 - **Status**: Proposed（等待 reviewers 审批）
-- **Scope**: 认知资产设置页「最近运行」卡（`cognition-assets/views.js` 的 `viewOrganizeSettingsPage` 内结果卡组装，页面局部类 `ca-run-*`）。
-- **Boundary**: 卡头标题同行放时间与触发方式（手动/自动，`ca-setting-head-hint` 弱化词，`settingCard` 的 `hintInline` 形态）；卡体按状态分三种：从未运行只显示空态与下次运行时间；运行中显示阶段与进度说明；有结果时依次为条件横幅（部分完成/失败/暂停）、四个指标格（检查对话、形成建议、整理已有内容、失败）、四个同对象页签（概览、对话、已有内容、失败，后两个带计数）、当前页签面板、底栏（模型用量与查看建议入口）。概览是四个信息块（新对话、已有内容、覆盖带进度条、结果汇总）；对话/已有内容/失败页签用页内表格展示逐条结果，空数据给出对应文案。页签用共享 `uiTabs` 并在整页重绘后保留选中值与焦点；指标与明细只消费 `captureStats` 的 `sweep.lastResult`、`receipt`、`inspection`、`stock`、`reconcile`，不在渲染层推算运行状态。
-- **Required shared seams**: `uiCard`（经 `settingCard`）、`uiTabs` + `hydrateUiTabs`（`ui-tabs-change`）、`uiStatusPill`、`uiProgressBar`、`uiButton`、i18n 与设计 token；不新增页签或表格原语。
-- **Rationale**: 页签是同一轮运行的四种视图，共享 `uiTabs` 已覆盖同对象导航；结果表格是业务内容，不抽象成通用数据表变体。
+- **Scope**: 认知资产运行总控台「最近运行」卡（`cognition-assets/views.js` 的 `viewOrganizeSettingsPage` 内结果卡组装，页面局部类 `ca-run-*`、`ca-nightly-*`）。
+- **Boundary**: 卡头标题同行放时间与触发方式（手动/自动/补跑，`ca-setting-head-hint` 弱化词，`settingCard` 的 `hintInline` 形态）；卡体按状态分三种：从未运行只显示共享空态；读取中/失败给出对应文案；有结果时依次为条件横幅（中断/停止/部分完成）、六个指标格（扫描任务、执行、待确认、跳过、阻塞、失败）、筛选 segmented control + 运行历史原生下拉、逐条 `uiAccordion` 明细（标题 + 结果 pill，展开显示原因与去向链接）、底栏「查看本轮待确认」。指标与明细只消费 `kstar.nightly.status` 的 `lastRun.counts/items` 与 `recentRuns`，不在渲染层推算运行状态；运行态/进度在「夜间演进」卡用 `uiProgressBar` 展示。
+- **Required shared seams**: `uiCard`（经 `settingCard`）、`uiAccordion`、`uiSegmentedControl`、`uiSelect`（native）、`uiStatusPill`、`uiProgressBar`、`uiButton`、`uiEmptyState`、i18n 与设计 token；不新增页签或表格原语。
+- **Rationale**: 逐条结果是同一轮运行的展开明细，共享 `uiAccordion` 已覆盖独立披露；筛选与历史切换用共享 segmented control 与原生下拉，不抽象成通用数据表变体。
 - **Decision owner/date**: `@bonc-ai/reviewers` / TBD。
 - **Review trigger**: 第二个页面需要同一轮运行的逐条结果视图，或共享层新增可定制单元格的数据表原语时。
 - **Related PR/issue**: TBD（本地实现）。

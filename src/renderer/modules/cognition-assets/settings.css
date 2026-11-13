@@ -58,7 +58,7 @@
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-banner.is-warn { background: #FBF3E1; border: 1px solid #EDDDB6; color: #6E5114; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-banner.is-danger { background: #FBEDEA; border: 1px solid #EBCFCB; color: #7C332D; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-banner strong { flex: 0 0 auto; font-weight: 600; white-space: nowrap; }
-#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 16px 0 4px; border: 1px solid #EFF4EE; border-radius: 12px; overflow: hidden; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 16px 0 4px; border: 1px solid #EFF4EE; border-radius: 12px; overflow: hidden; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-metric { min-width: 0; padding: 13px 16px; background: #FCFEFC; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-metric + .ca-run-metric { border-left: 1px solid #EFF4EE; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-metric b { display: block; font-size: 24px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; color: #19291F; font-variant-numeric: tabular-nums; }
@@ -108,6 +108,10 @@
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-phase { padding: 3px 9px; border: 1px solid #EFF4EE; border-radius: 99px; background: #FCFEFC; color: #8B978D; font-size: 11px; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-phase.is-done { background: #EAF3EC; border-color: #CFE3D4; color: #2F6B4A; }
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-phase.is-now { border-color: #CFE3D4; color: #2F6B4A; font-weight: 600; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-nightly-items { margin-top: 12px; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-nightly-reasons { margin: 0; padding-inline-start: 18px; color: #5C6B60; font-size: 12.5px; display: grid; gap: 4px; }
+#ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-nightly-items .actions { margin-top: 10px; }
 
 /* 运行设置：两个面板上下堆叠，每行三段。 */
 #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-panels { display: grid; margin-top: 16px; border: 1px solid #EFF4EE; border-radius: 12px; overflow: hidden; background: #fff; }
@@ -218,8 +222,8 @@
   #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-acts { margin-inline-start: auto; }
   #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-panel-meta { max-width: 50%; white-space: normal; }
   #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-metric:nth-child(3) { border-left: 0; border-top: 1px solid #EFF4EE; }
-  #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-metric:nth-child(4) { border-top: 1px solid #EFF4EE; }
+  #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-metric:nth-child(2n+1) { border-left: 0; }
+  #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-metric:nth-child(n+3) { border-top: 1px solid #EFF4EE; }
   #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-overview,
   #ca-root #ca-scroll.ca-layout-settings .ca-settings-page .ca-run-kv-grid { grid-template-columns: minmax(0, 1fr); }
 }

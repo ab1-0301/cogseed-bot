@@ -37,8 +37,7 @@
 
 
     'proof-rate',
-    'nightly-toggle', 'nightly-scan-now', 'nightly-scan-stop', 'auto-approval-toggle', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset', 'nightly-window-save', 'nightly-window-reset',
-    'related-overflow-merge', 'related-overflow-keep', 'related-overflow-retry',
+    'nightly-toggle', 'nightly-run-now', 'nightly-run-stop', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset', 'nightly-window-save', 'nightly-window-reset',
     // 认知技能归属：只改标记与本体指针，不新建技能存储。
     'skill-cognition-mark', 'skill-cognition-unmark', 'skill-evolution-rollback', 'skill-evolution-confirm', 'skill-evolution-promote',
 
@@ -339,7 +338,7 @@
           case 'go-review': router.go({ name: 'activity' }); break;
           case 'go-processed': router.go({ name: 'activity', activityView: 'done', activityDone: '1' }); break;
           case 'go-run-review': {
-            const runId = S.captureStats?.sweep?.receipt?.runId;
+            const runId = S.nightly?.lastRun?.runId;
             if (runId) router.go({ name: 'activity', activityRunId: String(runId) });
             break;
           }
@@ -376,9 +375,6 @@
             }
             break;
           }
-          case 'auto-approval-toggle':
-            await NS.assetSettings.toggleAutoApproval();
-            break;
           case 'nightly-model-add': case 'nightly-model-remove': case 'nightly-model-up':
           case 'nightly-model-down': case 'nightly-model-reset': case 'nightly-model-retry':
             await NS.assetSettings.modelAction(act, el, root);
@@ -386,34 +382,32 @@
           case 'nightly-window-save': case 'nightly-window-reset':
             await NS.assetSettings.windowAction(act, el, root);
             break;
-          case 'related-overflow-merge': case 'related-overflow-keep':
-          case 'related-overflow-retry': case 'related-overflow-reload':
-            await NS.assetSettings.relatedOverflowAction(act, el);
+          case 'nightly-run-filter':
+            NS.assetSettings.setRunFilter(el.dataset.filter || 'all');
             break;
           case 'nightly-toggle': {
-            // 夜间发现统管对话发现与已有内容整理，不改变资产使用状态。
-            const on = !(S.captureSettings && S.captureSettings.enabled !== false);
+            // 自动运行总开关：只门控定时循环，手动运行不受影响。
+            const on = !(S.nightly?.settings && S.nightly.settings.enabled !== false);
             if (on) {
-              const ok = await NS.confirmUser(T('cognition.nightly_discovery_confirm', '开启夜间发现？系统将检查新对话并整理已有认知与本体，会消耗模型额度；已有内容的整理建议由你确认后保存。'));
+              const ok = await NS.confirmUser(T('cognition.nightly_enable_confirm', '开启自动运行？系统会在每日窗口内补跑已收口任务的演进卡，会消耗模型额度；结构变更仍需你确认。'));
               if (!ok) break;
             }
-            const previous = S.captureSettings;
-            const patch = { enabled: on };
-            S.captureSettings = Object.assign({}, previous, patch);
+            const previous = S.nightly;
+            if (S.nightly) S.nightly = { ...S.nightly, settings: { ...S.nightly.settings, enabled: on } };
             NS.notify();
             try {
-              await A.updateCaptureSettings(patch);
+              await A.updateNightlySettings({ enabled: on });
             } catch (error) {
-              S.captureSettings = previous;
+              S.nightly = previous;
               NS.notify();
               throw error;
             }
             break;
           }
-          case 'nightly-scan-stop': await A.stopNightlyScan(); break;
+          case 'nightly-run-stop': await A.stopNightlyRun(); break;
           case 'deleted-retry': await A.loadDeletedAssets(true); break;
-          case 'nightly-scan-now': {
-            await A.runNightlyScanNow();
+          case 'nightly-run-now': {
+            await A.runNightlyNow();
             break;
           }
           case 'open-review-source': {
@@ -721,10 +715,7 @@
     root.addEventListener('change', event => {
       // 原生下拉的最终选择也写入草稿，覆盖只派发 change 的输入路径。
       if (event.target?.matches?.('.ca-activity-detail select[data-f]')) NS.activityController?.handleInput(event);
-    });
-    root.addEventListener('ui-tabs-change', event => {
-      if (!event.target?.closest?.('[data-settings-run-tabs]') || !root.contains?.(event.target)) return;
-      NS.assetSettings.setRunTab(event.detail?.value);
+      if (event.target?.matches?.('[data-nightly-run-select]')) NS.assetSettings.setSelectedRunId(event.target.value);
     });
     root.addEventListener('dragstart', event => NS.assetSettings.modelDragStart(event, root));
     root.addEventListener('dragover', event => NS.assetSettings.modelDragOver(event, root));
@@ -767,6 +758,38 @@
     const panel = document.getElementById('panel-recall');
     if (!panel) return false;
     return panel.classList.contains('active') && !panel.hidden;
+  }
+
+  // 夜间演进运行中：事件驱动即时刷新之外，页面可见时 5s 兜底轮询；
+  // 运行结束（running:true→false）时汇总提示一次。离开页面/隐藏即停。
+  let nightlyPollTimer = null;
+  let nightlyWasRunning = false;
+  let nightlyLastRunId = '';
+  function syncNightlyPoll() {
+    const runtime = S.nightly?.runtime;
+    const running = Boolean(runtime?.running);
+    const shouldPoll = panelVisible() && S.route.name === 'settings' && running;
+    if (shouldPoll && !nightlyPollTimer && typeof setInterval === 'function') {
+      nightlyPollTimer = setInterval(() => { void NS.loadBlocks(['nightly'], true); }, 5000);
+    }
+    if (!shouldPoll && nightlyPollTimer) {
+      clearInterval(nightlyPollTimer);
+      nightlyPollTimer = null;
+    }
+    if (nightlyWasRunning && !running && S.nightly?.lastRun) {
+      const run = S.nightly.lastRun;
+      if (run.runId !== nightlyLastRunId) {
+        nightlyLastRunId = run.runId;
+        const c = run.counts || {};
+        NS.toast(T('cognition.nightly_done_toast', '夜间演进完成：执行 {executed}，待确认 {awaiting}，阻塞 {blocked}，失败 {failed}。', {
+          executed: String(Math.max(0, Number(c.evaluated) - Number(c.awaiting))),
+          awaiting: String(Number(c.awaiting) || 0),
+          blocked: String(Number(c.blocked) || 0),
+          failed: String(Number(c.failed) || 0),
+        }), Number(c.failed) > 0 ? 'warning' : 'success');
+      }
+    }
+    nightlyWasRunning = running;
   }
 
   async function boot() {
@@ -913,8 +936,8 @@
     skillRouteActive = onSkillRoute;
     if (S.route.name === 'settings') {
       void NS.assetSettings.loadModels();
-      void NS.assetSettings.loadRelatedOverflow();
     }
+    syncNightlyPoll();
     const captureId = String(S.route.captureId || '');
     if (captureId && (!S.captureContext || S.captureContext.captureId !== captureId)) {
       void NS.loadCaptureContext(captureId);
