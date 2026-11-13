@@ -12,28 +12,26 @@ import type { RecallAbilityAssetRecord } from './candidate-service';
 export interface StandingPreferenceGuidance {
   recordId?: string;
   status: OntologyStatus | 'missing';
-  source: 'ontology' | 'compatibility' | 'missing';
+  source: 'ontology' | 'missing';
   body: string;
   applicableWhen?: string[];
   forbiddenWhen?: string[];
 }
 
-type GuidanceAsset = Pick<RecallAbilityAssetRecord, 'ontologyRefs' | 'statement' | 'applicableWhen' | 'forbiddenWhen'>;
+type GuidanceAsset = Pick<RecallAbilityAssetRecord, 'ontologyRefs'>;
 
 /** citation 只需要稳定的本体记录 ID，不依赖正文是否已归位。 */
 export function ontologyRecordIdForAsset(asset: GuidanceAsset): string | undefined {
   return ontologyRecordIdFromRefs(asset.ontologyRefs);
 }
 
-function compatibilityGuidance(asset: GuidanceAsset): StandingPreferenceGuidance {
+function missingGuidance(asset: GuidanceAsset): StandingPreferenceGuidance {
   const recordId = ontologyRecordIdForAsset(asset);
   return {
     ...(recordId ? { recordId } : {}),
     status: 'missing',
-    source: 'compatibility',
-    body: asset.statement,
-    ...(asset.applicableWhen?.length ? { applicableWhen: asset.applicableWhen } : {}),
-    ...(asset.forbiddenWhen?.length ? { forbiddenWhen: asset.forbiddenWhen } : {}),
+    source: 'missing',
+    body: '',
   };
 }
 
@@ -42,20 +40,14 @@ export function resolveStandingPreferenceGuidance(
   asset: GuidanceAsset,
 ): StandingPreferenceGuidance {
   const guidance = resolveOntologyRecordGuidance(doc?.ontology?.records, asset.ontologyRefs);
-  if (!guidance) return compatibilityGuidance(asset);
-  return {
-    ...guidance,
-    source: 'ontology',
-    ...(guidance.applicableWhen !== undefined || !asset.applicableWhen?.length ? {} : { applicableWhen: asset.applicableWhen }),
-    ...(guidance.forbiddenWhen !== undefined || !asset.forbiddenWhen?.length ? {} : { forbiddenWhen: asset.forbiddenWhen }),
-  };
+  return guidance ? { ...guidance, source: 'ontology' } : missingGuidance(asset);
 }
 
 export function readStandingPreferenceGuidance(userId: string, asset: GuidanceAsset): StandingPreferenceGuidance {
   try {
     return resolveStandingPreferenceGuidance(loadCognitionStoreSync(userId), asset);
   } catch {
-    return compatibilityGuidance(asset);
+    return missingGuidance(asset);
   }
 }
 

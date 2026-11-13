@@ -39,9 +39,11 @@ async function promotedPreference(overrides: Partial<SaveRecallCandidateInput> =
     refs: [{ moduleId: 'personal-module', recordId: 'standing-rule', versionPolicy: 'current', sharedBody: true }],
     actions: overrides.suggestedAction === 'update'
       ? [{ intent: 'update', recordId: 'standing-rule', expectedVersion: ontology.readOntologyDocument(uid).records['standing-rule']!.version,
-        sourceLabel: '用户更新长期偏好', patch: { requirement: statement, exception: '日常问候不要强制套用' } }]
+        sourceLabel: '用户更新长期偏好', patch: { requirement: statement, exception: '日常问候不要强制套用',
+          applicableWhen: overrides.applicableWhen ?? ['复杂技术问题'], forbiddenWhen: overrides.forbiddenWhen ?? ['日常问候'] } }]
       : [{ intent: 'create', recordId: 'standing-rule', sourceLabel: '用户长期偏好原文', record: { kind: 'rule', moduleId: 'personal-module', name: '复杂技术回答顺序',
       requirement: statement, strength: 'default', condition: null, effect: { kind: 'note' }, exception: '日常问候不要强制套用',
+      applicableWhen: overrides.applicableWhen ?? ['复杂技术问题'], forbiddenWhen: overrides.forbiddenWhen ?? ['日常问候'],
       ...(restrictedPolicy ? { access: 'owner_only' as const } : {}) } }],
   }, statement)!;
   const prepared = await prepareNightlyCandidateInput(uid, { judgment: statement, summary: '复杂技术回答顺序', value: '长期组织复杂技术回答时，保持结论与依据的清晰顺序。',
