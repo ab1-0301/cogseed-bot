@@ -67,7 +67,7 @@ describe('KSTAR nightly extraction receipts', () => {
       { id: 'inspection:duplicate:a+b', kind: 'inspection_finding', title: '重复规则', findingCategory: 'duplicate', assetIds: ['a', 'b'] },
     ]);
     expect(result.counts).toEqual({
-      conversations: 2, candidates: 1, inspected: 6, findings: 1, pendingBefore: 4, pendingAfter: 3, superseded: 1,
+      conversations: 1, candidates: 1, inspected: 6, findings: 1, pendingBefore: 4, pendingAfter: 3, superseded: 1,
     });
     expect(result.candidateIds).toEqual(['c1']);
     expect(result.findingKeys).toEqual(['duplicate:a+b']);

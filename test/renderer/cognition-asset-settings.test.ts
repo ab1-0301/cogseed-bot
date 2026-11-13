@@ -161,6 +161,20 @@ describe('运行总控台只承接 KSTAR 夜间子链', () => {
     expect(html).not.toContain('<b>16</b>');
     expect(html).not.toContain('<b>6</b>');
   });
+  it('停止轮按明细计检查对话、按建议计待确认，并说明未列出的建议', () => {
+    const stopped = [1, 2, 3, 4, 5, 6].map(index => ({
+      stage: 'conversation', conversationId: `conv-${index}`, title: `会话 ${index}`,
+      outcome: index <= 3 ? 'skipped' : 'failed', reasons: [], at: '2026-11-13T05:20:00.000Z',
+    }));
+    const html = settingsHtml({ nightly: nightlyStore(baseSettings(), {
+      lastRun: runWith(stopped, counts({ scanned: 6, skipped: 3, failed: 3, candidates: 21, conversations: 1 })),
+    }) });
+    expect(html).toContain('<b>6</b><span>检查对话</span>');
+    expect(html).toContain('<b>21</b><span>待确认</span>');
+    expect(html).toContain('本轮还有 21 条建议未列在明细中');
+    expect(html).not.toContain('查看本轮结果');
+    expect(html).not.toContain('<b>1</b><span>检查对话</span>');
+  });
   it('从未运行只显示空态，不冒充完成结果', () => {
     const empty = settingsHtml();
     expect(empty).toContain('还没有运行记录');

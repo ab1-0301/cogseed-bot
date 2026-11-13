@@ -11157,7 +11157,7 @@
   "cognition.nightly_enable_confirm": "Enable automatic runs? Within the daily window it will review recent conversations and inspect existing ontology and cognition skills. Suggestions and findings wait for your confirmation and use model quota.",
   "cognition.nightly_filter": "Filter",
   "cognition.nightly_filter_all": "All",
-  "cognition.nightly_filter_awaiting": "Awaiting",
+  "cognition.nightly_filter_awaiting": "To handle",
   "cognition.nightly_filter_blocked": "Blocked",
   "cognition.nightly_filter_failed": "Failed",
   "cognition.nightly_go_candidate": "Review",
@@ -11222,7 +11222,6 @@
   "cognition.nightly_trigger_auto": "Automatic",
   "cognition.nightly_trigger_catchup": "Catch-up",
   "cognition.nightly_trigger_manual": "Manual",
-  "cognition.nightly_view_awaiting": "Review this run's pending items",
   "cognition.nightly_window_due": "Within this window; you can run now.",
   "cognition.nightly_window_rule": "Keep the app running; manual runs still work when automatic runs are off. Changes apply from the next run.",
   "cognition.nightly_window_sub": "Window {start}–{end} · keep the app running",
@@ -11979,5 +11978,7 @@
   "cognition.nightly_reason_unparsable": "Model output could not be read",
   "cognition.nightly_reason_quality": "Suggestion failed the quality check",
   "cognition.nightly_reason_no_candidate": "No retainable content formed",
-  "cognition.nightly_reason_unknown_message": "The cited message is not in this conversation"
+  "cognition.nightly_reason_unknown_message": "The cited message is not in this conversation",
+  "cognition.nightly_view_results": "View this run's results",
+  "cognition.nightly_outside_candidates": "{n} suggestions from this run are not listed below; review them on the approval page."
 }

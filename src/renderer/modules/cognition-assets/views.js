@@ -2864,6 +2864,15 @@
     const filtered = items.filter((item) => filter === 'all' ? true
       : filter === 'awaiting' ? item.outcome === 'awaiting_confirmation'
         : filter === 'blocked' ? item.outcome === 'blocked' : item.outcome === 'failed');
+    const conversationCount = items.filter(item => itemStage(item) === 'conversation').length;
+    const awaitingItems = items.filter(item => item.outcome === 'awaiting_confirmation').length;
+    const itemCandidateCount = items.reduce((sum, item) => sum + (Array.isArray(item.candidateIds) ? item.candidateIds.length : 0), 0);
+    const pendingCount = Number(counts.pending) || (Number(counts.candidates) || 0) + (Number(counts.findings) || 0)
+      + items.filter(item => itemStage(item) === 'evolution' && item.outcome === 'awaiting_confirmation').length;
+    const outsideItemCandidates = Math.max(0, (Number(counts.candidates) || 0) - itemCandidateCount);
+    const hasReviewableItems = items.some(item => item.outcome === 'awaiting_confirmation');
+    const showOutsideCandidates = outsideItemCandidates > 0
+      && !items.some(item => Array.isArray(item.candidateIds) && item.candidateIds.length);
 
     const itemBody = (item) => {
       const reasons = (item.reasons || []).map((code) => `<li>${esc(reasonText(code))}</li>`).join('');
@@ -2942,21 +2951,22 @@
             : T('cognition.nightly_phase_finalizing', '正在收尾');
     const progressHtml = running ? `<div class="ca-run-progress"><div class="ca-run-progress-top"><span>${esc(phaseLabel)}</span><span>${total ? `${done} / ${total}` : T('cognition.nightly_processed', '已处理 {n}', { n: String(done) })}</span></div>${total ? window.uiProgressBar({
       ariaLabel: T('cognition.nightly_progress_label', '本轮进度'), value: done, max: Math.max(1, total),
-    }) : ''}${runtime.currentTitle ? `<p class="note">${esc(runtime.currentTitle)}</p>` : ''}</div>` : '';
+    }) : ''}${runtime.currentTitle && runtime.currentTitle !== phaseLabel ? `<p class="note">${esc(runtime.currentTitle)}</p>` : ''}</div>` : '';
     const lastLine = running ? T('cognition.nightly_running_last', '本轮进行中；可在结束前停止。')
       : lastRun ? T('cognition.nightly_last', '上次 {time} {state}', { time: shortStamp(lastRun.lastRunAt || lastRun.startedAt), state: runStateLabel(lastRun) })
         : T('cognition.nightly_never', '尚无运行记录');
     const nightlyBody = `<div class="ca-run-strip"><div class="ca-run-strip-main"><span class="ca-run-strip-k">${esc(running ? T('cognition.nightly_progress_k', '本轮进度') : T('cognition.nightly_next', '下次自动运行'))}</span><strong class="ca-run-strip-value">${esc(nextValue)}</strong><span class="ca-run-strip-sub">${esc(running ? '' : windowSub)}</span></div><div class="ca-run-strip-actions">${running ? `${runButton}${stopButton}` : `${viewRunSettings}${runButton}`}</div></div><div class="ca-run-last"><span>${esc(lastLine)}</span></div>${progressHtml}`;
 
     const metricCell = (value, label, bad) => `<div class="ca-run-metric${bad ? ' is-bad' : ''}"><b>${esc(String(value))}</b><span>${esc(label)}</span></div>`;
-    const metricsHtml = `<div class="ca-run-metrics">${metricCell(Number(counts.conversations) || 0, T('cognition.nightly_metric_conversations', '检查对话'))}${metricCell(Number(counts.candidates) || 0, T('cognition.nightly_metric_candidates', '形成建议'))}${metricCell(Number(counts.findings) || 0, T('cognition.nightly_metric_findings', '巡检发现'))}${metricCell(Number(counts.awaiting) || 0, T('cognition.nightly_metric_awaiting', '待确认'))}${metricCell(Number(counts.skipped) || 0, T('cognition.nightly_metric_skipped', '跳过'))}${metricCell(Number(counts.failed) || 0, T('cognition.nightly_metric_failed', '失败'), Number(counts.failed) > 0)}</div>`;
-    const pendingBeforeLine = Number(counts.pendingBefore) > 0
-      ? `<p class="note">${esc(T('cognition.nightly_pending_before', '此前已有 {n} 条待确认建议，本轮已一并对照。', { n: String(Number(counts.pendingBefore)) }))}</p>` : '';
+    const metricsHtml = `<div class="ca-run-metrics">${metricCell(conversationCount || Number(counts.conversations) || 0, T('cognition.nightly_metric_conversations', '检查对话'))}${metricCell(Number(counts.candidates) || 0, T('cognition.nightly_metric_candidates', '形成建议'))}${metricCell(Number(counts.findings) || 0, T('cognition.nightly_metric_findings', '巡检发现'))}${metricCell(pendingCount, T('cognition.nightly_metric_awaiting', '待确认'))}${metricCell(Number(counts.skipped) || 0, T('cognition.nightly_metric_skipped', '跳过'))}${metricCell(Number(counts.failed) || 0, T('cognition.nightly_metric_failed', '失败'), Number(counts.failed) > 0)}</div>`;
+    const pendingBeforeLine = `${Number(counts.pendingBefore) > 0
+      ? `<p class="note">${esc(T('cognition.nightly_pending_before', '此前已有 {n} 条待确认建议，本轮已一并对照。', { n: String(Number(counts.pendingBefore)) }))}</p>` : ''}${showOutsideCandidates
+      ? `<p class="note">${esc(T('cognition.nightly_outside_candidates', '本轮还有 {n} 条建议未列在明细中，可在审批页查看。', { n: String(outsideItemCandidates) }))}</p>` : ''}`;
     const filterControl = window.uiSegmentedControl({
       ariaLabel: T('cognition.nightly_filter', '筛选'), value: filter,
       items: [
         { label: T('cognition.nightly_filter_all', '全部'), value: 'all', count: items.length, attrs: { 'data-act': 'nightly-run-filter', 'data-filter': 'all' } },
-        { label: T('cognition.nightly_filter_awaiting', '待确认'), value: 'awaiting', count: counts.awaiting, attrs: { 'data-act': 'nightly-run-filter', 'data-filter': 'awaiting' } },
+        { label: T('cognition.nightly_filter_awaiting', '待处理'), value: 'awaiting', count: awaitingItems, attrs: { 'data-act': 'nightly-run-filter', 'data-filter': 'awaiting' } },
         { label: T('cognition.nightly_filter_blocked', '阻塞'), value: 'blocked', count: counts.blocked, attrs: { 'data-act': 'nightly-run-filter', 'data-filter': 'blocked' } },
         { label: T('cognition.nightly_filter_failed', '失败'), value: 'failed', count: counts.failed, attrs: { 'data-act': 'nightly-run-filter', 'data-filter': 'failed' } },
       ],
@@ -2974,8 +2984,8 @@
       partial: T('cognition.nightly_banner_partial', '本轮有失败项；检查原因后可再次运行。'),
     };
     const banner = bannerState ? `<div class="ca-run-banner is-warn" role="status"><strong>${esc(windowLabels[bannerState] || '')}</strong><span>${esc(bannerNotes[bannerState])}</span></div>` : '';
-    const footer = (Number(counts.awaiting) + Number(counts.candidates) + Number(counts.findings)) > 0 ? `<div class="actions">${window.uiButton({
-      label: T('cognition.nightly_view_awaiting', '查看本轮待确认'), role: 'primary', size: 'sm',
+    const footer = hasReviewableItems ? `<div class="actions">${window.uiButton({
+      label: T('cognition.nightly_view_results', '查看本轮结果'), role: 'primary', size: 'sm',
       attrs: { 'data-act': 'go-run-review', ...(runDetail?.runId ? { 'data-id': runDetail.runId } : {}) },
     })}</div>` : '';
     let recentBody;

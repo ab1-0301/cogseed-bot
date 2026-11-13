@@ -11157,7 +11157,7 @@
   "cognition.nightly_enable_confirm": "开启自动运行？系统会在每日窗口内查看近期会话、巡检已有本体与认知技能，生成的建议和发现都先进入待确认，会消耗模型额度。",
   "cognition.nightly_filter": "筛选",
   "cognition.nightly_filter_all": "全部",
-  "cognition.nightly_filter_awaiting": "待确认",
+  "cognition.nightly_filter_awaiting": "待处理",
   "cognition.nightly_filter_blocked": "阻塞",
   "cognition.nightly_filter_failed": "失败",
   "cognition.nightly_go_candidate": "去确认",
@@ -11222,7 +11222,6 @@
   "cognition.nightly_trigger_auto": "自动运行",
   "cognition.nightly_trigger_catchup": "补跑",
   "cognition.nightly_trigger_manual": "手动运行",
-  "cognition.nightly_view_awaiting": "查看本轮待确认",
   "cognition.nightly_window_due": "本次窗口内，可立即运行。",
   "cognition.nightly_window_rule": "应用需保持运行；关闭自动运行后仍可手动运行。修改从下一轮生效。",
   "cognition.nightly_window_sub": "窗口 {start}–{end} · 应用需保持运行",
@@ -11979,5 +11978,7 @@
   "cognition.nightly_reason_unparsable": "模型结果无法识别",
   "cognition.nightly_reason_quality": "建议未通过质量检查",
   "cognition.nightly_reason_no_candidate": "没有形成可留存内容",
-  "cognition.nightly_reason_unknown_message": "引用的消息不在本次对话中"
+  "cognition.nightly_reason_unknown_message": "引用的消息不在本次对话中",
+  "cognition.nightly_view_results": "查看本轮结果",
+  "cognition.nightly_outside_candidates": "本轮还有 {n} 条建议未列在明细中，可在审批页查看。"
 }

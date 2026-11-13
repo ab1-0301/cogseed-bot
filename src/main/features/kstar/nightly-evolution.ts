@@ -98,6 +98,7 @@ export interface NightlyCounts {
   candidates?: number;
   inspected?: number;
   findings?: number;
+  pending?: number;
   pendingBefore?: number;
   superseded?: number;
 }
@@ -177,6 +178,7 @@ export interface NightlyLastRunRecord extends KstarJsonRecord {
   candidates?: number;
   inspected?: number;
   findings?: number;
+  pending?: number;
   pendingBefore?: number;
   superseded?: number;
   recent: NightlyRunSummary[];
@@ -251,7 +253,7 @@ function boundedTitle(value: unknown): string {
 function emptyCounts(): NightlyCounts {
   return {
     scanned: 0, evaluated: 0, awaiting: 0, skipped: 0, blocked: 0, failed: 0, declined: 0,
-    conversations: 0, candidates: 0, inspected: 0, findings: 0, pendingBefore: 0, superseded: 0,
+    conversations: 0, candidates: 0, inspected: 0, findings: 0, pending: 0, pendingBefore: 0, superseded: 0,
   };
 }
 
@@ -298,6 +300,11 @@ function deriveCounts(items: NightlyRunItem[], sweep?: NightlySweepSummary): Nig
     counts.pendingBefore = Number(sweep.pendingBefore) || 0;
     counts.superseded = Number(sweep.superseded) || 0;
   }
+  // Suggestions and findings are reviewable even when their originating item
+  // is a failed conversation or a stopped stock pass.
+  const evolutionAwaiting = items.filter(item =>
+    stageOf(item) === 'evolution' && item.outcome === 'awaiting_confirmation').length;
+  counts.pending = (counts.candidates || 0) + (counts.findings || 0) + evolutionAwaiting;
   return counts;
 }
 
@@ -379,6 +386,7 @@ function countsFromLastRun(record: NightlyLastRunRecord): NightlyCounts {
     candidates: Number(record.candidates) || 0,
     inspected: Number(record.inspected) || 0,
     findings: Number(record.findings) || 0,
+    pending: Number(record.pending) || 0,
     pendingBefore: Number(record.pendingBefore) || 0,
     superseded: Number(record.superseded) || 0,
   };
@@ -588,6 +596,7 @@ async function finalizeNightlyRun(
     ...(counts.candidates ? { candidates: counts.candidates } : {}),
     ...(counts.inspected ? { inspected: counts.inspected } : {}),
     ...(counts.findings ? { findings: counts.findings } : {}),
+    ...(counts.pending ? { pending: counts.pending } : {}),
     ...(counts.pendingBefore ? { pendingBefore: counts.pendingBefore } : {}),
     ...(counts.superseded ? { superseded: counts.superseded } : {}),
     ...(finalRecord.aborted ? { aborted: true } : {}),
@@ -754,7 +763,9 @@ async function runNightlyEvolutionPass(
               items: [...preserved, ...liveItems],
               sweep: {
                 ran: true,
-                ...(progress.discovery?.ranges ? { conversations: progress.discovery.ranges } : {}),
+                ...(liveItems.some(item => stageOf(item) === 'conversation')
+                  ? { conversations: new Set(liveItems.flatMap(item => stageOf(item) === 'conversation' && item.conversationId
+                    ? [item.conversationId] : [])).size } : {}),
                 ...(progress.receipt?.candidateIds?.length ? { candidates: progress.receipt.candidateIds.length } : {}),
                 ...(progress.inspection?.scanned ? { inspected: progress.inspection.scanned } : {}),
                 ...(progress.receipt?.findingKeys?.length ? { findings: progress.receipt.findingKeys.length } : {}),
@@ -956,6 +967,18 @@ export function nightlyWindowStatus(
 async function buildLastRunView(userId: string, record: NightlyLastRunRecord): Promise<NightlyLastRunView> {
   const run = typeof record.runId === 'string' ? await readNightlyRun(userId, record.runId).catch(() => null) : null;
   const items = Array.isArray(run?.items) ? run.items : [];
+  const counts: NightlyCounts = run?.counts ? { ...run.counts } : countsFromLastRun(record);
+  if (items.length) {
+    // Records written before the staged counts existed still carry the raw
+    // discovery-range number; the item list is the authoritative count.
+    const conversations = items.filter(item => stageOf(item) === 'conversation');
+    counts.conversations = new Set(conversations.flatMap(item => item.conversationId ? [item.conversationId] : [])).size
+      || conversations.length;
+    if (counts.pending === undefined) {
+      counts.pending = (Number(counts.candidates) || 0) + (Number(counts.findings) || 0)
+        + items.filter(item => stageOf(item) === 'evolution' && item.outcome === 'awaiting_confirmation').length;
+    }
+  }
   return {
     runId: typeof record.runId === 'string' ? record.runId : '',
     trigger: record.trigger || 'nightly',
@@ -963,7 +986,7 @@ async function buildLastRunView(userId: string, record: NightlyLastRunRecord): P
     ...(record.finishedAt ? { finishedAt: record.finishedAt } : {}),
     ...(record.aborted ? { aborted: true } : {}),
     ...(record.interrupted ? { interrupted: true } : {}),
-    counts: run?.counts || countsFromLastRun(record),
+    counts,
     lastRunAt: record.lastRunAt || record.startedAt || '',
     items,
   };

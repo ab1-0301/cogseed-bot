@@ -9436,7 +9436,7 @@
   "cognition.nightly_empty_title": "実行記録はまだありません",
   "cognition.nightly_filter": "絞り込み",
   "cognition.nightly_filter_all": "すべて",
-  "cognition.nightly_filter_awaiting": "確認待ち",
+  "cognition.nightly_filter_awaiting": "要対応",
   "cognition.nightly_filter_blocked": "ブロック",
   "cognition.nightly_filter_failed": "失敗",
   "cognition.nightly_go_candidate": "確認する",
@@ -9499,12 +9499,13 @@
   "cognition.nightly_trigger_auto": "自動実行",
   "cognition.nightly_trigger_catchup": "追い実行",
   "cognition.nightly_trigger_manual": "手動実行",
-  "cognition.nightly_view_awaiting": "今回の確認待ちを見る",
   "cognition.nightly_window_due": "今回の時間帯です。今すぐ実行できます。",
   "cognition.nightly_window_rule": "アプリを起動したままにしてください。自動実行をオフでも手動実行は可能です。変更は次回から反映されます。",
   "cognition.nightly_window_sub": "時間帯 {start}–{end} · アプリを起動したままにしてください",
   "cognition.nightly_reason_unparsable": "モデル出力を解釈できません",
   "cognition.nightly_reason_quality": "提案が品質チェックに通りませんでした",
   "cognition.nightly_reason_no_candidate": "保存できる内容が形成されませんでした",
-  "cognition.nightly_reason_unknown_message": "引用されたメッセージがこの会話にありません"
+  "cognition.nightly_reason_unknown_message": "引用されたメッセージがこの会話にありません",
+  "cognition.nightly_view_results": "今回の結果を見る",
+  "cognition.nightly_outside_candidates": "今回の提案 {n} 件は明細に表示されていません。承認ページで確認できます。"
 }

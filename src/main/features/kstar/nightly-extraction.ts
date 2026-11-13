@@ -155,7 +155,8 @@ export function mapExtractionResult(
     ...(result.reviewDay ? { reviewDay: result.reviewDay } : {}),
     items: [...conversationItems, ...stockItems, ...findingsItems],
     counts: {
-      conversations: Number(result.discovery?.ranges) || conversationItems.length,
+      conversations: new Set(conversationItems.flatMap(item => item.conversationId ? [item.conversationId] : [])).size
+        || conversationItems.length,
       candidates: candidateIds.length,
       inspected: Number(result.inspection?.scanned) || Number(result.stock?.checked) || 0,
       findings: findingsItems.length || findings.length,
