@@ -16,14 +16,32 @@ import { readAbilityAsset } from '../recall/asset-service';
 import { listActionSnapshots } from '../kstar/action-snapshot';
 import { groupRunSessionId } from '../kstar/episode-builder';
 import type { KstarEvidenceItem, KstarForecastCheck, KstarForecastCheckItem } from '../kstar/requirement-types';
+import { findConversationMessageById } from '../recall/conversation-message-lookup';
+import { safeId } from '../../storage';
+
+/** Host-owned actor execution and its ordered real source members. Model
+ * arguments never select a member; the latest admitted FIFO member owns each
+ * operation. Saved text is re-read through the owning uid/cid transcript. */
+export interface KstarTaskSource {
+  uid: string;
+  cid: string;
+  actorId: string;
+  turnId: string;
+  runId?: string;
+  messages: ReadonlyArray<{ messageId: string; turnId: string }>;
+}
 
 export interface KstarTaskToolInput {
   uid: string;
   cid: string;
-  /** 本回合用户消息 id——幂等键与判定审计都按它锁定。 */
+  /** Fixed host source for callers without in-turn steer. Never model input. */
   sourceMessageId?: string;
   sourceMessageText?: string;
   runId?: string;
+  actorId?: string;
+  turnId?: string;
+  /** Live host ledger; undefined means the actor execution is no longer valid. */
+  resolveSource?: () => KstarTaskSource | undefined;
   workspaceId?: string;
   /** 任务开后回填本回合的任务运行溯源（bus 注入，避免反向依赖）。 */
   onOpened?: (provenance: {
@@ -198,15 +216,12 @@ async function projectedAssetTitles(uid: string, projectionId: string | undefine
 export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
   const { uid, cid } = input;
   const runControl = input.executeControl ?? executeKstarControl;
-  const messageKey = input.sourceMessageId || input.runId || 'turn';
-  const hostContext = {
-    userId: uid,
-    conversationId: cid,
-    ...(input.sourceMessageId ? { sourceMessageId: input.sourceMessageId } : {}),
-    ...(input.sourceMessageText ? { sourceMessageText: input.sourceMessageText } : {}),
-    ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
-    allowedToolNames: new Set(['kstar_task']),
-  };
+  // Capture scope, not source authority: the host source is resolved afresh
+  // before any state read, supersede, control mutation or routing audit.
+  const fixedSource: KstarTaskSource | undefined = input.actorId && input.turnId && input.sourceMessageId ? {
+    uid, cid, actorId: input.actorId, turnId: input.turnId, runId: input.runId,
+    messages: [{ messageId: input.sourceMessageId, turnId: input.turnId }],
+  } : undefined;
   return {
     name: 'kstar_task',
     workPhase: input.taskOpen === true,
@@ -268,10 +283,65 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
       if (action !== 'open' && action !== 'finish' && action !== 'abandon') {
         return { content: '[E_KSTAR_TASK_INVALID] action must be "open", "finish" or "abandon".', isError: true };
       }
+      const sourceChanged = new Error('The host actor turn or source changed during this operation.');
+      const committedControls: Array<{
+        idempotencyKey: string;
+        result: Extract<Awaited<ReturnType<typeof executeKstarControl>>, { ok: true }>;
+      }> = [];
+      let checkLiveSource: (() => void) | undefined;
       try {
+        const source = input.resolveSource ? input.resolveSource() : fixedSource;
+        const member = source?.messages.at(-1);
+        if (!source || source.uid !== uid || source.cid !== cid
+          || source.actorId !== input.actorId || source.turnId !== input.turnId
+          || source.runId !== input.runId
+          || !safeId(uid) || !safeId(cid) || !safeId(source.actorId) || !safeId(source.turnId)
+          || !member || !safeId(member.messageId) || !safeId(member.turnId)) {
+          return { content: '[E_KSTAR_TASK_SOURCE] No current host-owned user source; leave pending work for its queued actor turn.', isError: true };
+        }
+        // This authority is live across every await, not just the transcript
+        // lookup. A previously started control may commit after Stop; do not
+        // start the next control/audit using its now-revoked host context.
+        const assertCurrentSource = () => {
+          const current = input.resolveSource ? input.resolveSource() : fixedSource;
+          if (!current || current.uid !== uid || current.cid !== cid
+            || current.actorId !== source.actorId || current.turnId !== source.turnId
+            || current.runId !== source.runId
+            || current.messages.at(-1)?.messageId !== member.messageId
+            || current.messages.at(-1)?.turnId !== member.turnId) throw sourceChanged;
+        };
+        checkLiveSource = assertCurrentSource;
+        assertCurrentSource();
+        const saved = await findConversationMessageById(uid, cid, member.messageId);
+        if (!saved || saved.deleted_at || saved.from !== 'user' || saved.dispatch
+          || !Array.isArray(saved.to) || !saved.to.includes(source.actorId)
+          || typeof saved.text !== 'string' || !saved.text.trim()) {
+          return { content: '[E_KSTAR_TASK_SOURCE] The owning persisted user message is missing, deleted or foreign.', isError: true };
+        }
+        assertCurrentSource();
+        const sourceMessageId = saved.id;
+        const messageKey = sourceMessageId;
+        const hostContext = {
+          userId: uid, conversationId: cid, sourceMessageId,
+          sourceMessageText: saved.text,
+          ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+          allowedToolNames: new Set(['kstar_task']),
+        };
+        const runScopedControl = async (proposal: { operation: string; idempotencyKey: string; [key: string]: unknown }) => {
+          assertCurrentSource();
+          // Rejections are checked by the outer catch too, preserving their
+          // actual cause instead of replacing it with the revocation marker.
+          const result = await runControl(hostContext, proposal);
+          // Preserve confirmed durable effects in the stale-scope response.
+          // This is a receipt, not a rollback or a claim of task completion.
+          if (result.ok === true) committedControls.push({ idempotencyKey: proposal.idempotencyKey, result });
+          assertCurrentSource();
+          return result;
+        };
         const state = await readConversationTaskState(uid, cid);
+        assertCurrentSource();
         const decisionsForMessage = (state?.routingDecisions || [])
-          .filter((decision) => decision.sourceMessageId === input.sourceMessageId);
+          .filter((decision) => decision.sourceMessageId === sourceMessageId);
         if (action === 'open') {
           const goal = String(raw?.goal || '').replace(/\s+/g, ' ').trim().slice(0, 4_000);
           if (!goal) {
@@ -286,8 +356,9 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           const alreadyOpened = decisionsForMessage.some((decision) => decision.kind === 'model_tool_open');
           if (!alreadyOpened) {
             const open = await openRequirementOf(uid, cid);
+            assertCurrentSource();
             if (open) {
-              await runControl(hostContext, {
+              await runScopedControl({
                 operation: 'finish',
                 idempotencyKey: `kstar-task-${cid}:${messageKey}:supersede`,
                 result: {
@@ -299,16 +370,18 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
                 },
               });
             }
+            assertCurrentSource();
             await recordKstarRoutingDecision(uid, cid, {
               at: new Date().toISOString(),
               kind: 'model_tool_open',
               isTask: true,
               continuation: false,
               reason: 'kstar_task open by the model in-turn',
-              ...(input.sourceMessageId ? { sourceMessageId: input.sourceMessageId } : {}),
+              sourceMessageId,
             });
+            assertCurrentSource();
           }
-          const created = await runControl(hostContext, {
+          const created = await runScopedControl({
             operation: 'upsert_state',
             idempotencyKey: `kstar-task-${cid}:${messageKey}:open`,
             task: { operation: 'create', title: goal.slice(0, 200) },
@@ -316,7 +389,10 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           });
           if (created.ok !== true) {
             return {
-              content: `[E_KSTAR_TASK_REJECTED] ${created.message}.`,
+              content: JSON.stringify({
+                ok: false, action, code: 'E_KSTAR_TASK_REJECTED', message: created.message,
+                control_error: created.code, source_revoked: false, committed_controls: committedControls,
+              }),
               isError: true,
               // Supersede may have cancelled the previous task before the new
               // one failed; do not leave the runner stuck in a work phase.
@@ -324,7 +400,7 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
             };
           }
           const requirementId = created.requirementId;
-          const projection = await runControl(hostContext, {
+          const projection = await runScopedControl({
             operation: 'request_projection',
             idempotencyKey: `kstar-task-${cid}:${messageKey}:open-proj`,
             projection: {
@@ -341,11 +417,13 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           } else if (projection.ok === false) {
             projectionStatus = `rejected: ${projection.code}`;
           }
+          assertCurrentSource();
           input.onOpened?.({
             taskId: created.taskId,
             requirementId,
             ...(projectionId ? { projectionId } : {}),
           });
+          assertCurrentSource();
           const ruleDigest = await readTaskRuleDigest(uid, {
             goal,
             receiptRunId: created.taskId,
@@ -354,7 +432,9 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
               taskText: goal,
             },
           }).catch(() => ({ rules: [], complete: false, errorCode: 'rule_digest_failed' }));
+          assertCurrentSource();
           const titles = await projectedAssetTitles(uid, projectionId);
+          assertCurrentSource();
           return {
             workPhase: true,
             content: JSON.stringify({
@@ -380,26 +460,32 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
             return { content: '[E_KSTAR_TASK_INVALID] "abandon" requires a short reason.', isError: true };
           }
           const open = await openRequirementOf(uid, cid);
+          assertCurrentSource();
           if (!open) return alreadyClosedAbandonResult();
-          const abandoned = await runControl(hostContext, {
+          const abandoned = await runScopedControl({
             operation: 'abandon',
             idempotencyKey: `kstar-task-${cid}:${messageKey}:abandon`,
             result: { closeReason: abandonReason },
           });
           if (abandoned.ok !== true) {
             return {
-              content: `[E_KSTAR_TASK_REJECTED] ${abandoned.message}.`,
+              content: JSON.stringify({
+                ok: false, action, code: 'E_KSTAR_TASK_REJECTED', message: abandoned.message,
+                control_error: abandoned.code, source_revoked: false, committed_controls: committedControls,
+              }),
               isError: true,
               workPhase: false,
             };
           }
+          assertCurrentSource();
           await recordKstarRoutingDecision(uid, cid, {
             at: new Date().toISOString(),
             kind: 'model_tool_abandon',
             isTask: true,
             reason: `kstar_task abandon by the model: ${abandonReason.slice(0, 120)}`,
-            ...(input.sourceMessageId ? { sourceMessageId: input.sourceMessageId } : {}),
+            sourceMessageId,
           }).catch(() => undefined);
+          assertCurrentSource();
           return {
             workPhase: false,
             content: JSON.stringify({
@@ -425,8 +511,10 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           .slice(0, 24)
           .map((row: string) => row.slice(0, 1_000));
         const open = await openRequirementOf(uid, cid);
+        assertCurrentSource();
         if (!open) return alreadyClosedResult();
-        const forecast = await forecastSignals(uid, input.runId);
+        const forecast = await forecastSignals(uid, source.runId);
+        assertCurrentSource();
         const parsedCheck = parseForecastCheck(raw?.forecast_check, forecast.signals);
         if (parsedCheck.error) {
           return { content: `[E_KSTAR_FINISH_FORECAST_CHECK] ${parsedCheck.error}`, isError: true };
@@ -450,7 +538,7 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           ...(forecastCheck ? { forecastCheck } : {}),
           closeReason: 'model_finish',
         };
-        let finished = await runControl(hostContext, {
+        let finished = await runScopedControl({
           operation: 'finish',
           idempotencyKey: `kstar-task-${cid}:${messageKey}:finish`,
           result: finishResult,
@@ -459,23 +547,32 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           if (isAlreadyClosedMessage(finished.message)) return alreadyClosedResult();
           // 持久化类失败重试一次；输入类失败重试没有意义，直接如实报告。
           if (finished.code === 'kstar_persistence_failed') {
-            finished = await runControl(hostContext, {
+            finished = await runScopedControl({
               operation: 'finish',
               idempotencyKey: `kstar-task-${cid}:${messageKey}:finish-retry`,
               result: finishResult,
             });
             if (finished.ok !== true && isAlreadyClosedMessage(finished.message)) return alreadyClosedResult();
           }
-          if (finished.ok !== true) return finishFailedResult(finished.message);
+          if (finished.ok !== true) {
+            const failed = finishFailedResult(finished.message);
+            return {
+              ...failed,
+              content: JSON.stringify({ ...JSON.parse(failed.content),
+                source_revoked: false, committed_controls: committedControls }),
+            };
+          }
         }
         // 收尾审计不能把已成功的收口翻成失败；它只记录路由决定。
+        assertCurrentSource();
         await recordKstarRoutingDecision(uid, cid, {
           at: new Date().toISOString(),
           kind: 'model_tool_finish',
           isTask: true,
           reason: `kstar_task finish by the model: ${reason.slice(0, 120)}`,
-          ...(input.sourceMessageId ? { sourceMessageId: input.sourceMessageId } : {}),
+          sourceMessageId,
         }).catch(() => undefined);
+        assertCurrentSource();
         const replyExcerpts = evidenceItems.filter((item) => item.kind === 'reply_excerpt').map((item) => item.text);
         return {
           workPhase: false,
@@ -515,12 +612,43 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           ].join(' '),
         };
       } catch (error) {
-        const message = (error as Error).message || 'kstar_task failed';
-        // finish 的异常不能退回“模型自由发挥”：任务状态未知时也只允许
-        // 如实报告未确认收口，不允许模型自行宣称已关闭。
-        if (action === 'finish') return finishFailedResult(message);
+        // A rejected await skips its fulfillment guard. Recheck here for all
+        // local rejection paths, without erasing already-confirmed controls or
+        // confusing an ordinary persistence error with revoked authority.
+        let sourceRevoked = error === sourceChanged;
+        if (!sourceRevoked) {
+          try { checkLiveSource?.(); } catch { sourceRevoked = true; }
+        }
+        const operationError = error === sourceChanged ? undefined
+          : error instanceof Error ? error.message || 'kstar_task failed' : String(error ?? 'kstar_task failed');
+        const failure = {
+          ok: false,
+          action,
+          source_revoked: sourceRevoked,
+          ...(operationError ? { operation_error: operationError } : {}),
+          committed_controls: committedControls,
+          note: 'Previously started controls or audits may already be durable; committed_controls lists only confirmed successful responses. No rollback or additional completion is claimed.',
+        };
+        if (sourceRevoked) {
+          return {
+            isError: true,
+            content: JSON.stringify({ ...failure, code: 'E_KSTAR_TASK_SOURCE',
+              message: 'The host execution or source changed. This call stopped before further work.' }),
+          };
+        }
+        if (action === 'finish') {
+          // A thrown control may have persisted before losing its response.
+          // Unlike an explicit rejection, it cannot establish "still open".
+          return {
+            isError: false,
+            workPhase: false,
+            content: JSON.stringify({ ...failure, code: 'finish_failed',
+              message: operationError, task_state: 'unknown' }),
+            finalizeWithPrompt: 'KSTAR finish could not be confirmed; the task state is unknown. Report the error and any confirmed receipts. Do not claim that the task is open, closed or completed; deliver only results that are independently verified.',
+          };
+        }
         return {
-          content: `[E_KSTAR_TASK_REJECTED] ${message}; the turn continues ungoverned.`,
+          content: JSON.stringify({ ...failure, code: 'E_KSTAR_TASK_REJECTED', message: operationError }),
           isError: true,
         };
       }

@@ -3,6 +3,9 @@ import { createCogSeedRuntimeProvider } from '../cogseed_backend/model-provider'
 import { cogseedConnectorManager } from '../cogseed_backend/connector-manager';
 import { cogseedKbManager } from '../cogseed_backend/cogseed-kb-store';
 import { DEFAULT_RUNTIME_KERNEL_CONFIG, COGSEED_RUNTIME_TOOL_POLICY } from './kernel/config';
+import { appendRuntimeExecutionMetric } from './kernel/metrics-store';
+import { createExecutionTiming } from '../../util/execution-timing';
+import { appendRuntimeIntent } from './kernel/intent-journal';
 import { createCogSeedAgentKernel, type CogSeedAgentKernel, type CogSeedAgentKernelDeps } from './kernel';
 import type { RuntimeKernelEvent, RuntimeKernelRequest } from './kernel/types';
 import {
@@ -48,6 +51,7 @@ export function runtimeKernelRequestFromProtocol(request: RuntimeRunRequest): Ru
     executionKind: 'cogseed-native',
     allowedSkillIds,
     skillVersionPins: request.skill_version_pins ?? [],
+    ...(request.max_tool_calls !== undefined ? { maxToolCalls: request.max_tool_calls } : {}),
     ...(request.agent_id ? { agentId: request.agent_id } : {}),
     ...(request.model_profile ? { modelProfile: request.model_profile } : {}),
     ...(request.workspace_root || request.working_dir
@@ -115,6 +119,17 @@ export function kernelEventToRuntimeEnvelope(event: RuntimeKernelEvent): Runtime
       event: { stream: 'tool', data: streamData },
     };
   }
+  if (event.type === 'forecast' || event.type === 'kstar_forecast') {
+    // Machine metadata only: no `text`, and the IPC projection drops unknown
+    // kernel events, so a prediction can never surface as a user-visible event.
+    const meta = event.metadata ?? {};
+    return {
+      type: 'event',
+      ...base,
+      status: 'running',
+      metadata: { ...meta, kernel_event: event.type },
+    };
+  }
   if (event.type === 'result') {
     return { type: 'result', ...base, status: 'completed', text: event.text ?? '' };
   }
@@ -129,6 +144,13 @@ export function createNativeRuntimeExecutor(deps: NativeRuntimeExecutorDeps = {}
   return async function* runNativeRuntimeRequest(request: RuntimeRunRequest, opts: { signal?: AbortSignal | null } = {}) {
     const kernelRequest = runtimeKernelRequestFromProtocol(request);
     const toolRunner = deps.toolRunnerFactory?.(kernelRequest);
+    const executionRoute = request.execution_route === 'joint-v1' ? 'joint-v1' as const : 'legacy' as const;
+    // One recorder per run, on this process's monotonic clock. The main process
+    // correlates by ids; it never subtracts this process's clock.
+    const timing = createExecutionTiming({
+      requestId: kernelRequest.requestId,
+      ...(kernelRequest.traceId ? { traceId: kernelRequest.traceId } : {}),
+    });
     const kernel = kernelFactory({
       ...(deps.modelAdapter ? { modelAdapter: deps.modelAdapter } : {}),
       ...(toolRunner ? { toolRunner } : {}),
@@ -149,9 +171,65 @@ export function createNativeRuntimeExecutor(deps: NativeRuntimeExecutorDeps = {}
           observationRefs: [`runtime:${kernelRequest.runtimeSessionId}:${kernelRequest.requestId}`],
         });
       },
+      ...(kernelRequest.maxToolCalls !== undefined ? { maxToolCalls: kernelRequest.maxToolCalls } : {}),
+      timing,
+      // The PR's kstar_forecast control tool is the sole native prediction
+      // producer. Historical textual-envelope injection remains a kernel seam.
+      requireIntentBarrier: executionRoute === 'joint-v1',
+      // joint-v1: a mutating action runs only after its intent is durable in
+      // this process's journal. The host event stream alone cannot order a side
+      // effect against host persistence (KACC-02).
+      ...(executionRoute === 'joint-v1'
+        ? {
+          intentBarrier: async (input: { request: { userId: string; requestId: string; runtimeSessionId: string }; call: { id: string; name: string }; sequence: number }) => {
+            await appendRuntimeIntent(input.request.userId, {
+              requestId: input.request.requestId,
+              runtimeSessionId: input.request.runtimeSessionId,
+              actionRef: input.call.id,
+              toolName: input.call.name,
+              sequence: input.sequence,
+            });
+          },
+        }
+        : {}),
     });
-    for await (const event of kernel.run(kernelRequest, opts)) {
-      yield kernelEventToRuntimeEnvelope(event);
+    try {
+      for await (const event of kernel.run(kernelRequest, opts)) {
+        yield kernelEventToRuntimeEnvelope(event);
+      }
+    } finally {
+      const snapshot = timing.snapshot();
+      await appendRuntimeExecutionMetric(kernelRequest.userId, {
+        kind: 'execution',
+        request_id: kernelRequest.requestId,
+        runtime_session_id: kernelRequest.runtimeSessionId,
+        ...(kernelRequest.traceId ? { trace_id: kernelRequest.traceId } : {}),
+        execution_route: executionRoute,
+        phase_elapsed_ms: { ...snapshot.phaseElapsedMs } as Record<string, number>,
+        model_wait_ms: snapshot.durations.modelWaitMs,
+        sum_tool_span_ms: snapshot.durations.sumToolSpanMs,
+        tool_gap_ms: snapshot.durations.toolGapMs,
+        total_ms: snapshot.durations.totalMs,
+        foreground_model_requests: snapshot.counters.foregroundModelRequests,
+        background_model_requests: snapshot.counters.backgroundModelRequests,
+        model_retries: snapshot.counters.modelRetries,
+        model_attempts: snapshot.counters.foregroundModelRequests,
+        tool_calls: snapshot.counters.toolCalls,
+        tool_errors: snapshot.counters.toolErrors,
+        tool_rejections: snapshot.counters.toolRejections,
+        reuse_adoptions: snapshot.counters.reuseCollected ? snapshot.counters.reuseAdoptions : null,
+        max_concurrent_tools: snapshot.maxConcurrentTools,
+        usage_reported: snapshot.usage.foreground.reported,
+        ...(snapshot.usage.foreground.inputTokens !== undefined
+          ? { input_tokens: snapshot.usage.foreground.inputTokens } : {}),
+        ...(snapshot.usage.foreground.outputTokens !== undefined
+          ? { output_tokens: snapshot.usage.foreground.outputTokens } : {}),
+        ...(snapshot.usage.foreground.cacheReadTokens !== undefined
+          ? { cache_read_tokens: snapshot.usage.foreground.cacheReadTokens } : {}),
+        ...(snapshot.usage.foreground.cacheWriteTokens !== undefined
+          ? { cache_write_tokens: snapshot.usage.foreground.cacheWriteTokens } : {}),
+        created_at: new Date().toISOString(),
+      });
     }
   };
 }

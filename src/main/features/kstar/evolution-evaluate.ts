@@ -1,20 +1,20 @@
 /**
  * KSTAR evolution orchestrator：读 card → 选复盘 → 产出本体/SKILL target。
  *
- * 评估是收口后的后台加工，不阻塞回复；没有配置模型时直接跳过，避免测试或
- * 未配置账号产生隐式写入。所有 card 读取/写入都在同一 requirement 锁内。
+ * 评估通过既有 boot 资源队列在收口后运行，不阻塞回复。默认缺少独立费用授权，
+ * 因此只恢复现有回执并保存 held 检查点；所有 card 评估在同一 requirement 锁内。
  */
+import { createHash } from 'node:crypto';
 import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
 import { fileEditLock } from '../../util/locks';
-import { hasConfiguredModel } from '../auth';
+import { backgroundModelHeldReason } from './review-inference';
 import { readRecallCandidate } from '../recall/candidate-service';
 import { kstarRecordPath } from './paths';
 import { readKstarEpisode } from './episode-store';
 import { readKstarReview } from './review-service';
 import {
   evolutionCardId,
-  isEvolutionRetryExhausted,
   notifyRequirementSettled,
   readEvolutionCard,
   replaceEvolutionCard,
@@ -25,14 +25,14 @@ import {
   type KstarEvolutionTrigger,
 } from './evolution-card';
 import { evolveOntologyFromReview, type OntologyEvolutionResult } from './evolution-ontology';
-import { evolveSkillsFromReview } from './evolution-skill';
-import { readSkillEvolutionProposal } from '../skill_evolution/service';
+import { reconcileSkillsFromReview, evolveSkillsFromReview } from './evolution-skill';
 import type { KstarEpisodeRecord, KstarReviewRecord } from './types';
 
 const log = createLogger('kstar.evolution-evaluate');
 
 export interface RunKstarEvolutionOptions {
   trigger?: KstarEvolutionTrigger;
+  signal?: AbortSignal;
   runModel?: (input: { systemPrompt: string; message: string }) => Promise<string>;
   evalModel?: (input: { systemPrompt: string; message: string }) => Promise<string>;
   invokedSkillIds?: string[];
@@ -63,7 +63,7 @@ function targetFromResult(result: OntologyEvolutionResult): KstarEvolutionOntolo
     box: result.requiresTReview ? 'structural' : 'content',
     autoApply: result.status === 'applied',
     status,
-    ...(result.reason ? { failureCode: result.reason } : {}),
+    ...(['blocked', 'failed'].includes(result.status) && result.reason ? { failureCode: result.reason } : {}),
     ...(result.blockedDetails?.length ? { failureDetails: result.blockedDetails } : {}),
   };
 }
@@ -110,41 +110,10 @@ async function pickReview(
   return { pair: pairs[0] || null, awaitingConfirmation };
 }
 
-async function reconcileSkillCreations(
-  userId: string,
-  card: KstarEvolutionCardRecord,
-): Promise<KstarEvolutionCardRecord | null> {
-  const waiting = card.targets.filter((target) => target.kind === 'skill'
-    && target.mode === 'create' && target.status === 'awaiting_confirmation');
-  if (!waiting.length) return null;
-  let changed = false;
-  let allApplied = true;
-  const targets = card.targets.map((target) => {
-    if (target.kind !== 'skill' || target.mode !== 'create' || target.status !== 'awaiting_confirmation') return target;
-    const proposal = readSkillEvolutionProposal(userId, target.skillId, target.proposalId);
-    if (!proposal) { allApplied = false; return target; }
-    if (proposal.status === 'promoted') {
-      changed = true;
-      return {
-        ...target,
-        status: 'applied' as const,
-        ...(proposal.promotedVersion ? { promotedVersion: proposal.promotedVersion } : {}),
-        ...(proposal.promotedRevisionId ? { promotedRevisionId: proposal.promotedRevisionId } : {}),
-      };
-    }
-    if (proposal.status === 'rejected' || proposal.status === 'rolled_back') {
-      changed = true;
-      return { ...target, status: 'rejected' as const, failureCode: `proposal_${proposal.status}` };
-    }
-    allApplied = false;
-    return target;
-  });
-  if (!changed) return null;
-  return replaceEvolutionCard(userId, {
-    ...card,
-    targets,
-    status: allApplied ? 'applied' : card.status,
-  });
+/** Same eligibility as evaluation; a confirmation-only source consumes no batch slot. */
+export async function isEvolutionAwaitingReviewConfirmation(userId: string, card: KstarEvolutionCardRecord): Promise<boolean> {
+  const selected = await pickReview(userId, card);
+  return !selected.pair && selected.awaitingConfirmation;
 }
 
 async function reconcileAwaitingCard(
@@ -184,179 +153,170 @@ async function reconcileAwaitingCard(
   return null;
 }
 
-export async function runKstarEvolutionForRequirement(
-  userId: string,
-  requirementId: string,
-  options: RunKstarEvolutionOptions = {},
-): Promise<KstarEvolutionCardRecord | null> {
+/** Resolve durable source/target receipts before retry/done decisions. Never dispatch a model. */
+export async function reconcileEvolutionReceipts(userId: string, card: KstarEvolutionCardRecord,
+  options: Pick<RunKstarEvolutionOptions, 'invokedSkillIds' | 'signal'> = {}): Promise<KstarEvolutionCardRecord> {
+  if (!card.attempts.length && !card.checkpoint) return card;
+  if (await backgroundModelHeldReason(userId) === 'background_learning_disabled') return card;
+  if (card.status === 'awaiting_confirmation' && card.targets.some(t => t.kind === 'ontology')) {
+    const reconciled = await reconcileAwaitingCard(userId, card);
+    if (reconciled) return reconciled;
+  }
+  const { pair } = await pickReview(userId, card);
+  if (!pair) return card;
+  const kind = reviewTarget(pair.review);
+  let targets: KstarEvolutionTarget[], status: KstarEvolutionCardRecord['status'];
+  if (kind === 'ontology') {
+    const receipt = await evolveOntologyFromReview(userId, { card, ...pair, attempt: card.attempts.length + 1 });
+    if (!['applied', 'awaiting_confirmation'].includes(receipt.status)) return card;
+    targets = [...card.targets.filter(t => t.kind !== 'ontology'), targetFromResult(receipt)]; status = cardStatus(receipt);
+  } else if (kind === 'skill') {
+    const known = card.targets.filter((t): t is import('./evolution-card').KstarEvolutionSkillTarget => t.kind === 'skill').map(t => t.skillId);
+    const receipt = await reconcileSkillsFromReview(userId, { card, ...pair }, { ...options,
+      ...(known.length ? { invokedSkillIds: known } : {}) });
+    // A conservative no-change result without an actual target is no receipt.
+    // In particular multi-skill ambiguity must not stamp pending work evaluated.
+    if (receipt.status === 'no_change' && !receipt.targets.length) return card;
+    if (!['applied', 'awaiting_confirmation', 'no_change'].includes(receipt.status)) {
+      // A failed aggregate cannot discard another target's verified receipt.
+      // Unavailable/failed placeholders are not receipts; retain their existing state.
+      const recovered = receipt.targets.filter(target => ['applied', 'rolled_back', 'awaiting_confirmation', 'skipped'].includes(target.status));
+      if (!recovered.length) return card;
+      const merged = card.targets.map(target => {
+        if (target.kind !== 'skill') return target;
+        const actual = recovered.find(row => row.skillId === target.skillId);
+        return actual ? { ...target, ...actual } : target;
+      });
+      for (const actual of recovered) {
+        if (!merged.some(target => target.kind === 'skill' && target.skillId === actual.skillId)) merged.push(actual);
+      }
+      if (JSON.stringify(merged) === JSON.stringify(card.targets)) return card;
+      // Same source identity, attempts and unfinished checkpoint; no whole-card completion.
+      return replaceEvolutionCard(userId, { ...card, status: 'failed', targets: merged });
+    }
+    targets = [...card.targets.filter(t => t.kind !== 'skill'), ...receipt.targets]; status = receipt.status as KstarEvolutionCardRecord['status'];
+  } else return card;
+  if (card.status === status && JSON.stringify(card.targets) === JSON.stringify(targets) && card.evaluatedFingerprint === card.fingerprint) return card;
+  return replaceEvolutionCard(userId, { ...card, status, targets, evaluatedFingerprint: card.fingerprint,
+    ...(card.checkpoint ? { checkpoint: { ...card.checkpoint, state: 'complete', reason: 'target_receipt_reconciled' } } : {}) });
+}
+
+export function isEvolutionPending(card: KstarEvolutionCardRecord): boolean {
+  if (card.evaluatedFingerprint === card.fingerprint && ['applied', 'no_change', 'awaiting_confirmation'].includes(card.status)) return false;
+  return card.attempts.filter(a => a.fingerprint === card.fingerprint).length < 3;
+}
+
+/** Abort a non-cooperative provider without letting its late response cross a write checkpoint. */
+export async function runEvolutionModel<T>(signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+  if (signal?.aborted) throw new DOMException('cancelled', 'AbortError');
+  let onAbort!: () => void;
+  const aborted = new Promise<never>((_, reject) => { onAbort = () => reject(new DOMException('cancelled', 'AbortError'));
+    signal?.addEventListener('abort', onAbort, { once: true }); });
+  try { return await Promise.race([work(), aborted]); }
+  finally { signal?.removeEventListener('abort', onAbort); }
+}
+
+/** Called only inside the existing boot executor; requirement lock owns durable checkpoints. */
+export async function evaluateKstarEvolution(userId: string, requirementId: string,
+  options: RunKstarEvolutionOptions = {}): Promise<KstarEvolutionCardRecord | null> {
   if (!safeId(userId) || !safeId(requirementId)) throw new Error('invalid kstar evolution reference');
   const cardId = evolutionCardId(requirementId);
-  const lock = fileEditLock(`${kstarRecordPath(userId, 'evolution-cards', cardId)}.evaluate`);
-  return lock.runExclusive(async () => {
-    let card = await readEvolutionCard(userId, cardId);
-    if (!card) card = await notifyRequirementSettled(userId, requirementId, options.trigger || 'manual');
+  return fileEditLock(`${kstarRecordPath(userId, 'evolution-cards', cardId)}.evaluate`).runExclusive(async () => {
+    let card = await notifyRequirementSettled(userId, requirementId, options.trigger || 'manual');
     if (!card) return null;
-    const reconciledSkill = await reconcileSkillCreations(userId, card);
-    if (reconciledSkill) card = reconciledSkill;
-    if (card.status === 'awaiting_confirmation') {
-      const reconciled = await reconcileAwaitingCard(userId, card);
-      if (!reconciled) return card;
-      card = reconciled;
+    card = await reconcileEvolutionReceipts(userId, card, options);
+    if (!isEvolutionPending(card)) return card;
+    // A pending user review is not a consumed model/work attempt. Leave the
+    // source collectible so confirmation can re-enter this same card later.
+    const selected = await pickReview(userId, card);
+    if (!selected.pair && selected.awaitingConfirmation) return card;
+    const fingerprint = card.fingerprint!;
+    // A process death after STARTED is a consumed finite attempt, never a completed evaluation.
+    if (card.checkpoint?.state === 'started' && card.checkpoint.fingerprint === fingerprint) {
+      const checkpoint = card.checkpoint;
+      card = await replaceEvolutionCard(userId, { ...card, status: 'failed',
+        attempts: [...card.attempts, { attempt: checkpoint.attempt, at: checkpoint.at, fingerprint,
+          trigger: options.trigger || 'manual', reviewIds: [], episodeIds: [], outcome: 'failed', reasons: ['interrupted'], targets: [] }],
+        checkpoint: { ...checkpoint, state: 'retryable', reason: 'interrupted' } });
+      if (!isEvolutionPending(card)) return replaceEvolutionCard(userId, { ...card, checkpoint: { ...checkpoint, state: 'retry_exhausted', reason: 'interrupted' } });
     }
-    if (['applied', 'no_change'].includes(card.status)) return card;
-    if (isEvolutionRetryExhausted(card)) {
-      log.warn('kstar evolution retry exhausted', {
-        userId, requirementId, cardId, status: card.status,
-        attempts: card.attempts.length,
-      });
-      return card;
-    }
-
-    const { pair, awaitingConfirmation } = await pickReview(userId, card);
-    if (!pair) {
-      // 还有复盘等用户确认：保持卡片可再评估，不能记成 no_change 把后续确认挡掉。
-      if (awaitingConfirmation) return card;
-      const attempt: KstarEvolutionAttempt = {
-        attempt: card.attempts.length + 1,
-        trigger: options.trigger || 'manual',
-        at: new Date().toISOString(),
-        fingerprint: card.fingerprint || '',
-        reviewIds: [],
-        episodeIds: [],
-        outcome: 'no_change',
-        reasons: ['no_review'],
-        targets: [],
-      };
-      return replaceEvolutionCard(userId, {
-        ...card,
-        status: 'no_change',
-        attempts: [...card.attempts, attempt].slice(-10),
-      });
-    }
-
-    const target = reviewTarget(pair.review);
-    if (target === 'skip') {
-      const attempt: KstarEvolutionAttempt = {
-        attempt: card.attempts.length + 1,
-        trigger: options.trigger || 'manual',
-        at: new Date().toISOString(),
-        fingerprint: card.fingerprint || '',
-        reviewIds: [pair.review.id],
-        episodeIds: [pair.episode.id],
-        outcome: 'no_change',
-        reasons: ['no_evolution_signal'],
-        targets: [],
-      };
-      return replaceEvolutionCard(userId, {
-        ...card,
-        status: 'no_change',
-        attempts: [...card.attempts, attempt].slice(-10),
-      });
-    }
-    if (target === 'skill') {
-      const result = await evolveSkillsFromReview(userId, {
-        card, review: pair.review, episode: pair.episode,
-      }, {
-        ...(options.runModel ? { runModel: options.runModel } : {}),
-        ...(options.evalModel ? { evalModel: options.evalModel } : {}),
-        ...(options.invokedSkillIds ? { invokedSkillIds: options.invokedSkillIds } : {}),
-        ...(options.scan ? { scan: options.scan } : {}),
-        ...(options.modelCandidates?.length ? { modelCandidates: options.modelCandidates } : {}),
-      });
-      const targets: KstarEvolutionTarget[] = [
-        ...card.targets.filter((row) => row.kind !== 'skill'),
-        ...result.targets,
-      ];
-      const outcome: KstarEvolutionAttempt['outcome'] = result.status === 'applied' ? 'applied'
-        : result.status === 'awaiting_confirmation' ? 'awaiting_confirmation'
-          : result.status === 'rejected' ? 'blocked'
-            : result.status === 'failed' ? 'failed' : 'no_change';
-      const status: KstarEvolutionCardRecord['status'] = outcome === 'applied' ? 'applied'
-        : outcome === 'awaiting_confirmation' ? 'awaiting_confirmation'
-          : outcome === 'blocked' ? 'blocked'
-            : outcome === 'failed' ? 'failed' : 'no_change';
-      const attempt: KstarEvolutionAttempt = {
-        attempt: card.attempts.length + 1,
-        trigger: options.trigger || 'manual',
-        at: new Date().toISOString(),
-        fingerprint: card.fingerprint || '',
-        reviewIds: [pair.review.id],
-        episodeIds: [pair.episode.id],
-        outcome,
-        reasons: result.reasons.length ? result.reasons : [result.status],
-        targets: result.targets,
-      };
-      return replaceEvolutionCard(userId, {
-        ...card,
-        status,
-        riskClass: card.targets.some((row) => row.kind === 'ontology') ? 'mixed' : 'skill',
-        targets,
-        attempts: [...card.attempts, attempt].slice(-10),
-      });
-    }
-
-    const result = await evolveOntologyFromReview(userId, {
-      card,
-      attempt: card.attempts.length + 1,
-      review: pair.review,
-      episode: pair.episode,
-    }, {
-      runModel: options.runModel,
-      ...(options.modelCandidates?.length ? { modelCandidates: options.modelCandidates } : {}),
-    });
-    if (result.status === 'blocked') {
-      log.warn('kstar ontology proposal blocked', {
-        userId,
-        requirementId,
-        cardId,
-        reason: result.reason,
-        ...(result.blockedDetails?.length ? { blockedDetails: result.blockedDetails } : {}),
-      });
-    }
-    const ontologyTarget = targetFromResult(result);
-    const attempt: KstarEvolutionAttempt = {
-      attempt: card.attempts.length + 1,
-      trigger: options.trigger || 'manual',
-      at: new Date().toISOString(),
-      fingerprint: card.fingerprint || '',
-      reviewIds: [pair.review.id],
-      episodeIds: [pair.episode.id],
-      outcome: attemptOutcome(result),
-      reasons: [result.reason || result.status],
-      targets: [ontologyTarget],
+    const attemptNumber = card.attempts.length + 1;
+    const checkpoint = { state: 'started' as const, fingerprint, attempt: attemptNumber, at: new Date().toISOString() };
+    card = await replaceEvolutionCard(userId, { ...card, status: 'evaluating', checkpoint });
+    const finish = async (status: KstarEvolutionCardRecord['status'], outcome: KstarEvolutionAttempt['outcome'], reasons: string[],
+      targets: KstarEvolutionTarget[] = card!.targets, evaluated = false, pair?: { review: KstarReviewRecord; episode: KstarEpisodeRecord }) => {
+      const kinds = new Set(targets.map(t => t.kind));
+      if (kinds.size === 1) targets = [...card!.targets.filter(t => !kinds.has(t.kind)), ...targets];
+      const riskClass: KstarEvolutionCardRecord['riskClass'] = targets.some(t => t.kind === 'skill')
+        ? targets.some(t => t.kind === 'ontology') ? 'mixed' : 'skill'
+        : targets.some(t => t.kind === 'ontology' && t.box === 'structural') ? 'structural'
+          : targets.some(t => t.kind === 'ontology') ? 'content' : card!.riskClass;
+      const cancelled = options.signal?.aborted || reasons.includes('cancelled');
+      const attempts: KstarEvolutionAttempt[] = [...card!.attempts, { attempt: attemptNumber, trigger: options.trigger || 'manual',
+        at: checkpoint.at, fingerprint, reviewIds: pair ? [pair.review.id] : [], episodeIds: pair ? [pair.episode.id] : [],
+        outcome: cancelled ? 'cancelled' : outcome, reasons: cancelled ? ['cancelled'] : reasons, targets }];
+      const exhausted = attempts.filter(a => a.fingerprint === fingerprint).length >= 3;
+      return replaceEvolutionCard(userId, { ...card!, status: cancelled ? 'failed' : status, riskClass, targets, attempts,
+        ...(evaluated && !cancelled ? { evaluatedFingerprint: fingerprint, evaluatedInputFingerprint: card!.currentInputFingerprint } : {}),
+        checkpoint: { ...checkpoint, ...(card!.currentInputFingerprint ? { inputFingerprint: card!.currentInputFingerprint } : {}), state: evaluated && !cancelled ? 'complete' : exhausted ? 'retry_exhausted' : cancelled ? 'cancelled' : 'retryable', reason: reasons[0] } });
     };
-    const targets: KstarEvolutionTarget[] = [
-      ...card.targets.filter((row) => row.kind !== 'ontology'),
-      ontologyTarget,
-    ];
-    log.info('kstar evolution evaluated', {
-      userId,
-      requirementId,
-      status: result.status,
-      candidateId: result.candidateId,
-    });
-    return replaceEvolutionCard(userId, {
-      ...card,
-      status: cardStatus(result),
-      riskClass: result.requiresTReview ? 'structural' : 'content',
-      targets,
-      attempts: [...card.attempts, attempt].slice(-10),
-    });
+    try {
+      if (options.signal?.aborted) return finish('failed', 'cancelled', ['cancelled']);
+      if (await backgroundModelHeldReason(userId) === 'background_learning_disabled') return finish('blocked', 'blocked', ['background_learning_disabled']);
+      const pair = selected.pair;
+      if (!pair) return finish('blocked', 'blocked', ['no_review']);
+      const target = reviewTarget(pair.review);
+      if (target === 'skip') return finish('no_change', 'no_change', ['no_evolution_signal'], [], true, pair);
+      const held = await backgroundModelHeldReason(userId, options.runModel);
+      // Receipt recovery is allowed while model work is held; low-level consumers must never default-dispatch.
+      const runModel = !held && options.runModel ? async (input: { systemPrompt: string; message: string }) => {
+          const currentHeld = await backgroundModelHeldReason(userId, options.runModel);
+          if (currentHeld) throw new Error(currentHeld);
+          // The source key is stable across triggers. The exact real prompt
+          // (including prepared skill body / ontology context) is STARTED durably before dispatch.
+          const inputFingerprint = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+          card = await replaceEvolutionCard(userId, { ...card!, currentInputFingerprint: inputFingerprint,
+            checkpoint: { ...checkpoint, inputFingerprint } });
+          if (options.signal?.aborted) throw new DOMException('cancelled', 'AbortError');
+          return runEvolutionModel(options.signal, () => options.runModel!(input));
+        } : undefined;
+      if (target === 'skill') {
+        const result = await evolveSkillsFromReview(userId, { card, ...pair }, { ...options, runModel, signal: options.signal });
+        const allowanceHeld = result.reasons.includes('background_model_allowance_missing');
+        const hasReceipts = result.targets.some(row => ['applied', 'rolled_back', 'awaiting_confirmation', 'skipped'].includes(row.status));
+        // One target's fee hold does not pause another verified proposal's user action.
+        // Disabled/source-blocked inputs still retain the existing publication guard.
+        const status = result.status === 'rejected' || result.status === 'skipped'
+          || allowanceHeld && !hasReceipts || result.reasons.includes('background_learning_disabled')
+          ? 'blocked' : result.status;
+        const reasons = allowanceHeld ? ['background_model_allowance_missing', ...result.reasons.filter(reason => reason !== 'background_model_allowance_missing')]
+          : result.reasons.length ? result.reasons : [held || result.status];
+        const evaluated = ['applied', 'awaiting_confirmation', 'no_change'].includes(status);
+        return finish(status, status === 'blocked' ? 'blocked' : status === 'failed' ? 'failed' : status as KstarEvolutionAttempt['outcome'],
+          reasons, result.targets, evaluated, pair);
+      }
+      const result = await evolveOntologyFromReview(userId, { card, attempt: attemptNumber, expectedFingerprint: fingerprint, ...pair }, { runModel, signal: options.signal });
+      const reason = result.reason === 'externally_authorized_model_dispatch_required' ? held || result.reason : result.reason || result.status;
+      const targets: KstarEvolutionTarget[] = result.candidateId ? [targetFromResult(result)] : [];
+      const evaluated = ['applied', 'awaiting_confirmation'].includes(result.status)
+        || result.status === 'skipped' && !['model_unavailable'].includes(reason);
+      return finish(cardStatus(result), attemptOutcome(result), [reason], targets, evaluated, pair);
+    } catch (error) {
+      const reason = (error as Error).name === 'AbortError' ? 'cancelled' : (error as Error).message;
+      log.warn('kstar evolution attempt deferred', { userId, requirementId });
+      return finish('failed', reason === 'cancelled' ? 'cancelled' : 'failed', [reason]);
+    }
   });
 }
 
-/** 收口后的后台入口：没有模型配置时零动作，避免测试/未配置账号触发隐式写入。 */
-export function scheduleKstarEvolution(
-  userId: string,
-  requirementId: string,
-  trigger: KstarEvolutionTrigger,
-): void {
-  if (!hasConfiguredModel().configured) return;
-  void runKstarEvolutionForRequirement(userId, requirementId, { trigger }).catch((error) => {
-    log.warn('kstar evolution evaluation degraded', {
-      userId,
-      requirementId,
-      error: (error as Error).message,
-    });
+export async function runKstarEvolutionForRequirement(userId: string, requirementId: string,
+  options: RunKstarEvolutionOptions = {}): Promise<KstarEvolutionCardRecord | null> {
+  return (await import('./nightly-evolution')).enqueueKstarRequirement(userId, requirementId, options);
+}
+
+/** Terminal delivery stays detached; every background trigger uses the same admission/cancellation owner. */
+export function scheduleKstarEvolution(userId: string, requirementId: string, trigger: KstarEvolutionTrigger): void {
+  void runKstarEvolutionForRequirement(userId, requirementId, { trigger }).catch(() => {
+    log.warn('kstar evolution evaluation deferred', { userId, requirementId });
   });
 }

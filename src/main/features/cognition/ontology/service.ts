@@ -1,6 +1,6 @@
 /** 本体提交与读取复用认知主档、transition → document锁和坏档拒写。
  * 读取直接复用 store 缓存中 normalize 已校验的 ontology；同版本对象共享，调用方只读。 */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { withCognitionTransition } from '../../cognition_bridge';
 import { cognitionStorePath, applyCognitionDeltas, loadCognitionStoreSync, assertCognitionCommitActive, archiveCognitionOntologyHistory } from '../../cognition_kernel/store';
 import { corruptRecordFor } from '../../../util/corrupt-guard';
@@ -79,6 +79,50 @@ export async function commitOntologyCommand(userId: string, input: unknown, sour
   }
   if (!result.duplicate) notifyCognitionWrite(userId, 'ontology', 'update');
   return { receipt: result.receipt, duplicate: result.duplicate };
+}
+
+/** Strict memory stores have no entry-count cap. Clear may therefore require
+ * several <=50-action canonical commands. Apply them to one store draft so a
+ * failure never exposes a partly-cleared store. This seam only accepts the two
+ * dedicated memory assertion shapes, never shared rules or arbitrary records. */
+export async function commitOntologyMemoryClear(userId: string, input: {
+  scope: 'memory' | 'user'; expectedRevision: number; entries: Array<{ id: string; version: number }>;
+}): Promise<void> {
+  await withCognitionTransition(userId, async () => {
+    const moduleId = input.scope === 'memory' ? 'mod-shared-memory' : 'mod-personal';
+    const definitionId = input.scope === 'memory' ? 'def-shared-memory-fact' : 'def-personal-memory-note';
+    const entityId = input.scope === 'memory' ? 'ent-shared-memory' : 'ent-user';
+    if (!['memory', 'user'].includes(input.scope) || !input.entries.length
+      || input.entries.length > 25000 || new Set(input.entries.map(entry => entry.id)).size !== input.entries.length)
+      throw new OntologyError('invalid_input', 'invalid memory clear membership');
+    const outcome = await applyCognitionDeltas(userId, { kind: 'document', edit: draft => {
+      let document = draft.ontology;
+      if (!document || document.ownerId !== userId || document.revision !== input.expectedRevision)
+        throw new OntologyError('baseline_changed', 'memory ontology changed before clear');
+      for (const entry of input.entries) {
+        const record = document.records[entry.id];
+        if (!record || record.kind !== 'assertion' || record.moduleId !== moduleId
+          || record.definitionId !== definitionId || record.subjectId !== entityId
+          || record.status !== 'active' || record.access !== 'task' || record.version !== entry.version)
+          throw new OntologyError('baseline_changed', 'memory clear entry ownership changed');
+      }
+      const seed = document.revision;
+      for (let offset = 0; offset < input.entries.length; offset += 50) {
+        const actions = input.entries.slice(offset, offset + 50).map(entry => ({ intent: 'delete' as const,
+          recordId: entry.id, expectedVersion: entry.version, sourceLabel: 'memory entry clear' }));
+        const commandId = 'memory-clear-' + createHash('sha256').update(JSON.stringify([userId, input.scope, seed, actions])).digest('hex').slice(0, 32);
+        const result = applyOntologyCommand(document, { commandId, expectedRevision: document.revision, actions }, new Date().toISOString());
+        document = result.document;
+        draft.pendingJournal ??= [];
+        draft.pendingJournal.push({ key: `ontology-${result.receipt.commandId}`, line: { at: result.receipt.recordedAt, kind: 'ontology', receipt: result.receipt } });
+      }
+      if (Buffer.byteLength(JSON.stringify(document), 'utf8') > 16 * 1024 * 1024)
+        throw new OntologyError('capacity_exceeded', 'ontology document exceeds size limit');
+      draft.ontology = document;
+    } });
+    if (!outcome.ok) throw new OntologyError('commit_failed', outcome.error || 'memory clear failed');
+  });
+  notifyCognitionWrite(userId, 'ontology', 'update');
 }
 
 /**

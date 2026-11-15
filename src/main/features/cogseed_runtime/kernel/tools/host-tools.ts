@@ -1,5 +1,6 @@
 import type {
   RuntimeHostToolCall,
+  RuntimeHostToolCancel,
   RuntimeHostToolName,
   RuntimeHostToolResult,
 } from '../../protocol';
@@ -15,13 +16,20 @@ export interface RuntimeHostToolClient {
   }): Promise<RuntimeToolResult>;
   resolve(result: RuntimeHostToolResult): boolean;
   rejectAll(error: Error): void;
+  /** Request cancellation of one pending call; the host may refuse to abort. */
+  cancel(callId: string, reason?: RuntimeHostToolCancel['reason'], identity?: Pick<RuntimeHostToolCancel, 'request_id' | 'runtime_session_id'>): boolean;
 }
 
-export function createRuntimeHostToolClient(write: (message: RuntimeHostToolCall) => void): RuntimeHostToolClient {
+export function createRuntimeHostToolClient(
+  write: (message: RuntimeHostToolCall | RuntimeHostToolCancel) => void,
+  options: { canCancel?: () => boolean } = {},
+): RuntimeHostToolClient {
   let sequence = 0;
   const pending = new Map<string, {
     resolve: (value: RuntimeToolResult) => void;
     reject: (error: Error) => void;
+    requestId: string;
+    runtimeSessionId: string;
     signal?: AbortSignal | null;
     onAbort?: () => void;
   }>();
@@ -40,10 +48,24 @@ export function createRuntimeHostToolClient(write: (message: RuntimeHostToolCall
       const callId = `host-call-${Date.now().toString(36)}-${(++sequence).toString(36)}`;
       return new Promise<RuntimeToolResult>((resolve, reject) => {
         const onAbort = () => {
+          // Tell the host which single call is being given up; ending the local
+          // wait is not proof that the host action stopped.
+          try {
+            if (options.canCancel?.() !== false) write({
+              type: 'host_tool_cancel',
+              request_id: input.requestId,
+              runtime_session_id: input.runtimeSessionId,
+              call_id: callId,
+              reason: 'user_cancel',
+            } satisfies RuntimeHostToolCancel);
+          } catch { /* transport already closed */ }
           const item = settle(callId);
           item?.reject(new Error('Runtime host tool call aborted'));
         };
-        pending.set(callId, { resolve, reject, signal: input.signal, onAbort });
+        pending.set(callId, {
+          resolve, reject, signal: input.signal, onAbort,
+          requestId: input.requestId, runtimeSessionId: input.runtimeSessionId,
+        });
         input.signal?.addEventListener('abort', onAbort, { once: true });
         write({
           type: 'host_tool_call',
@@ -56,13 +78,29 @@ export function createRuntimeHostToolClient(write: (message: RuntimeHostToolCall
       });
     },
     resolve(result) {
-      const item = settle(result.call_id);
-      if (!item) return false;
+      const expected = pending.get(result.call_id);
+      if (!expected || result.request_id !== expected.requestId || result.runtime_session_id !== expected.runtimeSessionId) return false;
+      const item = settle(result.call_id)!;
       item.resolve({ content: result.content, isError: result.is_error === true, ...(result.correction ? { correction: result.correction } : {}) });
       return true;
     },
     rejectAll(error) {
       for (const callId of Array.from(pending.keys())) settle(callId)?.reject(error);
+    },
+    cancel(callId, reason = 'user_cancel', identity) {
+      const item = pending.get(callId);
+      if (!item || (identity && (identity.request_id !== item.requestId || identity.runtime_session_id !== item.runtimeSessionId))) return false;
+      try {
+        if (options.canCancel?.() !== false) write({
+          type: 'host_tool_cancel',
+          request_id: item.requestId,
+          runtime_session_id: item.runtimeSessionId,
+          call_id: callId,
+          reason,
+        } satisfies RuntimeHostToolCancel);
+      } catch { /* transport closed; settle below still releases the waiter */ }
+      settle(callId)?.reject(new Error('Runtime host tool call cancelled'));
+      return true;
     },
   };
 }

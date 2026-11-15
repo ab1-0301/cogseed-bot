@@ -6,6 +6,9 @@ export type RuntimeKernelEventType =
   | 'tool_call'
   | 'tool_result'
   | 'kstar_forecast'
+  /** joint-v1 only: how the first-round machine prediction block resolved.
+   *  Metadata only (`status`/`code`/`forecast`); never user-visible text. */
+  | 'forecast'
   | 'result'
   | 'error'
   | 'cancelled';
@@ -37,6 +40,8 @@ export interface RuntimeKernelRequest {
   executionKind: 'cogseed-native';
   allowedSkillIds: string[];
   skillVersionPins: RuntimeSkillVersionPin[];
+  /** Optional cap on executed tool calls; absent keeps the previous behaviour. */
+  maxToolCalls?: number;
   modelProfile?: string;
   workingDir?: string;
   workspaceRoot?: string;

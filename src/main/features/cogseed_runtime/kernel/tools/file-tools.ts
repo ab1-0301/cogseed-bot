@@ -11,6 +11,7 @@ import type { RuntimeToolName } from './catalog';
 import type { RuntimeToolPolicy } from '../types';
 import type { RuntimeSkillVersionPin } from '../../protocol';
 import type { RuntimeActionApprovalClient } from './action-approval';
+import type { createReadReuseCache } from '../read-reuse';
 
 export interface RuntimeToolResult {
   correction?: TranscriptCorrectionEvidence;
@@ -37,6 +38,10 @@ export interface RuntimeToolCallContext {
   skillVersionPins?: readonly RuntimeSkillVersionPin[];
   actionApproval?: RuntimeActionApprovalClient;
   beforeAction?: (toolName: string, input: Record<string, unknown>, signal?: AbortSignal | null) => Promise<(RuntimeToolResult & { approvalRequestId?: string }) | undefined>;
+  /** Run-scoped read cache (WP7); hits require a trusted content version. */
+  readReuse?: ReturnType<typeof createReadReuseCache>;
+  /** Host-proven immutable content version for an absolute path. */
+  contentVersion?: (absPath: string) => Promise<string | undefined> | string | undefined;
 }
 
 export interface RuntimeToolImplementation<TInput = Record<string, unknown>> {
@@ -182,25 +187,40 @@ async function runStatFile(input: { path: string }, ctx: RuntimeToolCallContext)
   }
 }
 
-async function runReadFile(input: { path: string; charStart?: number; charEnd?: number }, ctx: RuntimeToolCallContext): Promise<RuntimeToolResult> {
+async function runReadFile(input: { path: string; charStart?: number; charEnd?: number; freshness?: 'allow_snapshot' | 'verify' }, ctx: RuntimeToolCallContext): Promise<RuntimeToolResult> {
   if (ctx.toolPolicy.fileRead === 'none') {
     return formatError('E_RUNTIME_PERMISSION_DENIED', 'runtime file read is not enabled by policy');
   }
   try {
     const abs = normalizeReadableRuntimePath(input.path, ctx);
+    const version = ctx.readReuse && ctx.contentVersion
+      ? await Promise.resolve(ctx.contentVersion(abs)).catch(() => undefined)
+      : undefined;
+    const cacheKey = version ? {
+      userId: ctx.userId,
+      scopeHash: ctx.runtimeSessionId,
+      tool: 'read_file',
+      path: abs,
+      version,
+      range: `${input.charStart ?? ''}:${input.charEnd ?? ''}`,
+    } : null;
+    if (input.freshness !== 'verify' && cacheKey && ctx.readReuse) {
+      const hit = ctx.readReuse.lookup(cacheKey);
+      if (hit !== undefined) return { content: hit };
+    }
     const slice = await readRange(ctx.userId, abs, {
       charStart: typeof input.charStart === 'number' ? input.charStart : undefined,
       charEnd: typeof input.charEnd === 'number' ? input.charEnd : undefined,
     });
     const totalChars = slice.meta.totalChars ?? slice.content.length;
     const endLine = slice.startLine + Math.max(0, slice.content.split(/\r?\n/).length - 1);
-    return {
-      content: [
-        `<runtime-file path="${escapeAttr(abs)}" kind="${escapeAttr(slice.meta.kind)}" total_chars="${totalChars}" covered="${slice.range.charStart}-${slice.range.charEnd}" lines="${slice.startLine}-${endLine}">`,
-        lineRange(slice.content, slice.startLine),
-        `</runtime-file>`,
-      ].join('\n'),
-    };
+    const content = [
+      `<runtime-file path="${escapeAttr(abs)}" kind="${escapeAttr(slice.meta.kind)}" total_chars="${totalChars}" covered="${slice.range.charStart}-${slice.range.charEnd}" lines="${slice.startLine}-${endLine}" freshness="${input.freshness === 'verify' ? 'verified' : 'snapshot_allowed'}">`,
+      lineRange(slice.content, slice.startLine),
+      `</runtime-file>`,
+    ].join('\n');
+    if (cacheKey && ctx.readReuse) ctx.readReuse.store(cacheKey, content);
+    return { content };
   } catch (err) {
     return formatError((err as { code?: string }).code || 'E_RUNTIME_TOOL_FAILED', (err as Error).message);
   }
@@ -326,6 +346,10 @@ function atomicWriteUtf8(target: string, content: string): void {
   }
 }
 
+function invalidateAfterMutation(ctx: RuntimeToolCallContext, absPath: string): void {
+  ctx.readReuse?.invalidatePath({ userId: ctx.userId, scopeHash: ctx.runtimeSessionId, path: absPath });
+}
+
 async function runWriteFile(input: { path: string; content?: string }, ctx: RuntimeToolCallContext): Promise<RuntimeToolResult> {
   try {
     const abs = normalizeWritableRuntimePath(input.path, ctx);
@@ -338,6 +362,7 @@ async function runWriteFile(input: { path: string; content?: string }, ctx: Runt
     if (normalizeWritableRuntimePath(input.path, ctx) !== abs || runtimeWriteFingerprint(abs) !== baseline)
       return formatError('E_RUNTIME_FILE_BASELINE_CHANGED', 'file target changed during preflight');
     atomicWriteUtf8(abs, content);
+    invalidateAfterMutation(ctx, abs);
     return { content: `written path="${escapeAttr(abs)}" bytes="${Buffer.byteLength(content, 'utf8')}"` };
   } catch (err) {
     return formatError((err as { code?: string }).code || 'E_RUNTIME_TOOL_FAILED', (err as Error).message);
@@ -367,6 +392,7 @@ async function runEditFile(input: { path: string; old_string?: string; new_strin
     if (normalizeWritableRuntimePath(input.path, ctx) !== abs || runtimeWriteFingerprint(abs) !== baseline)
       return formatError('E_RUNTIME_FILE_BASELINE_CHANGED', 'file target changed during preflight');
     atomicWriteUtf8(abs, updated);
+    invalidateAfterMutation(ctx, abs);
     return { content: `edited path="${escapeAttr(abs)}" replacements="${input.replace_all === true ? occurrences : 1}"` };
   } catch (err) {
     return formatError((err as { code?: string }).code || 'E_RUNTIME_TOOL_FAILED', (err as Error).message);

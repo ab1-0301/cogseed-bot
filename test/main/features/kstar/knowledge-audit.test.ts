@@ -4,7 +4,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 vi.mock('../../../../src/main/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
-vi.mock('../../../../src/main/features/expert_signals', () => ({ querySignals: vi.fn(async () => []) }));
 
 let root: string;
 let previous: string | undefined;
@@ -98,11 +97,7 @@ describe('KSTAR 知识声明核对', () => {
     });
   });
 
-  it('技能声明用 skill_invoked 信号核对，不再一律未校验', async () => {
-    const signals = await import('../../../../src/main/features/expert_signals');
-    vi.mocked(signals.querySignals).mockResolvedValueOnce([
-      { delta: { skill_id: 'ppt-visual-design' } },
-    ] as never);
+  it('旧 cid/time 调用没有持久成员证明时技能保持未校验', async () => {
     const { auditKstarKnowledge } = await import('../../../../src/main/features/kstar/knowledge-audit');
     const audit = await auditKstarKnowledge(uid, ['run-a'], {
       basis: 'read', refs: [
@@ -112,9 +107,9 @@ describe('KSTAR 知识声明核对', () => {
     }, { conversationId: 'c-1', since: '2026-11-12T00:00:00.000Z' });
     expect(audit).toMatchObject({
       status: 'partial',
-      skillRead: ['ppt-visual-design'],
-      skillsMissing: ['missing-skill'],
-      skillsUnverified: [],
+      skillRead: [],
+      skillsMissing: [],
+      skillsUnverified: ['missing-skill', 'ppt-visual-design'],
     });
   });
 
@@ -123,7 +118,7 @@ describe('KSTAR 知识声明核对', () => {
     const audit = await auditKstarKnowledge(uid, ['run-a'], {
       basis: 'read', refs: [{ kind: 'skill', id: 'ppt-visual-design' }],
     });
-    expect(audit).toMatchObject({ status: 'complete', skillsUnverified: ['ppt-visual-design'] });
+    expect(audit).toMatchObject({ status: 'partial', skillsUnverified: ['ppt-visual-design'] });
   });
 
   it('旧预测的 none 两态按三态审计', async () => {

@@ -8,10 +8,10 @@ import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { safeId, writeJson, withJsonlLineLock } from '../../storage';
-import { assetAuditLedgerPath, assetVersionLedgerPath, recallJsonRecordPath } from './paths';
+import { recallJsonRecordPath } from './paths';
 import { normalizeCognitionSourceRefs, cognitionSourceDependsOn, type CognitionSourceRef } from './source-service';
 import {
-  appendRecallJsonlRecord, listRecallJsonlRecords, createRecallCollectionReader, readRecallJsonRecord,
+  appendRecallJsonlRecord, listRecallJsonlRecords, createRecallCollectionReader, readRecallJsonRecord, assetHistoryPaths,
   removeRecallJsonlStream, removeRecallJsonlRecords, updateRecallJsonRecord,
 } from './store';
 import type { RecallJsonRecord } from './types';
@@ -431,7 +431,7 @@ function mergedSnapshotForTarget(value: Record<string, unknown>, targetId: strin
   };
 }
 
-function asVersion(value: RecallJsonRecord): AbilityAssetVersionRecord {
+export function parseAbilityAssetVersion(value: RecallJsonRecord): AbilityAssetVersionRecord {
   const rawSnapshot = value.snapshot;
   if (typeof value.assetId !== 'string' || typeof value.version !== 'string' || typeof value.at !== 'string' || !rawSnapshot || typeof rawSnapshot !== 'object' || Array.isArray(rawSnapshot)) throw new Error('malformed recall ability asset version');
   // Older merges copied source relations verbatim. Normalize that legacy shape
@@ -454,43 +454,30 @@ function asVersion(value: RecallJsonRecord): AbilityAssetVersionRecord {
   } as AbilityAssetVersionRecord;
 }
 
-/** 按版本号直读既有版本行：追加前的同号存在性检查不再全流
- *  parse。候选行=含 `"version":"<v>"` 字面量的行，命中后仍走与
- *  listRecallJsonlRecords 相同的记录身份校验（owner/id/schema）+ asVersion
- *  域校验再按号精确比对（不可变快照冲突语义不变）；首条命中即止（与旧
- *  `.find` 的首匹配同口径）。非候选坏行跳过——与该流读侧 skipMalformedLines
- *  的逐行降级同口径。 */
+/** Version-only consumers must agree on content across every actual-ID row.
+ * Re-resolve inside mutation locks too: a second home can gain a conflicting row
+ * after preflight. Listing keeps all identities; it never chooses a winner. */
+function uniqueAssetVersion(rows: AbilityAssetVersionRecord[], version: string): AbilityAssetVersionRecord | undefined {
+  const matches = rows.filter(row => row.version === version);
+  if (matches.some(row => !isDeepStrictEqual(row.snapshot, matches[0].snapshot))) throw new Error('ambiguous asset version snapshot conflict');
+  return matches[0];
+}
+
+/** Operational consumers may select ancestry/snapshots only after this check.
+ * Return all actual-ID rows unchanged; equal snapshots never erase identities. */
+export function assertUnambiguousAssetVersions(rows: AbilityAssetVersionRecord[]): AbilityAssetVersionRecord[] {
+  for (const version of new Set(rows.map(row => row.version))) uniqueAssetVersion(rows, version);
+  return rows;
+}
+
+/** Both histories participate in immutable snapshot checks, including before
+ * per-user cutover. The public store checks actual-ID collisions before filtering. */
 async function findPersistedVersionLine(
-  userId: string,
-  assetId: string,
-  version: string,
+  userId: string, assetId: string, version: string,
 ): Promise<AbilityAssetVersionRecord | undefined> {
-  const streamPath = assetVersionLedgerPath(userId, assetId);
-  let text: string;
-  try {
-    text = await fs.readFile(streamPath, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw error;
-  }
-  const needle = `"version":"${version}"`;
-  for (const line of text.split('\n')) {
-    if (!line.includes(needle)) continue;
-    let raw: unknown;
-    try {
-      raw = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const record = raw as Record<string, unknown>;
-    if (
-      typeof record.schemaVersion !== 'number' || record.ownerId !== userId
-      || typeof record.id !== 'string' || !safeId(record.id)
-    ) throw new Error(`malformed recall JSONL ability-asset-versions/${assetId}: persisted version line`);
-    const candidate = asVersion(raw as RecallJsonRecord);
-    if (String(candidate.version) === String(version)) return candidate;
-  }
-  return undefined;
+  const rows = await listRecallJsonlRecords(userId, 'ability-asset-versions', assetId, 0, { skipMalformedLines: true });
+  const matches = rows.filter(row => String(row.version) === String(version)).map(parseAbilityAssetVersion);
+  return uniqueAssetVersion(matches, version);
 }
 
 /** 版本追加持有主记录的 fileEditLock，并在锁内复核记录仍存在且未 purged。
@@ -509,8 +496,7 @@ async function appendAbilityAssetVersionLine(
     if (!raw) throw new Error('recall ability asset not found');
     assertNotPurged(asAsset(raw));
     // 版本流读侧逐行降级（见 store.ts 的 skipMalformedLines 规则）：撕裂行只作废
-    // 它自己，好行照常参与不可变快照比对。同号存在性按号直读，
-    // 不再为找一行同号记录全流 parse。
+    // 它自己，好行照常参与不可变快照比对；两家实际 ID 冲突仍拒绝。
     const existing = await findPersistedVersionLine(userId, assetId, record.version);
     if (existing && !isDeepStrictEqual(existing.snapshot, record.snapshot)) throw new Error('immutable version snapshot conflict');
     try {
@@ -844,7 +830,7 @@ export async function readAbilityAsset(userId: string, assetId: string): Promise
  *  无资格处理——投影宁可少投不可错投。 */
 export async function hasReviewAnchoredPersonalType(userId: string, asset: RecallAbilityAssetRecord): Promise<boolean> {
   try {
-    const first = (await listAbilityAssetVersions(userId, asset.id, asset)).find((row) => row.version === '1');
+    const first = uniqueAssetVersion(await listAbilityAssetVersions(userId, asset.id, asset), '1');
     if (!first) return true;
     const anchoredType = (first.snapshot as { type?: unknown } | null)?.type;
     if (anchoredType === undefined) return true;
@@ -1889,7 +1875,11 @@ function scrubLegacyAuditSummary(value: unknown): string | undefined {
  *  正文一律不保留。新写入的台账摘要（`statement=N 字`）同样要活下来——它是
  *  审计的最小可读凭据，不能整条 `before/after` 删掉。 */
 async function sweepPurgedAssetAudit(userId: string, assetId: string): Promise<number> {
-  const file = assetAuditLedgerPath(userId, assetId);
+  let scrubbed = 0;
+  for (const file of assetHistoryPaths(userId, 'ability-asset-audit', assetId)) scrubbed += await scrubPurgedAssetAuditFile(file);
+  return scrubbed;
+}
+async function scrubPurgedAssetAuditFile(file: string): Promise<number> {
   return withJsonlLineLock(file, async () => {
     let text: string;
     try {
@@ -2002,18 +1992,12 @@ export async function sweepPurgedAbilityAssetVersionStreams(
       if ((await tombs.read(id))?.status === 'purged') await withCognitionTransition(userId, () => sweepPurgedAssetRetainedCopies(userId, id));
     } catch (error) { failures.push(error); }
   }
-  const streamsDir = path.dirname(assetVersionLedgerPath(userId, 'placeholder'));
-  let names: string[];
-  try {
-    names = await fs.readdir(streamsDir);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      const projection = await sweepPurgedAbilityProjectionReferences(userId);
-      if (failures.length) throw new AggregateError(failures, 'purged asset cleanup remains incomplete');
-      return { sweptStreams: [], purgedTombs: 0, sweptProjectionAssets: projection.sweptAssets, clearedProjections: projection.clearedProjections };
-    }
-    throw error;
-  }
+  const directories = assetHistoryPaths(userId, 'ability-asset-versions', 'placeholder').map(file => path.dirname(file));
+  const found = await Promise.all(directories.map(async dir => {
+    try { return await fs.readdir(dir); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+  }));
+  const names = [...new Set(found.flat())].sort();
   const report: PurgedAssetVersionStreamSweepReport = { sweptStreams: [], purgedTombs: 0, sweptProjectionAssets: [], clearedProjections: 0 };
   for (const name of names) {
     if (!name.endsWith('.jsonl')) continue;
@@ -2175,8 +2159,7 @@ export async function rollbackAbilityAsset(
   const head = await readAbilityAsset(userId, assetId);
   assertMutableAbilityAsset(head);
   const versions = await listAbilityAssetVersions(userId, assetId, head);
-  const target = versions.find((record) => record.version === toVersion);
-  if (!target) throw new Error('recall ability asset version not found');
+  if (!uniqueAssetVersion(versions, toVersion)) throw new Error('recall ability asset version not found');
   let beforeAsset: RecallAbilityAssetRecord | undefined;
   // 历史快照标题不合规时保留在用标题，其余字段照常回滚；锁内置位供台账注记。
   let titleRetained = false;
@@ -2185,12 +2168,9 @@ export async function rollbackAbilityAsset(
     const current = asAsset(raw);
     assertMutableAbilityAsset(current);
     if (current.version === toVersion) throw new Error('ability asset is already at that version');
-    // 目标版本可能在锁外读取后被并发删除，须在资产锁内重新确认存在。
-    // 版本快照只追加不改写，因此存在性通过后可使用已读快照。锁内 current
-    // 作记录快照传入，不再重读主记录。
-    if (!(await listAbilityAssetVersions(userId, assetId, current)).some((record) => record.version === toVersion)) {
-      throw new Error('recall ability asset version not found');
-    }
+    // Recheck existence and ambiguity under the record lock, then use this snapshot.
+    const target = uniqueAssetVersion(await listAbilityAssetVersions(userId, assetId, current), toVersion);
+    if (!target) throw new Error('recall ability asset version not found');
     beforeAsset = current;
     // scope 单独摘出且不倒退：旧快照可能带
     // 词表化前的自由文本 scope，原样写回会再触发 legacy 迁移垫空版本。
@@ -2251,8 +2231,7 @@ export async function selectAbilityAssetVersion(
   const head = await readAbilityAsset(userId, assetId);
   assertMutableAbilityAsset(head);
   const versions = await listAbilityAssetVersions(userId, assetId, head);
-  const target = versions.find((record) => record.version === toVersion);
-  if (!target) throw new Error('recall ability asset version not found');
+  if (!uniqueAssetVersion(versions, toVersion)) throw new Error('recall ability asset version not found');
   // 与回滚相同：旧快照标题不合规时保留在用标题，其余内容照常切换。
   let titleRetained = false;
   const updated = await updateRecallJsonRecord(userId, 'ability-assets', assetId, async (raw) => {
@@ -2260,10 +2239,8 @@ export async function selectAbilityAssetVersion(
     const current = asAsset(raw);
     assertMutableAbilityAsset(current);
     if (abilityAssetActiveVersion(current) === toVersion) throw new Error('ability asset already selected');
-    // 在资产锁内重新确认目标版本存在，不能让 activeVersion 指向已删除快照。
-    if (!(await listAbilityAssetVersions(userId, assetId)).some((record) => record.version === toVersion)) {
-      throw new Error('recall ability asset version not found');
-    }
+    const target = uniqueAssetVersion(await listAbilityAssetVersions(userId, assetId, current), toVersion);
+    if (!target) throw new Error('recall ability asset version not found');
     // 内容同步为所选快照，治理状态不变；效果成熟度绑定实际内容。
     // 保留受控 scope，避免恢复旧自由文本后再次触发格式迁移和无内容变化的版本。
     const { status: _snapshotStatus, maturity: _snapshotMaturity, version: _snapshotVersion, scope: snapshotScope, title: selectedTitle, ...content } = target.snapshot;
@@ -2309,13 +2286,14 @@ export async function deleteAbilityAssetVersion(
   if (!/^[0-9]{1,9}$/.test(version)) throw new Error('invalid recall ability asset version');
   // 先判终态再查版本（与 select/rollback 同序）。
   assertMutableAbilityAsset(await readAbilityAsset(userId, assetId));
-  // 在用复核、投影冻结与物理删除共用资产主记录锁，与并发选版互斥，
-  // 防止选版后删除仍继续执行而留下悬空 activeVersion。
-  await fileEditLock(recallJsonRecordPath(userId, 'ability-assets', assetId)).runExclusive(async () => {
+  // Keep the established transition → record order across projection freezing,
+  // history removal and audit appends, just like concurrent asset updates.
+  // Recheck the active pointer under the record lock before deleting snapshots.
+  await withCognitionTransition(userId, () => fileEditLock(recallJsonRecordPath(userId, 'ability-assets', assetId)).runExclusive(async () => {
     const current = await readAbilityAsset(userId, assetId);
     assertMutableAbilityAsset(current);
     // 锁内 current 作记录快照传入，不重读主记录。
-    const target = (await listAbilityAssetVersions(userId, assetId, current)).find((record) => record.version === version);
+    const target = uniqueAssetVersion(await listAbilityAssetVersions(userId, assetId, current), version);
     if (!target) throw new Error('recall ability asset version not found');
     if (abilityAssetActiveVersion(current) === version) {
       throw new Error('cannot delete the active version; select another version first');
@@ -2340,7 +2318,7 @@ export async function deleteAbilityAssetVersion(
       (record) => String(record.version || '') !== version);
     // ③ 审计只记动作（何时删了 v几），不记任何内容——与彻底清除同口径。
     await appendAudit(userId, assetId, 'version_deleted', { note: `${action.reason || 'delete'} (v${version})`, actor: action.actor });
-  });
+  }));
 }
 
 /**
@@ -2415,6 +2393,7 @@ export async function mergeAbilityAssetGroup(
       if (!target) throw Object.assign(new Error('target not found'), { reason: 'not_found' });
       assertMutableAbilityAsset(target);
       if (target.mergedIntoAssetId) throw Object.assign(new Error('target already merged'), { reason: 'already_merged' });
+      assertUnambiguousAssetVersions(await listAbilityAssetVersions(userId, targetAssetId, target));
       if (input.expectedTargetVersion && activeVersionOf(target) !== input.expectedTargetVersion)
         throw Object.assign(new Error('target version changed'), { reason: 'version_conflict' });
 
@@ -2430,6 +2409,7 @@ export async function mergeAbilityAssetGroup(
           if (source.type !== target.type)
             throw Object.assign(new Error('type mismatch'), { reason: 'type_mismatch' });
           assertSameMergeBoundary(source, target);
+          assertUnambiguousAssetVersions(await listAbilityAssetVersions(userId, sourceAssetId, source));
           return { sourceAssetId, record: source };
         } catch (error) {
           const reason = ((error as { reason?: MergeAssetGroupSkipReason }).reason
@@ -2492,10 +2472,12 @@ async function mergeAbilityAssetsInTransition(
   if (source.type !== target.type) throw new Error('ability asset merge requires the same type');
   assertSameMergeBoundary(source, target);
   // 已读的 source 作为记录快照传入，不重读主记录。
-  const sourceVersions = (await listAbilityAssetVersions(userId, sourceAssetId, source))
+  const sourceVersions = assertUnambiguousAssetVersions(await listAbilityAssetVersions(userId, sourceAssetId, source))
     .sort((left, right) => String(left.at).localeCompare(String(right.at)));
   const sourceActiveVersion = activeVersionOf(source);
-  const sourceActiveIndex = sourceVersions.findIndex((v) => v.version === sourceActiveVersion);
+  assertUnambiguousAssetVersions(await listAbilityAssetVersions(userId, targetAssetId, target));
+  const sourceActive = uniqueAssetVersion(sourceVersions, sourceActiveVersion);
+  const sourceActiveIndex = sourceActive ? sourceVersions.indexOf(sourceActive) : -1;
   // source 版本快照按时间续接到 target 并重新编号，保留原时间。
   // 与前一快照 statement/title 相同的格式迁移版本不再占新号。
   const snapshotContentKey = (snap: AbilityAssetVersionRecord['snapshot']): string => `${snap.title}\n${snap.statement}`;
@@ -2521,9 +2503,7 @@ async function mergeAbilityAssetsInTransition(
     } as AbilityAssetVersionRecord);
   }
   // source 在用内容的快照（版本流缺失的遗留资产用 source 记录状态兜底）。
-  const sourceActiveSnapshot = sourceActiveIndex >= 0
-    ? sourceVersions[sourceActiveIndex].snapshot
-    : snapshot(source);
+  const sourceActiveSnapshot = sourceActive?.snapshot ?? snapshot(source);
   // 新旧按时间序判：乱串/缺省 updatedAt 的存量档无法证明 source
   // 更新——不铺在用内容（source 快照仍完整进版本流，可按号找回）。
   const sourceNewer = isLaterInstant(source.updatedAt, target.updatedAt);
@@ -2673,9 +2653,15 @@ export async function listAbilityAssetVersions(userId: string, assetId: string, 
   const raw = recordSnapshot ?? await readRecallJsonRecord(userId, 'ability-assets', assetId);
   // 版本流读侧逐行降级（见 store.ts 的 skipMalformedLines 规则）：坏行只作废它自己。
   const persisted = await listRecallJsonlRecords(userId, 'ability-asset-versions', assetId, 0, { skipMalformedLines: true });
-  const versions = new Map(persisted.map(row => [String(row.version), row]));
-  if (raw?.status !== 'purged') for (const row of pendingAssetVersions(raw)) if (!versions.has(String(row.version))) versions.set(String(row.version), row);
-  return [...versions.values()].map(asVersion).sort((a, b) => Number(a.version) - Number(b.version));
+  const versions = new Map(persisted.map(row => [row.id, row]));
+  if (raw?.status !== 'purged') for (const row of pendingAssetVersions(raw)) {
+    const existing = versions.get(row.id);
+    // A pending write is provisional metadata, never a replacement of the
+    // immutable historical row. Its body must agree before recovery can clear it.
+    if (existing && !isDeepStrictEqual(existing.snapshot, row.snapshot)) throw new Error('immutable version snapshot conflict');
+    if (!existing) versions.set(row.id, row);
+  }
+  return [...versions.values()].map(parseAbilityAssetVersion).sort((a, b) => Number(a.version) - Number(b.version));
 }
 
 /** 版本链及按版本聚合的使用效果：供版本对比视图——
@@ -2723,8 +2709,7 @@ export async function readAbilityAssetVersionSnapshot(
     throw new Error('invalid ability asset version reference');
   }
   const records = await listAbilityAssetVersions(userId, assetId);
-  const match = records.find((record) => record.version === version);
-  return match?.snapshot ?? null;
+  return uniqueAssetVersion(records, version)?.snapshot ?? null;
 }
 
 export async function listAbilityAssetAudit(userId: string, assetId: string): Promise<AbilityAssetAuditRecord[]> {
@@ -2952,7 +2937,7 @@ export async function recoverAbilityAssetVersionJournals(userId: string): Promis
   for (const asset of await listAbilityAssets(userId)) {
     if (asset.status === 'purged') continue;
     for (const row of pendingAssetVersions(asset)) {
-      try { await appendAbilityAssetVersionLine(userId, asset.id, asVersion(row)); }
+      try { await appendAbilityAssetVersionLine(userId, asset.id, parseAbilityAssetVersion(row)); }
       catch { log.warn('asset version journal recovery failed', { assetId: asset.id }); }
     }
   }

@@ -3,6 +3,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+const scanner = vi.hoisted(() => ({ hook: undefined as undefined | (() => void) }));
+vi.mock('../../../../src/main/features/kb_embed', () => ({
+  embedQuery: async () => { throw new Error('unexpected embedQuery in creation test'); },
+  embedTexts: async () => { throw new Error('unexpected embedTexts in creation test'); },
+  closeEmbedder: vi.fn(),
+}));
+vi.mock('../../../../src/main/features/security/sentry-adapter', () => ({
+  scanSkillDir: vi.fn(async () => { const hook = scanner.hook; scanner.hook = undefined; hook?.(); return { outcome: 'pass' }; }),
+  scanVerdictBlocksInstall: (outcome: string) => outcome !== 'pass',
+}));
 vi.mock('../../../../src/main/logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
 
 const UID = 'create-proposal-user';
@@ -10,7 +20,7 @@ let root: string;
 let previousRoot: string | undefined;
 
 beforeEach(async () => {
-  vi.resetModules();
+  vi.resetModules(); scanner.hook = undefined;
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-create-proposal-'));
   previousRoot = process.env.COGSEED_WORKSPACE_ROOT;
   process.env.COGSEED_WORKSPACE_ROOT = root;
@@ -67,3 +77,33 @@ describe('skill creation proposal', () => {
     expect((await versions.readSkillVersionEnvelope(UID, 'ppt-visual-design')).retirement?.reason).toContain('test retirement');
   });
 });
+
+
+it.each(['waiting', 'scan', 'eval', 'writer_scan', 'admission'] as const)(
+  'REVIEW P2 refuses marketplace same-id creation introduced during %s', async phase => {
+    const builder = await import('../../../../src/main/features/skills/package-builder');
+    const service = await import('../../../../src/main/features/skill_evolution/service');
+    const versions = await import('../../../../src/main/features/skills/version-store');
+    const { userMarketplaceSkillsDir, userSkillsDir } = await import('../../../../src/main/paths');
+    const skillId = 'namespace-conflict';
+    const files = builder.buildSkillPackageFiles({ skillId, title: 'Verification', description: 'Verify before delivery',
+      body: '## Workflow\n\nCheck before delivery.', evalCases: [{ id: 'verify', kind: 'prompt', input: 'Deliver', expected: 'Verified output' }] });
+    const staged = await service.proposeSkillCreation(UID, { skillId, rationale: 'Reusable workflow', files }, { scan: async () => ({ blocked: false }) });
+    expect(staged.status).toBe('staged');
+    const ack = { acknowledgedAt: '2026-11-15T00:00:00.000Z' };
+    expect(await service.confirmSkillEvolution(UID, skillId, staged.proposalId, { userId: UID }, { rendererAcknowledgement: ack })).toMatchObject({ confirmed: true });
+    // Synthetic namespace fixture: availability is defined by directory presence.
+    const marketplaceDir = path.join(userMarketplaceSkillsDir(UID), skillId);
+    const installCollision = () => { fs.mkdirSync(marketplaceDir, { recursive: true }); };
+    if (phase === 'waiting') installCollision();
+    if (phase === 'writer_scan') scanner.hook = installCollision;
+    if (phase === 'admission') scanner.hook = () => { scanner.hook = installCollision; };
+    const result = await service.promoteConfirmedSkillEvolution(UID, skillId, staged.proposalId, ack, {
+      scan: async () => { if (phase === 'scan') installCollision(); return { blocked: false }; },
+      evalModel: async () => { if (phase === 'eval') installCollision(); return JSON.stringify({ passed: true }); },
+    });
+    expect(result).toMatchObject({ promoted: false });
+    expect(fs.existsSync(path.join(userSkillsDir(UID), skillId))).toBe(false);
+    expect(fs.existsSync(marketplaceDir)).toBe(true);
+    expect((await versions.listSkillVersions(UID, skillId)).filter(record => record.operation === 'install')).toHaveLength(0);
+  });

@@ -14,6 +14,8 @@ export interface RuntimeModelRequest {
   workingDir?: string;
   readOnlyRoots: readonly string[];
   tools: readonly RuntimeModelToolDefinition[];
+  /** Optional per-request output cap (wrap-up rounds use 1200). */
+  maxOutputTokens?: number;
 }
 
 export interface RuntimeModelToolCall {

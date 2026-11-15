@@ -1,10 +1,14 @@
-import { genId12, nowIso, safeId } from '../../storage';
+import { fileEditLock } from '../../util/locks';
+import { kstarRecordPath } from './paths';
+import { readKstarEpisode } from './episode-store';
+import { genId12, nowIso, safeId, writeJson } from '../../storage';
 import {
   listKstarJsonRecords,
   readKstarJsonRecord,
   replaceKstarJsonRecord,
   writeKstarJsonRecord,
 } from './episode-store';
+import type { KstarEpisodeRecord } from './types';
 import type {
   KstarConversationTaskStateRecord,
   KstarExpectedResult,
@@ -279,6 +283,7 @@ function validateState(userId: string, raw: Record<string, unknown>, conversatio
     (raw.currentRequirementId !== undefined && (typeof raw.currentRequirementId !== 'string' || !safeId(raw.currentRequirementId))) ||
     (raw.requirementJustClosed !== undefined && (typeof raw.requirementJustClosed !== 'string' || !safeId(raw.requirementJustClosed))) ||
     (raw.pendingAutoCloseAt !== undefined && (typeof raw.pendingAutoCloseAt !== 'string' || !Number.isFinite(Date.parse(raw.pendingAutoCloseAt)))) ||
+    (raw.executionRoute !== undefined && raw.executionRoute !== 'legacy' && raw.executionRoute !== 'joint-v1') ||
     (raw.lastRoutedUserMessageId !== undefined && (typeof raw.lastRoutedUserMessageId !== 'string' || !safeId(raw.lastRoutedUserMessageId))) ||
     typeof raw.createdAt !== 'string' || typeof raw.updatedAt !== 'string'
   ) throw new Error('malformed kstar conversation task state');
@@ -479,3 +484,36 @@ export async function bindKstarRequirementWakeRequestByProjection(
 }
 
 export type { KstarRequirementStatus, KstarTaskPhase };
+
+/** Exact native membership append, including a delayed closed requirement.
+ * Never resolves a conversation's current requirement. The requirement owner
+ * serializes the fresh read/append; repeated closures preserve identical bytes.
+ */
+export async function appendNativeKstarEpisodeMembership(
+  userId: string, episodeId: string, expected: KstarEpisodeRecord,
+): Promise<void> {
+  if (expected.id !== episodeId || !expected.requirementId || !expected.taskId || !expected.projectionId
+    || !expected.taskRunId || !expected.requestId || !expected.runtimeSessionId) throw new Error('native episode membership binding required');
+  const file = kstarRecordPath(userId, 'requirements', expected.requirementId);
+  // Same sorted record-owner order as Task2B1: never hold requirement and
+  // acquire episode later. Re-read the actual episode under its owning lock,
+  // so a writer cannot change its association between validation and append.
+  const files = [kstarRecordPath(userId, 'episodes', episodeId), file, kstarRecordPath(userId, 'tasks', expected.taskId)].sort();
+  const append = async (): Promise<void> => {
+    const episode = await readKstarEpisode(userId, episodeId);
+    if (!episode || (['taskId', 'requirementId', 'projectionId', 'taskRunId', 'requestId', 'runtimeSessionId', 'forecastId'] as const)
+      .some(key => episode[key] !== expected[key]) || episode.s.workspaceId !== expected.s.workspaceId)
+      throw new Error('native episode membership association changed');
+    const current = await readKstarRequirement(userId, expected.requirementId!);
+    const task = await readKstarTask(userId, expected.taskId!);
+    if (!current || !task || current.taskId !== episode.taskId || !task.requirementIds.includes(current.id)
+      || current.conversationId !== task.conversationId || !current.projectionIds.includes(episode.projectionId!)
+      || current.workspaceId !== episode.s.workspaceId) throw new Error('native episode membership mismatch');
+    if (current.episodeIds.includes(episode.id)) return;
+    const next = validateRequirement(userId, { ...current, episodeIds: [...current.episodeIds, episode.id], updatedAt: nowIso() });
+    await writeJson(file, next);
+  };
+  const locked = (index: number): Promise<void> => index === files.length ? append()
+    : fileEditLock(files[index]).runExclusive(() => locked(index + 1));
+  await locked(0);
+}

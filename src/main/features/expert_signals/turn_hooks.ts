@@ -27,7 +27,7 @@ import {
   cancelSilenceCheck,
 } from './extractors/silence';
 import { createLogger } from '../../logger';
-import type { SkillSystem, SkillInvokeTrigger } from './types';
+import type { SkillSystem, SkillInvokeTrigger, SkillBodyReadEvidence } from './types';
 
 const log = createLogger('expert-signals:hooks');
 
@@ -69,7 +69,7 @@ function _key(uid: string, cid: string): string { return `${uid}:${cid}`; }
  */
 export interface SkillTurnBuffer {
   recordAdvertised(skill_id: string, system: SkillSystem): void;
-  recordInvoked(skill_id: string, system: SkillSystem, trigger: SkillInvokeTrigger): void;
+  recordInvoked(skill_id: string, system: SkillSystem, trigger: SkillInvokeTrigger, evidence?: SkillBodyReadEvidence): void;
   /** Drain the buffer at turn-end.
    *  - `errText` / `aborted`: when provided, the buffer emits one
    *    `skill_ineffective` per invoked (system, skill_id) iff `errText`
@@ -89,10 +89,11 @@ export interface SkillTurnBuffer {
 export function createSkillTurnBuffer(): SkillTurnBuffer {
   // `Set<string>` keyed on `${system}::${skill_id}` — bus may call the
   // recorders multiple times (e.g. ChatOptions wired to two layers); dedup
-  // keeps the emitted signal payload clean. Invoked keys also carry the
-  // reach trigger so `read_file` and `bash_path` stay distinguishable.
+  // keeps the emitted signal payload clean. Invoked keys include the trigger
+  // so bash_path stays observational; only read_file retains historical reads.
   const advertised = new Set<string>();
   const invoked = new Set<string>();
+  const reads = new Map<string, Map<string, SkillBodyReadEvidence>>();
   // Compact (system, id) key — `::` is safe because neither component
   // contains `::`: system labels are A.custom / A.platform / B; ids match
   // kebab/snake or 12-hex per CLAUDE.md §6.
@@ -115,9 +116,18 @@ export function createSkillTurnBuffer(): SkillTurnBuffer {
       if (!skill_id) return;
       advertised.add(enc(system, skill_id));
     },
-    recordInvoked(skill_id, system, trigger) {
+    recordInvoked(skill_id, system, trigger, evidence) {
       if (!skill_id) return;
-      invoked.add(`${system}::${skill_id}::${trigger}`);
+      const key = `${system}::${skill_id}::${trigger}`;
+      invoked.add(key);
+      if (trigger === 'read_file' && evidence) {
+        // Copy at the observation boundary; a later callback must not mutate
+        // the historical pin. Dedup ranges, never replace the previous digest.
+        const snapshot = { ...evidence, range: { ...evidence.range } };
+        const pins = reads.get(key) || new Map<string, SkillBodyReadEvidence>();
+        pins.set(JSON.stringify(snapshot), snapshot);
+        reads.set(key, pins);
+      }
     },
     drainAndEmit({ uid, cid, aid, turn_id, msg_ids, task_run_id, errText, aborted }) {
       if (!turn_id) {
@@ -152,6 +162,7 @@ export function createSkillTurnBuffer(): SkillTurnBuffer {
           cid, aid, turn_id, system, skill_id, trigger, msg_ids,
           ...(task_run_id ? { task_run_id } : {}),
           ...(skillVersion ? { skill_version: skillVersion } : {}),
+          ...(reads.has(k) ? { reads: [...reads.get(k)!.values()] } : {}),
         }));
       }
       // skill_ineffective: skill was loaded and the turn ended with a
@@ -180,6 +191,7 @@ export function createSkillTurnBuffer(): SkillTurnBuffer {
       }
       advertised.clear();
       invoked.clear();
+      reads.clear();
     },
   };
 }

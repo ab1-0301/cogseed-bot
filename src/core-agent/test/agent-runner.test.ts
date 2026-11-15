@@ -999,6 +999,66 @@ describe("AgentRunner", () => {
     expect(done?.result.text).not.toContain("premature answer");
   });
 
+  it.each([false, true])("bounds sustained work-phase overruns and keeps usage honest (reported=%s)", async (reported) => {
+    const requests: CompletionParams[] = [];
+    const provider = createMockProvider([{
+      content: [{ type: "text", text: "premature answer ".repeat(80) }],
+      stopReason: "end_turn", usage: {}, model: "mock-model",
+    }], (params) => {
+      requests.push(params);
+      // Test sentinel: the real runner must terminate before a fourth overrun.
+      if (requests.length > 4) throw new Error("TEST_SENTINEL: unbounded work-phase retries");
+    });
+    const originalStream = provider.stream.bind(provider);
+    provider.stream = async function* (params) {
+      if (reported) yield { type: "message_end", stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } };
+      yield* originalStream(params);
+    };
+    const registry = new ProviderRegistry();
+    registry.registerFactory("mock", () => provider);
+    const workGate = defineTool({ name: "work_gate", description: "Tracked work is open",
+      inputSchema: { type: "object", properties: {} }, workPhase: true,
+      async execute() { throw new Error("should not execute"); } });
+    const config = createConfig({ agent: { defaultProvider: "mock", defaultModel: "mock-model", maxToolLoops: 1 } });
+    const runner = new AgentRunner({ config, providers: registry, tools: [workGate] });
+    const events: AgentRunEvent[] = [];
+    for await (const event of runner.runStream({ message: "Do the work." })) events.push(event);
+    expect(requests).toHaveLength(3);
+    for (const req of requests.slice(1)) {
+      expect((JSON.stringify(req.messages).match(/The host stopped a premature answer/g) ?? [])).toHaveLength(1);
+    }
+    const done = events.find(event => event.type === "done");
+    expect(done?.result.meta.error).toMatchObject({ code: "WORK_PHASE_TEXT_LIMIT" });
+    expect(done?.result.meta.error?.message).toContain("incomplete");
+    expect(done?.result.text).toBe("");
+    expect(done?.result.meta.toolLoops).toBe(0);
+    expect(done?.result.meta.usage).toEqual(reported ? { inputTokens: 30, outputTokens: 15 } : {});
+    expect(done?.result.meta.lastCallUsage).toEqual(reported ? { inputTokens: 10, outputTokens: 5 } : {});
+    expect(events.some(event => event.type === "text_delta")).toBe(false);
+  });
+
+  it("prioritizes cancellation on the last allowed work-phase overrun", async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const provider = createMockProvider([{
+      content: [{ type: "text", text: "premature answer ".repeat(80) }],
+      stopReason: "end_turn", usage: {}, model: "mock-model",
+    }], () => { if (++calls === 3) controller.abort();
+      if (calls > 4) throw new Error("TEST_SENTINEL: cancellation ignored"); });
+    const registry = new ProviderRegistry();
+    registry.registerFactory("mock", () => provider);
+    const workGate = defineTool({ name: "work_gate", description: "Tracked work is open",
+      inputSchema: { type: "object", properties: {} }, workPhase: true,
+      async execute() { return { content: "unused" }; } });
+    const config = createConfig({ agent: { defaultProvider: "mock", defaultModel: "mock-model" } });
+    const runner = new AgentRunner({ config, providers: registry, tools: [workGate] });
+    const events: AgentRunEvent[] = [];
+    for await (const event of runner.runStream({ message: "Do the work.", signal: controller.signal })) events.push(event);
+    const done = events.find(event => event.type === "done");
+    expect(calls).toBe(3);
+    expect(done?.result.meta).toMatchObject({ aborted: true, error: { code: "ABORT_ERR" } });
+  });
+
   it("handles unknown tool gracefully", async () => {
     const mockProvider = createMockProvider([
       {

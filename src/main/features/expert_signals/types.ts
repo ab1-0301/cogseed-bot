@@ -39,6 +39,14 @@ export type SkillSystem = 'A.custom' | 'A.platform' | 'B';
  *  concrete skill package path (read/execute via bash), emitted after success. */
 export type SkillInvokeTrigger = 'read_file' | 'bash_path';
 
+/** Observed readRange result, not an advertised/semantic skill version.
+ * Offsets are UTF-16 characters, zero-based and half-open. */
+export interface SkillBodyReadEvidence {
+  sourceHash: string;
+  range: { charStart: number; charEnd: number };
+  totalChars: number;
+}
+
 /** Source layer of the extractor. Phase 0 is all `event`; phase 1 adds
  *  semantic and `event_then_semantic` (LLM-corrected event signal). */
 export type SignalSource = 'event' | 'semantic' | 'event_then_semantic';
@@ -71,6 +79,8 @@ export interface SignalDelta {
   trigger?: SkillInvokeTrigger;
   /** skill_invoked: current package version at read time; absent for old signals. */
   skill_version?: string;
+  /** read_file body evidence; retain distinct digest/ranges, never infer from bash_path. */
+  reads?: SkillBodyReadEvidence[];
   /** agent_dispatched: ready steps the commander considered this dispatch round (aids). */
   candidates?: string[];
   /** agent_dispatched: subset actually woken in this dispatch round. */
@@ -144,6 +154,19 @@ export interface SignalFilter {
   /** Optional owner override for background jobs; defaults to active user. */
   uid?: string;
   limit?: number;           // default 1000; hard cap 10_000
+}
+
+/** Completeness describes the requested storage scan, never task ownership. */
+export interface SignalQueryResult {
+  ownerId: string;
+  signals: Signal[];
+  coverage: {
+    complete: boolean;
+    bounded: boolean;
+    truncated: boolean;
+    invalidLines: number;
+    unreadableFiles: number;
+  };
 }
 
 /** New-signal input — `id` and `ts` are filled by emit. */

@@ -11,6 +11,10 @@ const SETTINGS_COLLECTION = 'capture-settings';
 const SETTINGS_ID = 'settings';
 const TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
+function isKstarDraftLimit(value: unknown): value is number {
+  return Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= 1000;
+}
+
 export type RecallCaptureExecutionPolicy = 'smart' | 'nightly' | 'manual';
 export type RecallCaptureReviewPolicy = 'auto' | 'manual';
 type StoredRecallCaptureExecutionPolicy = RecallCaptureExecutionPolicy | 'immediate';
@@ -25,6 +29,12 @@ export interface RecallCaptureSettingsRecord extends RecallJsonRecord {
   autoApprovalEnabledAt?: string;
   autoApprovalEpoch?: string;
   autoApprovalPolicyVersion?: 2;
+  /** Separate draft-only source grant; never a permanent knowledge grant. */
+  kstarDraftsEnabled?: boolean;
+  kstarDraftDailyLimit?: number;
+  kstarDraftGrantEpoch?: string;
+  kstarDraftGrantedAt?: string;
+  kstarDraftPolicyVersion?: 1;
   executionPolicy: RecallCaptureExecutionPolicy;
   reviewPolicy: RecallCaptureReviewPolicy;
   quietMinutes: number;
@@ -35,6 +45,9 @@ export interface RecallCaptureSettingsRecord extends RecallJsonRecord {
 }
 
 export interface UpdateRecallCaptureSettingsInput {
+  catchUpMissed?: boolean;
+  kstarDraftsEnabled?: boolean;
+  kstarDraftDailyLimit?: number;
   modelCandidates?: RecallCaptureModelCandidate[];
   enabled?: boolean;
   autoApproval?: boolean;
@@ -49,6 +62,8 @@ const DEFAULT_SETTINGS = Object.freeze({
   modelCandidates: [] as RecallCaptureModelCandidate[],
   enabled: true,
   autoApproval: false,
+  kstarDraftsEnabled: false,
+  kstarDraftDailyLimit: 20,
   // One nightly pipeline; automatic confirmation requires a fresh explicit opt-in.
   executionPolicy: 'nightly' as const,
   reviewPolicy: 'manual' as const,
@@ -108,6 +123,8 @@ function asSettings(value: RecallJsonRecord): RecallCaptureSettingsRecord {
     value.id !== SETTINGS_ID
     || typeof value.enabled !== 'boolean'
     || (value.autoApproval !== undefined && typeof value.autoApproval !== 'boolean')
+    || (value.kstarDraftsEnabled !== undefined && typeof value.kstarDraftsEnabled !== 'boolean')
+    || (value.kstarDraftDailyLimit !== undefined && !isKstarDraftLimit(value.kstarDraftDailyLimit))
     || !isStoredExecutionPolicy(value.executionPolicy)
     || (value.reviewPolicy !== undefined && !isReviewPolicy(value.reviewPolicy))
     || (value.quietMinutes !== undefined && !isQuietMinutes(value.quietMinutes))
@@ -132,10 +149,17 @@ function asSettings(value: RecallJsonRecord): RecallCaptureSettingsRecord {
     autoApproval: value.autoApproval === true && value.autoApprovalPolicyVersion === 2 && typeof value.autoApprovalEpoch === 'string'
       && /^[a-f0-9-]{36}$/.test(value.autoApprovalEpoch) && typeof value.autoApprovalEnabledAt === 'string'
       && Number.isFinite(Date.parse(value.autoApprovalEnabledAt)),
-    catchUpMissed: false,
+    catchUpMissed: value.catchUpMissed === true,
     autoApprovalPolicyVersion: value.autoApprovalPolicyVersion === 2 ? 2 : undefined,
     autoApprovalEpoch: typeof value.autoApprovalEpoch === 'string' ? value.autoApprovalEpoch : undefined,
     autoApprovalEnabledAt: typeof value.autoApprovalEnabledAt === 'string' ? value.autoApprovalEnabledAt : undefined,
+    kstarDraftsEnabled: value.kstarDraftsEnabled === true && value.kstarDraftPolicyVersion === 1
+      && typeof value.kstarDraftGrantEpoch === 'string' && /^[a-f0-9-]{36}$/.test(value.kstarDraftGrantEpoch)
+      && typeof value.kstarDraftGrantedAt === 'string' && Number.isFinite(Date.parse(value.kstarDraftGrantedAt)),
+    kstarDraftDailyLimit: value.kstarDraftDailyLimit === undefined ? DEFAULT_SETTINGS.kstarDraftDailyLimit : value.kstarDraftDailyLimit as number,
+    kstarDraftGrantEpoch: typeof value.kstarDraftGrantEpoch === 'string' ? value.kstarDraftGrantEpoch : undefined,
+    kstarDraftGrantedAt: typeof value.kstarDraftGrantedAt === 'string' ? value.kstarDraftGrantedAt : undefined,
+    kstarDraftPolicyVersion: value.kstarDraftPolicyVersion === 1 ? 1 : undefined,
     quietMinutes: isQuietMinutes(value.quietMinutes) ? value.quietMinutes : DEFAULT_SETTINGS.quietMinutes,
   } as RecallCaptureSettingsRecord;
 }
@@ -198,9 +222,16 @@ export async function updateRecallCaptureSettings(
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('invalid recall capture settings');
   }
-  const allowed = new Set(['modelCandidates', 'enabled', 'autoApproval', 'executionPolicy', 'reviewPolicy', 'quietMinutes', 'nightlyStart', 'nightlyEnd']);
+  const allowed = new Set(['modelCandidates', 'enabled', 'autoApproval', 'executionPolicy', 'reviewPolicy', 'quietMinutes', 'nightlyStart', 'nightlyEnd', 'kstarDraftsEnabled', 'kstarDraftDailyLimit', 'catchUpMissed']);
   for (const key of Object.keys(input)) {
     if (!allowed.has(key)) throw new Error('invalid recall capture settings field');
+  }
+  if (input.catchUpMissed !== undefined && typeof input.catchUpMissed !== 'boolean') throw new Error('invalid recall catchup setting');
+  if (input.kstarDraftsEnabled !== undefined && typeof input.kstarDraftsEnabled !== 'boolean') {
+    throw new Error('invalid KSTAR draft enable');
+  }
+  if (input.kstarDraftDailyLimit !== undefined && !isKstarDraftLimit(input.kstarDraftDailyLimit)) {
+    throw new Error('invalid KSTAR draft daily limit');
   }
   if (input.autoApproval !== undefined && typeof input.autoApproval !== 'boolean') {
     throw new Error('invalid recall capture auto approval');
@@ -244,6 +275,8 @@ export async function updateRecallCaptureSettings(
       }
       const autoApproval = input.autoApproval ?? base.autoApproval;
       const newGrant = autoApproval && (!base.autoApproval || input.enabled === false || (input.enabled === true && !base.enabled));
+      const kstarDraftsEnabled = input.kstarDraftsEnabled ?? (base.kstarDraftsEnabled === true);
+      const newDraftGrant = kstarDraftsEnabled && !base.kstarDraftsEnabled;
       const next: RecallCaptureSettingsRecord = {
         ...base,
         ...(modelCandidates === undefined ? {} : { modelCandidates }),
@@ -254,10 +287,15 @@ export async function updateRecallCaptureSettings(
         autoApprovalPolicyVersion: autoApproval ? 2 : undefined,
         autoApprovalEpoch: autoApproval ? (newGrant ? randomUUID() : base.autoApprovalEpoch) : undefined,
         autoApprovalEnabledAt: autoApproval ? (newGrant ? new Date().toISOString() : base.autoApprovalEnabledAt) : undefined,
+        kstarDraftsEnabled,
+        kstarDraftDailyLimit: input.kstarDraftDailyLimit ?? base.kstarDraftDailyLimit ?? DEFAULT_SETTINGS.kstarDraftDailyLimit,
+        kstarDraftGrantEpoch: kstarDraftsEnabled ? (newDraftGrant ? randomUUID() : base.kstarDraftGrantEpoch) : undefined,
+        kstarDraftGrantedAt: kstarDraftsEnabled ? (newDraftGrant ? new Date().toISOString() : base.kstarDraftGrantedAt) : undefined,
+        kstarDraftPolicyVersion: kstarDraftsEnabled ? 1 : undefined,
         ...(input.quietMinutes === undefined ? {} : { quietMinutes: input.quietMinutes }),
         ...(nightlyStart === undefined ? {} : { nightlyStart }),
         ...(nightlyEnd === undefined ? {} : { nightlyEnd }),
-        catchUpMissed: false,
+        catchUpMissed: input.catchUpMissed ?? base.catchUpMissed,
         updatedAt: new Date().toISOString(),
       };
       if (next.nightlyStart === next.nightlyEnd) {

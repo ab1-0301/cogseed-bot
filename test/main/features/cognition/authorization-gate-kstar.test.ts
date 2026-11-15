@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { decideCrystallizationGate } from '../../../../src/main/features/cognition/authorization-gate';
 
 describe('KSTAR crystallization gate', () => {
-  it('auto-saves KSTAR-attested content with evidence', () => {
+  it('requires confirmation for KSTAR-attested content with evidence', () => {
     expect(decideCrystallizationGate({
       domain: 'cognition', risk: 'low', hasEvidence: true, kstarAttested: true, structural: false,
-    })).toMatchObject({ level: 'auto' });
+    })).toMatchObject({ level: 'confirm' });
   });
 
   it('keeps one human confirmation for KSTAR structural changes', () => {
@@ -31,4 +31,8 @@ describe('KSTAR crystallization gate', () => {
       domain: 'cognition', risk: 'low', hasEvidence: true, kstarAttested: false,
     })).toMatchObject({ level: 'confirm' });
   });
+  it('preserves the existing explicit user instruction path', () => {
+    expect(decideCrystallizationGate({ domain: 'cognition', userInstruction: true, risk: 'low', hasEvidence: true })).toMatchObject({ level: 'auto' });
+  });
+
 });

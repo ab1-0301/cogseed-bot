@@ -1,300 +1,140 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-
+import { seedKstarFormation, UID } from '../../../helpers/kstar-formation-fixture';
 vi.mock('../../../../src/main/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
+vi.mock('../../../../src/main/features/security/sentry-adapter', () => ({ scanSkillDir: async () => ({ outcome: 'pass' }), scanVerdictBlocksInstall: () => false }));
+let root: string, previous: string | undefined;
+beforeEach(() => { vi.resetModules(); previous = process.env.COGSEED_WORKSPACE_ROOT;
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'task4a-signal-')); process.env.COGSEED_WORKSPACE_ROOT = root; });
+afterEach(async () => { await (await import('../../../../src/main/features/kstar/nightly-evolution')).stopKstarEvolution(UID);
+  (await import('../../../../src/main/util/boot_init'))._resetForTests(); vi.restoreAllMocks(); if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT; else process.env.COGSEED_WORKSPACE_ROOT = previous;
+  fs.rmSync(root, { recursive: true, force: true }); });
 
-let tmp: string;
-let previous: string | undefined;
-const UID = 'user-evolution-skill';
+async function fixture(skillIds = ['alpha-skill']) {
+ const f = await seedKstarFormation(); (await import('../../../../src/main/features/users')).activateUser(UID);
+ const episodes = await import('../../../../src/main/features/kstar/episode-store');
+ const episode = { ...f.episode, sessionId: `gconv-${f.requirement.conversationId}`, sessionKind: 'group_chat' as const,
+  taskRunId: 'own-run', reuseTurnIds: ['own-turn'], updatedAt: new Date(Date.now() + 1000).toISOString() };
+ await episodes.replaceKstarJsonRecord(UID, 'episodes', episode);
+ const reviews = await import('../../../../src/main/features/kstar/review-service');
+ const review = await reviews.saveKstarReviewRecord(UID, { ...f.review, attribution: 'skill_gap' });
+ const executions = await import('../../../../src/main/features/execution-records');
+ await executions.create(UID, { executionId: 'turn-own-turn', kind: 'core-agent', sessionId: 'agent-worker-own-turn',
+  conversationId: f.requirement.conversationId, agentId: 'actor-a', boundary: 'real', permissionMode: 'standard', bindResultMessage: true });
+ await executions.complete(UID, 'turn-own-turn', { status: 'completed' });
+ await executions.bindCompletedResultMessage(UID, 'turn-own-turn', f.requirement.conversationId,
+  { id: 'own-final', refs: [{ kind: 'message', id: 'own-final', status: 'readable', contentHash: 'a'.repeat(64) }] });
+ const signalPath = (await import('../../../../src/main/paths')).signalsDailyFile(UID);
+ fs.mkdirSync(path.dirname(signalPath), { recursive: true });
+ fs.writeFileSync(signalPath, skillIds.map((skillId, index) => JSON.stringify({ id: `signal-${index}`, ts: new Date().toISOString(),
+  type: 'skill_invoked', source: 'event', cid: f.requirement.conversationId, aid: 'actor-a', turn_id: 'own-final',
+  context_ref: { msg_ids: ['own-final'] }, extractor_version: 'test', delta: { skill_id: skillId, skill_version: '1' } })).join('\n') + '\n');
+ const original = (skillId: string) => `---\nname: "${skillId}"\ndescription: "Verify claims"\n---\n\n# Verification\nOriginal text.\n`;
+ const dir = (skillId: string) => path.join(root, UID, 'cloud', 'skills', skillId);
+ for (const skillId of [...new Set([...skillIds, 'alpha-skill', 'beta-skill'])]) {
+  fs.mkdirSync(path.join(dir(skillId), 'evals'), { recursive: true });
+  fs.writeFileSync(path.join(dir(skillId), 'SKILL.md'), original(skillId));
+  fs.writeFileSync(path.join(dir(skillId), 'evals', 'evals.json'), JSON.stringify({ cases: [{ input: 'x', expect: 'y' }] }));
+ }
+ const cards = await import('../../../../src/main/features/kstar/evolution-card');
+ const card = (await cards.notifyRequirementSettled(UID, f.requirement.id, 'manual'))!;
+ return { ...f, episode, review, card, dir, original };
+}
+const patch = async () => JSON.stringify({ file: 'SKILL.md', find: 'Original text.', replace: 'Original text.\nCheck evidence.', rationale: 'Verify claims' });
+function usage(skillId: string, version = '1') {
+ return { skillId, version, system: 'A.custom' as const, invokedTurns: 1,
+  lastInvokedAt: new Date().toISOString(), source: 'signal' as const };
+}
 
-beforeEach(async () => {
-  vi.resetModules();
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-kstar-evolution-skill-'));
-  previous = process.env.COGSEED_WORKSPACE_ROOT;
-  process.env.COGSEED_WORKSPACE_ROOT = tmp;
-  const users = await import('../../../../src/main/features/users');
-  users.activateUser(UID);
+it('freezes the real input before drafting and requires explicit publication confirmation against that baseline', async () => {
+ const f = await fixture(), skillId = 'alpha-skill', file = path.join(f.dir(skillId), 'SKILL.md'), original = f.original(skillId);
+ const evolution = await import('../../../../src/main/features/kstar/evolution-skill');
+ const result = await evolution.evolveSkillsFromReview(UID, f, { invokedSkillIds: [skillId], runModel: async input => {
+  expect(JSON.parse(input.message).skillBody).toBe(original);
+  fs.writeFileSync(file, original + 'User edit during drafting.\n');
+  return patch();
+ } });
+ expect(result.targets).toHaveLength(1); expect(result.targets[0]).toMatchObject({ skillId, status: 'awaiting_confirmation' });
+ const target = result.targets[0], service = await import('../../../../src/main/features/skill_evolution/service');
+ const proposal = service.readSkillEvolutionProposal(UID, skillId, target.proposalId)!;
+ const versions = await import('../../../../src/main/features/skills/version-store');
+ expect((await versions.listSkillVersions(UID, skillId))[0].files!.find(row => row.path === 'SKILL.md')!.content).toBe(original);
+ const initial = JSON.parse(fs.readFileSync(path.join(proposal.stagedDir!, '..', '..', proposal.preparedId!, 'initial.json'), 'utf8'));
+ expect(initial.source.kind).toBe('kstar'); expect(initial.baseRevisionId).toBe(proposal.baseRevisionId);
+ const acknowledgement = { acknowledgedAt: new Date().toISOString() };
+ await service.confirmSkillEvolution(UID, skillId, target.proposalId, { userId: UID }, { rendererAcknowledgement: acknowledgement });
+ expect(await service.promoteSkillEvolutionForKstar(UID, skillId, target.proposalId,
+  { cardId: f.card.id, reviewIds: [f.review.id], acknowledgement })).toMatchObject({ promoted: false });
+ expect(fs.readFileSync(file, 'utf8')).toBe(original + 'User edit during drafting.\n');
 });
 
-afterEach(() => {
-  if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
-  else process.env.COGSEED_WORKSPACE_ROOT = previous;
-  fs.rmSync(tmp, { recursive: true, force: true });
+it('waits for outcome confirmation and preserves skill attribution, version pins, usage and target on not_met', async () => {
+ const f = await fixture(), reviews = await import('../../../../src/main/features/kstar/review-service');
+ await reviews.saveKstarReviewRecord(UID, { ...f.review, needsConfirmation: true, reviewState: 'needs_confirmation', reviewStatus: 'pending',
+  skillVersionPins: { 'alpha-skill': '1' }, skillUsage: { 'alpha-skill': usage('alpha-skill') },
+  skillTarget: { mode: 'existing', skillId: 'alpha-skill', version: '1' } });
+ const model = vi.fn(patch), evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
+ const waiting = await evaluate.runKstarEvolutionForRequirement(UID, f.requirement.id, { runModel: model });
+ expect(waiting?.status).toBe('collecting'); expect(waiting?.attempts).toHaveLength(0); expect(model).not.toHaveBeenCalled();
+ await (await import('../../../../src/main/features/kstar/task-closure')).confirmKstarReview(UID, f.episode.id,
+  { verdict: 'not_met', reason: 'The skill omitted verification.' });
+ expect(await reviews.readKstarReview(UID, f.episode.id)).toMatchObject({ reviewState: 'confirmed', outcome: 'worse_than_expected',
+  attribution: 'skill_gap', skillVersionPins: { 'alpha-skill': '1' }, skillUsage: { 'alpha-skill': { version: '1', source: 'signal' } },
+  skillTarget: { mode: 'existing', skillId: 'alpha-skill', version: '1' }, lesson: f.review.lesson });
 });
 
-const okScan = async () => ({ blocked: false, detail: 'pass' });
-const okEval = async () => JSON.stringify({ passed: true, reason: 'ok' });
+it('drafts a new reusable skill in the canonical candidate pool with quota/source admission and no live install', async () => {
+ const f = await fixture([]), reviews = await import('../../../../src/main/features/kstar/review-service');
+ await reviews.saveKstarReviewRecord(UID, { ...f.review, outcome: 'met_expected', attribution: 'template_gap',
+  skillTarget: { mode: 'new', suggestedSkillId: 'verify-delivery', reason: 'Verification procedure' } });
+ const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
+ const first = await evaluate.runKstarEvolutionForRequirement(UID, f.requirement.id);
+ expect(first?.status).toBe('awaiting_confirmation');
+ expect(first?.targets[0]).toMatchObject({ kind: 'skill', mode: 'create', status: 'awaiting_confirmation' });
+ const target = first!.targets[0]; if (target.kind !== 'skill') throw new Error('skill target expected');
+ const candidates = await import('../../../../src/main/features/recall/candidate-service');
+ const candidate = await candidates.readRecallCandidate(UID, target.proposalId);
+ expect(candidate).toMatchObject({ proposalTarget: 'skill', kstarProvenance: { cardId: f.card.id, target: 'skill' } });
+ expect(candidate.captureKey).toBeTruthy(); expect(candidate.status).not.toBe('confirmed');
+ expect(fs.existsSync(f.dir(target.skillId))).toBe(false);
+ const second = await evaluate.runKstarEvolutionForRequirement(UID, f.requirement.id);
+ expect(second?.targets).toEqual(first?.targets);
+ expect((await candidates.listRecallCandidates(UID)).filter(row => row.kstarProvenance?.cardId === f.card.id)).toHaveLength(1);
+ expect((await import('../../../../src/main/features/skill_evolution/service')).listSkillEvolutionProposals(UID)).toHaveLength(0);
+});
 
-function seedSkillWithId(skillId: string): string {
-  const dir = path.join(tmp, UID, 'cloud', 'skills', skillId);
-  fs.mkdirSync(path.join(dir, 'references'), { recursive: true });
-  fs.mkdirSync(path.join(dir, 'evals'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: "${skillId}"\ndescription: "${skillId}"\n---\n\n# ${skillId}\n\n原始正文。\n`);
-  fs.writeFileSync(path.join(dir, 'references', 'notes.md'), '# Notes\n');
-  fs.writeFileSync(path.join(dir, 'evals', 'evals.json'), JSON.stringify({ cases: [{ input: 'a', expect: 'b' }] }));
-  return dir;
-}
+it('uses review usage only to narrow independently verified task membership and leaves other skills unchanged', async () => {
+ const f = await fixture(['alpha-skill', 'beta-skill']);
+ const reviews = await import('../../../../src/main/features/kstar/review-service');
+ const review = await reviews.saveKstarReviewRecord(UID, { ...f.review, skillUsage: { 'alpha-skill': usage('alpha-skill') } });
+ const cards = await import('../../../../src/main/features/kstar/evolution-card');
+ const card = (await cards.notifyRequirementSettled(UID, f.requirement.id, 'manual'))!;
+ const result = await (await import('../../../../src/main/features/kstar/evolution-skill')).evolveSkillsFromReview(UID, { ...f, review, card }, { runModel: patch });
+ expect(result.targets).toEqual([expect.objectContaining({ skillId: 'alpha-skill', status: 'awaiting_confirmation' })]);
+ const service = await import('../../../../src/main/features/skill_evolution/service');
+ expect(service.listSkillEvolutionProposals(UID, { skillId: 'beta-skill' })).toHaveLength(0);
+ for (const id of ['alpha-skill', 'beta-skill']) expect(fs.readFileSync(path.join(f.dir(id), 'SKILL.md'), 'utf8')).toBe(f.original(id));
+});
 
-function seedSkill(): string {
-  return seedSkillWithId('alpha-skill');
-}
+it('does not select an arbitrary skill from ambiguous review usage', async () => {
+ const f = await fixture(['alpha-skill', 'beta-skill']);
+ const review = await (await import('../../../../src/main/features/kstar/review-service')).saveKstarReviewRecord(UID,
+  { ...f.review, skillUsage: { 'alpha-skill': usage('alpha-skill'), 'beta-skill': usage('beta-skill') } });
+ const card = (await (await import('../../../../src/main/features/kstar/evolution-card')).notifyRequirementSettled(UID, f.requirement.id, 'manual'))!;
+ const model = vi.fn(patch);
+ const result = await (await import('../../../../src/main/features/kstar/evolution-skill')).evolveSkillsFromReview(UID, { ...f, review, card }, { runModel: model });
+ expect(result).toMatchObject({ status: 'no_change', reasons: ['ambiguous_skill'], targets: [] }); expect(model).not.toHaveBeenCalled();
+});
 
-async function seedRequirement(cid: string) {
-  const requirements = await import('../../../../src/main/features/kstar/requirement-store');
-  const episodes = await import('../../../../src/main/features/kstar/episode-store');
-  const reviews = await import('../../../../src/main/features/kstar/review-service');
-  const task = requirements.createKstarTaskRecord(UID, { conversationId: cid, title: `Skill task ${cid}` });
-  const requirement = requirements.createKstarRequirementRecord(UID, {
-    taskId: task.id, conversationId: cid, userMessageIds: [`msg-${cid}`],
-    title: 'Skill requirement', goalText: 'Apply the skill correctly.',
-  });
-  const episodeId = `kse-${cid}`;
-  const episode = await episodes.writeKstarEpisode(UID, {
-    schemaVersion: 1, ownerId: UID, id: episodeId, sessionId: `gconv-${cid}`,
-    taskId: task.id, requirementId: requirement.id, projectionId: `proj-${cid}`, forecastId: `fc-${cid}`,
-    k: { memoryRefs: [], contextRefs: [], abilityAssetRefs: [] }, s: {},
-    t: { userGoal: requirement.goalText, constraints: [] },
-    a: { toolCalls: [{ name: 'skill_call', status: 'ok' }], agentActions: [] },
-    r: { status: 'completed', finalText: 'Skill applied.', producedFiles: ['out.md'] },
-    evidenceRefs: [{ kind: 'execution', id: `run-${cid}` }],
-    createdAt: '2026-11-12T00:00:00.000Z', updatedAt: '2026-11-12T00:01:00.000Z',
-  });
-  const initial = reviews.createInitialKstarReview(episode);
-  const review = await reviews.saveKstarReviewRecord(UID, {
-    ...initial,
-    outcome: 'worse_than_expected', attribution: 'skill_gap',
-    reason: 'The skill skipped the rollback step.', confidence: 0.9,
-    reviewState: 'confirmed', reviewStatus: 'confirmed',
-    lesson: 'Add the rollback step to the skill.',
-  });
-  await requirements.replaceKstarRequirement(UID, {
-    ...requirement, status: 'closed', episodeIds: [episodeId],
-    projectionId: `proj-${cid}`, forecastId: `fc-${cid}`,
-    closedAt: '2026-11-12T00:02:00.000Z',
-  });
-  return { requirement, episode, review };
-}
-
-describe('KSTAR skill evolution', () => {
-  it('auto-promotes a bounded patch and rolls it back on regression', async () => {
-    const live = seedSkill();
-    const original = fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8');
-    const first = await seedRequirement('gconv-skill-1');
-    const cards = await import('../../../../src/main/features/kstar/evolution-card');
-    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
-    await cards.notifyRequirementSettled(UID, first.requirement.id, 'requirement_closed');
-
-    const card = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
-      trigger: 'manual',
-      invokedSkillIds: ['alpha-skill'],
-      scan: okScan,
-      evalModel: okEval,
-      runModel: async () => JSON.stringify({
-        file: 'SKILL.md', find: '原始正文。', replace: '原始正文。\n\nKSTAR 补丁：先回滚再交付。',
-        rationale: 'KSTAR review found a missing rollback step',
-      }),
-    });
-
-    expect(card?.status).toBe('applied');
-    expect(card?.targets[0]).toMatchObject({ kind: 'skill', skillId: 'alpha-skill', status: 'applied' });
-    expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toContain('先回滚再交付');
-
-    const second = await seedRequirement('gconv-skill-2');
-    const service = await import('../../../../src/main/features/skill_evolution/service');
-    const promotedVersion = service.listSkillEvolutionProposals(UID, { skillId: 'alpha-skill' })
-      .find((row) => row.status === 'promoted')?.promotedVersion;
-    expect(promotedVersion).toBeTruthy();
-    const reviews = await import('../../../../src/main/features/kstar/review-service');
-    const secondReview = await reviews.readKstarReview(UID, second.episode.id);
-    await reviews.saveKstarReviewRecord(UID, {
-      ...secondReview!,
-      skillUsage: {
-        'alpha-skill': {
-          skillId: 'alpha-skill', version: promotedVersion!, system: 'A.custom',
-          invokedTurns: 1, lastInvokedAt: '2026-11-12T00:01:00.000Z', source: 'signal',
-        },
-      },
-    });
-    await cards.notifyRequirementSettled(UID, second.requirement.id, 'requirement_closed');
-    const regression = await evaluate.runKstarEvolutionForRequirement(UID, second.requirement.id, {
-      trigger: 'manual',
-      invokedSkillIds: ['alpha-skill'],
-      scan: okScan,
-      runModel: async () => { throw new Error('regression should not draft a new patch'); },
-    });
-    expect(regression?.status).toBe('applied');
-    expect(regression?.targets[0]).toMatchObject({ kind: 'skill', skillId: 'alpha-skill', status: 'rolled_back' });
-    expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toBe(original);
-  });
-
-  it('waits for the user review before evolving, then keeps the skill attribution on not_met', async () => {
-    const live = seedSkill();
-    const first = await seedRequirement('gconv-skill-wait');
-    const reviews = await import('../../../../src/main/features/kstar/review-service');
-    const cards = await import('../../../../src/main/features/kstar/evolution-card');
-    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
-
-    const pending = await reviews.readKstarReview(UID, first.episode.id);
-    expect(pending).not.toBeNull();
-    await reviews.saveKstarReviewRecord(UID, {
-      ...pending!,
-      needsConfirmation: true,
-      reviewState: 'needs_confirmation',
-      reviewStatus: 'pending',
-      skillVersionPins: { 'alpha-skill': '1' },
-    });
-    await cards.notifyRequirementSettled(UID, first.requirement.id, 'requirement_closed');
-
-    const waiting = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
-      trigger: 'manual',
-      invokedSkillIds: ['alpha-skill'],
-      scan: okScan,
-      runModel: async () => { throw new Error('unconfirmed review must not draft a patch'); },
-    });
-    expect(waiting?.status).toBe('collecting');
-    expect(waiting?.attempts).toHaveLength(0);
-    expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toContain('原始正文。');
-
-    // 用户说没达到：保留复盘原来的技能归因，而不是改写成执行问题。
-    const closure = await import('../../../../src/main/features/kstar/task-closure');
-    await closure.confirmKstarReview(UID, first.episode.id, {
-      verdict: 'not_met',
-      reason: '技能漏了回滚这一步。',
-    });
-    const confirmed = await reviews.readKstarReview(UID, first.episode.id);
-    expect(confirmed?.reviewState).toBe('confirmed');
-    expect(confirmed?.outcome).toBe('worse_than_expected');
-    expect(confirmed?.attribution).toBe('skill_gap');
-    expect(confirmed?.skillVersionPins).toEqual({ 'alpha-skill': '1' });
-
-    const applied = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
-      trigger: 'review_confirmed',
-      invokedSkillIds: ['alpha-skill'],
-      scan: okScan,
-      evalModel: okEval,
-      runModel: async () => JSON.stringify({
-        file: 'SKILL.md', find: '原始正文。', replace: '原始正文。\n\n补上回滚步骤。',
-        rationale: '用户确认没达到：漏了回滚步骤',
-      }),
-    });
-    expect(applied?.status).toBe('applied');
-    expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toContain('补上回滚步骤。');
-  });
-
-  it('drafts a new skill from a reusable method and waits for confirmation', async () => {
-    const first = await seedRequirement('gconv-skill-create');
-    const reviews = await import('../../../../src/main/features/kstar/review-service');
-    const cards = await import('../../../../src/main/features/kstar/evolution-card');
-    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
-    const current = await reviews.readKstarReview(UID, first.episode.id);
-    await reviews.saveKstarReviewRecord(UID, {
-      ...current!,
-      outcome: 'met_expected',
-      attribution: 'template_gap',
-      skillTarget: { mode: 'new', suggestedSkillId: 'ppt-visual-design', reason: 'PPT procedure' },
-    });
-    await cards.notifyRequirementSettled(UID, first.requirement.id, 'requirement_closed');
-    const card = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
-      trigger: 'manual',
-      scan: okScan,
-    });
-    expect(card?.status).toBe('awaiting_confirmation');
-    expect(card?.targets[0]).toMatchObject({ kind: 'skill', skillId: 'ppt-visual-design', mode: 'create', status: 'awaiting_confirmation' });
-  });
-
-  it('edits only the skills recorded in the review usage', async () => {
-    const alpha = seedSkillWithId('alpha-skill');
-    const beta = seedSkillWithId('beta-skill');
-    const skills = await import('../../../../src/main/features/skills');
-    skills.setSkillCognitionMetaForUser(UID, 'alpha-skill', { cognitionOwned: true, cognitionSource: 'formed' });
-    skills.setSkillCognitionMetaForUser(UID, 'beta-skill', { cognitionOwned: true, cognitionSource: 'formed' });
-    const betaBefore = fs.readFileSync(path.join(beta, 'SKILL.md'), 'utf8');
-    const first = await seedRequirement('gconv-skill-pins');
-    const reviews = await import('../../../../src/main/features/kstar/review-service');
-    const cards = await import('../../../../src/main/features/kstar/evolution-card');
-    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
-
-    const current = await reviews.readKstarReview(UID, first.episode.id);
-    await reviews.saveKstarReviewRecord(UID, {
-      ...current!,
-      skillUsage: {
-        'alpha-skill': {
-          skillId: 'alpha-skill', version: '1', system: 'A.custom',
-          invokedTurns: 1, lastInvokedAt: '2026-11-12T00:01:00.000Z', source: 'signal',
-        },
-      },
-    });
-    await cards.notifyRequirementSettled(UID, first.requirement.id, 'requirement_closed');
-
-    const card = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
-      trigger: 'manual',
-      scan: okScan,
-      evalModel: okEval,
-      runModel: async () => JSON.stringify({
-        file: 'SKILL.md', find: '原始正文。', replace: '原始正文。\n\n按复盘补丁。',
-        rationale: 'review usage only names alpha',
-      }),
-    });
-    expect(card?.status).toBe('applied');
-    expect(fs.readFileSync(path.join(alpha, 'SKILL.md'), 'utf8')).toContain('按复盘补丁。');
-    expect(fs.readFileSync(path.join(beta, 'SKILL.md'), 'utf8')).toBe(betaBefore);
-  });
-
-  it('does not auto-edit when the review names more than one cognition skill', async () => {
-    const alpha = seedSkillWithId('alpha-skill');
-    const beta = seedSkillWithId('beta-skill');
-    const skills = await import('../../../../src/main/features/skills');
-    skills.setSkillCognitionMetaForUser(UID, 'alpha-skill', { cognitionOwned: true, cognitionSource: 'formed' });
-    skills.setSkillCognitionMetaForUser(UID, 'beta-skill', { cognitionOwned: true, cognitionSource: 'formed' });
-    const before = [alpha, beta].map((dir) => fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'));
-    const first = await seedRequirement('gconv-skill-ambiguous');
-    const reviews = await import('../../../../src/main/features/kstar/review-service');
-    const cards = await import('../../../../src/main/features/kstar/evolution-card');
-    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
-
-    const current = await reviews.readKstarReview(UID, first.episode.id);
-    await reviews.saveKstarReviewRecord(UID, {
-      ...current!,
-      skillUsage: {
-        'alpha-skill': {
-          skillId: 'alpha-skill', version: '1', system: 'A.custom',
-          invokedTurns: 1, lastInvokedAt: '2026-11-12T00:01:00.000Z', source: 'signal',
-        },
-        'beta-skill': {
-          skillId: 'beta-skill', version: '1', system: 'A.custom',
-          invokedTurns: 1, lastInvokedAt: '2026-11-12T00:01:00.000Z', source: 'signal',
-        },
-      },
-    });
-    await cards.notifyRequirementSettled(UID, first.requirement.id, 'requirement_closed');
-
-    const card = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
-      trigger: 'manual',
-      scan: okScan,
-      runModel: async () => { throw new Error('ambiguous usage must not draft a patch'); },
-    });
-    expect(card?.status).toBe('no_change');
-    expect([alpha, beta].map((dir) => fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'))).toEqual(before);
-  });
-
-  it('does not auto-edit any skill when the review has no skill pins', async () => {
-    const alpha = seedSkillWithId('alpha-skill');
-    const skills = await import('../../../../src/main/features/skills');
-    skills.setSkillCognitionMetaForUser(UID, 'alpha-skill', { cognitionOwned: true, cognitionSource: 'formed' });
-    const before = fs.readFileSync(path.join(alpha, 'SKILL.md'), 'utf8');
-    const first = await seedRequirement('gconv-skill-nopins');
-    const cards = await import('../../../../src/main/features/kstar/evolution-card');
-    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
-
-    await cards.notifyRequirementSettled(UID, first.requirement.id, 'requirement_closed');
-    const card = await evaluate.runKstarEvolutionForRequirement(UID, first.requirement.id, {
-      trigger: 'manual',
-      scan: okScan,
-      runModel: async () => { throw new Error('missing pins must not draft a patch'); },
-    });
-    expect(card?.status).toBe('no_change');
-    expect(fs.readFileSync(path.join(alpha, 'SKILL.md'), 'utf8')).toBe(before);
-  });
+it('forecast pins and injected IDs cannot confer actual skill usage membership', async () => {
+ const f = await fixture([]);
+ const review = await (await import('../../../../src/main/features/kstar/review-service')).saveKstarReviewRecord(UID,
+  { ...f.review, skillVersionPins: { 'alpha-skill': '1' } });
+ const card = (await (await import('../../../../src/main/features/kstar/evolution-card')).notifyRequirementSettled(UID, f.requirement.id, 'manual'))!;
+ const model = vi.fn(patch);
+ const result = await (await import('../../../../src/main/features/kstar/evolution-skill')).evolveSkillsFromReview(UID, { ...f, review, card },
+  { runModel: model, invokedSkillIds: ['alpha-skill'] });
+ expect(result).toMatchObject({ status: 'no_change', targets: [] }); expect(model).not.toHaveBeenCalled();
 });

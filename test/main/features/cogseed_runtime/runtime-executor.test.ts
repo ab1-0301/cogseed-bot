@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 
 import * as paths from '../../../../src/main/paths';
 import { COGSEED_RUNTIME_TOOL_POLICY } from '../../../../src/main/features/cogseed_runtime/kernel/config';
 import {
   createNativeRuntimeExecutor,
+  createDefaultNativeRuntimeExecutor,
   kernelEventToRuntimeEnvelope,
   LIGHT_RUNTIME_MAX_TOOL_ROUNDS,
   maxToolRoundsForRuntimeRequest,
@@ -124,6 +125,16 @@ describe('CogSeed Runtime native executor', () => {
       .toEqual({ type: 'error', request_id: 'req-executor', runtime_session_id: 'mruntime-executor', status: 'cancelled', error: 'cancelled' });
   });
 
+  it('maps kstar_forecast as nonterminal metadata without exposing forecast text', () => {
+    expect(kernelEventToRuntimeEnvelope({
+      type: 'kstar_forecast', requestId: 'req-executor', runtimeSessionId: 'mruntime-executor',
+      text: 'private prediction', metadata: { ok: true, actionCount: 1 },
+    })).toEqual({
+      type: 'event', request_id: 'req-executor', runtime_session_id: 'mruntime-executor',
+      status: 'running', metadata: { kernel_event: 'kstar_forecast', ok: true, actionCount: 1 },
+    });
+  });
+
   it('classifies only simple native user requests as lightweight tool-round work', () => {
     expect(LIGHT_RUNTIME_MAX_TOOL_ROUNDS).toBe(24);
     expect(maxToolRoundsForRuntimeRequest(request())).toBe(24);
@@ -148,5 +159,73 @@ describe('CogSeed Runtime native executor', () => {
     await collect(explicitExecutor(request()));
 
     expect(seen).toEqual([24, 7]);
+  });
+});
+
+// Production uses the PR control tool. Historical textual-envelope harnesses
+// remain in kernel/prediction-loop.test.ts with explicit dependency injection.
+describe('production native forecast and intent wiring', () => {
+  it('uses only kstar_forecast and persists every mutation intent without the old protocol', async () => {
+    const { readRuntimeIntents } = await import('../../../../src/main/features/cogseed_runtime/kernel/intent-journal');
+    const { listActionSnapshots } = await import('../../../../src/main/features/kstar/action-snapshot');
+    const { TOOL_CATALOG } = await import('../../../../src/main/features/cogseed_runtime/kernel/tools/catalog');
+    const seen: import('../../../../src/main/features/cogseed_runtime/kernel/model-adapter').RuntimeModelRequest[] = [];
+    let round = 0;
+    const run = vi.fn(async (_name: string, _args: unknown, _opts: unknown) => {
+      // The journal must already be durable at the side-effect boundary.
+      const entries = await readRuntimeIntents(UID, 'req-executor');
+      expect(entries.map(row => row.action_ref)).toEqual(run.mock.calls.length === 1 ? ['w1'] : ['w1', 'w2']);
+      return { content: 'written' };
+    });
+    const native = createNativeRuntimeExecutor({
+      modelAdapter: { async *stream(input) {
+        seen.push(input);
+        if (round++ === 0) {
+          yield { type: 'tool_call', call: { id: 'f1', name: 'kstar_forecast', arguments: {
+            knowledge: { basis: 'not_applicable', refs: [] },
+            actions: [{ action: 'write two files', expectedResult: 'two files exist', expectedTools: ['write_file'] }],
+          } } };
+          yield { type: 'tool_call', call: { id: 'w1', name: 'write_file', arguments: { path: '/fixture/a', content: 'a' } } };
+          yield { type: 'tool_call', call: { id: 'w2', name: 'write_file', arguments: { path: '/fixture/b', content: 'b' } } };
+        } else yield { type: 'delta', text: 'Actual final.' };
+        yield { type: 'done' };
+      } },
+      toolRunnerFactory: () => ({ catalog: TOOL_CATALOG.filter(tool => tool.name === 'kstar_forecast'), run }),
+    });
+    const events = await collect(native(request({ execution_route: 'joint-v1' })));
+    expect(seen[0].systemPrompt).not.toContain('execution-forecast');
+    expect(seen[0].tools.some(tool => tool.name === 'kstar_forecast')).toBe(true);
+    expect(events.filter(event => event.metadata?.kernel_event === 'forecast')).toEqual([]);
+    expect(events.filter(event => event.metadata?.kernel_event === 'kstar_forecast')).toHaveLength(1);
+    expect(await listActionSnapshots(UID, 'mruntime-executor')).toHaveLength(1);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(events.at(-1)).toMatchObject({ type: 'result', text: 'Actual final.' });
+  });
+
+  it('default factory blocks an ordinary no-forecast mutation when the real intent write fails', async () => {
+    const { runtimeIntentJournalFile } = await import('../../../../src/main/features/cogseed_runtime/kernel/intent-journal');
+    const path = await import('node:path');
+    const journalDirectory = path.dirname(runtimeIntentJournalFile(UID, 'req-executor'));
+    fs.mkdirSync(path.dirname(journalDirectory), { recursive: true });
+    fs.writeFileSync(journalDirectory, 'not a directory');
+    const target = path.join(paths.userLocalRoot(UID), 'must-not-exist.txt');
+    let round = 0;
+    const seen: string[] = [];
+    const native = createDefaultNativeRuntimeExecutor({ modelAdapter: { async *stream(input) {
+      seen.push(input.systemPrompt ?? '');
+      if (round++ === 0) yield { type: 'tool_call', call: {
+        id: 'w1', name: 'write_file', arguments: { path: target, content: 'must not be written' },
+      } };
+      else yield { type: 'delta', text: 'Write refused.' };
+      yield { type: 'done' };
+    } } });
+    const events = await collect(native(request({ execution_route: 'joint-v1', writable_roots: [paths.userLocalRoot(UID)],
+      tool_policy: { ...COGSEED_RUNTIME_TOOL_POLICY, fileWrite: 'explicit_writable_roots' } })));
+    expect(seen[0]).not.toContain('execution-forecast');
+    expect(fs.existsSync(target)).toBe(false);
+    expect(events.find(event => event.metadata?.kernel_event === 'tool_result')).toMatchObject({
+      metadata: { isError: true }, text: expect.stringContaining('E_KSTAR_INTENT_BARRIER'),
+    });
+    expect(events.some(event => event.metadata?.kernel_event === 'forecast')).toBe(false);
   });
 });

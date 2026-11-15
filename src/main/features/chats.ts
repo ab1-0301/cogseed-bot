@@ -35,7 +35,7 @@ import { evictSession, deleteSessionFileForUser } from '../model/core-agent/sess
 import {
   nowIso, genConversationId, genId12, safeId,
   readJson, writeJson, invalidateLineCount, readJsonl, readJsonlPage, readJsonlWindow, appendJsonlAtomic,
-  appendJsonlByIdIdempotent,
+  appendJsonlByIdIdempotent, withJsonlLineLock,
 } from '../storage';
 import { createLogger } from '../logger';
 import {
@@ -1067,6 +1067,43 @@ async function _withConversationWrite<T>(userId: string, fn: () => Promise<T>): 
   }
 }
 
+/** Keep a bounded source read + local commit consistent with the real chat
+ * writers. Deletion's existing side-effect lease is registered BEFORE entering
+ * the metadata queue: deletion waits for effects before prepare/purge and thus
+ * cannot hold that queue while waiting for us. No operation mutex is acquired.
+ *
+ * Order: deletion leases -> metadata queue -> sorted JSONL line mutexes.
+ * A2A writers already use queue -> line; group tombstones/append release the
+ * line mutex before metadata effects. Read callbacks must not enqueue chat
+ * mutations or execute model work. Both canonical and legacy read paths are
+ * fenced so promotion cannot bypass the message owner.
+ */
+export async function withConversationSourceConsistency<T>(
+  userId: string,
+  conversationIds: readonly string[],
+  work: () => Promise<T>,
+): Promise<T> {
+  const ids = [...new Set(conversationIds)].sort();
+  if (!ids.length || ids.some(cid => !safeId(cid))) throw new Error('invalid source conversation ids');
+  const { withCogSeedConversationProjectionEffect } = await import('./cogseed_backend/conversation-operation-guard');
+  const queued = () => _withConversationWrite(userId, async () => {
+    // Discard any cached list/index snapshot that raced an earlier writer.
+    // getConversation's targeted uncached read disables backfill persistence,
+    // so it does not recursively enter this non-reentrant queue.
+    _invalidateConversationListCache(userId);
+    const files = [...new Set(ids.flatMap(cid => [
+      conversationMessageFile(userId, cid), conversationMessageReadFile(userId, cid),
+    ]))].sort();
+    const locked = (index: number): Promise<T> => index === files.length ? work()
+      : withJsonlLineLock(files[index], () => locked(index + 1));
+    try { return await locked(0); }
+    finally { _invalidateConversationListCache(userId); }
+  });
+  const leased = (index: number): Promise<T> => index === ids.length ? queued()
+    : withCogSeedConversationProjectionEffect(userId, ids[index], () => leased(index + 1));
+  return leased(0);
+}
+
 async function _repairConversationIndexFromDiskUnlocked(
   userId: string,
   items: Conversation[],
@@ -1390,7 +1427,10 @@ async function _listConversationsUncached(
   return out;
 }
 
-export async function listConversations(userId: string): Promise<Conversation[]> {
+export async function listConversations(userId: string, options?: { persistBackfill?: boolean }): Promise<Conversation[]> {
+  // Source readers may already hold the metadata queue. Never join a cached
+  // in-flight list that can enqueue backfill onto that same queue.
+  if (options?.persistBackfill === false) return _listConversationsUncached(userId, () => false);
   const cached = _conversationListCache.get(userId);
   if (cached && cached.expiresAt > Date.now()) return _cloneConversationList(cached.items);
   const existing = _conversationListInFlight.get(userId);

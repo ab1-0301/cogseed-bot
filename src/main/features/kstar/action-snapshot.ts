@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 
 import { userCloudRoot } from '../../paths';
 import { appendJsonlAtomic, safeId } from '../../storage';
+import { fileEditLock } from '../../util/locks';
 import { loadCognitionStoreSync } from '../cognition_kernel/store';
 import type { RuntimeKernelRequest } from '../cogseed_runtime/kernel/types';
 import {
@@ -37,6 +38,8 @@ export interface KstarActionSnapshot {
      *  归因时顺着它查「这条预测是基于哪些被读过的知识」——
      *  不在快照里复制一份读集合，避免两处记录漂移。 */
     taskRef?: string;
+    /** Host actor turn at forecast creation; absent on legacy/native rows. */
+    turnId?: string;
   };
   aHat: { plan: string[]; expectedTools: string[]; expectedActors: string[] };
   rHat: { summary: string; acceptanceSignals: string[] };
@@ -73,6 +76,7 @@ export async function appendActionSnapshots(
     runtimeSessionId: string;
     requestId: string;
     traceId?: string;
+    turnId?: string;
     /** 快照只持久化 id→版本；协议的 manifestHash 等字段不落这里。 */
     skillVersionPins?: Array<{ skillId: string; version: string }>;
   },
@@ -80,45 +84,56 @@ export async function appendActionSnapshots(
   options: { frozenAt?: string } = {},
 ): Promise<KstarActionSnapshot[]> {
   if (!safeId(userId)) throw new Error('invalid user');
-  const existing = await listActionSnapshots(userId, request.runtimeSessionId);
-  const frozenAt = options.frozenAt ?? new Date().toISOString();
-  const ontologyRevision = loadCognitionStoreSync(userId).ontology?.revision;
-  const skillVersionPins = Object.fromEntries((request.skillVersionPins ?? []).map((pin) => [pin.skillId, pin.version]));
-  const snapshots: KstarActionSnapshot[] = [];
-  for (let index = 0; index < envelope.actions.length; index += 1) {
-    const action = envelope.actions[index];
-    const seq = existing.length + index;
-    const snapshot: KstarActionSnapshot = {
-      schemaVersion: 1,
-      id: `fc-${sessionFileStem(request.runtimeSessionId)}-${seq}`,
-      seq,
-      ...(typeof action.sequence === 'number' ? { envelopeSequence: action.sequence } : {}),
-      instance: {
-        runtimeSessionId: request.runtimeSessionId,
-        requestId: request.requestId,
-        ...(request.traceId ? { traceId: request.traceId } : {}),
-      },
-      knowledgePin: {
-        ...(ontologyRevision !== undefined ? { ontologyRevision } : {}),
-        skillVersionPins,
-        declared: envelope.knowledge,
-        ...(request.traceId ? { taskRef: request.traceId } : {}),
-      },
-      aHat: {
-        plan: [action.action],
-        expectedTools: action.expectedTools,
-        expectedActors: action.expectedActors,
-      },
-      rHat: {
-        summary: action.expectedResult,
-        acceptanceSignals: action.acceptanceSignals,
-      },
-      frozenAt,
-    };
-    await appendJsonlAtomic(actionSnapshotPath(userId, request.runtimeSessionId), snapshot);
-    snapshots.push(snapshot);
-  }
-  return snapshots;
+  const file = actionSnapshotPath(userId, request.runtimeSessionId);
+  // This writer is the snapshot append owner. Its file-edit lock covers the
+  // entire read/allocate/envelope append; atomic append uses a distinct line
+  // lock internally, so no non-reentrant lock is acquired twice.
+  return fileEditLock(file).runExclusive(async () => {
+    const existing = await listActionSnapshots(userId, request.runtimeSessionId);
+    // Count alone can reuse a sequence from legacy collisions or sparse rows.
+    const nextSeq = existing.reduce((next, row) => Number.isSafeInteger(row.seq)
+      ? Math.max(next, row.seq + 1) : next, existing.length);
+    if (!Number.isSafeInteger(nextSeq + envelope.actions.length)) throw new Error('snapshot sequence exhausted');
+    const frozenAt = options.frozenAt ?? new Date().toISOString();
+    const ontologyRevision = loadCognitionStoreSync(userId).ontology?.revision;
+    const skillVersionPins = Object.fromEntries((request.skillVersionPins ?? []).map((pin) => [pin.skillId, pin.version]));
+    const snapshots: KstarActionSnapshot[] = [];
+    for (let index = 0; index < envelope.actions.length; index += 1) {
+      const action = envelope.actions[index];
+      const seq = nextSeq + index;
+      const snapshot: KstarActionSnapshot = {
+        schemaVersion: 1,
+        id: `fc-${sessionFileStem(request.runtimeSessionId)}-${seq}`,
+        seq,
+        ...(typeof action.sequence === 'number' ? { envelopeSequence: action.sequence } : {}),
+        instance: {
+          runtimeSessionId: request.runtimeSessionId,
+          requestId: request.requestId,
+          ...(request.traceId ? { traceId: request.traceId } : {}),
+        },
+        knowledgePin: {
+          ...(ontologyRevision !== undefined ? { ontologyRevision } : {}),
+          skillVersionPins,
+          ...(request.turnId ? { turnId: request.turnId } : {}),
+          declared: envelope.knowledge,
+          ...(request.traceId ? { taskRef: request.traceId } : {}),
+        },
+        aHat: {
+          plan: [action.action],
+          expectedTools: action.expectedTools,
+          expectedActors: action.expectedActors,
+        },
+        rHat: {
+          summary: action.expectedResult,
+          acceptanceSignals: action.acceptanceSignals,
+        },
+        frozenAt,
+      };
+      await appendJsonlAtomic(file, snapshot);
+      snapshots.push(snapshot);
+    }
+    return snapshots;
+  });
 }
 
 export async function listActionSnapshots(userId: string, runtimeSessionId: string): Promise<KstarActionSnapshot[]> {
@@ -193,6 +208,11 @@ export function forecastFromSnapshots(snapshots: readonly KstarActionSnapshot[])
       const knowledge = normalizeStoredKstarKnowledge(first.knowledgePin.declared);
       return knowledge ? { knowledge } : {};
     })(),
+    knowledgeDeclarations: ordered.map(snapshot => ({
+      snapshotId: snapshot.id, seq: snapshot.seq,
+      ...(snapshot.envelopeSequence !== undefined ? { envelopeSequence: snapshot.envelopeSequence } : {}),
+      instance: snapshot.instance, knowledgePin: snapshot.knowledgePin, frozenAt: snapshot.frozenAt,
+    })),
     forecastCreatedAt: first.frozenAt,
   };
 }

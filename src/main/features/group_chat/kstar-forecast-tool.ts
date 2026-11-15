@@ -17,6 +17,8 @@ export interface KstarForecastToolInput {
   runId: string;
   /** 委派代理的执行体 id。Commander 不传。 */
   actorId?: string;
+  /** Host turn, never a model argument. */
+  turnId?: string;
   /** 本轮纳入认知且启用的技能版本 pin：预测基线只归因知识底座，不含工具技能。 */
   skillVersionPins?: Array<{ skillId: string; version: string }>;
   /** 任务引用（KSTAR 任务 id），供归因顺着查知识读取回执。 */
@@ -60,6 +62,7 @@ export function buildKstarForecastTool(input: KstarForecastToolInput): AgentTool
           // 快照才能分清是谁的预期，比对时不互相覆盖。
           requestId: `${input.cid}:${input.runId}${input.actorId ? `:${input.actorId}` : ''}`,
           skillVersionPins: input.skillVersionPins ?? [],
+          ...(input.turnId ? { turnId: input.turnId } : {}),
           ...(taskRef ? { traceId: taskRef } : {}),
         }, parsed.envelope);
         return { content: `Forecast recorded for ${parsed.envelope.actions.length} action(s). Continue with the planned work.` };

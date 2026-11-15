@@ -23,13 +23,15 @@ import { createInitialKstarReview, readKstarReview, saveKstarReview, saveKstarRe
 import { inferKstarReview, type KstarReviewInferenceOptions, type KstarReviewInferenceResult } from './review-inference';
 import { postKstarReviewCard } from './review-card';
 import { recordKstarImprovementOutcome } from './improvement-outcome';
+import { ownedActionSnapshots } from './snapshot-knowledge';
 import { forecastFromSnapshot, forecastFromSnapshots, listActionSnapshots, listActionSnapshotsByTaskRef } from './action-snapshot';
 import type { KstarEpisodeRecord, KstarExtractionRunRecord, KstarReviewRecord } from './types';
 import type { WorldModelForecast } from '../recall/world-model-types';
 import type { KstarEvidenceItem, KstarForecastCheck, KstarRequirementRecord } from './requirement-types';
 import { listKstarRequirementsForTask, readConversationTaskState, readKstarRequirement } from './requirement-store';
 import { recordKstarFailure } from './failure-service';
-import { collectTaskSkillUsage } from './skill-usage';
+import { aggregateTaskSkillUsage } from './skill-usage';
+import { queryKstarEpisodeSkillSignals } from './knowledge-audit';
 import { reconcileCognitionSkillVersions } from '../cognition/skill-version-reconcile';
 
 const log = createLogger('kstar.task-closure');
@@ -160,11 +162,13 @@ async function finishClosure(
   };
   if (episode.runtimeSessionId) {
     try {
-      const snapshots = await listActionSnapshots(userId, episode.runtimeSessionId);
+      const snapshots = await ownedActionSnapshots(userId, episode, await listActionSnapshots(userId, episode.runtimeSessionId));
       if (snapshots.length) {
         derivedForecast = forecastFromSnapshots(snapshots)!;
         mergeSkillVersionPins(snapshots);
-        if (!episode.forecastId) episode = { ...episode, forecastId: snapshots[0].id };
+        // Native identity still comes only from the frozen host binding.
+        // Snapshot ownership above is request/run membership, never session reuse.
+        if (!episode.forecastId && episode.sessionKind !== 'cogseed_runtime') episode = { ...episode, forecastId: snapshots[0].id };
       }
     } catch {
       // 快照读失败不阻断收口；复盘回落为任务文本预期。
@@ -182,13 +186,13 @@ async function finishClosure(
         const startedMs = Number.isFinite(finishedMs)
           ? finishedMs - Math.max(0, Number(episode.r.durationMs) || 0) - 5 * 60_000
           : Number.NaN;
-        const snapshots = await listActionSnapshotsByTaskRef(userId, taskRef,
+        const snapshots = await ownedActionSnapshots(userId, episode, await listActionSnapshotsByTaskRef(userId, taskRef,
           Number.isFinite(startedMs) ? new Date(startedMs).toISOString() : undefined,
-          Number.isFinite(finishedMs) ? new Date(finishedMs + 5 * 60_000).toISOString() : undefined);
+          Number.isFinite(finishedMs) ? new Date(finishedMs + 5 * 60_000).toISOString() : undefined));
         if (snapshots.length) {
           derivedForecast = forecastFromSnapshots(snapshots)!;
           mergeSkillVersionPins(snapshots);
-          if (!episode.forecastId) episode = { ...episode, forecastId: snapshots[0].id };
+          if (!episode.forecastId && episode.sessionKind !== 'cogseed_runtime') episode = { ...episode, forecastId: snapshots[0].id };
         }
       } catch {
         // 任务引用查找失败同样不阻断收口。
@@ -245,7 +249,8 @@ async function finishClosure(
     ? await readKstarRequirement(userId, episode.requirementId).catch(() => null)
     : null;
   await reconcileCognitionSkillVersions(userId).catch(() => undefined);
-  const skillUsage = await collectTaskSkillUsage(userId, episode, taskSkillVersionPins);
+  const skillUsage = requirement ? aggregateTaskSkillUsage(await queryKstarEpisodeSkillSignals(userId, episode.id,
+    requirement.conversationId).catch(() => []), taskSkillVersionPins) : undefined;
   let review = storedReview;
   if (!review) {
     try {
@@ -253,8 +258,13 @@ async function finishClosure(
       // reconcileWorldModel 确定性计算，模型只做归因与教训提炼——不依赖
       // Commander 回合（不占队列）。对话历史（messages）恢复执行情境
       // （中途变更/失败/临时决策），质量与 Commander review 相当。
+      // Keep the existing world-model measurements when supplied, while the
+      // owned action ledger remains authoritative for snapshot declarations.
+      const forecast = options.forecast && derivedForecast
+        ? { ...options.forecast, knowledgeDeclarations: derivedForecast.knowledgeDeclarations }
+        : options.forecast ?? derivedForecast;
       const inferred = await inferReview(userId, episode, {
-        ...(options.forecast ?? derivedForecast ? { forecast: options.forecast ?? derivedForecast } : {}),
+        ...(forecast ? { forecast } : {}),
         ...(options.forecastStatus ? { forecastStatus: options.forecastStatus } : {}),
         ...(options.messages?.length ? { messages: options.messages } : {}),
         ...(requirement ? {
@@ -458,8 +468,13 @@ function confirmationReviewInput(
       : current.attributionDetails
         ? { attributionDetails: current.attributionDetails }
         : {}),
+    ...(current.knowledgeAudits !== undefined ? { knowledgeAudits: current.knowledgeAudits } : {}),
+    ...(current.knowledgeAudit !== undefined ? { knowledgeAudit: current.knowledgeAudit } : {}),
     inferenceMethod: 'user' as const,
     confirmedAt,
+    ...(current.skillUsage ? { skillUsage: current.skillUsage } : {}),
+    ...(current.skillTarget ? { skillTarget: current.skillTarget } : {}),
+    ...(current.lesson ? { lesson: current.lesson } : {}),
     ...(current.skillVersionPins && Object.keys(current.skillVersionPins).length
       ? { skillVersionPins: current.skillVersionPins }
       : {}),
@@ -718,8 +733,17 @@ async function enrichEpisodeFromRequirementEvidence(
 }
 
 export async function captureRuntimeKstarClosure(input: RuntimeKstarClosureInput): Promise<KstarClosureResult> {
-  const episode = buildRuntimeKstarEpisode(input);
-  return serializeClosure(closureLocks, `${input.userId}:${episode.id}`, () => finishClosure(input.userId, episode, input.bridge, input.inferReview));
+  const { bindNativeFormationEpisode, reconcileAcceptedFormationReferences } = await import('./formation-consumer');
+  const episode = await bindNativeFormationEpisode(input.userId, buildRuntimeKstarEpisode(input));
+  return serializeClosure(closureLocks, `${input.userId}:${episode.id}`, async () => {
+    const closed = await finishClosure(input.userId, episode, input.bridge, input.inferReview);
+    if (episode.requirementId) {
+      const { appendNativeKstarEpisodeMembership } = await import('./requirement-store');
+      await appendNativeKstarEpisodeMembership(input.userId, episode.id, closed.episode);
+      await reconcileAcceptedFormationReferences(input.userId, episode.requirementId, [closed.episode.id]).catch(() => undefined);
+    }
+    return closed;
+  });
 }
 
 export async function captureGroupKstarClosure(input: GroupKstarClosureInput): Promise<KstarClosureResult> {

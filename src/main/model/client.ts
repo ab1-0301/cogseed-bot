@@ -17,6 +17,7 @@
 import type { AgentTool, HistoryResource } from '#core-agent';
 import type { OntologyAnswerEvidenceBundle } from '../features/recall/ontology-answer-validation';
 import type { SkillInvokeTrigger } from '../features/expert_signals/types';
+import type { SkillBodyReadEvidence } from '../features/expert_signals';
 
 export interface ShellApprovalInput {
   toolName: 'bash' | 'interactive_cli_start';
@@ -328,10 +329,9 @@ export interface ChatOptions {
    *  §4.1 + PC/CLAUDE.md §4 constraint 9. */
   onSkillAdvertised?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B') => void;
   /** Fired when the agent's `read_file` resolves to a SKILL.md path inside
-   *  any of the three skill roots, or when a successful bash command
-   *  references a concrete skill package path. Bus buffers per turn and emits
-   *  one `skill_invoked` signal per (system, skill_id) pair at turn-end. */
-  onSkillInvoked?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B', trigger: SkillInvokeTrigger) => void;
+   *  any of the three skill roots, or a successful bash path invocation. Bus
+   *  buffers one `skill_invoked` signal per (system, skill_id) at turn-end. */
+  onSkillInvoked?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B', trigger: SkillInvokeTrigger, evidence?: SkillBodyReadEvidence) => void;
   /** Prompt-cache TTL policy. Undefined lets pi-ai pick its default
    * (`"short"` = Anthropic 5m / OpenAI in-memory). `"long"` opts into
    * extended retention (Anthropic 1h with 2x write premium / OpenAI 24h).

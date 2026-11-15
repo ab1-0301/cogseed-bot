@@ -57,7 +57,8 @@ export function selectRuntimeExecutor(deps: {
 }
 
 export async function runRuntimeWorker(executor?: RuntimeExecutor): Promise<void> {
-  const hostToolClient = createRuntimeHostToolClient(write);
+  let hostCanCancel = false;
+  const hostToolClient = createRuntimeHostToolClient(write, { canCancel: () => hostCanCancel });
   const selectedExecutor = executor ?? (process.env.COGSEED_COGSEED_RUNTIME_TEST_HOST_ECHO === '1'
     ? createHostSmokeExecutor(hostToolClient)
     : selectRuntimeExecutor({ nativeExecutor: createDefaultNativeRuntimeExecutor({ hostToolClient }) }));
@@ -72,8 +73,13 @@ export async function runRuntimeWorker(executor?: RuntimeExecutor): Promise<void
       hostToolClient.resolve(msg as RuntimeHostToolResult);
       continue;
     }
+    if (msg.type === 'host_tool_cancel') {
+      hostToolClient.cancel(msg.call_id, msg.reason, msg);
+      continue;
+    }
     if (msg.type === 'hello') {
-      write({ type: 'hello', protocol_version: COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION, capabilities: ['run', 'cancel', 'health', 'shutdown', 'cogseed-host-tools-v1'] });
+      hostCanCancel = Array.isArray(msg.capabilities) && msg.capabilities.includes('host-call-cancel-v1');
+      write({ type: 'hello', protocol_version: COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION, capabilities: ['run', 'cancel', 'health', 'shutdown', 'cogseed-host-tools-v1', 'host-call-cancel-v1'] });
       continue;
     }
     if (msg.type === 'health') {

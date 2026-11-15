@@ -424,3 +424,28 @@ describe('CogSeed host tool router', () => {
   });
 
 });
+
+describe('authoritative join milestone receipts', () => {
+  it('uses completed valid children returned by join, never requested ids or prose', async () => {
+    resolveRuntimeCapabilities.mockResolvedValue(['cogseed.coordination']);
+    const evidence = await import('../../../../src/main/features/cogseed_backend/milestone-evidence');
+    const apply = vi.spyOn(evidence, 'applyMilestoneEvidence').mockResolvedValue(undefined);
+    const structured = { status: 'completed' as const, summary: 'done', files: [], openQuestions: [] };
+    const valid = { taskId: 'cogseed-task-returned', status: 'completed', updatedAt: '2026-11-11T00:00:00Z', structured };
+    const tasks = [valid,
+      { ...valid, taskId: 'cogseed-task-failed', status: 'failed' },
+      { ...valid, taskId: 'cogseed-task-pending', status: 'running', timedOut: true },
+      { ...valid, taskId: 'cogseed-task-error', structuredError: 'invalid_shape' },
+      { ...valid, taskId: 'cogseed-task-partial', structured: { ...structured, status: 'partial' } },
+      { ...valid, taskId: 'cogseed-task-missing', structured: undefined, result: 'cogseed-task-prose' },
+    ];
+    const router = createCogSeedHostToolRouter({ coordinator: { join: vi.fn(async () => ({ tasks, settled: false, timedOut: true })) } as any });
+    try {
+      const result = await router.handle({ type: 'host_tool_call', request_id: 'req-parent', runtime_session_id: 'mruntime-parent',
+        call_id: 'join-proof', name: 'cogseed_join', input: { task_ids: ['cogseed-task-requested'] } }, context);
+      expect(result.isError).not.toBe(true);
+      expect(apply).toHaveBeenCalledWith('router-user', 'req-parent', { joinedTasks: tasks });
+      // Filtering is owned by the evidence contract, which receives the actual response.
+    } finally { apply.mockRestore(); }
+  });
+});

@@ -1,17 +1,16 @@
 /**
  * KSTAR review → 本体演进：一次有界模型起草 + 现有 ontology formation 管线。
  *
- * 内容计划走 KSTAR 系统确认自动写入；结构计划只落待确认候选，复用现有
- * 候选审批完成唯一一次人工确认。模型不可用/计划 blocked 时零写入。
+ * 所有计划仅形成待确认草稿；draft grant 不授权模型费用或永久写入。
+ * 调用方负责外部模型授权；本单元无默认模型 dispatch。
  */
-import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import { createLogger } from '../../logger';
-import { buildRunner } from '../../model/core-agent/runner';
-import { hasConfiguredModel } from '../auth';
 import { submitCognitionCandidate } from '../cognition/candidate-submission';
 import { readOntologyDocument } from '../cognition/ontology/service';
-import { confirmRecallOntologyCandidate } from '../recall/candidate-service';
+import { candidateIdForCaptureKey, findCaptureCandidateReceipt } from '../recall/candidate-service';
+import { captureKstarFormationSource, kstarFormationCaptureKey } from '../recall/kstar-formation-provenance';
 import {
   bindOntologyFormationPlan,
   buildOntologyFormationContext,
@@ -40,17 +39,17 @@ export interface OntologyEvolutionResult {
 export interface OntologyEvolutionInput {
   card: KstarEvolutionCardRecord;
   attempt: number;
+  /** Explicit expected binding for Task4 started attempts; persisted card remains authoritative. */
+  expectedFingerprint?: string;
   review: KstarReviewRecord;
   episode: KstarEpisodeRecord;
 }
 
 export interface OntologyEvolutionOptions {
+  signal?: AbortSignal;
+  /** Supplied only by an externally authorized dispatch; no source grant implies cost authorization. */
   runModel?: (input: { systemPrompt: string; message: string }) => Promise<string>;
   modelCandidates?: readonly { provider: string; model: string }[];
-}
-
-function stableCandidateId(cardId: string, reviewId: string, attempt: number): string {
-  return `ksk-${createHash('sha256').update(`${cardId}:${reviewId}:${attempt}`).digest('hex').slice(0, 16)}`;
 }
 
 function reviewLesson(review: KstarReviewRecord): string {
@@ -76,29 +75,6 @@ function systemPrompt(): string {
   ].join('\n\n');
 }
 
-async function defaultRunModel(
-  userId: string,
-  cardId: string,
-  attempt: number,
-  modelCandidates?: readonly { provider: string; model: string }[],
-): Promise<(input: { systemPrompt: string; message: string }) => Promise<string>> {
-  return async (input) => {
-    if (!hasConfiguredModel().configured) throw new Error('evolution model is not configured');
-    const { runner } = await buildRunner({
-      sessionId: `kstar-ontology-${cardId}-${attempt}`,
-      userId,
-      systemPrompt: input.systemPrompt,
-      disableTools: true,
-      ephemeralSession: true,
-      skillList: [],
-      ...(modelCandidates?.length ? { modelCandidates } : {}),
-    });
-    const result = await runner.run({ message: input.message, thinkingLevel: 'off', cacheRetention: 'none' });
-    if (result.meta.aborted || result.meta.error) throw new Error('evolution model unavailable');
-    return result.text;
-  };
-}
-
 function parseJson(raw: string): unknown {
   const text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
   return JSON.parse(text) as unknown;
@@ -109,33 +85,60 @@ export async function evolveOntologyFromReview(
   input: OntologyEvolutionInput,
   options: OntologyEvolutionOptions = {},
 ): Promise<OntologyEvolutionResult> {
-  const lesson = reviewLesson(input.review);
+  const assertActive = () => { if (options.signal?.aborted) throw new DOMException('cancelled', 'AbortError'); };
+  const capture = () => captureKstarFormationSource(userId, {
+    cardId: input.card.id, episodeId: input.episode.id, reviewId: input.review.id, target: 'ontology',
+    expectedAttempt: input.attempt, expectedFingerprint: input.expectedFingerprint ?? input.card.fingerprint,
+  });
+  let source: Awaited<ReturnType<typeof capture>>;
+  try {
+    assertActive();
+    source = await capture();
+    assertActive();
+    if (!isDeepStrictEqual(input.card, source.card) || !isDeepStrictEqual(input.episode, source.episode)
+      || !isDeepStrictEqual(input.review, source.review)) throw new Error('caller source differs from persisted KSTAR source');
+  } catch (error) { return { status: 'blocked', reason: (error as Error).message }; }
+  const lesson = reviewLesson(source.review);
   if (!lesson) return { status: 'skipped', reason: 'no_reusable_lesson' };
-  const projectionId = input.episode.projectionId || input.card.evidence.projectionId;
-  if (!projectionId) return { status: 'blocked', reason: 'missing_projection' };
-
+  const projectionId = source.episode.projectionId!;
+  const captureKey = kstarFormationCaptureKey(source.provenance);
+  const recovered = await findCaptureCandidateReceipt(userId, captureKey);
+  if (recovered?.contentPurgedAt) return { status: 'blocked', candidateId: recovered.id, reason: 'candidate_content_purged' };
+  if (recovered && recovered.captureReceiptBindings?.[captureKey]?.sourceRevision !== source.provenance.sourceRevision) {
+    return { status: 'blocked', reason: 'KSTAR receipt source binding unavailable' };
+  }
+  if (recovered && !['pending_review', 'weak_observation', 'integrated'].includes(recovered.status))
+    return { status: 'blocked', candidateId: recovered.id, reason: `candidate_${recovered.status}` };
+  if (recovered) return {
+    status: recovered.status === 'integrated' ? 'applied' : 'awaiting_confirmation', candidateId: recovered.id,
+    commandId: recovered.ontologyFormation?.commandId, baselineRevision: recovered.ontologyFormation?.baselineRevision,
+    requiresTReview: recovered.ontologyFormation?.requiresTReview,
+  };
+  if (!options.runModel) return { status: 'blocked', reason: 'externally_authorized_model_dispatch_required' };
+  const runModel = options.runModel;
   const doc = readOntologyDocument(userId);
   const context = buildOntologyFormationContext(userId, doc, {
-    queryText: lesson,
-    maxChars: 60_000,
+    queryText: lesson, maxChars: 60_000, scopeBound: true,
+    ...(source.workspaceId ? { workspaceId: source.workspaceId } : {}),
+    ...(source.projectId ? { projectId: source.projectId } : {}),
   });
-  const candidateId = stableCandidateId(input.card.id, input.review.id, input.attempt);
-  const labels = evidenceLabels(input.review, input.episode);
-  const runModel = options.runModel ?? await defaultRunModel(userId, input.card.id, input.attempt, options.modelCandidates);
+  const candidateId = candidateIdForCaptureKey(captureKey);
+  const labels = evidenceLabels(source.review, source.episode);
   let raw: unknown;
   try {
+    assertActive();
     raw = parseJson(await runModel({
       systemPrompt: systemPrompt(),
       message: JSON.stringify({
-        taskGoal: input.episode.t.userGoal,
+        taskGoal: source.episode.t.userGoal,
         review: {
-          outcome: input.review.outcome,
-          attribution: input.review.attribution,
-          reason: input.review.reason,
+          outcome: source.review.outcome,
+          attribution: source.review.attribution,
+          reason: source.review.reason,
           lesson,
-          confidence: input.review.confidence,
-          deltaR: input.review.deltaR,
-          deltaA: input.review.deltaA,
+          confidence: source.review.confidence,
+          deltaR: source.review.deltaR,
+          deltaA: source.review.deltaA,
         },
         evidence: labels,
         ontology: context,
@@ -143,14 +146,21 @@ export async function evolveOntologyFromReview(
     }));
   } catch (error) {
     log.warn('kstar ontology draft failed', { userId, cardId: input.card.id, error: (error as Error).message });
-    return { status: 'failed', reason: 'model_unavailable' };
+    return { status: 'failed', reason: options.signal?.aborted ? 'cancelled' : 'model_unavailable' };
   }
+  try {
+    const current = await capture();
+    assertActive();
+    if (current.provenance.sourceRevision !== source.provenance.sourceRevision
+      || current.provenance.grantEpoch !== source.provenance.grantEpoch)
+      throw new Error('KSTAR source revision or draft grant changed during model work');
+  } catch (error) { return { status: 'blocked', reason: (error as Error).message }; }
   if (raw && typeof raw === 'object' && (raw as { skip?: unknown }).skip === true) {
     return { status: 'skipped', reason: 'model_declined' };
   }
   let plan = parseOntologyFormationProposal(doc, candidateId, raw, lesson, new Date().toISOString(), 'ontology');
   if (!plan) return { status: 'skipped', reason: 'no_plan' };
-  plan = validateOntologyFormationScope(userId, doc, plan);
+  plan = validateOntologyFormationScope(userId, doc, plan, source.scopePolicy);
   if (plan.blockedReasons.length) {
     return {
       status: 'blocked',
@@ -166,100 +176,56 @@ export async function evolveOntologyFromReview(
   plan = bindOntologyFormationPlan(candidateId, plan);
 
   const summary = lesson.split('\n')[0].trim().slice(0, 120) || 'KSTAR 复盘经验';
-  const sourceRefs = [
-    { kind: 'execution' as const, id: input.episode.id, subtype: 'kstar' as const, scope: 'task' as const, title: 'KSTAR episode' },
-    ...input.review.evidenceRefs,
-  ];
+  const sourceRefs = source.sourceRefs;
   let candidate;
   try {
+    assertActive();
     candidate = await submitCognitionCandidate(userId, {
       rawStatement: true,
       proposalTarget: 'ontology',
       judgment: lesson,
       value: lesson,
       summary,
-      suggestedType: input.review.attribution === 'rule_gap' ? 'rule' : 'fact',
-      suggestedScope: 'general',
+      suggestedType: source.review.attribution === 'rule_gap' ? 'rule' : 'fact',
+      suggestedScope: source.workspaceId ? `space:${source.workspaceId}` : 'report',
+      ...(source.workspaceId ? { spaceId: source.workspaceId } : {}),
+      ...(source.scopePolicy ? { scopePolicy: source.scopePolicy } : {}),
+      captureKey,
       suggestedAction: 'create',
       risk: plan.requiresTReview ? 'medium' : 'low',
       sourceRefs,
-      evidenceRefs: input.review.evidenceRefs.length ? input.review.evidenceRefs : input.episode.evidenceRefs,
+      evidenceRefs: sourceRefs,
       learningSignal: {
-        expectedResult: input.review.expectedResult,
-        actualResult: input.review.actualResult,
-        deltaR: input.review.deltaR,
-        deltaA: input.review.deltaA,
-        outcome: input.review.outcome,
-        confidence: input.review.confidence,
+        expectedResult: source.review.expectedResult,
+        actualResult: source.review.actualResult,
+        deltaR: source.review.deltaR,
+        deltaA: source.review.deltaA,
+        outcome: source.review.outcome,
+        confidence: source.review.confidence,
         source: 'review',
       },
       learningProvenance: {
         projectionId,
-        ...(input.episode.forecastId || input.card.evidence.forecastId
-          ? { forecastId: input.episode.forecastId || input.card.evidence.forecastId } : {}),
-        episodeId: input.episode.id,
+        ...(source.episode.forecastId || input.card.evidence.forecastId
+          ? { forecastId: source.episode.forecastId || input.card.evidence.forecastId } : {}),
+        episodeId: source.episode.id,
         ruleRefs: [],
-        attribution: input.review.attribution,
+        attribution: source.review.attribution,
       },
-      kstarProvenance: {
-        schemaVersion: 1,
-        cardId: input.card.id,
-        requirementId: input.card.requirementId,
-        episodeIds: [input.episode.id],
-        reviewIds: [input.review.id],
-        attempt: input.attempt,
-        target: 'ontology',
-        createdAt: new Date().toISOString(),
-      },
+      kstarProvenance: source.provenance,
       ontologyFormation: plan,
-    }, {
-      kstarAdmission: {
-        episodeExists: true,
-        forecastOrEvidence: true,
-        epochOk: input.review.reviewStatus !== 'rejected' && input.review.reviewState !== 'unknown',
-      },
-    });
+    }, { signal: options.signal });
   } catch (error) {
     log.warn('kstar ontology candidate rejected', { userId, cardId: input.card.id, error: (error as Error).message });
-    return { status: 'failed', candidateId, commandId: plan.commandId, baselineRevision: plan.baselineRevision, reason: 'candidate_rejected' };
+    return { status: 'failed', candidateId, commandId: plan.commandId, baselineRevision: plan.baselineRevision, reason: options.signal?.aborted ? 'cancelled' : 'candidate_rejected' };
   }
 
+  if (!['pending_review', 'weak_observation'].includes(candidate.status))
+    return { status: 'blocked', candidateId: candidate.id, reason: `candidate_${candidate.status}` };
   const boundPlan = candidate.ontologyFormation || plan;
-  const commandId = boundPlan.commandId;
-  const requiresTReview = boundPlan.requiresTReview;
-  const baselineRevision = boundPlan.baselineRevision;
-  if (requiresTReview || candidate.crystallizationGate?.level !== 'auto') {
-    return {
-      status: requiresTReview ? 'awaiting_confirmation' : 'blocked',
-      candidateId: candidate.id,
-      commandId,
-      baselineRevision,
-      requiresTReview,
-      reason: requiresTReview ? 'ontology_structure_requires_confirmation' : candidate.crystallizationGate?.reason,
-    };
-  }
-
-  try {
-    const confirmed = await confirmRecallOntologyCandidate(userId, candidate.id, {
-      actor: 'system',
-      kstar: {
-        cardId: input.card.id,
-        requirementId: input.card.requirementId,
-        attempt: input.attempt,
-        commandId,
-      },
-    });
-    const handoff = confirmed.candidate.ontologyHandoff;
-    return {
-      status: 'applied',
-      candidateId: candidate.id,
-      commandId,
-      baselineRevision,
-      recordIds: handoff?.recordIds || [],
-      appliedRevision: handoff?.ontologyRevision,
-    };
-  } catch (error) {
-    log.warn('kstar ontology system confirm failed', { userId, cardId: input.card.id, error: (error as Error).message });
-    return { status: 'failed', candidateId: candidate.id, commandId, baselineRevision, reason: 'confirm_failed' };
-  }
+  return {
+    status: 'awaiting_confirmation', candidateId: candidate.id, commandId: boundPlan.commandId,
+    baselineRevision: boundPlan.baselineRevision, requiresTReview: boundPlan.requiresTReview,
+    reason: 'KSTAR draft requires user confirmation',
+  };
 }
