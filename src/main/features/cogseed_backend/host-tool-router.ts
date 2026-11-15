@@ -243,14 +243,25 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
         // per-file outcome instead of a fire-and-forget acknowledgement.
         if (call.name === 'publish_outputs') {
           const { runPublishRuntimeOutputs } = await import('./publish-runtime-outputs');
-          return cap(await runPublishRuntimeOutputs({
+          const published = await runPublishRuntimeOutputs({
             userId: request.user_id,
             requestId: request.request_id,
             runtimeSessionId: request.runtime_session_id,
             ...(request.working_dir ? { workingDir: request.working_dir } : {}),
             writableRoots: request.writable_roots ?? [],
             input: call.input,
-          }));
+          });
+          // WP8/AC-D: host-verified publish results feed milestone evidence.
+          try {
+            const parsed = JSON.parse(published.content) as { results?: Array<{ status?: string; path?: string; reason?: string }> };
+            const files = (parsed.results ?? []).filter(item => (item.status === 'added' || (item.status === 'skipped' && (item.reason === undefined || item.reason === 'exists'))) && typeof item.path === 'string')
+              .map(item => item.path as string);
+            if (files.length) {
+              const { applyMilestoneEvidence } = await import('./milestone-evidence');
+              await applyMilestoneEvidence(request.user_id, request.request_id, { files });
+            }
+          } catch { /* milestone bookkeeping never changes the tool result */ }
+          return cap(published);
         }
         // Delegation is the parent's authority. The catalog already hides it
         // from a child, but the host re-derives the grant so a worker that
@@ -312,6 +323,11 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
             { ...(ids.length ? { taskIds: ids } : {}), ...(timeoutMs !== undefined ? { timeoutMs } : {}) },
             { signal: context.signal },
           );
+          // WP8/AC-D: a joined structured child is evidence for `join:<taskId>`.
+          try {
+            const { applyMilestoneEvidence } = await import('./milestone-evidence');
+            await applyMilestoneEvidence(request.user_id, request.request_id, { joinedTasks: joined.tasks });
+          } catch { /* never changes the join result */ }
           return cap({ content: JSON.stringify(joined) });
         }
         if (call.name === 'cogseed_tasks') {

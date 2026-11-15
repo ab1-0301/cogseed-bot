@@ -10,6 +10,7 @@ import {
   writeKstarJsonRecord,
 } from './episode-store';
 import { normalizeKstarAttributionDetails } from './secondary-attribution';
+import { isSnapshotKnowledgeAudits } from './snapshot-knowledge';
 import { isKstarKnowledgeAudit } from './knowledge-audit';
 import type {
   KstarAttribution,
@@ -42,6 +43,7 @@ export interface SaveKstarReviewInput {
   lesson?: string;
   /** 预测知识声明与读取回执的核对结果；留档供审计与后续归因。 */
   knowledgeAudit?: import('./knowledge-audit').KstarKnowledgeAudit;
+  knowledgeAudits?: import('./snapshot-knowledge').KstarSnapshotKnowledgeAudit[];
   attributionDetails?: unknown;
   /** 这次任务实际用过的认知技能与版本；旧调用可省略。 */
   skillVersionPins?: unknown;
@@ -215,6 +217,7 @@ export async function saveKstarReview(
       const skillTarget = normalizeSkillTarget(input.skillTarget);
       return skillTarget ? { skillTarget } : {};
     })(),
+    ...(input.knowledgeAudits !== undefined ? { knowledgeAudits: validateSnapshotAudits(input.knowledgeAudits) } : {}),
     evidenceRefs: normalizeCognitionSourceRefs(input.evidenceRefs),
     ...(input.attributionDetails !== undefined
       ? { attributionDetails: normalizeKstarAttributionDetails(input.attributionDetails, episode.evidenceRefs) }
@@ -224,6 +227,11 @@ export async function saveKstarReview(
   };
   if (!record.evidenceRefs.length) throw new Error('kstar review evidence is required');
   return saveKstarReviewRecord(userId, record, episode.evidenceRefs);
+}
+
+function validateSnapshotAudits(value: unknown): import('./snapshot-knowledge').KstarSnapshotKnowledgeAudit[] {
+  if (!isSnapshotKnowledgeAudits(value)) throw new Error('malformed kstar snapshot knowledge audits');
+  return value;
 }
 
 function validateKnowledgeAudit(value: unknown): import('./knowledge-audit').KstarKnowledgeAudit {
@@ -259,6 +267,7 @@ function validateStoredReview(
     (raw.skillVersionPins !== undefined && !isSkillVersionPins(raw.skillVersionPins)) ||
     (raw.skillUsage !== undefined && !isSkillUsage(raw.skillUsage)) ||
     (raw.skillTarget !== undefined && !isSkillTarget(raw.skillTarget)) ||
+    (raw.knowledgeAudits !== undefined && !isSnapshotKnowledgeAudits(raw.knowledgeAudits)) ||
     !Number.isFinite(raw.confidence) || raw.confidence < 0 || raw.confidence > 1 ||
     !Array.isArray(raw.evidenceRefs) || typeof raw.createdAt !== 'string' || typeof raw.updatedAt !== 'string'
   ) throw new Error('malformed kstar review');

@@ -118,9 +118,13 @@ export function shadowCompareTwoHomes(
       }
       const object = doc.objects[id];
       if (!object) { record({ kind: 'asset', id, status: 'removed', detail: 'object missing' }); continue; }
-      const expectedVersion = Number(asset.activeVersion ?? asset.version);
+      // Retirement preserves the selected body/active pointer separately from
+      // the latest history counter used by the public object adapter.
+      const expectedVersion = Number(asset.version);
+      const expectedActiveVersion = String(asset.activeVersion ?? asset.version);
       if (object.title !== String(asset.title ?? '') || object.statement !== String(asset.statement ?? '')
-        || Number(object.version) !== expectedVersion || object.assetType !== type
+        || Number(object.version) !== expectedVersion
+        || String(object.activeVersion ?? object.version) !== expectedActiveVersion || object.assetType !== type
         || String(object.scope ?? '') !== String(asset.scope ?? '')) {
         record({ kind: 'asset', id, status: 'updated', detail: 'object differs from retired asset' });
         continue;

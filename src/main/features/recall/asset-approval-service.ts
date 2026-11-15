@@ -25,7 +25,7 @@ import { recallJsonRecordPath } from './paths';
 import { appendRecallJsonlRecord, listRecallJsonlRecords, readRecallJsonRecord, updateRecallJsonRecord } from './store';
 import { contentPurgedError, purgedOrganizationRecord } from './organization-content-lifecycle';
 import type { RecallJsonRecord } from './types';
-import { listAbilityAssetVersions, readAbilityAsset, readAbilityAssetVersionSnapshot, updateAbilityAsset, type UpdateAbilityAssetInput } from './asset-service';
+import { listAbilityAssetVersions, assertUnambiguousAssetVersions, readAbilityAsset, readAbilityAssetVersionSnapshot, updateAbilityAsset, type UpdateAbilityAssetInput } from './asset-service';
 
 const log = createLogger('recall.asset-approval');
 
@@ -454,8 +454,9 @@ export async function decideAssetChangeProposal(
   // 带 proposal 标记）但提议状态没落盘，重试会永远撞版本冲突——补 confirmed。
   // 只认**比 baseline 更新**的版本行：同变更重提会复用同一个提议 id，上一轮
   // 确认留下的旧行版本号 ≤ 本次 baseline，那不是本次的半提交残留。
+  // An ambiguous commit is unresolved, never evidence that this proposal applied.
+  const versions = assertUnambiguousAssetVersions(await listAbilityAssetVersions(userId, proposal.assetId));
   try {
-    const versions = await listAbilityAssetVersions(userId, proposal.assetId);
     const appliedRecord = versions.find((row) => String(row.reason || '').includes(`proposal=${proposalId}`)
       && Number(row.version) > Number(proposal.baselineVersion));
     if (appliedRecord) {

@@ -184,6 +184,31 @@ export async function writeKstarEpisode(
   return episode;
 }
 
+/** Native recovery prepares host association outside episode owners (host
+ * source validation takes its own sorted source locks). Commit only that
+ * association patch after an exact fresh compare under this actual episode
+ * mutation lock. A changed body, including a newer fact or partial foreign
+ * association, is held for a fresh retry; never replace a stale full snapshot.
+ * No source locks or nested replaceKstarJsonRecord lock are taken here.
+ */
+export async function compareAndPatchKstarEpisodeAssociation(
+  userId: string,
+  expected: KstarEpisodeRecord,
+  association: Pick<KstarEpisodeRecord, 'taskId' | 'requirementId' | 'projectionId' | 'forecastId' | 'evidenceRefs' | 's'>,
+): Promise<KstarEpisodeRecord | null> {
+  validateEpisode(userId, expected.id, expected);
+  const file = kstarEpisodePath(userId, expected.id);
+  return fileEditLock(file).runExclusive(async () => {
+    const current = await readKstarEpisode(userId, expected.id);
+    if (!current || JSON.stringify(current) !== JSON.stringify(expected)
+      || current.taskId !== undefined || current.requirementId !== undefined || current.projectionId !== undefined) return null;
+    const next = validateEpisode(userId, current.id, { ...current, ...association });
+    if (!next.taskId || !next.requirementId || !next.projectionId) throw new Error('native episode association incomplete');
+    await writeJson(file, next);
+    return next;
+  });
+}
+
 export async function listKstarEpisodes(userId: string): Promise<KstarEpisodeRecord[]> {
   const records = await listKstarJsonRecords(userId, 'episodes');
   const episodes: KstarEpisodeRecord[] = [];

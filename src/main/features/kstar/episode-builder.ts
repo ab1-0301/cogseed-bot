@@ -169,6 +169,55 @@ function runtimeEvidenceRefs(request: RuntimeRunRequest, runId: string): Cogniti
   ]);
 }
 
+/**
+ * Aggregate the run's frozen prediction(s) from the runtime events.
+ *
+ * The forecast events are the append-only ledger; this is only a derived
+ * summary placed on the episode. A run with no accepted prediction gets no
+ * `predicted` block at all — absence is reported, not filled with a fake one.
+ */
+function predictedAggregate(events: RuntimeEventEnvelope[]): {
+  predicted?: NonNullable<KstarEpisodeRecord['a']['predicted']>;
+  forecastRefs?: string[];
+} {
+  const accepted = events.filter((event) => {
+    const metadata = event.metadata ?? {};
+    return metadata.kernel_event === 'forecast' && metadata.status === 'accepted'
+      && metadata.forecast && typeof metadata.forecast === 'object';
+  });
+  if (!accepted.length) return {};
+  const refs = [...new Set(accepted.map((event) => {
+    const ref = event.metadata?.executionRef;
+    return typeof ref === 'string' && ref ? `fcast-${ref}` : '';
+  }).filter(Boolean))].slice(-8);
+  const latest = accepted[accepted.length - 1].metadata?.forecast as {
+    expectedActions?: unknown[];
+    assertions?: unknown[];
+    horizon?: { kind?: unknown; ref?: unknown };
+  };
+  const expectedActions = Array.isArray(latest.expectedActions) ? latest.expectedActions.length : 0;
+  const assertionCount = Array.isArray(latest.assertions) ? latest.assertions.length : 0;
+  const horizonKind = typeof latest.horizon?.kind === 'string' ? latest.horizon.kind : 'unknown';
+  const horizonRef = typeof latest.horizon?.ref === 'string' ? latest.horizon.ref : '';
+  const summary = compactText(
+    `${expectedActions} expected action(s), ${assertionCount} assertion(s), horizon ${horizonKind}${horizonRef ? `:${horizonRef}` : ''}`,
+    MAX_SUMMARY,
+  );
+  return {
+    ...(refs.length
+      ? {
+        predicted: {
+          forecastId: refs[refs.length - 1],
+          summary: summary || 'prediction recorded',
+          assertionCount,
+          horizonKind,
+        },
+      }
+      : {}),
+    ...(refs.length ? { forecastRefs: refs } : {}),
+  };
+}
+
 export function buildRuntimeKstarEpisode(input: RuntimeKstarEpisodeInput): KstarEpisodeRecord {
   const createdAt = input.createdAt || nowIso();
   const outcome = terminalRuntimeStatus(input.events);
@@ -211,6 +260,7 @@ export function buildRuntimeKstarEpisode(input: RuntimeKstarEpisodeInput): Kstar
     a: {
       toolCalls,
       agentActions: toolCalls.map((call) => ({ actor: 'runtime', action: call.name })),
+      ...predictedAggregate(input.events),
     },
     r: {
       status: outcome.status,

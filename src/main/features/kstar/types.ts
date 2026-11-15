@@ -77,6 +77,18 @@ export interface KstarEpisodeRecord extends KstarJsonRecord {
     plan?: unknown;
     toolCalls: KstarToolCall[];
     agentActions: KstarAgentAction[];
+    /** Derived, versioned summary of the run's frozen first-round prediction.
+     *  It is a projection of the append-only forecast ledger, never the
+     *  authoritative forecast and never a completion signal. Old episodes omit
+     *  it; a multi-prediction run keeps every id in `forecastRefs`. */
+    predicted?: {
+      forecastId: string;
+      summary: string;
+      assertionCount: number;
+      horizonKind: string;
+    };
+    /** Frozen forecast ids that belong to this run, newest last. */
+    forecastRefs?: string[];
   };
   r: {
     status: KstarTaskStatus;
@@ -179,6 +191,7 @@ export interface KstarReviewRecord extends KstarJsonRecord {
   skillUsage?: KstarSkillUsage;
   /** 复盘指名的技能目标；旧复盘缺省。 */
   skillTarget?: KstarSkillTarget;
+  knowledgeAudits?: import('./snapshot-knowledge').KstarSnapshotKnowledgeAudit[];
   evidenceRefs: CognitionSourceRef[];
   createdAt: string;
   updatedAt: string;

@@ -79,6 +79,10 @@ export interface CogSeedAgentRuntimeInput {
    *  cogseed_backend/runtime-tool-policy.ts). Strictly validated by
    *  `normalizeRuntimeRunRequest`; absent means the kernel keeps deny-all. */
   tool_policy?: import('./kernel/types').RuntimeToolPolicy;
+  /** Host-pinned execution loop for this run. Absent => `legacy`. */
+  execution_route?: 'legacy' | 'joint-v1';
+  /** Optional cap on actually executed tool calls. */
+  max_tool_calls?: number;
 }
 
 export interface RuntimeResultProjector {

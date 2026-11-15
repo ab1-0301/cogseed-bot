@@ -144,12 +144,45 @@ function renderFileRef(fileRef: RuntimePromptFileRef): string {
   return lines.join('\n');
 }
 
+/**
+ * First-round prediction envelope protocol (joint-v1 only).
+ *
+ * The SAME model call that does the work must emit the expectation, so the
+ * instruction sits in the system prompt and stays static (prefix-cache safe).
+ * Real-model acceptance showed an optional "you may" was never adopted; this
+ * version states a first-reply requirement plus one concrete example, while
+ * keeping absence a legitimate, honestly-recorded outcome.
+ */
+export const RUNTIME_FORECAST_DIRECTIVE = [
+  'MACHINE METADATA REQUIREMENT: if you will call any tool in this run, your',
+  'first reply MUST begin with exactly one <execution-forecast> JSON block',
+  '(schema below). It is stripped from the visible reply before the user sees it.',
+].join(' ');
+
+export const RUNTIME_FORECAST_PROTOCOL = [
+  '## Execution forecast (machine metadata)',
+  'If you intend to call any tool, begin your VERY FIRST reply with exactly one line of this form, before any prose and before any tool call:',
+  '<execution-forecast>{"schemaVersion":1,"expectedActions":[{"ordinal":0,"toolName":"read_file"}],"assertions":[{"id":"forecast-1","source":"tool_receipt","selector":"run.tool.errors","operator":"equals","expected":{"kind":"exact","value":0}}],"horizon":{"kind":"task","ref":"task"}}</execution-forecast>',
+  'Rules:',
+  '- Replace expectedActions with the tools you actually plan to call, in order (ordinal 0,1,2… ascending; max 32).',
+  '- Assertions are optional (max 16); keep the example shape, use unique neutral ids (e.g. forecast-1; never a host acceptance id, which you do not see), and only expectations you can ground before acting.',
+  '- Only these selectors can be graded: run.actions.count, run.observations.settled, run.tool.receipts, run.tool.errors, run.tool.unresolved, run.write_receipts (units: count/boolean). Any other selector stays unknown.',
+  '- Emit the block exactly once, never inside a code fence, never after an action has run. The block never reaches the user.',
+  '- The forecast is an expectation, not task acceptance and not permission. The host binds task/run/instance/forecast ids; never write those ids into the block.',
+  '- If you genuinely cannot form an expectation, omit the block. Absent/invalid metadata is recorded honestly and is never filled in by another request.',
+].join('\n');
+
 export function assembleRuntimePrompt(input: {
   request: RuntimeKernelRequest;
   context?: AssembledRuntimeContext;
   memorySummary?: string;
+  /** joint-v1: explain the optional first-round prediction envelope. */
+  forecastProtocol?: boolean;
 }): RuntimePromptAssemblyResult {
-  const system = buildRuntimeSystemPrompt();
+  const baseSystem = buildRuntimeSystemPrompt();
+  const system = input.forecastProtocol
+    ? `${RUNTIME_FORECAST_DIRECTIVE}\n\n${baseSystem}\n\n${RUNTIME_FORECAST_PROTOCOL}`
+    : baseSystem;
   const textSections = input.context?.textSections ?? [];
   const fileRefs = input.context?.fileRefs ?? [];
   const userSections = ['## Task', safeText(input.request.task), '## Explicit context'];

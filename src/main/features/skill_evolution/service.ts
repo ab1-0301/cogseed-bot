@@ -13,19 +13,22 @@ import { createHash } from 'node:crypto';
 
 import { userLocalRoot, userSkillsDir } from '../../paths';
 import { safeId } from '../../storage';
+import { fileEditLock } from '../../util/locks';
+import { withCognitionTransition } from '../cognition_bridge';
 import { createLogger } from '../../logger';
 import { validateSkillDir } from '../../quality';
 import { scanSkillDir, scanVerdictBlocksInstall } from '../security/sentry-adapter';
 import { confirmCognitionManagement } from '../cognition/management-confirmation';
-import { getCustomSkillForUser, isSelfBuiltSkillForUser, assertCustomSkillIdAvailableForUser, deleteCustomSkillForUser } from '../skills';
-import { unmarkSkillCognitionForUser } from '../cognition/skill-home';
-import { captureSkillTree, materializeSkillTree } from '../skills/snapshot-service';
-import { applySkillTreeVersion } from '../skills/version-mutation-service';
-import { readSkillVersionEnvelope, writeSkillVersionEnvelope } from '../skills/version-store';
-import { rollbackSkillToVersion } from '../skills/rollback-service';
+import { skillReferenceId } from '../cognition/skill-home';
+import { editCognitionDocument } from '../cognition_kernel/store';
+import { getCustomSkillForUser, isSelfBuiltSkillForUser, assertCustomSkillIdAvailableForUser } from '../skills';
+import { captureSkillTree, materializeSkillTree, snapshotSkillFiles, type SkillTreeSnapshot } from '../skills/snapshot-service';
+import { applySkillTreeVersion, retireCreatedSkillTreeVersion, recoverSkillVersionMutations, skillTreeOwnershipHash, skillMutationJournalFile } from '../skills/version-mutation-service';
+import { readSkillVersionEnvelope, appendFullSkillVersion, type SkillVersionRecord, type SkillVersionSource } from '../skills/version-store';
 import { writeReviewDecision } from '../cognition/review-decision';
 import { validateMaterializedSkillPackage, validateSkillPackageFiles, type SkillPackageFile } from '../skills/package-builder';
 import { runSkillEvals, type SkillEvalResult, type SkillEvalRunModel } from './eval-runner';
+import { assertKstarSkillEvolutionSourceCurrent, withKstarFormationSourceLocks, type KstarFormationProvenance } from '../recall/kstar-formation-provenance';
 
 const log = createLogger('skill.evolution');
 
@@ -49,6 +52,8 @@ export interface SkillEvolutionProposalInput {
   evidenceRefs?: string[];
   baseVersion?: string;
   patch: SkillEvolutionPatch;
+  /** Frozen before drafting; absent means a manual proposal prepared here. */
+  preparedId?: string;
 }
 
 export type SkillEvolutionMode = 'patch' | 'create';
@@ -56,6 +61,9 @@ export type SkillEvolutionGate = 'eval_cases' | 'security_scan' | 'staged_ceilin
 
 export interface SkillEvolutionProposal {
   schemaVersion: 1;
+  ownerId?: string;
+  preparedId?: string;
+  stagedManifestHash?: string;
   id: string;
   skillId: string;
   mode?: SkillEvolutionMode;
@@ -74,7 +82,9 @@ export interface SkillEvolutionProposal {
   baseManifestHash?: string;
   promotedVersion?: string;
   promotedRevisionId?: string;
+  promotedManifestHash?: string;
   promotionMode?: 'kstar' | 'human';
+  regression?: 'watching' | 'healthy' | 'rolled_back';
   /** 晋升前用例检查结果；旧提案缺省。 */
   eval?: SkillEvalResult;
   createdAt: string;
@@ -128,26 +138,6 @@ function evalCaseCount(dir: string): number | null {
   return Array.isArray(parsed?.cases) ? parsed.cases.length : null;
 }
 
-/** live 与 staged 间内容不同的文件（相对路径，按内容哈希比）。
- *  封顶门用它证明补丁只动了声明的那个文件，没有把整包换掉。 */
-function changedFiles(liveDir: string, stagedDir: string): string[] {
-  const walk = (root: string, dir = root, out = new Map<string, string>()): Map<string, string> => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      const rel = path.relative(root, full).split(path.sep).join('/');
-      if (entry.isDirectory()) walk(root, full, out);
-      else if (entry.isFile()) out.set(rel, createHash('sha256').update(fs.readFileSync(full)).digest('hex'));
-    }
-    return out;
-  };
-  const live = walk(liveDir);
-  const staged = walk(stagedDir);
-  const changed: string[] = [];
-  for (const [rel, hash] of staged) if (live.get(rel) !== hash) changed.push(rel);
-  for (const rel of live.keys()) if (!staged.has(rel)) changed.push(rel);
-  return changed.sort();
-}
-
 function resolvePatch(content: string, patch: SkillEvolutionPatch): string {
   if (patch.content !== undefined) {
     if (patch.content.length > MAX_PATCH_FILE_CHARS || patch.content.length > MAX_SKILL_FILE_CHARS) throw new Error('patch content exceeds size cap');
@@ -170,8 +160,129 @@ function changedLineCount(before: string, after: string): number {
   return changed;
 }
 
-function proposalIdFor(skillId: string, patch: SkillEvolutionPatch, at: string): string {
-  return 'sev-' + createHash('sha256').update(JSON.stringify([skillId, patch, at])).digest('hex').slice(0, 16);
+export type SkillEvolutionSource = { kind: 'manual' } | { kind: 'kstar'; provenance: KstarFormationProvenance };
+export interface PreparedSkillEvolution {
+  schemaVersion: 1;
+  mode?: 'patch';
+  id: string;
+  ownerId: string;
+  skillId: string;
+  source: SkillEvolutionSource;
+  baseline: SkillTreeSnapshot;
+  baseRevisionId: string;
+  baseVersion: string;
+  treeOwnershipHash: string;
+}
+interface PreparedSkillCreation extends Omit<PreparedSkillEvolution, 'mode' | 'baseRevisionId' | 'treeOwnershipHash' | 'baseline'> {
+  mode: 'create';
+  /** No installed pre-image. The separate ledger can still have retired history. */
+  baseRevisionId?: never;
+  treeOwnershipHash?: never;
+  baseline?: never;
+  expectedCurrentRevisionId: string | null;
+}
+type EvolutionPreparation = PreparedSkillEvolution | PreparedSkillCreation;
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+function stableEvolutionSource(source: SkillEvolutionSource) {
+  // Only capture transport time is volatile; retain every authority/evidence field.
+  return source.kind === 'kstar'
+    ? { ...source, provenance: { ...source.provenance, createdAt: undefined } } : source;
+}
+function preparedIdentity(prepared: Omit<EvolutionPreparation, 'id'>): string {
+  return 'sev-' + digest({ ...prepared, source: stableEvolutionSource(prepared.source) }).slice(0, 32);
+}
+function readPrepared(userId: string, skillId: string, id: string): EvolutionPreparation {
+  if (!safeId(userId) || !safeId(skillId) || !safeId(id)) throw new Error('invalid evolution reference');
+  const prepared = readJson<EvolutionPreparation>(path.join(evolutionRoot(userId, skillId), id, 'initial.json'));
+  if (!prepared || prepared.schemaVersion !== 1 || prepared.ownerId !== userId || prepared.skillId !== skillId
+    || prepared.id !== id || (prepared.mode === 'create'
+      ? prepared.baseRevisionId !== undefined || prepared.treeOwnershipHash !== undefined
+        || prepared.expectedCurrentRevisionId !== null && !safeId(prepared.expectedCurrentRevisionId)
+        || prepared.baseline !== undefined
+      : !safeId(prepared.baseRevisionId) || !/^[a-f0-9]{64}$/.test(prepared.treeOwnershipHash))
+    || !['manual', 'kstar'].includes(prepared.source?.kind)) throw new Error('initial evolution baseline unavailable');
+  const { id: actualId, ...identity } = prepared;
+  if (preparedIdentity(identity) !== actualId || prepared.mode !== 'create' && snapshotSkillFiles(prepared.baseline.files).manifestHash !== prepared.baseline.manifestHash)
+    throw new Error('initial evolution baseline changed');
+  return prepared;
+}
+function patchPayload(input: Pick<SkillEvolutionProposalInput, 'patch' | 'rationale' | 'evidenceRefs'>) {
+  const patch: SkillEvolutionPatch = { file: input.patch.file,
+    ...(input.patch.content !== undefined ? { content: input.patch.content }
+      : { find: input.patch.find, replace: input.patch.replace }) };
+  return { patch, rationale: input.rationale.slice(0, 2_000), evidenceRefs: (input.evidenceRefs ?? []).slice(0, 32) };
+}
+function proposalPayload(input: Pick<SkillEvolutionProposal, 'patch' | 'files' | 'mode' | 'title' | 'rationale'> & { evidenceRefs?: string[] }) {
+  if (input.files && input.patch) throw new Error('evolution payload must select patch or package');
+  if (input.files) return { mode: input.mode || 'patch', files: [...input.files].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+    ...(input.title ? { title: input.title } : {}), rationale: input.rationale.slice(0, 2_000), evidenceRefs: (input.evidenceRefs ?? []).slice(0, 32) };
+  if (!input.patch) throw new Error('evolution payload missing');
+  return patchPayload({ ...input, patch: input.patch });
+}
+function proposalIdentity(preparedId: string, payload: ReturnType<typeof proposalPayload>): string {
+  return 'sev-' + digest({ preparedId, ...payload }).slice(0, 32);
+}
+function readProposalPreparation(userId: string, skillId: string, proposalId: string): EvolutionPreparation {
+  const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
+  if (!proposal?.preparedId || proposal.ownerId !== userId || proposal.skillId !== skillId || proposal.id !== proposalId
+    || proposalIdentity(proposal.preparedId, proposalPayload(proposal)) !== proposalId) throw new Error('evolution proposal payload identity changed');
+  const prepared = readPrepared(userId, skillId, proposal.preparedId);
+  if ((prepared.mode === 'create') !== (proposal.mode === 'create')) throw new Error('evolution proposal mode changed');
+  return prepared;
+}
+function withProposalOwner<T>(userId: string, skillId: string, proposalId: string, work: () => Promise<T>): Promise<T> {
+  return fileEditLock(path.join(evolutionRoot(userId, skillId), proposalId, 'publication')).runExclusive(work);
+}
+function withEvolutionSource<T>(userId: string, source: SkillEvolutionSource, work: () => Promise<T>): Promise<T> {
+  return withCognitionTransition(userId, () => source.kind === 'kstar'
+    ? withKstarFormationSourceLocks(userId, source.provenance, work) : work());
+}
+async function assertSource(userId: string, source: SkillEvolutionSource): Promise<void> {
+  if (source.kind === 'kstar') await assertKstarSkillEvolutionSourceCurrent(userId, source.provenance);
+}
+function assertSelfBuilt(userId: string, skillId: string): void {
+  if (!isSelfBuiltSkillForUser(userId, skillId)) throw new Error('only self-built skills may evolve');
+  // The legacy lineage reader tolerates malformed metadata; publication cannot.
+  const meta = path.join(customSkillDir(userId, skillId), '_meta.json');
+  if (fs.existsSync(meta)) {
+    const value = JSON.parse(fs.readFileSync(meta, 'utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('skill ownership unavailable');
+  }
+}
+/** Freeze the actual input before a generated patch can replace any content.
+ * The existing version store records a truthful pre-image without rewriting
+ * live bytes or claiming that a security scan has already occurred. */
+export async function prepareSkillEvolution(userId: string, skillId: string,
+  source: SkillEvolutionSource = { kind: 'manual' }): Promise<PreparedSkillEvolution> {
+  if (!safeId(userId) || !safeId(skillId)) throw new Error('invalid evolution reference');
+  return withEvolutionSource(userId, source, () => fileEditLock(path.join(customSkillDir(userId, skillId), '.cogseed-version-lock')).runExclusive(async () => {
+    try {
+      fs.lstatSync(skillMutationJournalFile(userId, skillId));
+      throw new Error('skill mutation recovery required');
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    assertSelfBuilt(userId, skillId);
+    await assertSource(userId, source);
+    const dir = customSkillDir(userId, skillId), ownership = skillTreeOwnershipHash(dir);
+    const baseline = await captureSkillTree(dir);
+    const envelope = await readSkillVersionEnvelope(userId, skillId);
+    if (skillTreeOwnershipHash(dir) !== ownership) throw new Error('skill changed during baseline capture');
+    let base = envelope.records.find(row => row.revisionId === envelope.currentRevisionId && row.manifestHash === baseline.manifestHash);
+    if (!base) base = await appendFullSkillVersion(userId, skillId, { operation: 'manual_edit', files: baseline.files,
+      source: { kind: 'manual_edit' }, security: { outcome: 'unknown', findingCount: 0 },
+      expectedCurrentRevisionId: envelope.currentRevisionId ?? null, treeOwnershipHash: ownership,
+      note: 'Initial tree before evolution drafting' });
+    const identity = { schemaVersion: 1 as const, ownerId: userId, skillId, source, baseline,
+      baseRevisionId: base.revisionId, baseVersion: base.version, treeOwnershipHash: ownership };
+    const prepared = { ...identity, id: preparedIdentity(identity) };
+    const file = path.join(evolutionRoot(userId, skillId), prepared.id, 'initial.json');
+    if (!fs.existsSync(file)) writeJson(file, prepared);
+    else {
+      const previous = readPrepared(userId, skillId, prepared.id);
+      if (previous.mode === 'create') throw new Error('initial evolution baseline changed');
+      return previous;
+    }
+    return prepared;
+  }));
 }
 
 async function defaultScan(dir: string): Promise<{ blocked: boolean; detail?: string }> {
@@ -189,80 +300,115 @@ export async function proposeSkillEvolution(
   // E1 按血统判定，不按目录位置：导入线与 Hub fork 的副本也落在同一目录，
   // 只看「目录里有 SKILL.md」会把第三方内容当成自建放行。
   if (!isSelfBuiltSkillForUser(userId, input.skillId)) throw new Error('custom skill not found (only self-built skills may evolve)');
-  const liveDir = customSkillDir(userId, input.skillId);
-  const liveSnapshot = await captureSkillTree(liveDir);
-  const envelope = await readSkillVersionEnvelope(userId, input.skillId);
-  const currentRecord = envelope.records.find((record) => record.revisionId === envelope.currentRevisionId);
   if (!isPatchableFile(input.patch.file)) throw new Error('patch may only touch SKILL.md or references/*.md (scripts/* and evals/evals.json are also allowed)');
 
-  const at = new Date().toISOString();
-  const proposalId = proposalIdFor(input.skillId, input.patch, at);
-  const root = path.join(evolutionRoot(userId, input.skillId), proposalId);
-  const stagedDir = path.join(root, 'staged');
-  fs.rmSync(root, { recursive: true, force: true });
-  copyDir(liveDir, stagedDir);
+  const payload = patchPayload(input);
+  const prepared = input.preparedId ? readPrepared(userId, input.skillId, input.preparedId)
+    : await prepareSkillEvolution(userId, input.skillId);
+  if (prepared.mode === 'create') throw new Error('patch requires an installed baseline');
+  const proposalId = proposalIdentity(prepared.id, payload);
+  return withProposalOwner<SkillEvolutionResult>(userId, input.skillId, proposalId, async () => {
+    const at = new Date().toISOString();
+    const root = path.join(evolutionRoot(userId, input.skillId), proposalId);
+    const stagedDir = path.join(root, 'staged');
+    const prior = readSkillEvolutionProposal(userId, input.skillId, proposalId);
+    if (prior) {
+      if (prior.preparedId !== prepared.id || digest(proposalPayload(prior)) !== digest(payload)) throw new Error('evolution proposal identity conflict');
+      return { proposalId, status: prior.status === 'rejected' ? 'rejected' : 'staged',
+        reasons: prior.gates.filter(gate => !gate.ok).map(gate => gate.detail || gate.gate),
+        ...(prior.stagedDir ? { stagedDir: prior.stagedDir } : {}) };
+    }
+    await materializeSkillTree(stagedDir, prepared.baseline.files);
 
-  const target = path.join(stagedDir, input.patch.file);
-  if (!fs.existsSync(target)) throw new Error(`patch target missing: ${input.patch.file}`);
-  const before = fs.readFileSync(target, 'utf8');
-  const after = resolvePatch(before, input.patch);
-  if (changedLineCount(before, after) > MAX_PATCH_LINES) throw new Error('patch exceeds 200 changed lines');
-  fs.writeFileSync(target, after, 'utf8');
+    const target = path.join(stagedDir, payload.patch.file);
+    if (!fs.existsSync(target)) throw new Error(`patch target missing: ${payload.patch.file}`);
+    const before = fs.readFileSync(target, 'utf8');
+    const after = resolvePatch(before, payload.patch);
+    if (changedLineCount(before, after) > MAX_PATCH_LINES) throw new Error('patch exceeds 200 changed lines');
+    fs.writeFileSync(target, after, 'utf8');
 
-  const gates: SkillEvolutionProposal['gates'] = [];
-  const reasons: string[] = [];
-  // 门一：结构完整 + 回归用例只增不减。结构校验结果必须进判据，
-  // 否则门形同虚设（补丁写出结构破损的 SKILL.md 也能过）。
-  const quality = validateSkillDir(stagedDir);
-  const liveCases = evalCaseCount(liveDir);
-  const stagedCases = evalCaseCount(stagedDir);
-  const evalOk = quality.ok && stagedCases !== null && (liveCases === null || stagedCases >= liveCases);
-  gates.push({ gate: 'eval_cases', ok: evalOk, ...(evalOk ? {} : {
-    detail: !quality.ok
-      ? `structure violations: ${quality.violations.filter(row => row.level === 'EXTREME').map(row => row.rule).slice(0, 5).join(', ')}`
-      : 'evals/evals.json missing, invalid, or lost cases',
-  }) });
-  if (!evalOk) reasons.push('eval-cases gate failed');
+    const gates: SkillEvolutionProposal['gates'] = [];
+    const reasons: string[] = [];
+    // 门一：结构完整 + 回归用例只增不减。结构校验结果必须进判据，
+    // 否则门形同虚设（补丁写出结构破损的 SKILL.md 也能过）。
+    const quality = validateSkillDir(stagedDir);
+    const originalEvals = prepared.baseline?.files.find(file => file.path === 'evals/evals.json');
+    let liveCases: number | null = null;
+    try { const parsed = originalEvals && JSON.parse(originalEvals.content); liveCases = Array.isArray(parsed?.cases) ? parsed.cases.length : null; } catch { /* Invalid baseline is not an executable suite. */ }
+    const stagedCases = evalCaseCount(stagedDir);
+    const evalOk = quality.ok && stagedCases !== null && (liveCases === null || stagedCases >= liveCases);
+    gates.push({ gate: 'eval_cases', ok: evalOk, ...(evalOk ? {} : {
+      detail: !quality.ok
+        ? `structure violations: ${quality.violations.filter(row => row.level === 'EXTREME').map(row => row.rule).slice(0, 5).join(', ')}`
+        : 'evals/evals.json missing, invalid, or lost cases',
+    }) });
+    if (!evalOk) reasons.push('eval-cases gate failed');
 
-  const scan = options.scan ?? defaultScan;
-  const security = await scan(stagedDir);
-  gates.push({ gate: 'security_scan', ok: !security.blocked, ...(security.detail ? { detail: security.detail } : {}) });
-  if (security.blocked) reasons.push('security scan blocked the staged patch');
+    const scan = options.scan ?? defaultScan;
+    const security = await scan(stagedDir);
+    gates.push({ gate: 'security_scan', ok: !security.blocked, ...(security.detail ? { detail: security.detail } : {}) });
+    if (security.blocked) reasons.push('security scan blocked the staged patch');
 
-  // 门三：封顶复验——补丁必须真的只改了它声明的那个文件。之前这一档
-  // 用的是「前面没报错」，同义反复，等于没有门。
-  const changed = changedFiles(liveDir, stagedDir);
-  const ceilingOk = changed.length > 0 && changed.every((file) => file === input.patch.file);
-  gates.push({ gate: 'staged_ceiling', ok: ceilingOk, detail: ceilingOk
-    ? `ceiling=staged; changed=${changed.join(',')}; production_release_allowed=false`
-    : changed.length === 0
-      ? 'patch produced no change'
-      : `patch touched undeclared files: ${changed.filter(file => file !== input.patch.file).join(',')}` });
-  if (!ceilingOk) reasons.push('staged ceiling rejected the patch payload');
+    // 门三：封顶复验——补丁必须真的只改了它声明的那个文件。之前这一档
+    // 用的是「前面没报错」，同义反复，等于没有门。
+    const stagedTree = await captureSkillTree(stagedDir);
+    const initialFiles = new Map(prepared.baseline.files.map(file => [file.path, file.contentHash]));
+    const changed = [...new Set([...initialFiles.keys(), ...stagedTree.files.map(file => file.path)])]
+      .filter(file => initialFiles.get(file) !== stagedTree.files.find(row => row.path === file)?.contentHash);
+    const ceilingOk = changed.length > 0 && changed.every((file) => file === payload.patch.file);
+    gates.push({ gate: 'staged_ceiling', ok: ceilingOk, detail: ceilingOk
+      ? `ceiling=staged; changed=${changed.join(',')}; production_release_allowed=false`
+      : changed.length === 0
+        ? 'patch produced no change'
+        : `patch touched undeclared files: ${changed.filter(file => file !== payload.patch.file).join(',')}` });
+    if (!ceilingOk) reasons.push('staged ceiling rejected the patch payload');
 
-  const stagedOk = reasons.length === 0;
-  if (!stagedOk) fs.rmSync(stagedDir, { recursive: true, force: true });
+    const stagedOk = reasons.length === 0;
+    if (!stagedOk) fs.rmSync(stagedDir, { recursive: true, force: true });
 
-  const status: 'staged' | 'rejected' = stagedOk ? 'staged' : 'rejected';
-  const proposal: SkillEvolutionProposal = {
-    schemaVersion: 1,
-    id: proposalId,
-    skillId: input.skillId,
-    baseVersion: input.baseVersion || 'current',
-    rationale: input.rationale.slice(0, 2_000),
-    evidenceRefs: (input.evidenceRefs ?? []).slice(0, 32),
-    patch: input.patch,
-    status,
-    gates,
-    ...(stagedOk ? { stagedDir } : {}),
-    ...(currentRecord?.revisionId ? { baseRevisionId: currentRecord.revisionId } : {}),
-    baseManifestHash: liveSnapshot.manifestHash,
-    createdAt: at,
-    updatedAt: at,
-  };
-  writeJson(path.join(root, 'proposal.json'), proposal);
-  log.info('skill evolution proposal evaluated', { userId, skillId: input.skillId, proposalId, status: proposal.status });
-  return { proposalId, status, reasons, ...(stagedOk ? { stagedDir } : {}) };
+    const status: 'staged' | 'rejected' = stagedOk ? 'staged' : 'rejected';
+    const proposal: SkillEvolutionProposal = {
+      schemaVersion: 1,
+      ownerId: userId,
+      preparedId: prepared.id,
+      baseRevisionId: prepared.baseRevisionId,
+      baseManifestHash: prepared.baseline?.manifestHash,
+      stagedManifestHash: stagedTree.manifestHash,
+      id: proposalId,
+      skillId: input.skillId,
+      baseVersion: prepared.baseVersion,
+      rationale: payload.rationale,
+      evidenceRefs: payload.evidenceRefs,
+      patch: payload.patch,
+      status,
+      gates,
+      ...(stagedOk ? { stagedDir } : {}),
+      createdAt: at,
+      updatedAt: at,
+    };
+    writeJson(path.join(root, 'proposal.json'), proposal);
+    log.info('skill evolution proposal evaluated', { userId, skillId: input.skillId, proposalId, status: proposal.status });
+    return { proposalId, status, reasons, ...(stagedOk ? { stagedDir } : {}) };
+  });
+}
+
+/** Find only an already-persisted proposal for the exact prepared payload.
+ * Shares Task4A identity and publication ownership; never prepares, stages,
+ * scans, confirms or publishes a missing proposal. */
+export async function findPreparedSkillEvolutionProposal(userId: string,
+  input: SkillEvolutionProposalInput & { preparedId: string }): Promise<SkillEvolutionProposal | null> {
+  const { skillId, preparedId } = input;
+  const prepared = readPrepared(userId, skillId, preparedId);
+  const payload = proposalPayload(input);
+  const proposalId = proposalIdentity(prepared.id, payload);
+  return withProposalOwner(userId, skillId, proposalId, async () => {
+    const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
+    if (!proposal) return null;
+    const actual = readProposalPreparation(userId, skillId, proposalId);
+    if (actual.id !== prepared.id || digest(proposalPayload(proposal)) !== digest(payload))
+      throw new Error('evolution proposal identity conflict');
+    return proposal;
+  });
 }
 
 export interface SkillCreationInput {
@@ -273,123 +419,92 @@ export interface SkillCreationInput {
   files: SkillPackageFile[];
   cardId?: string;
   reviewIds?: string[];
+  /** Host-captured source and frozen baseline; card ids alone grant no authority. */
+  source?: SkillEvolutionSource;
+  preparedId?: string;
 }
 
-/** Create a complete new skill package. It is always staged: promotion is a
- *  separate user-confirmed action. */
-export async function proposeSkillCreation(
-  userId: string,
-  input: SkillCreationInput,
-  options: SkillEvolutionOptions = {},
-): Promise<SkillEvolutionResult> {
-  if (!safeId(userId)) throw new Error('invalid user');
-  if (!safeId(input.skillId)) throw new Error('invalid skill id');
-  assertCustomSkillIdAvailableForUser(userId, input.skillId);
-  const packageVerdict = validateSkillPackageFiles(input.files);
-  if (!packageVerdict.ok) return { proposalId: '', status: 'rejected', reasons: packageVerdict.issues };
-  const at = new Date().toISOString();
-  const contents = input.files.map((file) => ({ ...file, contentHash: file.contentHash || createHash('sha256').update(file.content).digest('hex') }));
-  const proposalId = 'sec-' + createHash('sha256').update(JSON.stringify([input.skillId, contents.map((file) => [file.path, file.contentHash]), at])).digest('hex').slice(0, 16);
-  const root = path.join(evolutionRoot(userId, input.skillId), proposalId);
-  const stagedDir = path.join(root, 'staged');
-  fs.rmSync(root, { recursive: true, force: true });
-  fs.mkdirSync(stagedDir, { recursive: true });
-  await materializeSkillTree(stagedDir, contents);
-  const structure = validateMaterializedSkillPackage(stagedDir);
-  const evalOk = (evalCaseCount(stagedDir) || 0) > 0;
-  const scan = options.scan ?? defaultScan;
-  const security = await scan(stagedDir);
-  const gates: SkillEvolutionProposal['gates'] = [
-    { gate: 'structure', ok: structure.ok, ...(structure.ok ? {} : { detail: structure.issues.join(', ') }) },
-    { gate: 'eval_cases', ok: evalOk, ...(evalOk ? {} : { detail: 'at least one executable eval case is required' }) },
-    { gate: 'security_scan', ok: !security.blocked, ...(security.detail ? { detail: security.detail } : {}) },
-  ];
-  const reasons = gates.filter((gate) => !gate.ok).map((gate) => `${gate.gate} failed${gate.detail ? `: ${gate.detail}` : ''}`);
-  const stagedOk = reasons.length === 0;
-  if (!stagedOk) fs.rmSync(stagedDir, { recursive: true, force: true });
-  const proposal: SkillEvolutionProposal = {
-    schemaVersion: 1,
-    id: proposalId,
-    skillId: input.skillId,
-    mode: 'create',
-    baseVersion: 'none',
-    ...(input.title ? { title: input.title } : {}),
-    rationale: input.rationale.slice(0, 2_000),
-    evidenceRefs: (input.evidenceRefs ?? []).slice(0, 32),
-    files: contents.map((file) => ({ path: file.path, contentHash: file.contentHash! })),
-    status: stagedOk ? 'staged' : 'rejected',
-    gates,
-    ...(stagedOk ? { stagedDir } : {}),
-    ...(input.cardId ? { cardId: input.cardId } : {}),
-    ...(input.reviewIds?.length ? { reviewIds: [...input.reviewIds] } : {}),
-    createdAt: at,
-    updatedAt: at,
-  };
-  writeJson(path.join(root, 'proposal.json'), proposal);
-  log.info('skill creation proposal evaluated', { userId, skillId: input.skillId, proposalId, status: proposal.status });
-  return { proposalId, status: stagedOk ? 'staged' : 'rejected', reasons, ...(stagedOk ? { stagedDir } : {}) };
+/** Stage a complete package; permanent publication remains a separate user action. */
+export async function proposeSkillCreation(userId: string, input: SkillCreationInput,
+  options: SkillEvolutionOptions = {}): Promise<SkillEvolutionResult> {
+  return proposeSkillPackage(userId, input, 'create', options);
 }
 
-/** Stage a complete-tree update for an existing skill. Unlike a bounded patch,
- *  this supports script changes that exceed the one-file patch cap. */
-export async function proposeSkillTreeUpdate(
-  userId: string,
-  input: SkillCreationInput,
-  options: SkillEvolutionOptions = {},
-): Promise<SkillEvolutionResult> {
+/** Complete-tree updates share the patch pipeline's immutable pre-image and CAS. */
+export async function proposeSkillTreeUpdate(userId: string, input: SkillCreationInput,
+  options: SkillEvolutionOptions = {}): Promise<SkillEvolutionResult> {
+  return proposeSkillPackage(userId, input, 'patch', options);
+}
+
+async function proposeSkillPackage(userId: string, input: SkillCreationInput, mode: SkillEvolutionMode,
+  options: SkillEvolutionOptions): Promise<SkillEvolutionResult> {
   if (!safeId(userId) || !safeId(input.skillId)) throw new Error('invalid reference');
-  const liveSkill = await getCustomSkillForUser(userId, input.skillId);
-  if (!liveSkill?.dir || !isSelfBuiltSkillForUser(userId, input.skillId)) {
-    throw new Error('custom skill not found (only self-built skills may evolve)');
-  }
-  const packageVerdict = validateSkillPackageFiles(input.files);
-  if (!packageVerdict.ok) return { proposalId: '', status: 'rejected', reasons: packageVerdict.issues };
-  const at = new Date().toISOString();
-  const contents = input.files.map((file) => ({ ...file, contentHash: file.contentHash || createHash('sha256').update(file.content).digest('hex') }));
-  const proposalId = 'seu-' + createHash('sha256').update(JSON.stringify([input.skillId, contents.map((file) => [file.path, file.contentHash]), at])).digest('hex').slice(0, 16);
-  const root = path.join(evolutionRoot(userId, input.skillId), proposalId);
-  const stagedDir = path.join(root, 'staged');
-  fs.rmSync(root, { recursive: true, force: true });
-  fs.mkdirSync(stagedDir, { recursive: true });
-  await materializeSkillTree(stagedDir, contents);
-  const structure = validateMaterializedSkillPackage(stagedDir);
-  const evalOk = (evalCaseCount(stagedDir) || 0) > 0;
-  const scan = options.scan ?? defaultScan;
-  const security = await scan(stagedDir);
-  const gates: SkillEvolutionProposal['gates'] = [
-    { gate: 'structure', ok: structure.ok, ...(structure.ok ? {} : { detail: structure.issues.join(', ') }) },
-    { gate: 'eval_cases', ok: evalOk, ...(evalOk ? {} : { detail: 'at least one executable eval case is required' }) },
-    { gate: 'security_scan', ok: !security.blocked, ...(security.detail ? { detail: security.detail } : {}) },
-  ];
-  const reasons = gates.filter((gate) => !gate.ok).map((gate) => `${gate.gate} failed${gate.detail ? `: ${gate.detail}` : ''}`);
-  const stagedOk = reasons.length === 0;
-  if (!stagedOk) fs.rmSync(stagedDir, { recursive: true, force: true });
-  const live = await captureSkillTree(liveSkill.dir);
-  const envelope = await readSkillVersionEnvelope(userId, input.skillId);
-  const current = envelope.records.find((record) => record.revisionId === envelope.currentRevisionId);
-  const proposal: SkillEvolutionProposal = {
-    schemaVersion: 1,
-    id: proposalId,
-    skillId: input.skillId,
-    mode: 'patch',
-    baseVersion: current?.version || 'current',
-    ...(input.title ? { title: input.title } : {}),
-    rationale: input.rationale.slice(0, 2_000),
-    evidenceRefs: (input.evidenceRefs ?? []).slice(0, 32),
-    files: contents.map((file) => ({ path: file.path, contentHash: file.contentHash! })),
-    status: stagedOk ? 'staged' : 'rejected',
-    gates,
-    ...(stagedOk ? { stagedDir } : {}),
-    ...(current?.revisionId ? { baseRevisionId: current.revisionId } : {}),
-    baseManifestHash: live.manifestHash,
-    ...(input.cardId ? { cardId: input.cardId } : {}),
-    ...(input.reviewIds?.length ? { reviewIds: [...input.reviewIds] } : {}),
-    createdAt: at,
-    updatedAt: at,
-  };
-  writeJson(path.join(root, 'proposal.json'), proposal);
-  log.info('skill tree update proposal evaluated', { userId, skillId: input.skillId, proposalId, status: proposal.status });
-  return { proposalId, status: stagedOk ? 'staged' : 'rejected', reasons, ...(stagedOk ? { stagedDir } : {}) };
+  const verdict = validateSkillPackageFiles(input.files);
+  if (!verdict.ok) return { proposalId: '', status: 'rejected', reasons: verdict.issues };
+  // Recompute hashes rather than trusting the caller's supplied digests.
+  const target = snapshotSkillFiles(input.files);
+  const source = input.source ?? { kind: 'manual' as const };
+  let prepared: EvolutionPreparation;
+  if (input.preparedId) prepared = readPrepared(userId, input.skillId, input.preparedId);
+  else if (mode === 'patch') prepared = await prepareSkillEvolution(userId, input.skillId, source);
+  else prepared = await withEvolutionSource(userId, source, () => fileEditLock(path.join(customSkillDir(userId, input.skillId), '.cogseed-version-lock')).runExclusive(async () => {
+    await assertSource(userId, source);
+    assertCustomSkillIdAvailableForUser(userId, input.skillId);
+    if (fs.existsSync(customSkillDir(userId, input.skillId)) || fs.existsSync(skillMutationJournalFile(userId, input.skillId)))
+      throw new Error('skill target exists or mutation recovery required');
+    const envelope = await readSkillVersionEnvelope(userId, input.skillId);
+    const identity = { schemaVersion: 1 as const, mode: 'create' as const, ownerId: userId, skillId: input.skillId, source,
+      baseVersion: 'none', expectedCurrentRevisionId: envelope.currentRevisionId ?? null };
+    const initial: PreparedSkillCreation = { ...identity, id: preparedIdentity(identity) };
+    const file = path.join(evolutionRoot(userId, input.skillId), initial.id, 'initial.json');
+    if (fs.existsSync(file)) return readPrepared(userId, input.skillId, initial.id);
+    writeJson(file, initial);
+    return initial;
+  }));
+  if ((prepared.mode === 'create') !== (mode === 'create')) throw new Error('package baseline mode mismatch');
+  if (input.source && digest(stableEvolutionSource(input.source)) !== digest(stableEvolutionSource(prepared.source))) throw new Error('package source mismatch');
+  if (input.cardId && (prepared.source.kind !== 'kstar' || input.cardId !== prepared.source.provenance.cardId)
+    || input.reviewIds?.length && (prepared.source.kind !== 'kstar' || digest(input.reviewIds) !== digest(prepared.source.provenance.reviewIds)))
+    throw new Error('KSTAR package requires host-captured provenance');
+  const payload = proposalPayload({ mode, files: target.files.map(({ path, contentHash }) => ({ path, contentHash })),
+    title: input.title, rationale: input.rationale, evidenceRefs: input.evidenceRefs ?? [] });
+  const proposalId = proposalIdentity(prepared.id, payload);
+  return withProposalOwner<SkillEvolutionResult>(userId, input.skillId, proposalId, async () => {
+    const prior = readSkillEvolutionProposal(userId, input.skillId, proposalId);
+    if (prior) {
+      readProposalPreparation(userId, input.skillId, proposalId);
+      return { proposalId, status: prior.status === 'rejected' ? 'rejected' : 'staged',
+        reasons: prior.gates.filter(gate => !gate.ok).map(gate => gate.detail || gate.gate),
+        ...(prior.stagedDir ? { stagedDir: prior.stagedDir } : {}) };
+    }
+    const stagedDir = path.join(evolutionRoot(userId, input.skillId), proposalId, 'staged');
+    await materializeSkillTree(stagedDir, target.files);
+    const structure = validateMaterializedSkillPackage(stagedDir);
+    const stagedCases = evalCaseCount(stagedDir);
+    const oldEvals = prepared.baseline?.files.find(file => file.path === 'evals/evals.json');
+    let oldCases: number | null = null;
+    try { const parsed = oldEvals && JSON.parse(oldEvals.content); oldCases = Array.isArray(parsed?.cases) ? parsed.cases.length : null; } catch { /* Invalid baseline is not an executable suite. */ }
+    const evalOk = stagedCases !== null && stagedCases > 0 && (oldCases === null || stagedCases >= oldCases);
+    const security = await (options.scan ?? defaultScan)(stagedDir);
+    const unchanged = (await captureSkillTree(stagedDir)).manifestHash === target.manifestHash;
+    const gates: SkillEvolutionProposal['gates'] = [
+      { gate: 'structure', ok: structure.ok, ...(structure.ok ? {} : { detail: structure.issues.join(', ') }) },
+      { gate: 'eval_cases', ok: evalOk, ...(evalOk ? {} : { detail: 'executable eval cases missing or lost' }) },
+      { gate: 'security_scan', ok: !security.blocked, ...(security.detail ? { detail: security.detail } : {}) },
+      { gate: 'staged_ceiling', ok: unchanged, ...(unchanged ? {} : { detail: 'package changed during scan' }) },
+    ];
+    const reasons = gates.filter(gate => !gate.ok).map(gate => `${gate.gate} failed${gate.detail ? `: ${gate.detail}` : ''}`);
+    const status = reasons.length ? 'rejected' as const : 'staged' as const;
+    const at = new Date().toISOString();
+    const proposal: SkillEvolutionProposal = { schemaVersion: 1, ownerId: userId, id: proposalId, skillId: input.skillId,
+      preparedId: prepared.id, ...payload, baseVersion: prepared.baseVersion,
+      ...(prepared.baseRevisionId ? { baseRevisionId: prepared.baseRevisionId } : {}),
+      baseManifestHash: prepared.baseline?.manifestHash, stagedManifestHash: target.manifestHash,
+      gates, status, ...(status === 'staged' ? { stagedDir } : {}), createdAt: at, updatedAt: at };
+    if (status === 'rejected') fs.rmSync(stagedDir, { recursive: true, force: true });
+    writeJson(path.join(evolutionRoot(userId, input.skillId), proposalId, 'proposal.json'), proposal);
+    return { proposalId, status, reasons, ...(status === 'staged' ? { stagedDir } : {}) };
+  });
 }
 
 export function readSkillEvolutionProposal(userId: string, skillId: string, proposalId: string): SkillEvolutionProposal | null {
@@ -439,9 +554,11 @@ export async function confirmSkillEvolution(
 ): Promise<{ confirmed: boolean; reason?: string }> {
   const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
   if (!proposal || proposal.status !== 'staged' || !proposal.stagedDir) return { confirmed: false, reason: 'proposal is not staged' };
+  if (host.userId !== userId) return { confirmed: false, reason: 'confirmation owner mismatch' };
   const confirmedVia: 'dialog' | 'renderer' = options.rendererAcknowledgement ? 'renderer' : 'dialog';
   let interactionId: string | undefined;
   if (options.rendererAcknowledgement) {
+    if (!Number.isFinite(Date.parse(options.rendererAcknowledgement.acknowledgedAt))) return { confirmed: false, reason: 'invalid user acknowledgement' };
     interactionId = 'renderer-ack:' + createHash('sha256')
       .update(JSON.stringify([userId, skillId, proposalId, options.rendererAcknowledgement.acknowledgedAt]))
       .digest('hex').slice(0, 24);
@@ -455,20 +572,28 @@ export async function confirmSkillEvolution(
     ].join('\n'), 'cognition.create.confirm_title');
   }
   if (!interactionId) return { confirmed: false, reason: 'not confirmed' };
-  const confirmedDir = path.join(path.dirname(proposal.stagedDir), 'confirmed');
-  fs.rmSync(confirmedDir, { recursive: true, force: true });
-  copyDir(proposal.stagedDir, confirmedDir);
-  writeJson(path.join(path.dirname(proposal.stagedDir), 'confirmation.json'), {
-    version: SKILL_EVOLUTION_VERSION,
-    interactionId,
-    confirmedVia,
-    confirmedAt: new Date().toISOString(),
-    promotionCeiling: 'staged',
-    productionReleaseAllowed: false,
+  return withProposalOwner(userId, skillId, proposalId, async () => {
+    const prepared = readProposalPreparation(userId, skillId, proposalId);
+    const stagedDir = path.join(evolutionRoot(userId, skillId), proposalId, 'staged');
+    const latest = readSkillEvolutionProposal(userId, skillId, proposalId);
+    if (digest(latest) !== digest(proposal) || (await captureSkillTree(stagedDir)).manifestHash !== proposal.stagedManifestHash)
+      return { confirmed: false, reason: 'proposal changed before confirmation' };
+    const confirmedDir = path.join(path.dirname(stagedDir), 'confirmed');
+    fs.rmSync(confirmedDir, { recursive: true, force: true });
+    copyDir(stagedDir, confirmedDir);
+    writeJson(path.join(path.dirname(stagedDir), 'confirmation.json'), {
+      version: SKILL_EVOLUTION_VERSION,
+      ownerId: userId, skillId, proposalId, preparedId: prepared.id, manifestHash: proposal.stagedManifestHash,
+      interactionId,
+      confirmedVia,
+      confirmedAt: new Date().toISOString(),
+      promotionCeiling: 'staged',
+      productionReleaseAllowed: false,
+    });
+    const updated: SkillEvolutionProposal = { ...proposal, status: 'confirmed', updatedAt: new Date().toISOString() };
+    writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'), updated);
+    return { confirmed: true };
   });
-  const updated: SkillEvolutionProposal = { ...proposal, status: 'confirmed', updatedAt: new Date().toISOString() };
-  writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'), updated);
-  return { confirmed: true };
 }
 
 export interface SkillEvolutionPromoteOptions {
@@ -483,387 +608,314 @@ export interface SkillEvolutionPromoteOptions {
  * 封顶语义不变——自动链路永远到 staged 为止；晋升是独立的用户动作，
  * 落 live 前按 R09 重跑结构与安全复验，只写提案声明的那一个文件。 */
 export async function promoteConfirmedSkillEvolution(
-  userId: string,
-  skillId: string,
-  proposalId: string,
-  acknowledgement: { acknowledgedAt: string },
-  options: SkillEvolutionPromoteOptions = {},
-): Promise<{ promoted: boolean; reason?: string }> {
-  if (!safeId(userId) || !safeId(skillId) || !safeId(proposalId)) return { promoted: false, reason: 'invalid reference' };
-  if (!acknowledgement || typeof acknowledgement.acknowledgedAt !== 'string' || !acknowledgement.acknowledgedAt.trim()) {
-    return { promoted: false, reason: 'explicit user acknowledgement is required' };
-  }
-  const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
-  if (!proposal || proposal.status !== 'confirmed') return { promoted: false, reason: 'proposal is not confirmed' };
-  const isCreate = proposal.mode === 'create';
-  if (!isCreate && !isSelfBuiltSkillForUser(userId, skillId)) return { promoted: false, reason: 'only self-built skills may evolve' };
-  const root = path.join(evolutionRoot(userId, skillId), proposalId);
-  const confirmedDir = path.join(root, 'confirmed');
-  const confirmation = readJson<{ promotionCeiling?: string }>(path.join(root, 'confirmation.json'));
-  if (!confirmation || confirmation.promotionCeiling !== 'staged' || !fs.existsSync(confirmedDir)) {
-    return { promoted: false, reason: 'confirmation record missing' };
-  }
-  const quality = isCreate ? validateMaterializedSkillPackage(confirmedDir) : validateSkillDir(confirmedDir);
-  if (!quality.ok) return { promoted: false, reason: 'structure re-verification failed' };
-  const scan = options.scan ?? defaultScan;
-  const security = await scan(confirmedDir);
-  if (security.blocked) return { promoted: false, reason: 'security re-verification blocked' };
-  const evalResult = await runSkillEvals({
-    userId, skillId, dir: confirmedDir,
-    ...(options.evalModel ? { runModel: options.evalModel } : {}),
-    ...(options.modelCandidates?.length ? { modelCandidates: options.modelCandidates } : {}),
-  });
-  try {
-    const snapshot = await captureSkillTree(confirmedDir);
-    if (isCreate) {
-      assertCustomSkillIdAvailableForUser(userId, skillId);
-      const result = await applySkillTreeVersion({
-        userId, skillId, files: snapshot.files, operation: 'install',
-        source: { kind: 'skill_evolution', proposalId },
-        extraMetadata: { cognition_owned: true, cognition_source: 'formed' },
-        note: `Create skill ${skillId} (proposal ${proposalId})`,
-      });
-      writeJson(path.join(root, 'promotion.json'), {
-        schemaVersion: SKILL_EVOLUTION_VERSION, proposalId, file: 'SKILL.md',
-        version: result.record.version, revisionId: result.record.revisionId,
-        eval: evalResult, acknowledgedAt: acknowledgement.acknowledgedAt,
-        promotedAt: new Date().toISOString(), production_release_allowed: false,
-      });
-      const updated: SkillEvolutionProposal = {
-        ...proposal, eval: evalResult, status: 'promoted', promotionMode: 'human',
-        promotedVersion: result.record.version, promotedRevisionId: result.record.revisionId,
-        updatedAt: new Date().toISOString(),
-      };
-      writeJson(path.join(root, 'proposal.json'), updated);
-      const { invalidateSkills } = await import('../../model/core-agent/skill-registry');
-      await invalidateSkills();
-      return { promoted: true };
-    }
-    const liveSkill = await getCustomSkillForUser(userId, skillId);
-    if (!liveSkill?.dir) return { promoted: false, reason: 'skill is not installed' };
-    const live = await captureSkillTree(liveSkill.dir);
-    if (!proposal.baseManifestHash || live.manifestHash !== proposal.baseManifestHash) {
-      return { promoted: false, reason: 'base_changed' };
-    }
-    const result = await applySkillTreeVersion({
-      userId, skillId, files: snapshot.files, operation: 'evolution',
-      source: { kind: 'skill_evolution', proposalId },
-      expectedManifestHash: proposal.baseManifestHash,
-      ...(proposal.baseRevisionId ? { expectedCurrentRevisionId: proposal.baseRevisionId } : {}),
-      note: `Human promotion ${proposalId}`,
-    });
-    writeJson(path.join(root, 'promotion.json'), {
-      schemaVersion: SKILL_EVOLUTION_VERSION, proposalId, file: proposal.patch?.file || 'SKILL.md',
-      version: result.record.version, revisionId: result.record.revisionId,
-      eval: evalResult, acknowledgedAt: acknowledgement.acknowledgedAt,
-      promotedAt: new Date().toISOString(), production_release_allowed: false,
-    });
-    const updated: SkillEvolutionProposal = {
-      ...proposal, eval: evalResult, status: 'promoted', promotionMode: 'human',
-      promotedVersion: result.record.version, promotedRevisionId: result.record.revisionId,
-      updatedAt: new Date().toISOString(),
-    };
-    writeJson(path.join(root, 'proposal.json'), updated);
-    const { invalidateSkills } = await import('../../model/core-agent/skill-registry');
-    await invalidateSkills();
-    log.info('skill evolution promoted to live', { userId, skillId, proposalId, version: result.record.version });
-    return { promoted: true };
-  } catch (error) {
-    return { promoted: false, reason: (error as Error).message };
-  }
+  userId: string, skillId: string, proposalId: string,
+  acknowledgement: { acknowledgedAt: string }, options: SkillEvolutionPromoteOptions = {},
+): Promise<KstarSkillPromotionResult> {
+  return publishEvolution(userId, skillId, proposalId, acknowledgement, undefined, options);
 }
 
 export interface KstarSkillPromotionInput {
   cardId: string;
   reviewIds: string[];
+  /** KSTAR draft grant does not replace this existing explicit user action. */
+  acknowledgement?: { acknowledgedAt: string };
 }
-
 export interface KstarSkillPromotionResult {
-  promoted: boolean;
-  reason?: string;
-  version?: string;
-  revisionId?: string;
-  baseRevisionId?: string;
+  promoted: boolean; reason?: string; version?: string; revisionId?: string; baseRevisionId?: string;
 }
+export interface KstarSkillRollbackResult { rolledBack: boolean; reason?: string; version?: string }
 
-export interface KstarSkillRollbackResult {
-  rolledBack: boolean;
-  reason?: string;
-  version?: string;
-}
-
-/** KSTAR 直接晋升：staged 补丁过结构与安全复验后，以 evolution 版本落 live。
- * 预写 pre-image 版本，确保任何一次晋升都有可回滚的目标。 */
-export async function promoteSkillEvolutionForKstar(
-  userId: string,
-  skillId: string,
-  proposalId: string,
-  input: KstarSkillPromotionInput,
-  options: SkillEvolutionPromoteOptions = {},
-): Promise<KstarSkillPromotionResult> {
-  if (!safeId(userId) || !safeId(skillId) || !safeId(proposalId)) return { promoted: false, reason: 'invalid reference' };
+function assertConfirmed(userId: string, skillId: string, proposalId: string, prepared: EvolutionPreparation): SkillEvolutionProposal {
   const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
-  if (!proposal || proposal.status !== 'staged' || !proposal.stagedDir) {
-    return { promoted: false, reason: 'proposal is not staged' };
-  }
-  if (proposal.mode === 'create') {
-    const structure = validateMaterializedSkillPackage(proposal.stagedDir);
-    if (!structure.ok) return { promoted: false, reason: 'structure verification failed' };
-    const scan = options.scan ?? defaultScan;
-    const security = await scan(proposal.stagedDir);
-    if (security.blocked) return { promoted: false, reason: 'security verification blocked' };
-    const evalResult = await runSkillEvals({
-      userId, skillId, dir: proposal.stagedDir,
-      ...(options.evalModel ? { runModel: options.evalModel } : {}),
-      ...(options.modelCandidates?.length ? { modelCandidates: options.modelCandidates } : {}),
-    });
-    if (evalResult.status !== 'passed') {
-      writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'), {
-        ...proposal, eval: evalResult, updatedAt: new Date().toISOString(),
-      });
-      return { promoted: false, reason: `eval_not_passed:${evalResult.status}` };
-    }
-    try {
-      assertCustomSkillIdAvailableForUser(userId, skillId);
-      const staged = await captureSkillTree(proposal.stagedDir);
-      const result = await applySkillTreeVersion({
-        userId, skillId, files: staged.files, operation: 'install',
-        source: { kind: 'skill_evolution', proposalId, cardId: input.cardId, reviewIds: [...input.reviewIds] },
-        extraMetadata: { cognition_owned: true, cognition_source: 'formed' },
-        note: `KSTAR create ${input.cardId}`,
-      });
-      writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'promotion.json'), {
-        schemaVersion: SKILL_EVOLUTION_VERSION, proposalId, cardId: input.cardId,
-        reviewIds: input.reviewIds, file: 'SKILL.md', version: result.record.version,
-        revisionId: result.record.revisionId, eval: evalResult,
-        promotedAt: new Date().toISOString(), production_release_allowed: false,
-      });
-      const updated: SkillEvolutionProposal = {
-        ...proposal, status: 'promoted', cardId: input.cardId, reviewIds: [...input.reviewIds],
-        promotedVersion: result.record.version, promotedRevisionId: result.record.revisionId,
-        promotionMode: 'kstar', eval: evalResult, updatedAt: new Date().toISOString(),
-      };
-      writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'), updated);
-      await writeReviewDecision(userId, {
-        targetRef: `skill_evolution:${skillId}:${proposalId}`,
-        decisionType: 'accept', decision: 'create_skill_evolution', actor: 'system',
-        reason: `KSTAR skill creation card ${input.cardId}`,
-        modifiedContent: JSON.stringify({ version: result.record.version, revisionId: result.record.revisionId }),
-        idempotencyKey: `skill-creation-promote:${proposalId}:${result.record.revisionId}`,
-      }).catch(() => undefined);
-      return { promoted: true, version: result.record.version, revisionId: result.record.revisionId };
-    } catch (error) {
-      return { promoted: false, reason: (error as Error).message };
-    }
-  }
-  if (!isSelfBuiltSkillForUser(userId, skillId)) return { promoted: false, reason: 'only self-built skills may evolve' };
-  const quality = validateSkillDir(proposal.stagedDir);
-  if (!quality.ok) return { promoted: false, reason: 'structure verification failed' };
-  const scan = options.scan ?? defaultScan;
-  const security = await scan(proposal.stagedDir);
-  if (security.blocked) return { promoted: false, reason: 'security verification blocked' };
-  const evalResult = await runSkillEvals({
-    userId, skillId, dir: proposal.stagedDir,
-    ...(options.evalModel ? { runModel: options.evalModel } : {}),
-    ...(options.modelCandidates?.length ? { modelCandidates: options.modelCandidates } : {}),
+  if (!proposal || proposal.status !== 'confirmed') throw new Error('proposal is not confirmed');
+  if (proposal.id !== proposalId || proposal.ownerId !== userId || proposal.skillId !== skillId || proposal.preparedId !== prepared.id
+    || proposal.baseRevisionId !== prepared.baseRevisionId || proposal.baseManifestHash !== prepared.baseline?.manifestHash
+    || !proposal.gates?.length || !proposal.gates.every(gate => gate.ok)) throw new Error('evolution proposal binding changed');
+  const confirmation = readJson<Record<string, unknown>>(path.join(evolutionRoot(userId, skillId), proposalId, 'confirmation.json'));
+  if (!confirmation || confirmation.ownerId !== userId || confirmation.skillId !== skillId || confirmation.proposalId !== proposalId
+    || confirmation.preparedId !== prepared.id || confirmation.manifestHash !== proposal.stagedManifestHash
+    || !confirmation.interactionId || confirmation.promotionCeiling !== 'staged') throw new Error('confirmation record missing or changed');
+  return proposal;
+}
+function committedVersion(records: SkillVersionRecord[], prepared: EvolutionPreparation, proposalId: string, phase: 'promotion' | 'rollback'): SkillVersionRecord | undefined {
+  const matches = records.filter(row => row.source.proposalId === proposalId && row.source.evolutionPhase === phase
+    && row.source.evolutionMode === (prepared.source.kind === 'manual' ? 'human' : 'kstar')
+    && row.source.baseRevisionId === prepared.baseRevisionId
+    && (prepared.source.kind === 'manual' ? row.source.cardId === undefined
+      : phase === 'rollback' || row.source.cardId === prepared.source.provenance.cardId
+        && digest(row.source.reviewIds) === digest(prepared.source.provenance.reviewIds)));
+  if (matches.length > 1) throw new Error('ambiguous evolution commit');
+  const record = matches[0];
+  if (record && (!record.files || snapshotSkillFiles(record.files).manifestHash !== record.manifestHash
+    || !/^[a-f0-9]{64}$/.test(record.treeOwnershipHash || '') || !/^[a-f0-9]{64}$/.test(record.source.draftHash || '')
+    || (phase === 'promotion' ? record.operation !== (prepared.mode === 'create' ? 'install' : 'evolution') || record.source.kind !== 'skill_evolution'
+      : record.operation !== 'rollback' || record.source.kind !== 'rollback' || (!prepared.baseline || !prepared.baseline.files.every(file => record.files!.some(actual => actual.path === file.path && actual.contentHash === file.contentHash))))))
+    throw new Error('invalid actual evolution version receipt');
+  return record;
+}
+async function refreshCurrentOperationBindings(userId: string, skillId: string, record: SkillVersionRecord): Promise<void> {
+  await fileEditLock(path.join(customSkillDir(userId, skillId), '.cogseed-version-lock')).runExclusive(async () => {
+    const envelope = await readSkillVersionEnvelope(userId, skillId);
+    if (envelope.currentRevisionId !== record.revisionId) return;
+    const current = envelope.records.find(row => row.revisionId === record.revisionId);
+    if (!current || current.manifestHash !== record.manifestHash || current.version !== record.version) throw new Error('current skill version receipt changed');
+    // Unrecorded user edits are not authority to refresh a versioned binding.
+    let ownership: string;
+    try { ownership = skillTreeOwnershipHash(customSkillDir(userId, skillId)); }
+    catch { return; } // Unknown live bytes do not grant metadata-write authority.
+    if (ownership !== record.treeOwnershipHash) return;
+    const { refreshBindingsForSkill } = await import('../recall/skill-binding-service');
+    await refreshBindingsForSkill(userId, skillId, current.version, current.revisionId, current.manifestHash!);
   });
-  if (evalResult.status !== 'passed') {
-    const blocked: SkillEvolutionProposal = {
-      ...proposal, eval: evalResult, updatedAt: new Date().toISOString(),
-    };
-    writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'), blocked);
-    log.info('skill evolution blocked by eval', {
-      userId, skillId, proposalId, status: evalResult.status,
-    });
-    return { promoted: false, reason: `eval_not_passed:${evalResult.status}` };
-  }
-  const liveSkill = await getCustomSkillForUser(userId, skillId);
-  if (!liveSkill?.dir) return { promoted: false, reason: 'skill is not installed' };
+}
+async function finishPromotion(userId: string, prepared: EvolutionPreparation, proposalId: string, record: SkillVersionRecord): Promise<KstarSkillPromotionResult> {
+  const { skillId } = prepared;
+  const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
+  if (!proposal || !['confirmed', 'promoted', 'rolled_back'].includes(proposal.status)) throw new Error('proposal is terminal or paused');
+  if (proposal.status === 'rolled_back') return { promoted: true, version: record.version, revisionId: record.revisionId, baseRevisionId: prepared.baseRevisionId };
+  if (!await getCustomSkillForUser(userId, skillId)) throw new Error('committed skill tree unavailable; recovery cannot rewrite it');
+  const root = path.join(evolutionRoot(userId, skillId), proposalId);
+  const evalResult = readJson<SkillEvalResult>(path.join(root, 'eval.json'));
+  // Actual immutable target/version receipt precedes all derived proposal/card state.
+  writeJson(path.join(root, 'promotion.json'), { schemaVersion: 1, ownerId: userId, skillId, proposalId,
+    file: proposal.patch?.file || 'SKILL.md', source: record.source, version: record.version, revisionId: record.revisionId,
+    manifestHash: record.manifestHash, treeOwnershipHash: record.treeOwnershipHash,
+    baseRevisionId: prepared.baseRevisionId, baseManifestHash: prepared.baseline?.manifestHash,
+    ...(evalResult ? { eval: evalResult } : {}), acknowledgedAt: record.source.acknowledgedAt,
+    production_release_allowed: false, promotedAt: record.at });
+  await refreshCurrentOperationBindings(userId, skillId, record);
+  writeJson(path.join(root, 'proposal.json'), { ...proposal, status: 'promoted',
+    ...(prepared.source.kind === 'kstar' ? { cardId: prepared.source.provenance.cardId, reviewIds: prepared.source.provenance.reviewIds } : {}),
+    promotedVersion: record.version, promotedRevisionId: record.revisionId, promotedManifestHash: record.manifestHash,
+    ...(evalResult ? { eval: evalResult } : {}),
+    promotionMode: prepared.source.kind === 'manual' ? 'human' : 'kstar',
+    ...(prepared.source.kind === 'kstar' ? { regression: 'watching' } : {}), updatedAt: new Date().toISOString() });
+  await writeReviewDecision(userId, { targetRef: `skill_evolution:${skillId}:${proposalId}`, decisionType: 'accept',
+    decision: 'promote_skill_evolution', actor: 'user', modifiedContent: JSON.stringify({ version: record.version, revisionId: record.revisionId }),
+    idempotencyKey: `skill-evolution-promote:${proposalId}:${record.revisionId}` }).catch(() => log.warn('skill evolution promotion audit degraded', { skillId, proposalId }));
+  return { promoted: true, version: record.version, revisionId: record.revisionId, baseRevisionId: prepared.baseRevisionId };
+}
+interface SkillPublicationSnapshot {
+  proposal: SkillEvolutionProposal;
+  confirmedDir: string;
+  target: SkillTreeSnapshot;
+  confirmationHash: string;
+  guard: (phase?: 'before_swap' | 'after_swap') => Promise<void>;
+}
+type SkillPublicationAdmission = { kind: 'committed'; result: KstarSkillPromotionResult }
+  | { kind: 'evaluate'; snapshot: SkillPublicationSnapshot };
+
+async function publishEvolution(userId: string, skillId: string, proposalId: string,
+  acknowledgement: { acknowledgedAt: string } | undefined, kstar: KstarSkillPromotionInput | undefined,
+  options: SkillEvolutionPromoteOptions): Promise<KstarSkillPromotionResult> {
   try {
-    let live = await captureSkillTree(liveSkill.dir);
-    if (proposal.baseManifestHash && live.manifestHash !== proposal.baseManifestHash) {
-      return { promoted: false, reason: 'base_changed' };
-    }
-    let envelope = await readSkillVersionEnvelope(userId, skillId);
-    let current = envelope.records.find((record) => record.revisionId === envelope.currentRevisionId);
-    if (!current || current.manifestHash !== live.manifestHash) {
-      await applySkillTreeVersion({
-        userId, skillId, files: live.files,
-        operation: 'manual_edit',
-        source: { kind: 'manual_edit' },
-        note: 'Pre-image before KSTAR evolution',
-      });
-      live = await captureSkillTree(liveSkill.dir);
-      envelope = await readSkillVersionEnvelope(userId, skillId);
-      current = envelope.records.find((record) => record.revisionId === envelope.currentRevisionId);
-    }
-    if (!current) return { promoted: false, reason: 'pre-image version unavailable' };
-    const staged = await captureSkillTree(proposal.stagedDir);
-    const baseRevisionId = current.revisionId;
-    const baseManifestHash = current.manifestHash || live.manifestHash;
-    const result = await applySkillTreeVersion({
-      userId, skillId, files: staged.files,
-      operation: 'evolution',
-      source: {
-        kind: 'skill_evolution', proposalId, cardId: input.cardId,
-        reviewIds: [...input.reviewIds], baseRevisionId,
-      },
-      expectedManifestHash: live.manifestHash,
-      expectedCurrentRevisionId: envelope.currentRevisionId,
-      note: `KSTAR evolution ${input.cardId}`,
-      onVersionCommitted: async (record) => {
-        const { refreshBindingsForSkill } = await import('../recall/skill-binding-service');
-        await refreshBindingsForSkill(userId, skillId, record.version, record.revisionId, record.manifestHash || '');
-      },
-    });
-    writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'promotion.json'), {
-      schemaVersion: SKILL_EVOLUTION_VERSION,
-      proposalId,
-      cardId: input.cardId,
-      reviewIds: input.reviewIds,
-      file: proposal.patch?.file || 'SKILL.md',
-      version: result.record.version,
-      revisionId: result.record.revisionId,
-      baseRevisionId,
-      baseManifestHash,
-      eval: evalResult,
-      promotedAt: new Date().toISOString(),
-      production_release_allowed: false,
-    });
-    const updated: SkillEvolutionProposal = {
-      ...proposal,
-      status: 'promoted',
-      cardId: input.cardId,
-      reviewIds: [...input.reviewIds],
-      baseRevisionId,
-      baseManifestHash,
-      promotedVersion: result.record.version,
-      promotedRevisionId: result.record.revisionId,
-      promotionMode: 'kstar',
-      eval: evalResult,
-      updatedAt: new Date().toISOString(),
-    };
-    writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'), updated);
-    await writeReviewDecision(userId, {
-      targetRef: `skill_evolution:${skillId}:${proposalId}`,
-      decisionType: 'accept',
-      decision: 'promote_skill_evolution',
-      actor: 'system',
-      reason: `KSTAR evolution card ${input.cardId}`,
-      modifiedContent: JSON.stringify({ version: result.record.version, revisionId: result.record.revisionId }),
-      idempotencyKey: `skill-evolution-promote:${proposalId}:${result.record.revisionId}`,
-    }).catch((error) => {
-      log.warn('skill evolution promotion audit degraded', {
-        userId, skillId, proposalId, error: (error as Error).message,
-      });
-    });
-    log.info('skill evolution promoted by kstar', {
-      userId, skillId, proposalId, version: result.record.version, cardId: input.cardId,
-    });
-    return { promoted: true, version: result.record.version, revisionId: result.record.revisionId, baseRevisionId };
-  } catch (error) {
-    log.warn('skill evolution kstar promotion failed', {
-      userId, skillId, proposalId, error: (error as Error).message,
-    });
-    return { promoted: false, reason: (error as Error).message };
-  }
+    if (!acknowledgement || typeof acknowledgement.acknowledgedAt !== 'string' || !Number.isFinite(Date.parse(acknowledgement.acknowledgedAt)))
+      throw new Error('explicit user acknowledgement is required');
+    const acknowledgedAt = acknowledgement.acknowledgedAt;
+    const prepared = readProposalPreparation(userId, skillId, proposalId);
+    if (kstar && (prepared.source.kind !== 'kstar' || kstar.cardId !== prepared.source.provenance.cardId
+      || digest(kstar.reviewIds) !== digest(prepared.source.provenance.reviewIds))) throw new Error('KSTAR publication source mismatch');
+    const admission = await withEvolutionSource(userId, prepared.source, () => withProposalOwner<SkillPublicationAdmission>(userId, skillId, proposalId, async () => {
+      if (prepared.mode !== 'create') assertSelfBuilt(userId, skillId);
+      await assertSource(userId, prepared.source);
+      // Resolve an actual commit before any new scan/eval dispatch.
+      await recoverSkillVersionMutations(userId, skillId);
+      const envelope = await readSkillVersionEnvelope(userId, skillId);
+      const previousCommit = committedVersion(envelope.records, prepared, proposalId, 'promotion');
+      if (previousCommit) return { kind: 'committed', result: await finishPromotion(userId, prepared, proposalId, previousCommit) };
+      if (fs.existsSync(path.join(evolutionRoot(userId, skillId), proposalId, 'promotion.json'))
+        || readSkillEvolutionProposal(userId, skillId, proposalId)?.status === 'promoted') throw new Error('actual committed version unavailable; cannot publish again');
+      if (prepared.mode === 'create') assertCustomSkillIdAvailableForUser(userId, skillId);
+      else assertSelfBuilt(userId, skillId);
+      await assertSource(userId, prepared.source);
+      if (prepared.mode !== 'create' && !envelope.records.some(row => row.revisionId === prepared.baseRevisionId && row.manifestHash === prepared.baseline.manifestHash))
+        throw new Error('initial baseline version unavailable');
+      const proposal = assertConfirmed(userId, skillId, proposalId, prepared);
+      const confirmedDir = path.join(evolutionRoot(userId, skillId), proposalId, 'confirmed');
+      const target = await captureSkillTree(confirmedDir);
+      if (target.manifestHash !== proposal.stagedManifestHash) throw new Error('confirmed content changed');
+      const confirmationFile = path.join(evolutionRoot(userId, skillId), proposalId, 'confirmation.json');
+      const confirmationHash = digest(fs.readFileSync(confirmationFile, 'utf8'));
+      const proposalHash = digest(proposal);
+      const guard = async (phase: 'before_swap' | 'after_swap' = 'before_swap') => {
+        if (prepared.mode === 'create') {
+          // The custom target legitimately exists after swap. The writer retains
+          // its marketplace-only check through admission and version append.
+          if (phase === 'before_swap') assertCustomSkillIdAvailableForUser(userId, skillId);
+        } else assertSelfBuilt(userId, skillId);
+        await assertSource(userId, prepared.source);
+        if (digest(readProposalPreparation(userId, skillId, proposalId)) !== digest(prepared)
+          || digest(assertConfirmed(userId, skillId, proposalId, prepared)) !== proposalHash
+          || digest(fs.readFileSync(confirmationFile, 'utf8')) !== confirmationHash
+          || (await captureSkillTree(confirmedDir)).manifestHash !== target.manifestHash) throw new Error('evolution source or confirmation changed during scan or eval');
+      };
+      if (!(proposal.files ? validateMaterializedSkillPackage(confirmedDir) : validateSkillDir(confirmedDir)).ok) throw new Error('structure re-verification failed');
+      const security = await (options.scan ?? defaultScan)(confirmedDir);
+      if (security.blocked) throw new Error('security re-verification blocked');
+      await guard();
+      return { kind: 'evaluate', snapshot: { proposal, confirmedDir, target, confirmationHash, guard } };
+    }));
+    if (admission.kind === 'committed') return admission.result;
+    const { proposal, confirmedDir, target, confirmationHash, guard } = admission.snapshot;
+    // No transition/grant/source/proposal/skill owner crosses model work. Normal
+    // pause/revoke APIs can commit while eval waits; they are revalidated below.
+    const evalResult = await runSkillEvals({ userId, skillId, dir: confirmedDir,
+      ...(options.evalModel ? { runModel: options.evalModel } : {}),
+      ...(options.modelCandidates?.length ? { modelCandidates: options.modelCandidates } : {}) });
+    // Reacquire in the established order: transition -> grant/sources ->
+    // proposal -> skill mutation -> version store. Never invert via a held proposal.
+    return await withEvolutionSource(userId, prepared.source, () => withProposalOwner(userId, skillId, proposalId, async () => {
+      if (prepared.mode !== 'create') assertSelfBuilt(userId, skillId);
+      await assertSource(userId, prepared.source);
+      await recoverSkillVersionMutations(userId, skillId);
+      const envelope = await readSkillVersionEnvelope(userId, skillId);
+      const concurrentCommit = committedVersion(envelope.records, prepared, proposalId, 'promotion');
+      if (concurrentCommit) return finishPromotion(userId, prepared, proposalId, concurrentCommit);
+      await guard();
+      writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'eval.json'), evalResult);
+      // KSTAR still requires passed evals; human publication retains its explicit escape hatch.
+      if (prepared.source.kind === 'kstar' && evalResult.status !== 'passed') {
+        writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'), { ...proposal, eval: evalResult, updatedAt: new Date().toISOString() });
+        return { promoted: false, reason: `eval_not_passed:${evalResult.status}` };
+      }
+      const source: SkillVersionSource = { kind: 'skill_evolution', proposalId, baseRevisionId: prepared.baseRevisionId, acknowledgedAt,
+        evolutionMode: prepared.source.kind === 'manual' ? 'human' : 'kstar', evolutionPhase: 'promotion',
+        draftHash: target.manifestHash, runId: 'ack-' + digest({ userId, skillId, proposalId, confirmationHash, acknowledgedAt }), ...(prepared.source.kind === 'kstar'
+          ? { cardId: prepared.source.provenance.cardId, reviewIds: prepared.source.provenance.reviewIds } : {}) };
+      const result = await applySkillTreeVersion({ userId, skillId, files: target.files, operation: prepared.mode === 'create' ? 'install' : 'evolution', source,
+        ...(prepared.mode === 'create' ? { requireAbsent: true, expectedCurrentRevisionId: prepared.expectedCurrentRevisionId,
+          extraMetadata: { cognition_owned: true, cognition_source: 'formed' } }
+          : { expectedManifestHash: prepared.baseline.manifestHash, expectedCurrentRevisionId: prepared.baseRevisionId,
+            expectedTreeOwnershipHash: prepared.treeOwnershipHash }), preserveCommittedVersion: true, beforeMutation: guard });
+      return finishPromotion(userId, prepared, proposalId, result.record);
+    }));
+  } catch (error) { return { promoted: false, reason: (error as Error).message }; }
 }
 
-/** 回归回滚：恢复到晋升前版本；人工编辑后 manifest 不一致时拒绝覆盖。 */
-export async function rollbackSkillEvolutionForKstar(
-  userId: string,
-  skillId: string,
-  proposalId: string,
-  reason: string,
-): Promise<KstarSkillRollbackResult> {
-  if (!safeId(userId) || !safeId(skillId) || !safeId(proposalId)) return { rolledBack: false, reason: 'invalid reference' };
+/** Reconcile existing actual commits only. No acknowledgement, new mutation or model dispatch.
+ * The Task4A owner validates preparation/source and uses its existing journal/version receipts. */
+export async function reconcileSkillEvolutionForKstar(userId: string, skillId: string, proposalId: string,
+  input: Pick<KstarSkillPromotionInput, 'cardId' | 'reviewIds'>): Promise<KstarSkillPromotionResult | null> {
+  const prepared = readProposalPreparation(userId, skillId, proposalId);
+  if (prepared.source.kind !== 'kstar' || input.cardId !== prepared.source.provenance.cardId
+    || digest(input.reviewIds) !== digest(prepared.source.provenance.reviewIds)) throw new Error('KSTAR publication source mismatch');
+  return withEvolutionSource(userId, prepared.source, () => withProposalOwner(userId, skillId, proposalId, async () => {
+    if (prepared.mode !== 'create') assertSelfBuilt(userId, skillId);
+    await assertSource(userId, prepared.source);
+    await recoverSkillVersionMutations(userId, skillId);
+    const envelope = await readSkillVersionEnvelope(userId, skillId);
+    const commit = committedVersion(envelope.records, prepared, proposalId, 'promotion');
+    if (commit) return finishPromotion(userId, prepared, proposalId, commit);
+    const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
+    if (proposal?.status === 'promoted') throw new Error('actual committed version unavailable');
+    return null;
+  }));
+}
+
+export async function promoteSkillEvolutionForKstar(userId: string, skillId: string, proposalId: string,
+  input: KstarSkillPromotionInput, options: SkillEvolutionPromoteOptions = {}): Promise<KstarSkillPromotionResult> {
+  return publishEvolution(userId, skillId, proposalId, input.acknowledgement, input, options);
+}
+
+async function finishRollback(userId: string, prepared: EvolutionPreparation, proposalId: string,
+  promoted: SkillVersionRecord, record: SkillVersionRecord, reason: string): Promise<KstarSkillRollbackResult> {
+  const { skillId } = prepared;
   const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
-  if (!proposal || proposal.status !== 'promoted') {
-    return { rolledBack: false, reason: 'proposal is not a promoted evolution' };
-  }
-  if (proposal.mode === 'create') {
-    const liveSkill = await getCustomSkillForUser(userId, skillId);
-    if (!liveSkill?.dir) return { rolledBack: false, reason: 'skill is not installed' };
+  if (!proposal || !['promoted', 'rolled_back'].includes(proposal.status)) throw new Error('proposal is not a promoted evolution');
+  const root = path.join(evolutionRoot(userId, skillId), proposalId);
+  if (!await getCustomSkillForUser(userId, skillId)) throw new Error('committed rollback tree unavailable; recovery cannot rewrite it');
+  writeJson(path.join(root, 'rollback.json'), { schemaVersion: 1, ownerId: userId, skillId, proposalId,
+    source: record.source, restoredFromVersion: promoted.revisionId, version: record.version, revisionId: record.revisionId,
+    manifestHash: record.manifestHash, reason: reason.slice(0, 2_000), rolledBackAt: record.at });
+  await refreshCurrentOperationBindings(userId, skillId, record);
+  writeJson(path.join(root, 'proposal.json'), { ...proposal, status: 'rolled_back', regression: 'rolled_back', updatedAt: new Date().toISOString() });
+  await writeReviewDecision(userId, { targetRef: `skill_evolution:${skillId}:${proposalId}`, decisionType: 'reject',
+    decision: 'rollback_skill_evolution', actor: 'system', reason: reason.slice(0, 2_000),
+    idempotencyKey: `skill-evolution-rollback:${proposalId}:${record.revisionId}` }).catch(() => log.warn('skill evolution rollback audit degraded', { skillId, proposalId }));
+  return { rolledBack: true, version: record.version };
+}
+
+async function finishCreationRollback(userId: string, skillId: string, proposalId: string,
+  promoted: SkillVersionRecord, reason: string): Promise<KstarSkillRollbackResult> {
+  const root = path.join(evolutionRoot(userId, skillId), proposalId);
+  const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
+  if (!proposal || !['promoted', 'rolled_back'].includes(proposal.status)) throw new Error('proposal is not a promoted creation');
+  await fileEditLock(path.join(customSkillDir(userId, skillId), '.cogseed-version-lock')).runExclusive(async () => {
+    if (await getCustomSkillForUser(userId, skillId)) return;
+    await editCognitionDocument(userId, doc => {
+      const record = doc.ontology?.records[skillReferenceId(skillId)];
+      if (!record || record.kind !== 'reference' || record.status === 'archived') return false;
+      const at = new Date().toISOString();
+      doc.ontology!.records[record.id] = { ...record, status: 'archived', version: record.version + 1, updatedAt: at };
+      doc.updatedAt = at;
+    });
+  });
+  writeJson(path.join(root, 'rollback.json'), { schemaVersion: 1, ownerId: userId, skillId, proposalId,
+    restoredFromVersion: promoted.revisionId, version: promoted.version, reason: reason.slice(0, 2_000), rolledBackAt: new Date().toISOString() });
+  writeJson(path.join(root, 'proposal.json'), { ...proposal, status: 'rolled_back', regression: 'rolled_back', updatedAt: new Date().toISOString() });
+  await writeReviewDecision(userId, { targetRef: `skill_evolution:${skillId}:${proposalId}`, decisionType: 'reject',
+    decision: 'rollback_skill_creation', actor: 'system', reason: reason.slice(0, 2_000),
+    idempotencyKey: `skill-creation-rollback:${proposalId}:${promoted.revisionId}` }).catch(() => log.warn('skill creation rollback audit degraded', { skillId, proposalId }));
+  return { rolledBack: true, version: promoted.version };
+}
+
+/** Existing actual rollback only: never selects a proposal or invokes the tree writer.
+ * The source/target caller must already hold its durable regression binding. */
+export async function reconcileSkillEvolutionRollbackForKstar(userId: string, skillId: string, proposalId: string,
+  input: { promotedRevisionId: string; reason: string }): Promise<KstarSkillRollbackResult | null> {
+  const prepared = readProposalPreparation(userId, skillId, proposalId);
+  return withEvolutionSource(userId, prepared.source, () => withProposalOwner(userId, skillId, proposalId, async () => {
     const envelope = await readSkillVersionEnvelope(userId, skillId);
-    if (!proposal.promotedRevisionId || envelope.currentRevisionId !== proposal.promotedRevisionId) {
-      return { rolledBack: false, reason: 'skill changed since creation' };
+    const promoted = committedVersion(envelope.records, prepared, proposalId, 'promotion');
+    if (!promoted || promoted.revisionId !== input.promotedRevisionId) throw new Error('promoted evolution binding changed');
+    if (prepared.mode === 'create') {
+      const retired = await retireCreatedSkillTreeVersion({ userId, skillId, proposalId, promoted, reason: input.reason, receiptsOnly: true });
+      return retired ? finishCreationRollback(userId, skillId, proposalId, promoted, input.reason) : null;
     }
-    try {
-      await unmarkSkillCognitionForUser(userId, skillId);
-      const deleted = await deleteCustomSkillForUser(userId, skillId);
-      if (!deleted) return { rolledBack: false, reason: 'skill delete failed' };
-      const retired = await readSkillVersionEnvelope(userId, skillId);
-      retired.retirement = { at: new Date().toISOString(), reason: reason.slice(0, 2_000), proposalId };
-      await writeSkillVersionEnvelope(userId, skillId, retired);
-      const root = path.join(evolutionRoot(userId, skillId), proposalId);
-      writeJson(path.join(root, 'rollback.json'), {
-        schemaVersion: SKILL_EVOLUTION_VERSION, proposalId, cardId: proposal.cardId,
-        restoredFromVersion: proposal.promotedRevisionId, version: proposal.promotedVersion,
-        reason: reason.slice(0, 2_000), rolledBackAt: new Date().toISOString(),
-      });
-      const updated: SkillEvolutionProposal = { ...proposal, status: 'rolled_back', updatedAt: new Date().toISOString() };
-      writeJson(path.join(root, 'proposal.json'), updated);
-      await writeReviewDecision(userId, {
-        targetRef: `skill_evolution:${skillId}:${proposalId}`,
-        decisionType: 'reject', decision: 'rollback_skill_creation', actor: 'system',
-        reason: reason.slice(0, 2_000),
-        idempotencyKey: `skill-creation-rollback:${proposalId}:${proposal.promotedRevisionId}`,
-      }).catch(() => undefined);
-      return { rolledBack: true, version: proposal.promotedVersion };
-    } catch (error) {
-      return { rolledBack: false, reason: (error as Error).message };
-    }
-  }
-  if (!proposal.baseRevisionId) {
-    return { rolledBack: false, reason: 'proposal is not a promoted evolution' };
-  }
-  const liveSkill = await getCustomSkillForUser(userId, skillId);
-  if (!liveSkill?.dir) return { rolledBack: false, reason: 'skill is not installed' };
+    const record = committedVersion(envelope.records, prepared, proposalId, 'rollback');
+    if (!record) return null;
+    await recoverSkillVersionMutations(userId, skillId);
+    return finishRollback(userId, prepared, proposalId, promoted, record, input.reason);
+  }));
+}
+
+/** Automatic regression rollback owns only the exact actual promoted tree.
+ * Recovery resolves immutable version/source receipts before another write. */
+export async function rollbackSkillEvolutionForKstar(userId: string, skillId: string, proposalId: string,
+  reason: string): Promise<KstarSkillRollbackResult> {
   try {
-    const live = await captureSkillTree(liveSkill.dir);
-    const envelope = await readSkillVersionEnvelope(userId, skillId);
-    const result = await rollbackSkillToVersion(userId, {
-      skillId,
-      version: proposal.baseRevisionId,
-      expectedManifestHash: live.manifestHash,
-      expectedCurrentRevisionId: envelope.currentRevisionId,
-    });
-    const root = path.join(evolutionRoot(userId, skillId), proposalId);
-    writeJson(path.join(root, 'rollback.json'), {
-      schemaVersion: SKILL_EVOLUTION_VERSION,
-      proposalId,
-      cardId: proposal.cardId,
-      restoredFromVersion: proposal.baseRevisionId,
-      version: result.version,
-      reason: reason.slice(0, 2_000),
-      rolledBackAt: new Date().toISOString(),
-    });
-    const updated: SkillEvolutionProposal = {
-      ...proposal,
-      status: 'rolled_back',
-      updatedAt: new Date().toISOString(),
-    };
-    writeJson(path.join(root, 'proposal.json'), updated);
-    await writeReviewDecision(userId, {
-      targetRef: `skill_evolution:${skillId}:${proposalId}`,
-      decisionType: 'reject',
-      decision: 'rollback_skill_evolution',
-      actor: 'system',
-      reason: reason.slice(0, 2_000),
-      idempotencyKey: `skill-evolution-rollback:${proposalId}:${result.version}`,
-    }).catch((error) => {
-      log.warn('skill evolution rollback audit degraded', {
-        userId, skillId, proposalId, error: (error as Error).message,
-      });
-    });
-    log.info('skill evolution rolled back by kstar', {
-      userId, skillId, proposalId, version: result.version, reason,
-    });
-    return { rolledBack: true, version: result.version };
-  } catch (error) {
-    log.warn('skill evolution kstar rollback failed', {
-      userId, skillId, proposalId, error: (error as Error).message,
-    });
-    return { rolledBack: false, reason: (error as Error).message };
-  }
+    const prepared = readProposalPreparation(userId, skillId, proposalId);
+    return await withEvolutionSource(userId, prepared.source, () => withProposalOwner(userId, skillId, proposalId, async () => {
+      await recoverSkillVersionMutations(userId, skillId);
+      const envelope = await readSkillVersionEnvelope(userId, skillId);
+      const promoted = committedVersion(envelope.records, prepared, proposalId, 'promotion');
+      if (!promoted) throw new Error('actual promoted version unavailable');
+      const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
+      if (!proposal || !['promoted', 'rolled_back'].includes(proposal.status)) throw new Error('proposal is not a promoted evolution');
+      if (prepared.mode === 'create') {
+        await retireCreatedSkillTreeVersion({ userId, skillId, proposalId, promoted, reason });
+        return finishCreationRollback(userId, skillId, proposalId, promoted, reason);
+      }
+      let record = committedVersion(envelope.records, prepared, proposalId, 'rollback');
+      const root = path.join(evolutionRoot(userId, skillId), proposalId);
+      if (!record) {
+        if (proposal.status === 'rolled_back' || fs.existsSync(path.join(root, 'rollback.json'))) throw new Error('actual rollback version unavailable; cannot write again');
+        const guard = async () => {
+          assertSelfBuilt(userId, skillId);
+          const latest = readSkillEvolutionProposal(userId, skillId, proposalId);
+          if (!latest || latest.status !== 'promoted' || latest.promotedRevisionId !== promoted.revisionId
+            || latest.promotedVersion !== promoted.version || latest.promotedManifestHash !== promoted.manifestHash)
+            throw new Error('promoted evolution binding changed');
+        };
+        // No generic rollback pre-image path: it can bless later edits as authority.
+        const result = await applySkillTreeVersion({ userId, skillId, files: prepared.baseline.files, operation: 'rollback',
+          source: { kind: 'rollback', proposalId, baseRevisionId: prepared.baseRevisionId, restoredFromVersion: promoted.revisionId,
+            evolutionMode: prepared.source.kind === 'manual' ? 'human' : 'kstar', evolutionPhase: 'rollback', draftHash: prepared.baseline.manifestHash },
+          expectedManifestHash: promoted.manifestHash, expectedCurrentRevisionId: promoted.revisionId,
+          expectedTreeOwnershipHash: promoted.treeOwnershipHash, preserveCommittedVersion: true, beforeMutation: guard });
+        record = result.record;
+      }
+      return finishRollback(userId, prepared, proposalId, promoted, record, reason);
+    }));
+  } catch (error) { return { rolledBack: false, reason: (error as Error).message }; }
 }

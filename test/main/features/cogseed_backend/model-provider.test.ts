@@ -560,3 +560,38 @@ describe('CogSeed OpenAI Responses Model Provider', () => {
   });
 });
 });
+
+describe('Runtime provider cache capability', () => {
+  it('adds an Anthropic cache breakpoint only for an explicit profile capability', async () => {
+    for (const cacheMode of ['explicit', undefined] as const) {
+      let body: Record<string, unknown> = {};
+      const provider = createCogSeedAnthropicProvider({
+        resolveProfile: async () => ({ ...PROFILE, protocol: 'anthropic', ...(cacheMode ? { cacheMode } : {}) }),
+        fetchImpl: async (_url, init) => { body = JSON.parse(String(init?.body)); return sseResponse([]); },
+      });
+      await collect(provider(REQUEST));
+      if (cacheMode === 'explicit') {
+        expect(body.system).toEqual([{ type: 'text', text: REQUEST.systemPrompt, cache_control: { type: 'ephemeral' } }]);
+      } else {
+        expect(body.system).toBe(REQUEST.systemPrompt);
+      }
+    }
+  });
+
+  it.each([
+    ['openai-completions', createCogSeedOpenAICompatibleProvider],
+    ['openai-responses', createCogSeedOpenAIResponsesProvider],
+    ['gemini', createCogSeedGeminiProvider],
+  ] as const)('never sends cache_control on %s', async (protocol, factory) => {
+    let raw = '';
+    const provider = factory({
+      resolveProfile: async () => ({ ...PROFILE, protocol }),
+      fetchImpl: async (_url, init) => {
+        raw = String(init?.body ?? '');
+        return sseResponse(protocol === 'openai-responses' ? ['data: {"type":"response.completed"}\n\n'] : []);
+      },
+    });
+    await collect(provider(REQUEST));
+    expect(raw, raw.slice(0, 800)).not.toContain('cache_control');
+  });
+});

@@ -3058,6 +3058,7 @@
           bodyHtml: nightlyBody,
         })}
         ${runtimeCard}
+        ${NS.assetSettings.kstarDraftControls()}
         ${NS.assetSettings.runSettingsCard({ id: 'ca-settings-run' })}
       </div>
     </div></section>`;

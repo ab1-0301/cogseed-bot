@@ -2,7 +2,7 @@
  * 结晶授权门：按写路径分档，而不是按域或风险分档。
  *
  * 同步任务写（用户明确指令触发的本体/SKILL 修改）执行中即时保存；
- * KSTAR 复盘取证后的内容写自动保存，结构写保留一次人工确认；
+ * KSTAR 复盘取证后的内容/结构草稿均保留人工确认；
  * 其余异步回流一律进认知资产审批，不自动晋升。
  *
  * 这是决策层，不是交互层：调用方拿到 level 后复用既有审批清单，
@@ -39,12 +39,7 @@ export function decideCrystallizationGate(input: CrystallizationGateInput): Crys
     if (risk === 'high' && !input.hasEvidence) {
       return { level: 'blocked', reason: 'KSTAR 高风险且无可核验证据' };
     }
-    if (input.structural === true || risk === 'high') {
-      return { level: 'confirm', reason: 'KSTAR 本体结构或高风险变更需要一次人工确认' };
-    }
-    return input.hasEvidence
-      ? { level: 'auto', reason: 'KSTAR 复盘取证后的本体内容写，自动保存' }
-      : { level: 'confirm', reason: 'KSTAR 本体内容缺少证据，进入审批' };
+    return { level: 'confirm', reason: 'KSTAR 草稿需要人工确认；来源证明不授权永久写入' };
   }
   if (risk === 'high' && !input.hasEvidence) {
     return { level: 'blocked', reason: '高风险且无可核验证据' };

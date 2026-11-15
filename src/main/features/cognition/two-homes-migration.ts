@@ -24,6 +24,9 @@ import {
 } from '../cognition_kernel/object-model';
 import { emptyOntologyDocument, type OntologyRecord } from './ontology/model';
 import { ensureSkillSkeleton } from '../skill_skeleton';
+import { isDeepStrictEqual } from 'node:util';
+import { appendMigrationJournalEntry, createMigrationPhaseEntry } from '../cogseed_backend/migration-journal';
+import { assertSkillReference, assertSkillTarget, readMigrationJson, acquireAssetMigrationLease } from './asset-migration-integrity';
 import { shadowCompareTwoHomes } from './two-homes-shadow';
 
 const log = createLogger('cognition.two-homes-migration');
@@ -129,7 +132,7 @@ function standardSkillBody(asset: Record<string, unknown>): string {
     '## 模板正文',
     '',
     skillBody(String(asset.statement ?? '')),
-  ].join('\n\n').slice(0, 16_000);
+  ].join('\n\n');
 }
 
 function escapeFrontmatter(value: string): string {
@@ -241,8 +244,9 @@ function markMigratedCognitionMeta(dir: string): void {
   let current: Record<string, unknown> = {};
   try {
     const parsed = JSON.parse(fs.readFileSync(meta, 'utf8'));
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) current = parsed as Record<string, unknown>;
-  } catch { /* missing or broken sidecar */ }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('unresolved migrated skill metadata');
+    current = parsed as Record<string, unknown>;
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   if (current.cognition_owned === true && current.cognition_source === 'migrated') return;
   writeJsonAtomic(meta, {
     ...current,
@@ -313,7 +317,19 @@ function plan(uid: string, doc: CognitionStoreDocument): {
   };
 }
 
-export async function migrateCognitionTwoHomes(
+/** Same transition and existing cross-process lease for plan through cutover.
+ * A migration never evicts a live or unresolved lease, regardless of age. */
+export async function migrateCognitionTwoHomes(uid: string, options: { dryRun: boolean }): Promise<TwoHomesMigrationReport> {
+  assertUid(uid);
+  return withCognitionTransition(uid, async () => {
+    if (options.dryRun) return migrateCognitionTwoHomesLocked(uid, options);
+    const lease = await acquireAssetMigrationLease(uid);
+    try { await lease.assertOwned(); return await migrateCognitionTwoHomesLocked(uid, options); }
+    finally { await lease.release(); }
+  });
+}
+
+async function migrateCognitionTwoHomesLocked(
   uid: string,
   options: { dryRun: boolean },
 ): Promise<TwoHomesMigrationReport> {
@@ -335,22 +351,6 @@ export async function migrateCognitionTwoHomes(
   };
   if (!c) { base.errors.push('missing cognition compatibility state'); return base; }
   if (c.mode !== 'unified') { base.errors.push(`compatibility mode is ${c.mode}; require unified`); return base; }
-  if (c.twoHomes) {
-    base.alreadyMigrated = true;
-    // 迁移已生效但 marker 可能因崩溃/写失败缺失；补写 marker 便于下次复核。
-    if (!options.dryRun && !fs.existsSync(twoHomesMigrationMarkerPath(uid))) {
-      base.backupDir = latestBackupDir(uid);
-      writeJsonAtomic(twoHomesMigrationMarkerPath(uid), {
-        version: TWO_HOMES_MIGRATION_VERSION,
-        at: c.twoHomes.at,
-        alreadyMigrated: true,
-        backupDir: base.backupDir,
-        report: base,
-      });
-    }
-    return base;
-  }
-
   const { baseline, assets, candidates, skillAssets, diskSkills } = plan(uid, doc);
   base.assets.total = Object.keys(assets).length;
   base.candidates.total = Object.keys(candidates).length;
@@ -370,11 +370,43 @@ export async function migrateCognitionTwoHomes(
     return base;
   }
 
-  const backupDir = path.join(userCloudRoot(uid), `cognition-two-homes-backup-${stamp()}`);
+  type Item = { status: 'pending' | 'success' | 'error'; source: Record<string, unknown>; skillId: string; error?: string };
+  type Ledger = { version: 2; uid: string; complete: boolean; backupDir: string; baselinePath: string; items: Record<string, Item> };
+  let prior: Ledger | undefined;
   try {
-    for (const dir of ['cognition', 'recall', 'skills']) copyTree(path.join(userCloudRoot(uid), dir), path.join(backupDir, dir));
+    const raw = readMigrationJson(twoHomesMigrationMarkerPath(uid)) as (Omit<Ledger, 'version'> & { version: number }) | undefined;
+    if (raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))) throw new Error('invalid two-homes ledger');
+    if (raw && raw.version === 2) {
+      if (raw.uid !== uid || !raw.items || typeof raw.complete !== 'boolean' || !raw.backupDir || !raw.baselinePath)
+        throw new Error('invalid two-homes ledger');
+      prior = raw as Ledger;
+      if (c.assetRetirement && c.twoHomes && prior.complete) {
+        if (!isDeepStrictEqual([...c.twoHomes.migratedAssetIds].sort(), Object.keys(prior.items).sort())) throw new Error('retired two-homes inventory mismatch');
+        for (const [id, item] of Object.entries(prior.items)) {
+          if (item.status !== 'success' || item.source.id !== id || item.skillId !== templateSkillSlug(item.source)) throw new Error('invalid retired two-homes mapping');
+          assertSkillTarget(uid, doc, item.source, item.skillId, twoHomesSkillMd(item.source));
+        }
+        return base;
+      }
+      if (Object.keys(prior.items).length !== skillAssets.length) throw new Error('two-homes source inventory changed');
+      for (const asset of skillAssets) {
+        const item = prior.items[String(asset.id)];
+        if (!item || !isDeepStrictEqual(item.source, asset) || item.skillId !== templateSkillSlug(asset)
+          || !['pending', 'success', 'error'].includes(item.status)) throw new Error('two-homes source correspondence changed');
+      }
+    } else if (raw && raw.version !== 1) throw new Error('unsupported two-homes ledger');
+    if (c.twoHomes && prior?.complete) {
+      for (const asset of skillAssets) assertSkillTarget(uid, doc, asset, templateSkillSlug(asset), twoHomesSkillMd(asset));
+      if (skillAssets.some(asset => !c.twoHomes!.migratedAssetIds.includes(String(asset.id)))) base.alreadyMigrated = false;
+      else if (prior?.complete) return base;
+    }
+  } catch (error) { base.errors.push((error as Error).message); return base; }
+
+  const backupDir = prior?.backupDir ?? path.join(userCloudRoot(uid), `cognition-two-homes-backup-${stamp()}`);
+  try {
+    if (!prior) for (const dir of ['cognition', 'recall', 'skills']) copyTree(path.join(userCloudRoot(uid), dir), path.join(backupDir, dir));
     const baselinePath = path.join(backupDir, 'baseline.json');
-    writeJsonAtomic(baselinePath, baseline);
+    if (!prior) writeJsonAtomic(baselinePath, baseline);
     base.backupDir = backupDir;
     base.baselinePath = baselinePath;
   } catch (error) {
@@ -382,6 +414,15 @@ export async function migrateCognitionTwoHomes(
     return base;
   }
 
+  const ledger: Ledger = prior ?? { version: 2, uid, complete: false, backupDir,
+    baselinePath: base.baselinePath!, items: Object.fromEntries(skillAssets.map(asset => [String(asset.id), {
+      status: 'pending', source: asset, skillId: templateSkillSlug(asset),
+    }])) };
+  const persist = () => writeJsonAtomic(twoHomesMigrationMarkerPath(uid), { ...ledger, at, report: base });
+  const journal = twoHomesMigrationMarkerPath(uid) + '.journal.json';
+  const scope = { userId: uid, sourceSessionId: 'legacy-assets', targetSessionId: 'two-homes', sourceSchemaVersion: 1, targetSchemaVersion: 2 };
+  persist();
+  await appendMigrationJournalEntry(journal, createMigrationPhaseEntry(scope, 'write', 'running', at, { items: ledger.items }));
   // 先写 SKILL 正文；失败项不阻断其他资产，最终报告列出。
   const successfulSkillIds = new Set<string>();
   const assetToSlug = new Map<string, string>();
@@ -391,7 +432,7 @@ export async function migrateCognitionTwoHomes(
     if (result.skillId) assetToSlug.set(id, result.skillId);
     if (result.status === 'created') base.skillPackages.created.push(result.skillId ?? id);
     else if (result.status === 'skipped') base.skillPackages.skipped.push(result.skillId ?? id);
-    else { base.skillPackages.failed.push(id); base.errors.push(result.error ?? `skill package failed: ${id}`); continue; }
+    else { base.skillPackages.failed.push(id); base.errors.push(result.error ?? `skill package failed: ${id}`); ledger.items[id].status = 'error'; ledger.items[id].error = result.error; persist(); continue; }
     successfulSkillIds.add(id);
   }
 
@@ -400,19 +441,11 @@ export async function migrateCognitionTwoHomes(
       await editCognitionDocument(uid, (draft) => {
         const compatibility = draft.compatibility;
         if (!compatibility) throw new Error('missing compatibility state');
-        if (compatibility.twoHomes) return false;
+        if (!isDeepStrictEqual(compatibility.records['ability-assets'], assets)) throw new Error('two-homes source changed before commit');
         draft.homes = normalizeHomeRegistry(draft.homes);
         const ontology = draft.ontology ?? emptyOntologyDocument(uid);
         if (!ontology.records[TWO_HOMES_SKILLS_MODULE_ID]) {
           ontology.records[TWO_HOMES_SKILLS_MODULE_ID] = moduleRecord(uid, at);
-        }
-        for (const [id, object] of Object.entries(draft.objects)) {
-          const resolved = resolveHome(object.home);
-          if (resolved === 'ontology') { object.home = 'ontology'; base.objects.retained.push(id); continue; }
-          if (resolved === 'skill' && successfulSkillIds.has(id)) {
-            delete draft.objects[id];
-            base.objects.removed.push(id);
-          }
         }
         const skillEntries = skillAssets
           .filter((asset) => successfulSkillIds.has(String(asset.id)))
@@ -424,12 +457,31 @@ export async function migrateCognitionTwoHomes(
           }));
         for (const entry of skillEntries) {
           const ref = referenceRecord({ uid, at, ...entry });
-          if (ontology.records[ref.id]) { base.references.skipped.push(entry.skillId); continue; }
-          ontology.records[ref.id] = ref;
-          base.references.created.push(entry.skillId);
+          const existing = ontology.records[ref.id];
+          if (!existing) ontology.records[ref.id] = ref;
+          try {
+            assertSkillReference({ ...draft, ontology }, assets[entry.assetId], entry.skillId);
+            if (existing) base.references.skipped.push(entry.skillId);
+            else base.references.created.push(entry.skillId);
+            ledger.items[entry.assetId].status = 'success'; delete ledger.items[entry.assetId].error;
+          } catch (error) {
+            if (!existing) delete ontology.records[ref.id];
+            base.references.failed.push(entry.skillId); base.errors.push((error as Error).message);
+            ledger.items[entry.assetId].status = 'error'; ledger.items[entry.assetId].error = (error as Error).message;
+          }
         }
         base.references.created.sort();
         draft.ontology = ontology;
+        if (base.errors.length) { delete compatibility.twoHomes; return; }
+        for (const asset of skillAssets) assertSkillTarget(uid, draft, asset, templateSkillSlug(asset), twoHomesSkillMd(asset));
+        for (const [id, object] of Object.entries(draft.objects)) {
+          const resolved = resolveHome(object.home);
+          if (resolved === 'ontology') { object.home = 'ontology'; base.objects.retained.push(id); continue; }
+          if (resolved === 'skill' && successfulSkillIds.has(id)) {
+            delete draft.objects[id];
+            base.objects.removed.push(id);
+          }
+        }
         compatibility.twoHomes = {
           version: 1,
           at,
@@ -440,12 +492,18 @@ export async function migrateCognitionTwoHomes(
         return;
       });
     });
-    await recoverCognitionProjection(uid, true);
+    if (!base.errors.length) await recoverCognitionProjection(uid, true);
   } catch (error) {
     base.errors.push(`commit failed: ${(error as Error).message}`);
+    persist();
     return base;
   }
 
+  if (base.errors.length) {
+    persist();
+    await appendMigrationJournalEntry(journal, createMigrationPhaseEntry(scope, 'verify', 'failed', nowIso(), { items: ledger.items }));
+    return base;
+  }
   // 迁移后立刻跑一次影子读，把真实差异写进报告：`unchanged` 不再是
   // 「资产数 + 候选数」的估算，而是与迁移前基线逐条比对的结果。
   try {
@@ -458,7 +516,9 @@ export async function migrateCognitionTwoHomes(
     base.differences.unchanged = Object.keys(assets).length + Object.keys(candidates).length;
     base.errors.push(`post-migration verify unavailable: ${(error as Error).message}`);
   }
-  writeJsonAtomic(twoHomesMigrationMarkerPath(uid), { version: TWO_HOMES_MIGRATION_VERSION, at, backupDir, baselinePath: base.baselinePath, report: base });
+  ledger.complete = base.errors.length === 0;
+  persist();
+  await appendMigrationJournalEntry(journal, createMigrationPhaseEntry(scope, 'verify', ledger.complete ? 'completed' : 'failed', nowIso(), { items: ledger.items }));
   log.info('two homes migration applied', { uid, backupDir, toSkill: base.assets.toSkill.length, candidates: base.candidates.total });
   return base;
 }

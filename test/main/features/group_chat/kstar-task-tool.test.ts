@@ -6,11 +6,21 @@ import * as path from 'node:path';
 let tmpDir: string;
 let previousWorkspaceRoot: string | undefined;
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.resetModules();
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-kstar-task-tool-'));
   previousWorkspaceRoot = process.env.COGSEED_WORKSPACE_ROOT;
   process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
+  const { conversationLayout } = await import('../../../../src/main/util/project-layout');
+  const file = conversationLayout('user-a', 'cid-a').messageFile;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const sourceMessageIds = [
+    'msg-1', 'msg-2', 'msg-check-missing', 'msg-check-partial',
+    'msg-check-met', 'msg-check-not-met', 'msg-check-unknown',
+  ];
+  fs.writeFileSync(file, sourceMessageIds.map(id => JSON.stringify({
+    id, ts: '2026-11-13T00:00:00Z', from: 'user', to: ['commander'], text: `用户请求 ${id}`,
+  })).join('\n') + '\n');
 });
 
 afterEach(() => {
@@ -21,18 +31,23 @@ afterEach(() => {
 
 async function buildTool(sourceMessageId: string) {
   const { buildKstarTaskTool } = await import('../../../../src/main/features/group_chat/kstar-task-tool');
-  return buildKstarTaskTool({ uid: 'user-a', cid: 'cid-a', sourceMessageId });
+  return buildKstarTaskTool({ uid: 'user-a', cid: 'cid-a', actorId: 'commander', turnId: 'task-turn', sourceMessageId });
 }
 
 async function buildToolWithRun(sourceMessageId: string, runId: string) {
   const { buildKstarTaskTool } = await import('../../../../src/main/features/group_chat/kstar-task-tool');
-  return buildKstarTaskTool({ uid: 'user-a', cid: 'cid-a', sourceMessageId, runId });
+  return buildKstarTaskTool({
+    uid: 'user-a', cid: 'cid-a', actorId: 'commander', turnId: `task-turn-${runId}`,
+    sourceMessageId, runId,
+  });
 }
 
 async function freezeForecast(runId: string, acceptanceSignals: string[]) {
   const { appendActionSnapshots } = await import('../../../../src/main/features/kstar/action-snapshot');
   const { groupRunSessionId } = await import('../../../../src/main/features/kstar/episode-builder');
-  await appendActionSnapshots('user-a', { runtimeSessionId: groupRunSessionId(runId), requestId: `cid-a:${runId}` }, {
+  await appendActionSnapshots('user-a', {
+    runtimeSessionId: groupRunSessionId(runId), requestId: `cid-a:${runId}`, turnId: `task-turn-${runId}`,
+  }, {
     schemaVersion: 1,
     actions: [{
       sequence: 0, action: '交付周报', expectedTools: ['write_file'], expectedActors: [],
@@ -178,7 +193,7 @@ describe('kstar_task finish acceptance evidence', () => {
     let finishCalls = 0;
     const { buildKstarTaskTool } = await import('../../../../src/main/features/group_chat/kstar-task-tool');
     const tool = buildKstarTaskTool({
-      uid: 'user-a', cid: 'cid-a', sourceMessageId: 'msg-2',
+      uid: 'user-a', cid: 'cid-a', actorId: 'commander', turnId: 'task-turn', sourceMessageId: 'msg-2',
       executeControl: async (ctx, raw) => {
         if ((raw as { operation?: string }).operation === 'finish') {
           finishCalls += 1;

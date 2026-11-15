@@ -4,6 +4,7 @@ import * as path from 'node:path';
 
 import * as paths from '../../../../../src/main/paths';
 import { DEFAULT_RUNTIME_TOOL_POLICY } from '../../../../../src/main/features/cogseed_runtime/kernel/config';
+import { promptScopeHash } from '../../../../../src/main/features/cogseed_runtime/kernel/prompt-checkpoint';
 import { createRuntimeSessionRunner } from '../../../../../src/main/features/cogseed_runtime/kernel/session-runner';
 import { appendNativeSessionRecord, createNativeRuntimeSession } from '../../../../../src/main/features/cogseed_runtime/kernel/session-store';
 import type { RuntimeModelAdapter, RuntimeModelEvent, RuntimeModelRequest } from '../../../../../src/main/features/cogseed_runtime/kernel/model-adapter';
@@ -65,7 +66,7 @@ describe('CogSeed Runtime native execution loop', () => {
     expect(events.at(-1)).toMatchObject({ type: 'result', text: 'Archived.' });
   });
 
-  it('answers a full re-read or identical rewrite of a file written this turn without touching disk', async () => {
+  it('keeps reads and writes authoritative instead of replacing them with model memory', async () => {
     const write = { id: 'w', name: 'write_file', arguments: { path: '/w/m.md', content: '# minutes' } };
     const model = adapterFromRuns([
       [{ type: 'tool_call', call: write }, { type: 'done' }],
@@ -79,9 +80,13 @@ describe('CogSeed Runtime native execution loop', () => {
       toolRunner: { catalog: [], async run(name, args) { calls.push(`${name}:${JSON.stringify(args)}`); return { content: 'ok' }; } } });
     const events = await collect(runner.run(request()));
     expect(events.at(-1)).toMatchObject({ type: 'result', text: 'Done.' });
-    // Only the first write and the ranged read reach the tool runner.
-    expect(calls).toEqual([`write_file:${JSON.stringify(write.arguments)}`, 'read_file:{"path":"/w/m.md","charStart":0,"charEnd":5}']);
-    expect(model.seen[2].message).toContain('Do not re-read or rewrite it');
+    expect(calls).toEqual([
+      `write_file:${JSON.stringify(write.arguments)}`,
+      'read_file:{"path":"/w/m.md"}',
+      `write_file:${JSON.stringify(write.arguments)}`,
+      'read_file:{"path":"/w/m.md","charStart":0,"charEnd":5}',
+    ]);
+    expect(model.seen[2].message).not.toContain('its content is exactly what you wrote');
   });
 
   it('retries once after an empty model response and recovers', async () => {
@@ -524,19 +529,21 @@ describe('CogSeed Runtime native execution loop', () => {
   it('replays a compact session checkpoint instead of the whole transcript', async () => {
     const uid = 'runtime-loop-checkpoint';
     const sessionId = 'mruntime-checkpoint';
+    const req = { ...request(), userId: uid, runtimeSessionId: sessionId, requestId: 'req-followup', readOnlyRoots: ['/w'], writableRoots: ['/w'] };
+    const scope = promptScopeHash(req);
     await createNativeRuntimeSession(uid, sessionId, '2026-10-18T00:00:00');
     const oldBody = (tag: string) => `${tag}-HEAD ` + 'x'.repeat(5_000) + ` ${tag}-TAIL`;
     for (let index = 0; index < 10; index += 1) {
       await appendNativeSessionRecord(uid, sessionId, {
         type: 'turn', request_id: 'req-seed', role: 'tool',
-        content: oldBody(`OLD-${index}`), created_at: '2026-10-18T00:00:01',
+        content: oldBody(`OLD-${index}`), prompt_scope_hash: scope, created_at: '2026-10-18T00:00:01',
         tool: { name: 'read_file', input: { path: `/w/old-${index}.md` }, result: { content: oldBody(`OLD-${index}`) } },
       });
     }
     await appendNativeSessionRecord(uid, sessionId, {
       type: 'turn', request_id: 'req-seed', role: 'tool',
       content: 'status: applied ... corrected_path: /w/corrected.md',
-      created_at: '2026-10-18T00:00:02',
+      prompt_scope_hash: scope, created_at: '2026-10-18T00:00:02',
       tool: {
         name: 'transcript_glossary_apply',
         input: { path: '/w/raw.md' },
@@ -545,19 +552,19 @@ describe('CogSeed Runtime native execution loop', () => {
     });
     await appendNativeSessionRecord(uid, sessionId, {
       type: 'turn', request_id: 'req-seed', role: 'tool',
-      content: 'wrote minutes', created_at: '2026-10-18T00:00:03',
+      content: 'wrote minutes', prompt_scope_hash: scope, created_at: '2026-10-18T00:00:03',
       tool: { name: 'write_file', input: { path: '/w/minutes.md', content: 'x' }, result: { content: 'ok' } },
     });
     for (let index = 0; index < 2; index += 1) {
       await appendNativeSessionRecord(uid, sessionId, {
         type: 'turn', request_id: 'req-seed', role: 'tool',
-        content: `RECENT-${index}-FULL`, created_at: '2026-10-18T00:00:04',
+        content: `RECENT-${index}-FULL`, prompt_scope_hash: scope, created_at: '2026-10-18T00:00:04',
         tool: { name: 'read_file', input: { path: `/w/recent-${index}.md` }, result: { content: `RECENT-${index}-FULL` } },
       });
     }
     await appendNativeSessionRecord(uid, sessionId, {
       type: 'turn', request_id: 'req-seed', role: 'assistant', content: 'Correction applied; waiting for minutes confirmation.',
-      created_at: '2026-10-18T00:00:05',
+      prompt_scope_hash: scope, created_at: '2026-10-18T00:00:05',
     });
 
     const model = adapterFromRuns([[{ type: 'delta', text: 'done' }, { type: 'done' }]]);
@@ -566,7 +573,6 @@ describe('CogSeed Runtime native execution loop', () => {
       maxToolRounds: 2,
       toolRunner: { catalog: [], async run() { return { content: 'unused' }; } },
     });
-    const req = { ...request(), userId: uid, runtimeSessionId: sessionId, requestId: 'req-followup' };
     await collect(runner.run(req));
 
     const message = model.seen[0].message;
@@ -641,11 +647,12 @@ describe('CogSeed Runtime native execution loop', () => {
     expect(events.some((event) => event.type === 'error')).toBe(false);
     const rows = fs.readFileSync(path.join(paths.cogseedRuntimeRoot(UID), 'metrics.jsonl'), 'utf8')
       .trim().split('\n').map((line) => JSON.parse(line));
-    const metric = rows.find((row) => row.kind === 'round');
-    expect(metric).toMatchObject({ usage_schema_version: 2 });
-    expect(metric).not.toHaveProperty('input_tokens');
-    expect(metric).not.toHaveProperty('cache_read_tokens');
-    expect(metric).not.toHaveProperty('cache_write_tokens');
+    const metrics = rows.filter((row) => row.kind === 'round');
+    expect(metrics).toHaveLength(2);
+    expect(metrics[0]).toMatchObject({ usage_schema_version: 2, attempt: 0, input_tokens: 100, cache_read_tokens: 80, cache_write_tokens: 10 });
+    expect(metrics[1]).toMatchObject({ usage_schema_version: 2, attempt: 1 });
+    expect(metrics[1]).not.toHaveProperty('input_tokens');
+    expect(metrics[1]).not.toHaveProperty('cache_read_tokens');
   });
 
   it('does not retry after partial output, so the user never sees duplicated text', async () => {

@@ -251,6 +251,11 @@ export const LOOP_HARD = 5;
  *  Exceeding this budget aborts the round so the answer is not generated
  *  before finish and then generated again afterwards. */
 export const WORK_PHASE_TEXT_BUDGET = 400;
+// Independent of provider retries and successful tool-loop counter resets.
+export const MAX_WORK_PHASE_TEXT_OVERRUNS = 3;
+const WORK_PHASE_TEXT_CONTROL =
+  "The host stopped a premature answer: the KSTAR task is still open. Do not write the final answer before finish. "
+  + "Continue the work with tools; when it is done, call kstar_task finish with evidence. The final reply is written once after finish.";
 
 /** Near-duplicate loop_detection: nudge after this many CONSECUTIVE calls that
  *  are identical except for volatile id/timestamp
@@ -1015,6 +1020,7 @@ export class AgentRunner {
     // refuses a text-only answer until a tool result closes the phase.
     let workPhaseActive = [...this.tools.values()].some((tool) => tool.workPhase === true);
     let workPhaseFinalNudgeSent = false;
+    let consecutiveWorkPhaseOverruns = 0;
 
     // loop_detection state (run-scoped): a runaway agent emits the SAME tool
     // call (name + args) over and over. We count CONSECUTIVE identical calls
@@ -1260,17 +1266,36 @@ export class AgentRunner {
             timings.providerMs += Math.max(0, Date.now() - activeProviderStartedAt);
             activeProviderStartedAt = undefined;
           }
-          pendingRequestControls.push(
-            "The host stopped a premature answer: the KSTAR task is still open. Do not write the final answer before finish. "
-            + "Continue the work with tools; when it is done, call kstar_task finish with evidence. The final reply is written once after finish.",
-          );
+          // An interrupted request may have reported partial usage. Missing
+          // buckets remain unknown and must not reuse the previous request.
+          accumulateUsage(streamUsage);
+          lastCallUsage = streamUsage;
+          params.signal?.throwIfAborted();
+          consecutiveWorkPhaseOverruns++;
           log.warn("work-phase text budget exceeded", {
             budget: WORK_PHASE_TEXT_BUDGET,
             withheldChars: withheldText.length,
+            consecutiveOverruns: consecutiveWorkPhaseOverruns,
           });
-          attempt = -1;
+          if (consecutiveWorkPhaseOverruns >= MAX_WORK_PHASE_TEXT_OVERRUNS) {
+            const incomplete = this.errorResult(startTime, modelId, provider.id, {
+              kind: "provider_error",
+              code: "WORK_PHASE_TEXT_LIMIT",
+              message: "Task incomplete: repeated work-phase text overruns before finish. Continue from the available work state.",
+            }, lastUsage, lastCallUsage, toolLoops, compactionCount, false,
+            [...toolNamesSet], [...skillsLoadedSet], transientToolErrors, permanentToolErrors,
+            finalizedRunTimings(startTime, timings));
+            yield { type: "done", result: incomplete };
+            return;
+          }
+          if (!pendingRequestControls.includes(WORK_PHASE_TEXT_CONTROL)) {
+            pendingRequestControls.push(WORK_PHASE_TEXT_CONTROL);
+          }
+          // The overrun budget owns this retry; preserve provider retry debt.
+          attempt--;
           continue;
         }
+        consecutiveWorkPhaseOverruns = 0;
         timings.providerMs += Math.max(0, Date.now() - activeProviderStartedAt);
         activeProviderStartedAt = undefined;
         // The provider completed a response for this request, so these

@@ -1,7 +1,9 @@
+import { toolExceptionContent } from '../../../../util/tool-failure-identity';
 import { capToolResult, DEFAULT_INLINE_RESULT_TOKENS } from '../../../../util/tool-result-cap';
 import type { RuntimeToolPolicy } from '../types';
 import { TOOL_CATALOG, type RuntimeToolCatalogEntry, type RuntimeToolName, getRuntimeToolCatalog, filterRuntimeToolCatalogByCapabilities, filterRuntimeToolCatalogByPolicy } from './catalog';
 import { RUNTIME_FILE_TOOLS, runRuntimeFileTool, type RuntimeToolCallContext, type RuntimeToolResult } from './file-tools';
+import { createReadReuseCache } from '../read-reuse';
 import { normalizeRuntimeRoots } from './permissions';
 import { runRuntimeBashTool } from './shell-tools';
 import { runRuntimeSkillTool } from './skill-tools';
@@ -58,6 +60,7 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
     runtimeSessionId: options.runtimeSessionId,
     actor: options.agentId || 'CogSeed Agent',
   });
+  const readReuse = createReadReuseCache();
   const callContext: RuntimeToolCallContext = {
     userId: options.userId,
     runtimeSessionId: options.runtimeSessionId,
@@ -69,6 +72,9 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
     allowedSkillIds: options.allowedSkillIds ?? [],
     skillVersionPins: options.skillVersionPins ?? [],
     actionApproval,
+    readReuse,
+    // No contentVersion provider is wired in production: without host-proven
+    // immutable versions the cache never hits (D08/WP7).
   };
   callContext.beforeAction = async (toolName, input, signal) => {
     if (!options.hostToolClient || !options.requestId)
@@ -97,6 +103,9 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
   return {
     catalog,
     async run(name: string, input: Record<string, unknown>, _opts: { signal?: AbortSignal | null } = {}): Promise<RuntimeToolResult> {
+      // Unknown side effects may happen even when a shell/skill/connector fails.
+      // Invalidate before dispatch so a partial mutation cannot leave a snapshot valid.
+      if (['bash', 'run_skill', 'call_connector_tool'].includes(name)) readReuse.invalidateScope({ userId: options.userId, scopeHash: options.runtimeSessionId });
       const entry = catalog.find((item) => item.name === name);
       if (entry?.kind === 'host') {
         if (!options.hostToolClient) return { content: '[E_RUNTIME_HOST_TOOL_DISABLED] CogSeed host tools are unavailable', isError: true };
@@ -109,7 +118,7 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
             signal: _opts.signal,
           }));
         } catch (error) {
-          return { content: error instanceof Error ? error.message : String(error), isError: true };
+          return { content: toolExceptionContent(error, name), isError: true };
         }
       }
       if (name === 'bash') {
@@ -180,7 +189,7 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
             );
             return capRuntimeResult('call_connector_tool', spilled);
           } catch (error) {
-            return { content: (error instanceof Error ? error.message : String(error)), isError: true };
+            return { content: toolExceptionContent(error, name), isError: true };
           }
         }, _opts.signal);
       }
@@ -188,13 +197,13 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
         if (!options.kbManager) return { content: '[E_RUNTIME_KB_DISABLED] CogSeed KB is unavailable', isError: true };
         if (typeof input.query !== 'string' || !input.query.trim()) return { content: '[E_RUNTIME_KB_INPUT] query is required', isError: true };
         try { return capRuntimeResult('search_mate_kb', { content: JSON.stringify(await options.kbManager.search(options.userId, input.query, { k: typeof input.k === 'number' ? input.k : 10 })) }); }
-        catch (error) { return { content: (error instanceof Error ? error.message : String(error)), isError: true }; }
+        catch (error) { return { content: toolExceptionContent(error, name), isError: true }; }
       }
       if (name === 'read_mate_kb') {
         if (!options.kbManager) return { content: '[E_RUNTIME_KB_DISABLED] CogSeed KB is unavailable', isError: true };
         if (typeof input.source_id !== 'string') return { content: '[E_RUNTIME_KB_INPUT] source_id is required', isError: true };
         try { return capRuntimeResult('read_mate_kb', { content: JSON.stringify(await options.kbManager.readSource(options.userId, input.source_id)) }); }
-        catch (error) { return { content: (error instanceof Error ? error.message : String(error)), isError: true }; }
+        catch (error) { return { content: toolExceptionContent(error, name), isError: true }; }
       }
       if (!isRuntimeFileTool(name)) {
         return { content: `[E_RUNTIME_UNKNOWN_TOOL] unknown runtime tool: ${name}`, isError: true };

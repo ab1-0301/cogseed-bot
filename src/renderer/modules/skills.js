@@ -23,6 +23,11 @@ let _skillsSearchComposing = false;
 // 从认知技能「新建认知技能」进入创建弹窗时置位：创建成功后补写归属标记。
 let _createAsCognition = false;
 let _selectedSkill = null;    // { source, id }
+// Separate detail-entry and list generations: identity alone cannot reject A→B→A.
+let _skillEvolutionGeneration = 0;
+let _skillEvolutionState = null;
+let _skillEvolutionDetailEntry = null;
+let _skillEvolutionObserver = null;
 let _expandedGlobalSkillGroups = new Set();
 const _GLOBAL_SKILL_GROUP_MIN = 2;
 
@@ -373,6 +378,7 @@ function _skillsSecuritySummaryHtml(skills) {
 // right locale via `_renderSkillSections`.
 window.addEventListener('i18n-change', () => {
   refreshChatUseChips();
+  if (_skillEvolutionState) _paintSkillEvolutionPanel(_skillEvolutionState);
   if (_skillsCache) renderSkillsGrid(_skillsCache);
   if (_selectedSkill?.id && _selectedSkill?.source) {
     // Re-read the same file the user was viewing; null nodeEl preserves
@@ -1947,6 +1953,7 @@ async function _onSkillsBack() {
 }
 
 function _showSkillsGridView() {
+  _invalidateSkillEvolutionPanel();
   const grid = document.getElementById('skills-grid-view');
   const detail = document.getElementById('skills-detail-view');
   // Exit edit mode if active so chat panel is hidden too.
@@ -1979,12 +1986,18 @@ function _showSkillsGridView() {
 
 async function _showSkillsDetailView(source, id, opts = {}) {
   source = _skillSource(source);
+  _invalidateSkillEvolutionPanel();
+  _selectedSkill = null;
+  const entry = { source, id };
+  _skillEvolutionDetailEntry = entry;
   const grid = document.getElementById('skills-grid-view');
   const detail = document.getElementById('skills-detail-view');
   if (typeof window.hideContributionViews === 'function') window.hideContributionViews();
   if (grid) grid.style.display = 'none';
   if (detail) detail.style.display = 'flex';
+  _watchSkillEvolutionVisibility(detail);
   await loadSkills(true);
+  if (!_isSkillEvolutionDetailEntry(entry)) return;
   _dropSkillTreeCache(source, id);
   // Reset scroll only on initial detail entry — file switching inside the
   // tree (handled by selectSkillFile) preserves position.
@@ -1995,37 +2008,149 @@ async function _showSkillsDetailView(source, id, opts = {}) {
   const body = document.getElementById('skills-detail-body');
   if (body) body.style.minHeight = '';
   await selectSkillFile(source, id, 'SKILL.md', null);
+  if (!_isSkillEvolutionDetailEntry(entry)) return;
   // Every fresh detail entry starts with source visible; the toggle's
   // collapsed state is local to the current view and is not remembered.
   if (opts.expandSource !== false) await _ensureSkillsSourceExpanded();
+  if (!_isSkillEvolutionDetailEntry(entry)) return;
   _renderSkillEvolutionPanel(source, id).catch(() => {});
 }
 
-/** 自进化提案区（业务内容组合，仅自建技能）：列出 staged/confirmed/promoted
- *  提案；确认与晋升都要用户实际点击时间戳，晋升是独立于确认的第二次动作。 */
+// The existing page has no tab-leave callback. Observe only this host's
+// ancestors, including hidden/style/class history so hide→show in one tick
+// still retires old work. takeRecords also protects synchronous stale clicks.
+function _invalidateSkillEvolutionPanel(clearEntry = true, watchForReturn = false) {
+  _skillEvolutionGeneration += 1;
+  _skillEvolutionState = null;
+  if (clearEntry) _skillEvolutionDetailEntry = null;
+  _skillEvolutionObserver?.disconnect();
+  const section = document.getElementById('skills-section-evolution');
+  const panel = document.getElementById('skills-evolution-panel');
+  if (section) section.style.display = 'none';
+  if (panel) panel.innerHTML = '';
+  if (watchForReturn && _selectedSkill) {
+    // Keep observing the retained detail, excluding our intentionally hidden
+    // section. Returning visibility creates a new owner, never revives state.
+    _watchSkillEvolutionVisibility(document.getElementById('skills-detail-content'));
+  } else if (!clearEntry && _skillEvolutionDetailEntry) {
+    _watchSkillEvolutionVisibility(document.getElementById('skills-detail-view'));
+  }
+}
+
+function _skillEvolutionViewActive(host = document.getElementById('skills-detail-view')) {
+  if (!host?.isConnected) return false;
+  for (let node = host; node; node = node.parentElement) {
+    const style = window.getComputedStyle(node);
+    if (node.hidden || style.display === 'none' || ['hidden', 'collapse'].includes(style.visibility)) return false;
+  }
+  return true;
+}
+
+function _consumeSkillEvolutionVisibility(records) {
+  const wasHidden = records.some((record) => {
+    const old = record.oldValue || '';
+    if (record.attributeName === 'hidden') return record.oldValue !== null;
+    if (record.attributeName === 'style') return /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\b/i.test(old);
+    if (record.attributeName !== 'class') return false;
+    const classes = old.split(/\s+/);
+    return classes.includes('is-hidden') || (classes.includes('panel')
+      && !classes.includes('skills-embedded-panel') && !classes.includes('active'));
+  });
+  const host = document.getElementById(_skillEvolutionState ? 'skills-section-evolution'
+    : _skillEvolutionDetailEntry ? 'skills-detail-view' : 'skills-detail-content');
+  const visible = _skillEvolutionViewActive(host);
+  if (wasHidden || !visible) _invalidateSkillEvolutionPanel(true, true);
+  if (records.length && visible) _restoreSkillEvolutionPanel();
+}
+
+function _watchSkillEvolutionVisibility(host) {
+  _skillEvolutionObserver?.disconnect();
+  _skillEvolutionObserver = new MutationObserver(_consumeSkillEvolutionVisibility);
+  for (let node = host; node; node = node.parentElement) {
+    _skillEvolutionObserver.observe(node, { attributes: true, attributeOldValue: true, attributeFilter: ['hidden', 'style', 'class'] });
+  }
+}
+
+function _isSkillEvolutionDetailEntry(entry) {
+  _consumeSkillEvolutionVisibility(_skillEvolutionObserver?.takeRecords() || []);
+  return _skillEvolutionDetailEntry === entry && _skillEvolutionViewActive();
+}
+
+function _isSkillEvolutionCurrent(state) {
+  _consumeSkillEvolutionVisibility(_skillEvolutionObserver?.takeRecords() || []);
+  return _skillEvolutionState === state && state.generation === _skillEvolutionGeneration
+    && _selectedSkill?.source === state.source && _selectedSkill?.id === state.id
+    && _skillEvolutionViewActive();
+}
+
+window.addEventListener('cogseed:view-changed', (event) => {
+  if (!['skills', 'connections'].includes(event.detail?.view)) _invalidateSkillEvolutionPanel(true, true);
+});
+
+// Shared by observed re-entry and the existing deep-link detail refresh.
+// A loading/error/loaded owner suppresses duplicates; only an actual return
+// or refresh can start recovery, not an obsolete IPC completion.
+function _restoreSkillEvolutionPanel() {
+  if (_skillEvolutionState || _skillEvolutionDetailEntry || !_selectedSkill
+    || _skillSource(_selectedSkill.source) !== 'custom'
+    || !_skillEvolutionViewActive()
+    || !_skillEvolutionViewActive(document.getElementById('skills-detail-content'))
+    || document.getElementById('skills-section-evolution')?.hidden) return;
+  _renderSkillEvolutionPanel(_selectedSkill.source, _selectedSkill.id).catch(() => {});
+}
+
+function _skillEvolutionFailureReason(value) {
+  return String(value?.reason || value?.error?.message || value?.error || value?.message
+    || (typeof value === 'string' ? value : '') || '');
+}
+
+/** Business-only correction inside the existing evolution host. No new shell. */
 async function _renderSkillEvolutionPanel(source, id) {
+  source = _skillSource(source);
+  if (_skillSource(source) !== 'custom') { _invalidateSkillEvolutionPanel(false); return; }
+  if (_selectedSkill?.source !== source || _selectedSkill?.id !== id || !_skillEvolutionViewActive()) return;
   const section = document.getElementById('skills-section-evolution');
   const panel = document.getElementById('skills-evolution-panel');
   if (!section || !panel) return;
-  if (_skillSource(source) !== 'custom' || !window.cogseed || typeof window.cogseed.invoke !== 'function') {
-    section.style.display = 'none';
-    panel.innerHTML = '';
-    return;
-  }
+  const state = { source, id, generation: ++_skillEvolutionGeneration, loading: true, proposals: [], error: null, pending: null };
+  _skillEvolutionState = state;
   section.style.display = '';
-  panel.innerHTML = `<div class="skills-evolution-hint">${escapeHtml(t('skills.evolution.loading'))}</div>`;
-  let proposals = [];
+  _watchSkillEvolutionVisibility(section);
+  _paintSkillEvolutionPanel(state);
   try {
     const res = await window.cogseed.invoke('skills.evolution.list', { skillId: id });
-    proposals = Array.isArray(res?.proposals) ? res.proposals : [];
-  } catch {
-    proposals = [];
+    if (!_isSkillEvolutionCurrent(state)) return;
+    if (res?.ok === false || !Array.isArray(res?.proposals)) throw res;
+    state.proposals = res.proposals;
+  } catch (error) {
+    if (!_isSkillEvolutionCurrent(state)) return;
+    state.error = _skillEvolutionFailureReason(error);
+  }
+  state.loading = false;
+  _paintSkillEvolutionPanel(state);
+}
+
+function _paintSkillEvolutionPanel(state) {
+  if (!_isSkillEvolutionCurrent(state)) return;
+  const { source, id, proposals } = state;
+  const panel = document.getElementById('skills-evolution-panel');
+  if (state.loading) {
+    panel.innerHTML = `<div class="skills-evolution-hint">${escapeHtml(t('skills.evolution.loading'))}</div>`;
+    return;
+  }
+  if (state.error !== null) {
+    panel.innerHTML = _skillUiEmptyState({
+      kind: 'actionable', title: t('skills.evolution.list_failed'), hint: state.error || t('skills.unknown_error'),
+      action: { label: t('common.retry'), attrs: { 'data-evolution-retry': true } },
+    });
+    panel.querySelector('[data-evolution-retry]')?.addEventListener('click', () => {
+      if (_isSkillEvolutionCurrent(state)) return _renderSkillEvolutionPanel(source, id);
+    });
+    return;
   }
   if (!proposals.length) {
     panel.innerHTML = _skillUiEmptyState({
-      kind: 'explained',
-      title: t('skills.evolution.empty_title'),
-      hint: t('skills.evolution.empty_hint'),
+      kind: 'explained', title: t('skills.evolution.empty_title'), hint: t('skills.evolution.empty_hint'),
     });
     return;
   }
@@ -2038,17 +2163,19 @@ async function _renderSkillEvolutionPanel(source, id) {
   const rows = proposals.slice(0, 8).map((proposal) => {
     const status = String(proposal.status || '');
     const gates = Array.isArray(proposal.gates) ? proposal.gates : [];
-    const gateText = gates.map((gate) => `${String(gate.gate || '')}: ${gate.ok ? 'ok' : 'fail'}`).join(' · ');
+    const gateText = gates.map((gate) => `${String(gate.gate || '')}: ${t(gate.ok ? 'skills.evolution.gate_passed' : 'skills.evolution.gate_failed')}`).join(' · ');
     const file = String(proposal.patch?.file || '');
     const actions = [];
     if (status === 'staged') {
       actions.push(_skillUiButton({
         role: 'primary', size: 'sm', label: t('skills.evolution.confirm'),
+        disabled: Boolean(state.pending), loading: state.pending === String(proposal.id || ''),
         attrs: { 'data-evolution-act': 'confirm', 'data-proposal-id': String(proposal.id || '') },
       }));
     } else if (status === 'confirmed') {
       actions.push(_skillUiButton({
         role: 'primary', size: 'sm', label: t('skills.evolution.promote'),
+        disabled: Boolean(state.pending), loading: state.pending === String(proposal.id || ''),
         attrs: { 'data-evolution-act': 'promote', 'data-proposal-id': String(proposal.id || '') },
       }));
     }
@@ -2064,17 +2191,32 @@ async function _renderSkillEvolutionPanel(source, id) {
     btn.addEventListener('click', async () => {
       const act = btn.getAttribute('data-evolution-act');
       const proposalId = btn.getAttribute('data-proposal-id');
-      if (!act || !proposalId || btn.disabled) return;
-      btn.disabled = true;
+      if (!_isSkillEvolutionCurrent(state) || !panel.contains(btn) || !act || !proposalId || btn.disabled || state.pending) return;
+      state.pending = proposalId;
+      _paintSkillEvolutionPanel(state);
       try {
-        await window.cogseed.invoke(
+        const response = await window.cogseed.invoke(
           act === 'confirm' ? 'skills.evolution.confirm' : 'skills.evolution.promote',
           { skillId: id, proposalId, acknowledgedAt: new Date().toISOString() },
         );
-      } catch {
-        if (typeof uiToast === 'function') uiToast('', { i18nKey: 'skills.evolution.action_failed', variant: 'error' });
+        if (!_isSkillEvolutionCurrent(state)) return;
+        const result = response?.result || response;
+        if (response?.ok === false || result?.ok === false
+          || result?.[act === 'confirm' ? 'confirmed' : 'promoted'] !== true) {
+          throw response?.ok === false ? response : result;
+        }
+      } catch (error) {
+        if (!_isSkillEvolutionCurrent(state)) return;
+        const reason = _skillEvolutionFailureReason(error);
+        uiToast('', {
+          i18nKey: reason ? 'skills.evolution.action_failed_with' : 'skills.evolution.action_failed',
+          i18nVars: { reason }, variant: 'error',
+        });
+        state.pending = null;
+        _paintSkillEvolutionPanel(state);
+        return;
       }
-      await _renderSkillEvolutionPanel(source, id);
+      if (_isSkillEvolutionCurrent(state)) await _renderSkillEvolutionPanel(source, id);
     });
   });
 }
@@ -2085,6 +2227,7 @@ async function _renderSkillEvolutionPanel(source, id) {
 // skill, so there is no skill content to render. Point the user to package
 // management instead.
 function _showSkillAsPackageState(name) {
+  _invalidateSkillEvolutionPanel();
   _skillEditMode = false;
   _skillEditSkillId = null;
   _selectedSkill = null;
@@ -2138,7 +2281,9 @@ function _dropSkillTreeCache(source, id) {
 async function refreshSelectedSkillDetail() {
   if (_skillEditMode || !_selectedSkill?.id || !_selectedSkill?.source) return;
   const detail = document.getElementById('skills-detail-view');
-  if (!detail || detail.style.display === 'none') return;
+  if (!detail || !_skillEvolutionViewActive(detail)) return;
+  _consumeSkillEvolutionVisibility(_skillEvolutionObserver?.takeRecords() || []);
+  _restoreSkillEvolutionPanel();
   const source = _selectedSkill.source;
   const id = _selectedSkill.id;
   const filepath = _selectedSkill.filepath || 'SKILL.md';
@@ -2432,6 +2577,10 @@ async function selectSkillFile(source, id, filepath, nodeEl) {
   // former needs scroll preservation (user is mid-page browsing source files).
   // Capture this BEFORE _selectedSkill is overwritten.
   const sameSkill = _selectedSkill?.id === id && _selectedSkill?.source === source;
+  if (!sameSkill) {
+    const ownsEntry = _skillEvolutionDetailEntry?.source === source && _skillEvolutionDetailEntry?.id === id;
+    _invalidateSkillEvolutionPanel(!ownsEntry);
+  }
   _selectedSkill = { source, id, filepath, name: skill?.name || id };
   // Clear previous active state across all tree nodes (in source-wrap)
   document.querySelectorAll('.skill-tree-node').forEach(n => n.classList.remove('active'));

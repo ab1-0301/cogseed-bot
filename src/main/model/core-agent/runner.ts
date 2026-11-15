@@ -19,6 +19,7 @@
 
 import type { AgentTool, HistoryResource, LLMProvider, ToolContext, ToolResult } from '#core-agent';
 import type { SkillInvokeTrigger } from '../../features/expert_signals/types';
+import type { SkillBodyReadEvidence } from '../../features/expert_signals';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -380,9 +381,9 @@ export interface BuildRunnerParams {
    *  sees the prompt). Bus collects per turn for `skill_advertised`. */
   onSkillAdvertised?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B') => void;
   /** Fires when `read_file` resolves to a SKILL.md path inside any of the
-   *  three skill roots, or when a successful bash command references a
-   *  concrete skill package path. Bus collects per turn for `skill_invoked`. */
-  onSkillInvoked?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B', trigger: SkillInvokeTrigger) => void;
+   *  three skill roots, or a successful bash path invocation. Bus collects
+   *  per turn for `skill_invoked`. */
+  onSkillInvoked?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B', trigger: SkillInvokeTrigger, evidence?: SkillBodyReadEvidence) => void;
   /** Fires when the pi-ai onPayload hook injects a vendor native web search
    *  tool schema for this call. Used by client.ts to record a synthetic
    *  `progress/native_search/injected` event into the devtools archive.
@@ -1037,6 +1038,9 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // `readOnlyExtraRoots` is threaded here for the read scope (workspace +
   // attachment + extraRoots + readOnlyExtraRoots all visible). Local write
   // and delete tools never receive those roots.
+  // Per-build, per-result identity: no skill-id/latest-read slot, output marker
+  // parsing or global cache. Abandoned results cannot retain observations.
+  const skillReadDeliveries = new WeakMap<ToolResult, (inline: boolean) => void>();
   const fileTools = uid && !params.disableTools
     ? createFileTools({
         userId: uid,
@@ -1052,7 +1056,10 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
           ? { readOnlyExtraRoots: [...fileReadOnlyExtraRoots, ...(toolResultsDir ? [toolResultsDir] : [])] }
           : {}),
         ...(!receptionMode && toolResultsDir ? { toolResultsRoot: toolResultsDir } : {}),
-        ...(params.onSkillInvoked ? { onSkillInvoked: params.onSkillInvoked } : {}),
+        ...(params.onSkillInvoked ? {
+          onSkillInvoked: params.onSkillInvoked,
+          onSkillReadResult: (result, reportDelivery) => { skillReadDeliveries.set(result, reportDelivery); },
+        } : {}),
       })
     : [];
 
@@ -1564,11 +1571,20 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // `uid` can be empty in ad-hoc tests; without a session Result Store we leave
   // outputs untouched.
   const transformToolResult = uid
-    ? (toolName: string, result: ToolResult, ctx: ToolContext): ToolResult =>
-        capToolResult(toolName, result, ctx, {
+    ? (toolName: string, result: ToolResult, ctx: ToolContext): ToolResult => {
+        const capped = capToolResult(toolName, result, ctx, {
           maxInlineTokens: DEFAULT_INLINE_RESULT_TOKENS,
           toolResultsDir,
-        })
+        });
+        const reportDelivery = toolName === 'read_file' ? skillReadDeliveries.get(result) : undefined;
+        if (reportDelivery) {
+          skillReadDeliveries.delete(result);
+          // capToolResult returns the same object only for intact inline
+          // output. Persisted and failed previews are never range evidence.
+          reportDelivery(capped === result && !capped.isError && !capped.persistedOutput && !capped.streamedOutput);
+        }
+        return capped;
+      }
     : undefined;
 
   // Final tool name set the AgentRunner will see — core-agent builtins

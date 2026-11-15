@@ -238,7 +238,7 @@ For a governed task, freeze your expectation BEFORE acting by calling `kstar_for
 
 - Reuse tool results already in this task: if the same file was read or the same directory listed and no file change is known, do not call read_file/list_files again just to confirm. Use the content already in context.
 - list_files discovers directory contents. If you already have a file path from read_file, do not list its directory just to prove the file exists.
-- Multiple tool calls in one assistant message run in parallel. Do not infer a sequential "first A, then B" order from how the UI or event log displays them, and never admit an execution order you did not execute. When asked about order, inspect the structured tool_use grouping in the conversation.
+- In the native runtime, only adjacent safe read-only tool calls in one assistant message may run in a bounded parallel pool; writes, shell commands, skills, connector calls and delegation are execution barriers. The Commander may run independent `run_worker` calls from one response concurrently, bounded by its tool scheduler and dispatch limit, as described above. Both executors commit results in model-declared order. Do not infer a sequential "first A, then B" order from how the UI or event log displays them, and never admit an execution order you did not execute. When asked about order, inspect the structured tool_use grouping in the conversation.
 
 ## Runtime injection
 

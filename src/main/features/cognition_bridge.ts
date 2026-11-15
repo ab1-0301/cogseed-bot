@@ -251,7 +251,8 @@ async function commitSourceChange(uid: string, change: (c: CognitionCompatibilit
     }
   });
 }
-export async function persistCognitionSource(uid: string, collection: string, id: string, record: Record<string, unknown>, legacyWrite: () => Promise<void>): Promise<void> {
+export async function persistCognitionSource(uid: string, collection: string, id: string, record: Record<string, unknown>, legacyWrite: () => Promise<void>, options: { signal?: AbortSignal } = {}): Promise<void> {
+  options.signal?.throwIfAborted();
   const c = cognitionCompatibility(uid);
   if (collection === 'ability-assets' && (c?.assetRetirement || c?.assetShellRetirement)) {
     if (c.assetShellRetirement) {
@@ -300,13 +301,15 @@ export async function persistCognitionSource(uid: string, collection: string, id
       && source.ontologyRefs.some(ref => ref && typeof ref === 'object' && (ref as Record<string, unknown>).sharedBody === true)))
     throw new Error('shared ontology bodies require unified storage');
   if (!c) { beginCognitionCommit(uid); await legacyWrite(); return; }
-  const commit = () => commitSourceChange(uid, next => { Object.defineProperty(next.records[collection] ??= {}, id, { value: record, writable: true, enumerable: true, configurable: true }); }, { records: { [collection]: [id] } }, record);
+  const commit = (cancellable = false) => commitSourceChange(uid, next => {
+    if (cancellable) options.signal?.throwIfAborted();
+    Object.defineProperty(next.records[collection] ??= {}, id, { value: record, writable: true, enumerable: true, configurable: true }); }, { records: { [collection]: [id] } }, record);
   if (c.mode === 'mirror') {
     beginCognitionCommit(uid);
     await legacyWrite();
     try { await commit(); } catch { log.warn('cognition mirror needs reconciliation', { collection, id }); }
   } else {
-    await commit();
+    await commit(true);
     await recoverCognitionProjectionLocked(uid);
   }
 }

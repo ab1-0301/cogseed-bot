@@ -23,8 +23,12 @@ import type { AgentTool, HistoryResource } from "#core-agent";
 import type { ChatResolvedRuntime, CognitionSaveReceipt } from "../../model/client";
 import { validateReasoningEffort } from "../../model/reasoning_effort";
 import { buildKstarForecastTool } from "./kstar-forecast-tool";
-import { buildKstarTaskTool } from "./kstar-task-tool";
+import { buildKstarTaskTool, type KstarTaskSource } from "./kstar-task-tool";
 import { auditSkippedKstarTurn, collectKstarToolSignals } from "../kstar/skip-audit";
+import { projectActorRunTerminal } from "./turn-terminal";
+import {
+  buildTaskTerminalAuditEvent, buildTaskTerminalAuditSnapshot, projectProcessEventEnvelope,
+} from "./execution-event-projection";
 
 import { createLogger } from "../../logger";
 import { logErrorRef, logPathRef, maskId } from "../../util/log-redact";
@@ -2105,53 +2109,36 @@ function _emitTaskRunTerminalIfQuiescent(
       : waitingForUser
         ? "waiting_input"
         : run.status || "failed";
-  const frozenReuseTurnIds: readonly string[] | undefined = run.reuseTurnIds === undefined
-    ? undefined
-    : Object.freeze([...run.reuseTurnIds]);
-  const terminalSnapshot = Object.freeze({
+  const terminalSnapshot = buildTaskTerminalAuditSnapshot({
     runId: run.runId,
     startedAtMs: run.startedAtMs,
     finishedAtMs: Date.now(),
     status,
-    anchorMessageId: run.anchorMessageId,
-    lastMessageId: run.lastMessageId,
-    logicalRunId: run.logicalRunId,
-    taskId: run.taskId,
-    requirementId: run.requirementId,
-    executionId: run.executionId,
-    projectionId: run.projectionId,
-    forecastId: run.forecastId,
-    wakeRequestId: run.wakeRequestId,
-    cogseedTaskId: run.cogseedTaskId,
-    reuseTurnIds: frozenReuseTurnIds,
-    reuseTurnIdsTruncated: run.reuseTurnIdsTruncated,
+    ...(run.anchorMessageId ? { anchorMessageId: run.anchorMessageId } : {}),
+    ...(run.lastMessageId ? { lastMessageId: run.lastMessageId } : {}),
+    ...(run.logicalRunId ? { logicalRunId: run.logicalRunId } : {}),
+    ...(run.taskId ? { taskId: run.taskId } : {}),
+    ...(run.requirementId ? { requirementId: run.requirementId } : {}),
+    ...(run.executionId ? { executionId: run.executionId } : {}),
+    ...(run.projectionId ? { projectionId: run.projectionId } : {}),
+    ...(run.forecastId ? { forecastId: run.forecastId } : {}),
+    ...(run.wakeRequestId ? { wakeRequestId: run.wakeRequestId } : {}),
+    ...(run.cogseedTaskId ? { cogseedTaskId: run.cogseedTaskId } : {}),
+    ...(run.reuseTurnIds !== undefined ? { reuseTurnIds: run.reuseTurnIds } : {}),
+    ...(run.reuseTurnIdsTruncated ? { reuseTurnIdsTruncated: true } : {}),
   });
+  const event = buildTaskTerminalAuditEvent(terminalSnapshot, {
+    userId: state.uid,
+    conversationId: state.cid,
+  }) as unknown as TaskTerminalEvent;
+  // The event projector copies the snapshot's frozen receipt list. Freeze
+  // that emitted copy too, before releasing the run or notifying any listener.
+  if (event.reuse_turn_ids !== undefined) Object.freeze(event.reuse_turn_ids);
   // Freeze every terminal-owned fact before release. Later runs may now start,
   // but background consumers only see this detached immutable snapshot.
   state.taskRun = undefined;
   const listeners = [..._taskTerminalListeners];
   trackBackgroundWrite(state, (async () => {
-    const event: TaskTerminalEvent = Object.freeze({
-      run_id: terminalSnapshot.runId,
-      user_id: state.uid,
-      conversation_id: state.cid,
-      status: terminalSnapshot.status,
-      started_at_ms: terminalSnapshot.startedAtMs,
-      finished_at_ms: terminalSnapshot.finishedAtMs,
-      ...(terminalSnapshot.anchorMessageId ? { anchor_message_id: terminalSnapshot.anchorMessageId } : {}),
-      ...(terminalSnapshot.lastMessageId ? { finished_message_id: terminalSnapshot.lastMessageId } : {}),
-      logical_run_id: terminalSnapshot.logicalRunId || terminalSnapshot.taskId || terminalSnapshot.runId,
-      execution_id: terminalSnapshot.executionId || terminalSnapshot.runId,
-      ...(terminalSnapshot.taskId ? { task_id: terminalSnapshot.taskId } : {}),
-      ...(terminalSnapshot.requirementId ? { requirement_id: terminalSnapshot.requirementId } : {}),
-      ...(terminalSnapshot.projectionId ? { projection_id: terminalSnapshot.projectionId } : {}),
-      ...(terminalSnapshot.forecastId ? { forecast_id: terminalSnapshot.forecastId } : {}),
-      ...(terminalSnapshot.wakeRequestId ? { wake_request_id: terminalSnapshot.wakeRequestId } : {}),
-      ...(terminalSnapshot.reuseTurnIds !== undefined
-        ? { reuse_turn_ids: terminalSnapshot.reuseTurnIds as string[] }
-        : {}),
-      ...(terminalSnapshot.reuseTurnIdsTruncated ? { reuse_turn_ids_truncated: true as const } : {}),
-    });
     if (terminalSnapshot.cogseedTaskId) {
       await observedTaskBridge().finishTask({
         userId: state.uid,
@@ -2422,13 +2409,13 @@ export async function appendProjectedProcessEvent(input: ProjectedGroupProcessIn
     });
     await _syncStateStatus(state, true);
   }
-  emit(state, {
-    type: 'process',
+  emit(state, projectProcessEventEnvelope({
     cid: input.cid,
-    actor: input.agentId,
-    turn_id: input.turnId,
+    agentId: input.agentId,
+    turnId: input.turnId,
+    kind,
     data: input.data,
-  });
+  }) as unknown as Parameters<typeof emit>[1]);
   if (kind === 'task.cancelled' || kind === 'task.recoverable') {
     state.backendTurns.delete(input.turnId);
     _recordTaskRunOutcome(state, kind === 'task.cancelled' ? 'cancelled' : 'waiting_input');
@@ -2520,10 +2507,9 @@ async function recordProjectedMemberRunTerminal(
 ): Promise<void> {
   if (!input.runId) return;
   const { recordRunActorTerminal } = await import('./run_store');
-  const failed = input.terminalStatus === 'failed' || !!input.failureKind;
+  const terminal = projectActorRunTerminal(input);
   await recordRunActorTerminal(input.uid, input.cid, input.runId, input.agentId, {
-    terminal: failed ? 'failed' : input.terminalStatus === 'waiting_input' ? 'blocked' : 'done',
-    ...(failed ? { reason: input.failureCode || 'runtime_failed' } : input.terminalStatus === 'waiting_input' ? { reason: 'waiting_user' } : {}),
+    ...terminal,
     messages: message ? 1 : 0,
     artifacts: message?.produced || [],
   });
@@ -4019,15 +4005,10 @@ async function _enqueueBody(
   // continuation is a separate question, so the hook runs for both owners. It
   // is best-effort: a broken recovery hook must never fail the user's message.
   if (fromKind === 'user' && followupAgentId && followupTaskId) {
-    try {
-      const { restoreLegacyGlossaryConfirmation } = await import('../transcript-confirmation-recovery');
-      await restoreLegacyGlossaryConfirmation(uid, cid, followupAgentId, followupTaskId);
-      const { resolveGlossaryTextReply } = await import('../transcript-confirmation');
-      resolveGlossaryTextReply(uid, { cid, agentId: followupAgentId, taskId: followupTaskId,
-        text: String(msg.text || '').trim() });
-    } catch (err) {
-      log.warn(`transcript confirmation reply hook failed cid=${cid}: ${(err as Error).message}`);
-    }
+    const { restoreMeetingContinuationBeforeDispatch } = await import('./business-continuation');
+    await restoreMeetingContinuationBeforeDispatch({
+      uid, cid, agentId: followupAgentId, taskId: followupTaskId, text: String(msg.text || ''),
+    }, (message) => log.warn(message));
   }
   let backendFollowupHandled = false;
   if (backendFollowupAgentId) {
@@ -5154,6 +5135,39 @@ async function runWorkerLoop(state: CidState, w: WorkerState): Promise<void> {
   }
 }
 
+/** Host-only KSTAR source ledger for one actor execution. Every folded member
+ * keeps its real message/queued-turn identity. At an operation boundary the
+ * latest FIFO member owns the operation (never a payload-derived aggregate).
+ * Other dispatcher closures deliberately retain their original source binding.
+ */
+export function createKstarTaskSource(w: WorkerState, actor: Actor, item: QueueItem) {
+  const uid = w.uid;
+  const cid = w.cid;
+  const actorId = actor.id;
+  const turnId = item.turnId;
+  const runId = item.runId;
+  const messages = [{ messageId: item.msgId, turnId: item.turnId }];
+  const isCurrent = () => (
+    w.uid === uid && w.cid === cid && w.actor.id === actorId
+    && w.running && w.currentTurnId === turnId
+    && (w.currentRunId ?? undefined) === runId
+    && !!w.abortController && !w.abortController.signal.aborted
+    && item.fromActorId === USER_ID && !item.internalControl && !item.nested
+  );
+  return {
+    resolveSource: (): KstarTaskSource | undefined => isCurrent()
+      ? { uid, cid, actorId, turnId, runId, messages: messages.map(member => ({ ...member })) }
+      : undefined,
+    retainSteer: (q: QueueItem): boolean => {
+      if (!isCurrent() || q.internalControl || q.nested || q.fromActorId !== USER_ID
+        || q.actor.id !== actorId || q.runId !== runId || q.attachments?.length
+        || !safeId(q.msgId) || !safeId(q.turnId)) return false;
+      messages.push({ messageId: q.msgId, turnId: q.turnId });
+      return true;
+    },
+  };
+}
+
 /** interrupt-steer: pull pending USER messages aimed at the running actor
  *  off the FIFO so the runner can fold them into the current run (as user turns)
  *  instead of running them as a separate follow-up turn. Only plain text-only
@@ -5167,6 +5181,7 @@ export function drainSteerInto(
   w: WorkerState,
   actor: Actor,
   runId?: string,
+  retainSource?: (item: QueueItem) => boolean,
 ): string[] {
   const folded: string[] = [];
   for (let i = 0; i < w.queue.length;) {
@@ -5177,6 +5192,9 @@ export function drainSteerInto(
       q.actor.id === actor.id &&
       q.runId === runId &&
       !(q.attachments && q.attachments.length)
+      // A failed host retention leaves the original enqueue item for its own
+      // actor turn. No cancellation, synthetic source or second scheduler.
+      && (!retainSource || retainSource(q))
     ) {
       folded.push(q.llmPayload);
       w.queue.splice(i, 1);
@@ -5564,6 +5582,7 @@ async function runActorTurnBody(
   const { processItems, lease: coordinatorLease } = coordinator;
   const sessionId = actorSessionId(cid, actor);
   const isCommander = actor.kind === "commander";
+  const kstarTaskSource = createKstarTaskSource(w, actor, item);
   // Per-conv subdir under the user's root workspace — keeps repeat
   // agent runs writing the same basename grouped together instead of
   // littering the root with `requirements-2.md / -3.md / ...`. Lazy:
@@ -6027,6 +6046,7 @@ async function runActorTurnBody(
         },
         item.receptionSourceActorId,
         item.fromActorId === USER_ID && !item.internalControl && !receptionTurn,
+        kstarTaskSource.resolveSource,
       );
     }
     // skillList stays undefined for commander — every skill is globally
@@ -6140,7 +6160,7 @@ async function runActorTurnBody(
       extraTools = [buildSkillSearchTool(uid)];
       if (item.runId) {
         const provenance = await _kstarForecastProvenance(uid, cid, skillList);
-        extraTools.push(buildKstarForecastTool({ uid, cid, runId: item.runId, actorId: agent.agent_id, ...provenance }));
+        extraTools.push(buildKstarForecastTool({ uid, cid, runId: item.runId, actorId: agent.agent_id, turnId: item.turnId, ...provenance }));
       }
     }
   }
@@ -6176,6 +6196,35 @@ async function runActorTurnBody(
     // and must not be injected into a visitor-visible prompt.
     if (isCommander && !receptionTurn) {
       try {
+        // D10: one run pins one execution loop. joint-v1 defers the automatic
+        // Recall prefetch so the first model dispatch is not blocked by it; the
+        // Commander's in-loop search_ability_assets / ontology tools serve
+        // retrieval instead. Committed/user-confirmed projections still render.
+        const { readConversationExecutionRoute } = await import('../kstar/execution-route-store');
+        const { decideTurnRecallPrefetch } = await import('../kstar/task-route');
+        const routeResolution = await readConversationExecutionRoute(uid, cid);
+        // D03: the host validates the turn kind before spending the prefetch.
+        // No model call is added: the proposal is absent here and the
+        // deterministic light-turn check is deliberately conservative
+        // (greeting/thanks only, never a request with an attachment).
+        const prefetchDecision = decideTurnRecallPrefetch({
+          executionRoute: routeResolution.route,
+          entry: 'commander_text',
+          userText: String(item.sourceMessageText || item.llmPayload || ''),
+          ...(turnAttachmentMetadata.attachmentTypes.length
+            ? { attachmentKinds: turnAttachmentMetadata.attachmentTypes }
+            : {}),
+        });
+        const deferRecallPrefetch = !prefetchDecision.prefetch;
+        if (deferRecallPrefetch) {
+          log.info('kstar turn defers automatic recall prefetch', {
+            cid: maskId(cid),
+            route: routeResolution.route,
+            routeSource: routeResolution.source,
+            turnKind: prefetchDecision.turn,
+            reason: prefetchDecision.reason,
+          });
+        }
         // 同一任务只产生一次权威能力资产选择。未显式携带 committedProjectionId 时，
         // 从当前 requirement 的 lifecycle 读取 confirmed projection 并注入 Commander。
         // 无投影或投影无效时，buildRecallTurnPromptContext 回退 automatic projection。
@@ -6206,7 +6255,7 @@ async function runActorTurnBody(
             : {}),
           ...(committedProjectionId ? { committedProjectionId } : {}),
           ...(item.forecastId ? { forecastId: item.forecastId } : {}),
-        });
+        }, deferRecallPrefetch ? { deferAutomaticRetrieval: true } : {});
         // 回退事实与本轮是否带入资产无关：空回退也要让用户知道确认投影未生效。
         if (committedProjectionId && recallContext.committedFallbackReason) {
           recallFallback = { projectionId: committedProjectionId, reason: recallContext.committedFallbackReason };
@@ -7285,8 +7334,8 @@ async function runActorTurnBody(
         onArtifactCreated,
         executionLifecycle,
         onSkillAdvertised: (id, sys) => skillBuffer.recordAdvertised(id, sys),
-        onSkillInvoked: (id, sys, trig) =>
-          skillBuffer.recordInvoked(id, sys, trig),
+        onSkillInvoked: (id, sys, trig, evidence) =>
+          skillBuffer.recordInvoked(id, sys, trig, evidence),
         cacheRetention: "short",
         abortSignal: w.abortController.signal,
         ...turnExecutionPolicy,
@@ -7303,7 +7352,8 @@ async function runActorTurnBody(
         // workers) get no steer — the user can't address a worker, and their
         // synthetic queue is empty anyway.
         ...(item.nested ? {} : {
-          drainSteer: () => drainSteerInto(w, actor, item.runId),
+          drainSteer: () => drainSteerInto(w, actor, item.runId,
+            isCommander ? kstarTaskSource.retainSteer : undefined),
         }),
         ...(turnToolExtraRoots.length
           ? { extraRoots: turnToolExtraRoots }
@@ -12404,6 +12454,7 @@ async function buildCommanderExtraTools(
   receptionSourceActorId?: string,
   /** 用户消息轮挂载 kstar_task（模型自判任务分量）；其余轮不挂。 */
   mountKstarTaskTool?: boolean,
+  resolveKstarTaskSource?: () => KstarTaskSource | undefined,
 ): Promise<AgentTool[]> {
   const { uid, cid } = w;
   const { getConversationWorkspacePath } = await import("./conv_workspace");
@@ -12425,7 +12476,10 @@ async function buildCommanderExtraTools(
       uid,
       cid,
       taskOpen: kstarTaskOpen,
-      ...(currentRunId ? { runId: currentRunId } : {}),
+      actorId: w.actor.id,
+      turnId: w.currentTurnId || undefined,
+      runId: currentRunId,
+      resolveSource: resolveKstarTaskSource,
       ...(currentSourceMessageId ? { sourceMessageId: currentSourceMessageId } : {}),
       ...(currentSourceMessageText ? { sourceMessageText: currentSourceMessageText } : {}),
       ...(currentRecallScope.workspaceId ? { workspaceId: currentRecallScope.workspaceId } : {}),
@@ -12684,7 +12738,7 @@ async function buildCommanderExtraTools(
   // 共用同一个构造，避免两条路径各写一份。
   if (currentRunId) {
     const provenance = await _kstarForecastProvenance(uid, cid);
-    tools.push(buildKstarForecastTool({ uid, cid, runId: currentRunId, ...provenance }));
+    tools.push(buildKstarForecastTool({ uid, cid, runId: currentRunId, turnId: w.currentTurnId || undefined, ...provenance }));
   }
 
     // 模型明确选择的资产追加到当前任务的 model_selected confirmed 投影，并向用户
