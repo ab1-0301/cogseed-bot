@@ -325,7 +325,7 @@ describe('hub_content_used 采集（O2 / O3 / O4，FR-061–FR-066）', () => {
       // The runner arguments are shared with the optional OS sandbox wrapper.
       expect(exec).toContain("const skillArgs = [runSkillPath, skillId, script, '--', ...args];");
       expect(exec).toContain('wrapProcessForOsSandbox(process.execPath, skillArgs,');
-      expect(exec).toContain('const result = await runProcess(skillArgs, cwd, env, undefined, sandboxed);');
+      expect(exec).toContain('const execute = async (): Promise<RuntimeToolResult> => {');
       expect(exec).toMatch(/const usageResult = !result\.timedOut && result\.code === 0 \? 'success' : 'failure';/);
       // Require the awaited result before classification/receipt and both exit paths.
       // Check presence as well as order: indexOf === -1 must never pass this guard.

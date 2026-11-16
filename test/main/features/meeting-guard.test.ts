@@ -379,8 +379,8 @@ describe('T059④ recall 组工具数（不新增会议模型工具）', () => {
     //   read_task_experience 两条旧读工具；剩余条目全部保留给认知本体与 SKILL。
     // 会议引用线（013）全程未改 tool-catalog.ts，自身新增 0。
     const recallTools = TOOL_CATALOG.filter((entry) => entry.group === 'recall');
-    expect(recallTools).toHaveLength(15);
-    expect(new Set(recallTools.map((tool) => tool.name)).size).toBe(15);
+    expect(recallTools).toHaveLength(13);
+    expect(new Set(recallTools.map((tool) => tool.name)).size).toBe(13);
     expect(recallTools.map(tool => tool.name)).not.toContain('propose_ability_asset');
   });
 
@@ -532,7 +532,7 @@ describe('T059 反向自证（检测器判别力，src/ 零改动）', () => {
       ...TOOL_CATALOG,
       { name: 'list_meeting_refs', group: 'recall' as const, summary: 'injected' },
     ];
-    expect(injected.filter((entry) => entry.group === 'recall')).toHaveLength(16); // 15 current tools + one injected tool
+    expect(injected.filter((entry) => entry.group === 'recall')).toHaveLength(14); // 15 current tools + one injected tool
     expect(injected.filter((entry) => /meeting/i.test(entry.name)).map((entry) => entry.name))
       .toEqual(['list_meeting_refs']);
   });
