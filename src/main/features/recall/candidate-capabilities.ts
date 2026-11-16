@@ -275,6 +275,10 @@ function assessEligibility(candidate: RecallCandidateCapabilityInput): {
   };
 }
 
+function targetsActiveKnowledgeHome(candidate: RecallCandidateCapabilityInput): boolean {
+  return candidate.proposalTarget === 'ontology' || candidate.proposalTarget === 'skill';
+}
+
 export function getRecallCandidateCapabilities(
   candidate: RecallCandidateCapabilityInput,
 ): RecallCandidateCapabilities {
@@ -284,6 +288,12 @@ export function getRecallCandidateCapabilities(
   };
   let base = BY_STATUS[candidate.status];
   if (!base) throw new Error('unknown recall candidate status');
+  if (!base.isTerminal && !targetsActiveKnowledgeHome(candidate)) {
+    return {
+      ...terminal('retired', 'candidate_retired_target'), canBatchSelect: false,
+      eligibility: 'ineligible', ineligibleReasons: [], eligibilityAdvisories: [],
+    };
+  }
   const evidenceBound = candidate.status === 'observed' || candidate.status === 'weak_observation';
   if (evidenceBound && candidate.origin === 'manual') {
     // Older detail edits downgraded manual candidates. Their user provenance

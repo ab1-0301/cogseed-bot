@@ -1043,7 +1043,7 @@
         after: legacyEvidenceHtml + kstarEpisodeSection(S.route),
       });
       const riskNote = candidate && ['medium', 'high'].includes(candidate.risk) ? `<div class="ca-review-notice" role="status"><strong>${esc(candidate.risk === 'high' ? T('cognition.activity_risk_high', '高风险候选') : T('cognition.activity_risk_medium', '需谨慎核对'))}</strong></div>` : '';
-      const nearActions = `${formation?.alerts || ''}${conflictHtml}${sources.alerts || ''}${riskNote}${mutating && !baseline && !terminal ? `<p role="status">${esc(T('cognition.detail_baseline_unavailable', '原版本内容不可用，请读取版本记录后核对。'))}</p>${btn(T('common.retry', '重试'), 'asset-versions-retry', { id: candidate.targetAssetId })}` : ''}${!terminal && blockReasons.length ? `<div class="ca-review-notice" role="status"><strong>${esc(T('cognition.detail_block_title', '保存前还需要处理'))}</strong><p>${esc(blockReasons.join('；'))}</p></div>` : ''}${terminal ? candidateAdvisoryHtml(candidate, { inline: true }) : advisory}${saved ? `<div class="ca-review-notice${canPromote ? ' is-valid' : ''}" role="status" data-draft-validation>${esc(canPromote ? T('cognition.activity_draft_valid', '草稿已保存，当前校验允许正式保存；确认时仍会再次校验。') : T('cognition.activity_draft_invalid', '草稿已保存，仍有阻断项需要处理；尚未保存为正式资产。'))}</div>` : ''}`;
+      const nearActions = `${formation?.alerts || ''}${conflictHtml}${sources.alerts || ''}${riskNote}${mutating && !baseline && !terminal ? `<p role="status">${esc(T('cognition.detail_baseline_unavailable', '原版本内容不可用，请读取版本记录后核对。'))}</p>${btn(T('common.retry', '重试'), 'asset-versions-retry', { id: candidate.targetAssetId })}` : ''}${!terminal && blockReasons.length ? `<div class="ca-review-notice" role="status"><strong>${esc(T('cognition.detail_block_title', '保存前还需要处理'))}</strong><p>${esc(blockReasons.join('；'))}</p></div>` : ''}${candidateRetiredNotice(candidate)}${terminal ? candidateAdvisoryHtml(candidate, { inline: true }) : advisory}${saved ? `<div class="ca-review-notice${canPromote ? ' is-valid' : ''}" role="status" data-draft-validation>${esc(canPromote ? T('cognition.activity_draft_valid', '草稿已保存，当前校验允许正式保存；确认时仍会再次校验。') : T('cognition.activity_draft_invalid', '草稿已保存，仍有阻断项需要处理；尚未保存为正式资产。'))}</div>` : ''}`;
       return `
         ${candidate.activityDeferredAt ? `<p class="note">${esc(T('cognition.activity_deferred_hint', '已标记稍后处理，仍保留在需要关注中。'))}</p>` : ''}
         ${edit ? input('summary', ontologyOnly ? T('cognition.ontology_proposal_name', '变更名称') : T('cognition.capture.name', '认知名称'), candidate.summary) : ''}
@@ -1102,6 +1102,7 @@
             return `<div class="note cand-block-note">${esc(T('cognition.candidate_error_promotion_blocked', '这条候选还不够格成为正式资产：'))}${lines.map((line) => `<br>· ${esc(line)}`).join('')}<br>${esc(T('cognition.candidate_block_hint', '修改内容使其合格后，「保存」会自动出现。'))}</div>`;
           })()}
           ${candidateAdvisoryHtml(candidate)}
+          ${candidateRetiredNotice(candidate)}
           ${actionsHtml}
         </div>
       ` : `
@@ -1110,6 +1111,7 @@
         ${refs.length ? evidenceGroupsHtml(refs) : ''}
         ${kstarEpisodeSection(S.route)}
         ${candidateAdvisoryHtml(candidate, { inline: true })}
+        ${candidateRetiredNotice(candidate)}
         ${actionsHtml}
       `}`;
   }
@@ -1132,6 +1134,12 @@
     })[String(candidate.status || '')] || 'unknown';
   }
 
+  function candidateRetiredNotice(candidate) {
+    const caps = candidate.capabilities || {};
+    if (caps.disabledReason !== 'candidate_retired_target') return '';
+    return `<div class="ca-review-notice" role="status"><strong>${esc(T('cognition.candidate_retired_title', '旧资产候选已停止确认'))}</strong><p>${esc(T('cognition.candidate_retired_note', '这条候选属于旧资产链路，已停止确认；请在「本体」或「SKILL」里重新保存。'))}</p></div>`;
+  }
+
   function candidateStatusPresentation(candidate) {
     const state = candidateDisplayState(candidate);
     const copy = {
@@ -1139,6 +1147,7 @@
       weak_evidence: ['cognition.candidate_status_weak_evidence', '证据不足', 'amber'],
       deferred: ['cognition.candidate_system_hold', '系统保留（语义复核有发现）', 'amber'],
       ontology_in_progress: ['cognition.candidate_ontology_in_progress', '正在整理到本体', 'amber'],
+      retired: ['cognition.candidate_status_retired', '旧资产候选', 'gray'],
       confirmed: ['cognition.candidate_status_promoted', '已保存', 'green'],
       integrated: ['cognition.candidate_status_integrated', '已整理到本体', 'green'],
       rejected: ['cognition.candidate_status_rejected', '未保存', 'gray'],
@@ -1167,6 +1176,8 @@
         ? T('cognition.candidate_detail_integrated_hint', '已整理到本体，没有另存为普通认知资产。')
       : status.state === 'integrated'
         ? T('cognition.candidate_detail_integrated_hint', '已整理到本体，没有另存为普通认知资产。')
+      : status.state === 'retired'
+        ? T('cognition.candidate_retired_note', '这条候选属于旧资产链路，已停止确认；请在「本体」或「SKILL」里重新保存。')
         : T('cognition.candidate_detail_terminal_hint', '这条建议已处理，不能再次确认；原记录保留供查看。');
     const nextStep = status.state === 'integrated' && candidate.ontologyHandoff?.recordIds?.length
       ? btn(T('cognition.candidate_detail_open_ontology', '查看本体记录'), 'open-ontology', {

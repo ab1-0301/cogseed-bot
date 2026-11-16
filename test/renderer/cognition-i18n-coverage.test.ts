@@ -78,7 +78,7 @@ describe('认知域词条覆盖', () => {
     expect(keys.length).toBeGreaterThan(250);
     expect(keys).toContain('cognition.tab_control');
     expect(keys).toContain('cognition.tab_approval');
-    expect(keys).toContain('cognition.proof_rate_question');
+    expect(keys).toContain('cognition.candidate_retired_note');
     expect(keys).toContain('cognition.candidate_error_terminal');
     // 属性式（TABS 的 titleKey）与字面量兜底（EVENT_TITLES）都要真的扫到。
     expect(keys).toContain('recall.projection.title');

@@ -148,6 +148,7 @@ beforeEach(async () => {
   mocks.saveCandidate.mockReset().mockImplementation(async (_userId: string, input: { captureKey: string }) => ({
     id: `cand-${input.captureKey.slice(-1)}`,
     status: 'pending_review',
+    proposalTarget: 'skill',
     ...input,
   }));
   // mock 消息须与 candidateUnavailableForWorkflow 的候选不可读错误一致。
@@ -355,8 +356,8 @@ describe('Recall conversation capture', () => {
     }));
     let pending = true;
     mocks.readCandidate.mockImplementation(async (_userId: string, id: string) => id === 'cand-promoted'
-      ? { id, status: 'confirmed', promotedAssetId: 'aa-promoted', reviewDecisionId: 'rd_promoted0000000000000000' }
-      : { id, status: pending ? 'pending_review' : 'rejected' });
+      ? { id, status: 'confirmed', promotedAssetId: 'aa-promoted', reviewDecisionId: 'rd_promoted0000000000000000', proposalTarget: 'skill' }
+      : { id, status: pending ? 'pending_review' : 'rejected', proposalTarget: 'skill' });
     mocks.readAbilityAsset.mockResolvedValue({ id: 'aa-promoted', candidateId: 'cand-promoted', type: 'rule', version: '1', scope: 'general', evidenceRefs: [] });
     mocks.readHandoffReceipt.mockResolvedValue({ assetId: 'aa-promoted', assetType: 'rule', version: '1', scope: 'general', sourceRefs: [], reviewDecisionId: 'rd_promoted0000000000000000' });
     const first = await capture.readRecallCaptureWorkflow('capture-user', queued!.id);
@@ -714,7 +715,7 @@ describe('Recall conversation capture', () => {
     // 读取时点漂移：候选被 defer 冷却过期归一回 pending_review——无快照的
     // 现算口径会把 completed 翻成 failed（状态随时间自动劣化）。
     mocks.readCandidate.mockImplementation(async (_userId: string, candidateId: string) => (
-      { id: candidateId, status: 'pending_review' }
+      { id: candidateId, status: 'pending_review', proposalTarget: 'skill' }
     ));
 
     const page = await capture.queryRecallCaptures('capture-user', { statuses: ['completed'] });
@@ -737,8 +738,8 @@ describe('Recall conversation capture', () => {
     }));
     mocks.readCandidate.mockImplementation(async (_userId: string, candidateId: string) => (
       candidateId === 'cand-pending'
-        ? { id: candidateId, status: 'pending_review' }
-        : { id: candidateId, status: 'deferred' }
+        ? { id: candidateId, status: 'pending_review', proposalTarget: 'skill' }
+        : { id: candidateId, status: 'deferred', proposalTarget: 'skill' }
     ));
 
     const reviewPage = await capture.queryRecallCaptures('capture-user', { statuses: ['review_ready'] });
