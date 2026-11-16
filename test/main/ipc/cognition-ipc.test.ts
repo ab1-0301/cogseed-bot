@@ -28,6 +28,12 @@ vi.mock('../../../src/main/features/cognition/skill-home', () => ({
   unmarkSkillCognitionForUser: vi.fn(async () => true),
 }));
 
+vi.mock('../../../src/main/features/cognition/knowledge-service', () => ({
+  listKnowledgeRecords: vi.fn(async () => ([{ id: 'asset_1', title: '能力资产', type: 'rule', updatedAt: '2026-01-01T00:00:00Z' }])),
+  readKnowledgeRecord: vi.fn(async (_uid: string, id: string) => ({ id, title: '能力资产', type: 'rule' })),
+  listKnowledgeVersions: vi.fn(async () => []),
+}));
+
 vi.mock('../../../src/main/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
   logFromRenderer: vi.fn(),
@@ -122,6 +128,15 @@ describe('ipc cognition channels', () => {
   it('保留资产列表 channel；旧版分页读入口已随死路由下线', async () => {
     expect((await call('cognition.assets.page', { page: '2', pageSize: '20' })).ok).toBe(false);
     expect((await call('cognition.assets.list')).ok).toBe(true);
+  });
+
+  it('版本与采用记录走只读 cognition 通道', async () => {
+    const versions = await call('cognition.assets.versions.list', { assetId: 'asset_1' });
+    expect(versions).toMatchObject({ ok: true, versions: [], usage: [], audit: [] });
+    const usage = await call('cognition.assets.usage.list', { assetId: 'asset_1' });
+    expect(usage).toMatchObject({ ok: true, items: [] });
+    expect((await call('cognition.assets.versions.list', { assetId: '../bad' })).ok).toBe(false);
+    expect((await call('cognition.assets.usage.list', { assetId: '../bad' })).ok).toBe(false);
   });
 
   it('本体历史归档接受零边界并拒绝负数、小数与超限', async () => {

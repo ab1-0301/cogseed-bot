@@ -1064,7 +1064,7 @@
 
   /** 资产详情「为什么这一轮排在前面」：使用
    *  记录区里的折叠小节，解释这条资产最近一轮在目录里的推荐排序依据。
-   *  数据 = recall.catalog.ranking（注入回执的 ranking 拆解，只读）——由
+   *  数据 = 统一使用记录读口（只读）——由
    *  app.js 按详情页资产异步取回后挂在 NS.rankingWhy。
    *  呈现纪律：缺的因子不显示（不是 0）；缺席给一句人话；旧回执没有
    *  ranking → 如实说「没有记录」，不编造；weightsSource=invalid-fallback
@@ -1559,7 +1559,7 @@
 
   function assetDetail(asset, route, options = {}) {
     // 编辑态：正文区替换为编辑表单——改自己写的
-    // 话不该以"系统先产候选"为前提；保存走 recall.assets.update（+1 版本，
+    // 话不该以"系统先产候选"为前提；保存走本体/SKILL 路径（+1 版本，
     // 与候选采纳产出的版本同链）。类型变更走候选线重审；范围由可读名称
     // 选择，不要求用户输入内部 id。
     // 资产级状态与开关贴着标题：标题右侧
@@ -2568,7 +2568,6 @@
   }
 
   function viewOverview(route) {
-    if (NS.library) return NS.library.render(route);
     const selected = (S.assets || []).find((asset) => asset && String(asset.id) === String(route.assetId || ''));
     return selected ? assetDetail(selected, route) : '';
   }
@@ -3365,8 +3364,7 @@
     const key = routeKey(route);
     const previousScroll = document.getElementById('ca-scroll');
     const activityRenderState = route.name === 'activity' ? NS.activityController?.captureRenderState(previousScroll) : null;
-    const libraryRenderState = route.name === 'overview' ? NS.library?.captureRenderState(previousScroll) : null;
-    NS.library?.closeFilters();
+    const libraryRenderState = null;
     NS.activityController?.closeFilters();
     const sameRoute = lastRenderKey === key && !!previousScroll;
     const restoreScroll = sameRoute ? previousScroll.scrollTop : 0;
@@ -3505,8 +3503,6 @@
       NS.activityController?.restoreRenderState(scrollRoot, activityRenderState);
     }
     if (route.name === 'overview') {
-      NS.library?.hydrateFilters(scrollRoot);
-      NS.library?.restoreRenderState(scrollRoot, libraryRenderState);
     }
     // 树的出图尺寸按容器实测像素定（见 treeViewport）：首帧容器里还没有
     // svg，只知占位尺寸；挂载后量真值，不一致就重画一次收敛（最多两跳，

@@ -276,7 +276,7 @@
     sources: [],
     proofs: [],
     /** 「真实使用」白名单：由主进程单一定义、随
-     *  `recall.timeline.list/forAsset` 载荷下发；列表侧「最近使用」与详情侧使用记录共用它。
+     *  由统一使用记录读口下发；列表侧「最近使用」与详情侧使用记录共用它。
      *  缺失时按空集处理（fail-closed）——绝不回落成"不过滤"（那正是缺陷本体）。 */
     realUsageKinds: [],
     /** 资产详情的采用回执：{assetId, items, loading}。
@@ -532,17 +532,6 @@
       if (isStaleBlockRead('sources', gen)) return;
       store.sources = toArr(sources, ['groups', 'sources']);
     },
-    async timeline() {
-      const gen = beginBlockRead('timeline');
-      const proofs = await api.soft('recall.timeline.list', { limit: 500 }, {});
-      if (isStaleBlockRead('timeline', gen)) return;
-      store.proofs = toArr(proofs, ['items', 'events']);
-      store.realUsageKinds = Array.isArray(proofs && proofs.realUsageKinds)
-        ? proofs.realUsageKinds.map((kind) => String(kind || '')).filter(Boolean)
-        : [];
-      if (store.assetTimeline) store.assetTimeline = { ...store.assetTimeline, stale: true };
-      if (store.adoptionReceipts) store.adoptionReceipts = null;
-    },
   };
 
   // Route reads are request-local and independent. A full reload keeps its existing
@@ -779,7 +768,7 @@
     let audit = [];
     let failed = false;
     try {
-      const result = await api.call('recall.assets.versions.list', { assetId: id });
+      const result = await api.call('cognition.assets.versions.list', { assetId: id });
       versions = (result && result.versions) || [];
       usage = (result && result.usage) || [];
       audit = (result && result.audit) || [];
@@ -791,35 +780,6 @@
     }
     if (store.assetVersions !== state) return;
     store.assetVersions = { assetId: id, versions, usage, audit, failed };
-    NS.notify();
-  };
-
-  /** 按资产读取使用与管理记录；保留失败状态供记录弹窗重试。 */
-  NS.loadAssetTimeline = async function loadAssetTimeline(assetId, force) {
-    const id = String(assetId || '');
-    if (!id || (!force && store.assetTimeline && store.assetTimeline.assetId === id && !store.assetTimeline.stale)) return;
-    const cachedItems = store.assetTimeline && store.assetTimeline.assetId === id
-      ? store.assetTimeline.items || []
-      : [];
-    const state = store.assetTimeline = { assetId: id, items: cachedItems, loading: true, failed: false };
-    NS.notify();
-    let items = [];
-    let realUsageKinds = [];
-    let failed = false;
-    try {
-      const result = await api.call('recall.timeline.forAsset', { assetId: id });
-      items = (result && result.items) || [];
-      realUsageKinds = Array.isArray(result && result.realUsageKinds)
-        ? result.realUsageKinds.map((kind) => String(kind || '')).filter(Boolean)
-        : [];
-    } catch (error) {
-      failed = true;
-    }
-    if (store.assetTimeline !== state) return;
-    // A library-first visit may never load the global timeline. Consume the
-    // same host whitelist with this detail response; missing metadata stays closed.
-    if (!failed) store.realUsageKinds = realUsageKinds;
-    store.assetTimeline = { assetId: id, items, loading: false, failed };
     NS.notify();
   };
 
@@ -835,8 +795,8 @@
     let items = [];
     let failed = false;
     try {
-      const result = await api.call('recall.assets.adoptionReceipts', { assetId: id });
-      items = (result && result.receipts) || [];
+      const result = await api.call('cognition.assets.usage.list', { assetId: id });
+      items = (result && result.items) || [];
     } catch (error) {
       failed = true;
     }
@@ -1085,7 +1045,7 @@
     if (!failed) NS.notify();
   };
 
-  /** 进候选详情：依据链的采用证据按目标方法补拉（`recall.assets.adoptionReceipts`，
+  /** 进候选详情：依据链的采用证据按目标方法补拉（`cognition.assets.usage.list`，
    *  与资产详情「实际采用记录」同一个只读口、同一份缓存）；同次任务的复盘摘要
    *  可能不在候选的引用里（在 learningProvenance.episodeId 上），这里补上。 */
   NS.onChange(() => {
@@ -1707,307 +1667,12 @@
       if (activityOperation) NS.activityController.afterDecision(candidateId, action === 'defer', activityOperation);
       NS.notify();
     },
-    async rateProof(proofId, feedback, extra) {
-      const busy = store.proofRatingsBusy || (store.proofRatingsBusy = {});
-      if (busy[proofId]) return;
-      busy[proofId] = true;
-      try {
-      const details = Object.assign({}, extra || {});
-      const result = await api.call('recall.proofs.effectiveness.feedback', Object.assign({ transferProofId: proofId, feedback }, details));
-      toast(result?.proof?.outcome === 'insufficient_evidence'
-        ? T('cognition.effect_insufficient', '评价已记录；证据不足，未提升验证程度。') : T('cognition.proof_rating_done', '已记下这次评价'));
-      await NS.reload();
-      return result;
-      } finally { delete busy[proofId]; }
-    },
-    async assetAction(assetId, action) {
-      const channels = {
-        pause: 'recall.assets.pause', resume: 'recall.assets.resume',
-        archive: 'recall.assets.archive', restore: 'recall.assets.restore',
-        delete: 'recall.assets.delete', purge: 'recall.assets.purge',
-      };
-      const channel = channels[action];
-      if (!channel) return;
-      const dangerCopy = {
-        delete: T('cognition.asset_delete_confirm', '删除会从资产列表移除该资产，但保留历史；确认删除？'),
-        purge: T('cognition.asset_purge_confirm', '彻底清除会删除全部历史与证据，且不可恢复。确认清除？'),
-      };
-      if (dangerCopy[action]) {
-        const ok = await confirmUser(dangerCopy[action], true);
-        if (!ok) return;
-      }
-      requireLibraryAsset(assetId, { pause: ['active'], resume: ['paused'], restore: ['archived', 'deleted'], purge: ['deleted'] }[action] || ['active', 'paused']);
-      await api.call(channel, { assetId });
-      // 删除反馈说明当前保留期；恢复资格仍以服务端记录为准。
-      toast(action === 'delete'
-        ? T('cognition.asset_delete_done_retention', '已删除，30 天内可在「已删除」中恢复')
-        : T('cognition.asset_action_done', '已完成'));
-      if (action === 'delete' || action === 'purge') router.go({ name: 'overview' });
-      await NS.reload();
-    },
-    /** 选用历史版本为在用版：切指针不产生新版本号。 */
-    async selectAssetVersion(assetId, version) {
-      requireLibraryAsset(assetId);
-      await api.call('recall.assets.versions.select', { assetId, version });
-      toast(T('cognition.asset_version_selected', '已选用 v{n}', { n: String(version) }));
-      store.assetVersions = null;
-      await NS.reload();
-    },
-    /** 「已删除」列表按需拉：保留期剩余天数由服务端现算。 */
-    async loadDeletedAssets(force = false) {
-      if (!force && store.deletedAssets && !store.deletedAssets.stale) return;
-      store.deletedAssets = { loading: true, items: (store.deletedAssets && store.deletedAssets.items) || [], total: (store.deletedAssets && store.deletedAssets.total) || 0, error: undefined };
-      NS.notify();
-      let items = [];
-      let total = 0;
-      let error;
-      // 失败置 stale——「没读到」不得伪装成
-      // 「没有」后被判重挡死；置 stale 后守卫放行，用户可点重试或下次进页自愈。
-      try {
-        const result = await api.call('recall.assets.deleted.list', { limit: 200 });
-        items = (result && result.items) || [];
-        total = Number(result && result.total) || items.length;
-      } catch (failure) {
-        items = [];
-        total = 0;
-        error = (failure && failure.message) || T('cognition.deleted_read_failed', '已删除列表读取失败，请重试。');
-      }
-      store.deletedAssets = { loading: false, items, total, stale: !!error, ...(error ? { error } : {}) };
-      NS.notify();
-    },
-    /** 保留期内的「立即彻底删除」入口。 */
-    async purgeDeletedAsset(assetId) {
-      await api.call('recall.assets.deleted.purgeNow', { assetId: String(assetId || '') });
-      toast(T('cognition.deleted_purged', '已彻底删除：内容与记录一并清除，不可恢复'));
-      store.deletedAssets = { loading: false, stale: true, items: (store.deletedAssets && store.deletedAssets.items) || [], total: (store.deletedAssets && store.deletedAssets.total) || 0 };
-      await NS.reload();
-    },
     /** 手动跑一轮巡检（与开关无关）。 */
     async runInspection() {
       const result = await api.call('recall.inspection.run', {});
       const run = (result && result.run) || null;
       toast(T('cognition.inspection_done', '巡检完成：发现 {n} 条待处理', { n: String(((run && run.findings) || []).length) }));
       store.inspection = { loading: false, stale: true, settings: (store.inspection && store.inspection.settings) || null, latestRun: run };
-      await NS.reload();
-    },
-    /** 真删单个版本：物理移除该版本记录；引用它的已确认注入
-     *  在服务端冻结内容副本后继续可用。危险操作，双按钮确认。 */
-    async deleteAssetVersion(assetId, version) {
-      const ok = await confirmUser(T('cognition.asset_version_delete_confirm',
-        '永久删除 v{n}，不可恢复。引用过它的已确认注入会继续使用保留的内容副本。确认删除？', { n: String(version) }), true);
-      if (!ok) return;
-      requireLibraryAsset(assetId);
-      await api.call('recall.assets.versions.delete', { assetId, version });
-      toast(T('cognition.asset_version_deleted', '已删除 v{n}', { n: String(version) }));
-      if (String(store.route.assetVersionId || '') === String(version)) {
-        router.go({ name: 'overview', assetId: String(store.route.assetId || ''), assetVersionId: '' }, { replace: true });
-      }
-      store.assetVersions = null;
-      await NS.reload();
-    },
-    /** 基于某一版修改：编辑入口在版本行；历史版
-     *  先设为在用（select 通道，切指针不产新版本），再进入编辑——"切回+
-     *  编辑"合一步，每个版本都能成为编辑起点。 */
-    async editFromVersion(assetId, version) {
-      const asset = requireLibraryAsset(assetId);
-      if (String(asset.activeVersion || asset.version) !== String(version)) {
-        await api.call('recall.assets.versions.select', { assetId, version });
-        toast(T('cognition.asset_version_selected', '已选用 v{n}', { n: String(version) }));
-        store.assetVersions = null;
-        await NS.reload();
-      }
-      router.go({ name: 'overview', assetId, assetVersionId: '', assetVersionDiff: '', assetEdit: '1' }, { replace: true });
-    },
-    /** 手动编辑资产：改动自己写的话不该以"系统先
-     *  产候选"为前提。与现值逐字段比对，无实际修改不提交——后端没有内容
-     *  等价检查，相同内容也会 bump 出空版本。 */
-    async editAsset(assetId) {
-      const card = document.querySelector('.ca-detail-expand .ca-asset-edit') || document.querySelector('.ca-library-detail:not(.is-mirror) .ca-asset-edit') || document.querySelector('.ca-asset-edit');
-      if (!card) return;
-      const asset = requireLibraryAsset(assetId);
-      const editDraft = (store.assetEditDrafts || {})[String(assetId)] || {};
-      const raw = (name) => { const el = card.querySelector(`[data-f="${name}"]`); return el ? String(el.value || '').trim() : ''; };
-      const splitList = (text) => (text ? String(text).split(/[、;；,，\n]/).map((s) => s.trim()).filter(Boolean) : []);
-      const reviewBase = editDraft.baseReviewDetails;
-      const originalConditionText = (field) => (Array.isArray(reviewBase?.[field]) ? reviewBase[field].join('、').trim() : undefined);
-      const conditionValue = (name, field) => {
-        if (!card.querySelector(`[data-f="${name}"]`)) return reviewBase?.[field] || asset[field] || [];
-        // Existing prose can contain punctuation that is also the entry
-        // separator. An untouched display string must preserve its exact array.
-        if (originalConditionText(field) === raw(name)) return [...reviewBase[field]];
-        return splitList(raw(name));
-      };
-      const payload = {
-        ...(card.querySelector('[data-f="contentCategory"]') ? { contentCategory: raw('contentCategory') } : {}),
-        title: raw('title'),
-        statement: raw('statement'),
-        ...(card.querySelector('[data-f="value"]') ? { value: raw('value') } : {}),
-        applicableWhen: conditionValue('applicable', 'applicableWhen'),
-        forbiddenWhen: conditionValue('forbidden', 'forbiddenWhen'),
-      };
-      // 范围编辑以可读目录作选择，持久层仍写稳定 id。只修改用户实际碰过的
-      // 两个维度；角色/项目/用途等其他维度保持原样。目录不可用时不提交策略，
-      // 因此用户仍可保存正文而不会意外放宽现有权限。
-      const policy = asset.scopePolicy && typeof asset.scopePolicy === 'object' ? asset.scopePolicy : {};
-      const scopeSelection = editDraft.scopeSelection && typeof editDraft.scopeSelection === 'object'
-        ? editDraft.scopeSelection : {};
-      const scopeUnrestrict = new Set(Array.isArray(editDraft.scopeUnrestrict) ? editDraft.scopeUnrestrict : []);
-      const directoryReady = store.assetScopeOptions && store.assetScopeOptions.status === 'ready';
-      let visibilityChanged = false;
-      if (directoryReady) {
-        const nextPolicy = { ...policy };
-        const dimensions = [
-          { kind: 'agent', field: 'agentIds' },
-          { kind: 'space', field: 'workspaceIds' },
-        ];
-        const sameIds = (left, right) => {
-          const normalize = (values) => Array.from(new Set((Array.isArray(values) ? values : [])
-            .map((value) => String(value || '').trim()).filter(Boolean))).sort();
-          return JSON.stringify(normalize(left)) === JSON.stringify(normalize(right));
-        };
-        for (const dimension of dimensions) {
-          const hasCurrent = Object.prototype.hasOwnProperty.call(policy, dimension.field);
-          if (scopeUnrestrict.has(dimension.kind)) {
-            if (hasCurrent) {
-              delete nextPolicy[dimension.field];
-              visibilityChanged = true;
-            }
-            continue;
-          }
-          if (!Object.prototype.hasOwnProperty.call(scopeSelection, dimension.field)) continue;
-          const selected = Array.from(new Set((Array.isArray(scopeSelection[dimension.field]) ? scopeSelection[dimension.field] : [])
-            .map((value) => String(value || '').trim()).filter(Boolean)));
-          if (!selected.length) {
-            if (editDraft.scopeSelectionModes?.[dimension.field] === 'restrict') throw new Error(T('cognition.library_scope_selection_required', '选择“仅所选对象”后，请至少选择一个仍可用的对象。'));
-            // 空选择不能隐式扩大范围。已有维度只有通过显式 scopeUnrestrict
-            // 动作才能删除；无现有限制时空选择仍代表不新增限制。
-            continue;
-          } else if (!sameIds(selected, policy[dimension.field])) {
-            nextPolicy[dimension.field] = selected;
-            visibilityChanged = true;
-          }
-        }
-        if (visibilityChanged) payload.scopePolicy = nextPolicy;
-      }
-      // 敏感级变更检测已随敏感级机制整体删除：表单不再有该控件，
-      // 保存负载也不携带 sensitivity。
-      const unchanged = payload.title === String(asset.title || '')
-        && (!Object.prototype.hasOwnProperty.call(payload, 'contentCategory') || payload.contentCategory === NS.ui.contentCategoryOf(asset))
-        && payload.statement === String(asset.statement || '')
-        && (!Object.prototype.hasOwnProperty.call(payload, 'value') || payload.value === String(asset.value || ''))
-        && JSON.stringify(payload.applicableWhen) === JSON.stringify((asset.applicableWhen || []))
-        && JSON.stringify(payload.forbiddenWhen) === JSON.stringify((asset.forbiddenWhen || []))
-        && !visibilityChanged;
-      const exitEdit = () => {
-        const drafts = Object.assign({}, store.assetEditDrafts || {});
-        delete drafts[String(assetId)];
-        store.assetEditDrafts = drafts;
-        router.go({ name: 'overview', assetId, assetEdit: '' }, { replace: true });
-      };
-      if (unchanged) {
-        toast(T('cognition.asset_edit_unchanged', '内容没有变化，未保存'));
-        exitEdit();
-        return;
-      }
-      // 编辑基准属于草稿，不能拿广播刷新后的资产版本替代。
-      const retainFailure = (message, conflict = false) => {
-        store.assetEditDrafts = { ...(store.assetEditDrafts || {}), [String(assetId)]: {
-          ...editDraft, ...(Object.prototype.hasOwnProperty.call(payload, 'contentCategory') ? { contentCategory: payload.contentCategory } : {}), title: raw('title'), statement: raw('statement'), applicable: raw('applicable'), forbidden: raw('forbidden'), saveError: message, saveConflict: conflict,
-        } };
-        toast(message, 'warning');
-        NS.notify();
-      };
-      if (!editDraft.baseVersion || !editDraft.baseActiveVersion) {
-        retainFailure(T('cognition.library_edit_baseline_missing', '编辑基准未能读取，草稿已保留。请重新核对当前版本后再保存。'));
-        return;
-      }
-      if (store.assetCapabilities?.versionedUpdate !== true) {
-        retainFailure(T('cognition.library_restart_required', '当前后台版本较旧，暂时无法保存修改。请先复制草稿，再完全退出并重新打开 CogSeed。'));
-        return;
-      }
-      const semanticText = (value) => String(value || '').trim().replace(/\s+/g, ' ');
-      const semanticConditions = (values) => JSON.stringify([...new Set((values || []).map(semanticText).filter(Boolean))].sort());
-      const conditionEdited = (name, field) => semanticText(raw(name)) !== semanticText(originalConditionText(field))
-        && semanticConditions(payload[field]) !== semanticConditions(reviewBase?.[field]);
-      const reviewedDetails = !!reviewBase && ['statement', 'applicable', 'forbidden'].every(name => card.querySelector(`[data-f="${name}"]`))
-        && (semanticText(payload.statement) !== semanticText(reviewBase.statement)
-          || conditionEdited('applicable', 'applicableWhen') || conditionEdited('forbidden', 'forbiddenWhen'));
-      let result;
-      try {
-        result = await api.call('recall.assets.update', { assetId, ...payload, ...(reviewedDetails ? { reviewedDetails: true } : {}), expectedVersion: String(editDraft.baseVersion), expectedActiveVersion: String(editDraft.baseActiveVersion), reason: 'user manual edit' });
-      } catch (error) {
-        const conflict = /version conflict/i.test(String(error?.message || ''));
-        retainFailure(conflict ? T('cognition.library_edit_conflict', '内容或在用版本已在其他位置变化，未覆盖现有内容。草稿已保留，请核对最新版本后重试。') : T('cognition.library_edit_save_failed', '保存未完成，草稿已保留，请稍后重试。'), conflict);
-        return;
-      }
-      const version = String((result && result.asset && result.asset.version) || '');
-      if (String(result?.asset?.id || '') !== String(assetId) || !version) {
-        retainFailure(T('cognition.manual_save_unconfirmed', '内容已提交，暂时无法确认正式保存结果。请打开这条记录核对状态，不必重复提交。'));
-        return;
-      }
-      toast(T('cognition.asset_edit_saved', '已保存为新版本 v{n}', { n: version }));
-      store.assetVersions = null;
-      exitEdit();
-      await NS.reload();
-    },
-    /** 推荐卡「知道了」：确认已了解系统建议
-     *  （暂停/返工），后端清除 recommendedAction 并写 recommendation_cleared
-     *  审计。推荐是告知不是强制——确认只清卡，不改变资产状态。 */
-    async acknowledgeAssetRecommendation(assetId) {
-      requireLibraryAsset(assetId);
-      const result = await api.call('recall.assets.update', {
-        assetId,
-        acknowledgeRecommendation: true,
-        reason: 'user acknowledged recommendation',
-      });
-      if (!result || !result.ok) return;
-      toast(T('cognition.asset_recommend_cleared', '已确认，推荐卡已清除'));
-      store.assetVersions = null;
-      await NS.reload();
-    },
-    /** 两版合并为新版：把所选版正文接在在用版正文
-     *  之后存为新版本（只合并正文，标题/范围取在用版）；合并后可用「编辑」
-     *  整理措辞。合成结果与在用版相同则不提交（后端无内容等价检查）。 */
-    async mergeAssetVersion(assetId, version) {
-      const state = store.assetVersions;
-      const asset = requireLibraryAsset(assetId);
-      if (!state || state.assetId !== String(assetId) || !asset) return;
-      const pick = (v) => (state.versions || []).find((x) => String(x.version) === String(v));
-      const activeV = pick(asset.activeVersion || asset.version);
-      const targetV = pick(version);
-      if (!activeV || !targetV) return;
-      const activeText = String((activeV.snapshot && activeV.snapshot.statement) || '').trim();
-      const targetText = String((targetV.snapshot && targetV.snapshot.statement) || '').trim();
-      if (!targetText || targetText === activeText) {
-        toast(T('cognition.asset_version_merge_same', '所选版正文与在用版一致，无需合并'));
-        return;
-      }
-      const ok = await confirmUser(T('cognition.asset_version_merge_confirm',
-        '将把 v{n} 的正文接在在用版正文之后，保存为新版本；保存后可用「编辑」整理措辞。确认合并？', { n: String(version) }), true);
-      if (!ok) return;
-      const merged = `${activeText}\n\n${targetText}`;
-      const result = await api.call('recall.assets.update', {
-        assetId, statement: merged, reason: `merge versions v${String(asset.activeVersion || asset.version)}+v${String(version)}`,
-      });
-      toast(T('cognition.asset_edit_saved', '已保存为新版本 v{n}', { n: String((result && result.asset && result.asset.version) || '') }));
-      store.assetVersions = null;
-      await NS.reload();
-    },
-    /** 同义资产归并：本条并入目标条目（版本链续接、
-     *  本条归档）。破坏性低但影响面大（两条合一），双重确认。 */
-    async mergeAssets(sourceAssetId, targetAssetId) {
-      const target = requireLibraryAsset(targetAssetId);
-      const source = requireLibraryAsset(sourceAssetId);
-      if (source.id === target.id || source.type !== target.type) throw new Error(T('cognition.library_action_unavailable', '当前内容状态不允许此操作，请刷新核对后再试。'));
-      const ok = await confirmUser(T('cognition.asset_merge_confirm', '将把本条的全部历史版本并入「{title}」，本条归档不再单独显示。确认版本归组？', { title: (target && target.title) || targetAssetId }), true);
-      if (!ok) return;
-      requireLibraryAsset(sourceAssetId);
-      requireLibraryAsset(targetAssetId);
-      await api.call('recall.assets.merge', { sourceAssetId, targetAssetId });
-      toast(T('cognition.asset_merge_done', '已合并为同一版本组'));
-      // 检修剪：target 的版本链缓存必须失效（曾在本次会话打开过它的详情）。
-      store.assetVersions = null;
-      router.go({ name: 'overview', assetId: targetAssetId });
       await NS.reload();
     },
     async sourceAction(kind, sourceId, action) {

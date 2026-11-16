@@ -584,36 +584,6 @@
         await NS.actions.recheckCandidateFormation(id);
         return true;
       }
-      if (act === 'activity-approval') {
-        const proposal = (S.assetApprovals || []).find(item => String(item.id) === id);
-        const decision = el.dataset.decision;
-        if (!proposal || proposal.contentPurgedAt || !['pending', 'deferred'].includes(proposal.state) || S.loading || S.candidatesError
-          || !['confirm', 'defer', 'reject'].includes(decision)) return true;
-        if (decision === 'confirm') {
-          const asset = (S.assets || []).find(item => String(item.id) === String(proposal.assetId));
-          // 版本链已读却拿不到基线版本时同样不能确认：此时拿当前记录顶替
-          // 会把「现在的内容」当成「提议基于的原版本」。
-          const versionState = S.assetVersions;
-          const baselineMissing = versionState?.assetId === proposal.assetId && !versionState.loading
-            && (versionState.failed || (versionState.versions !== undefined
-              && !(versionState.versions || []).some(row => String(row.version) === String(proposal.baselineActiveVersion || proposal.baselineVersion))));
-          if (baselineMissing || !NS.ui.versionContent(proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion) || S.assetsError || !readableApproval(proposal) || !asset || !['active', 'paused'].includes(asset.status) || String(asset.version) !== String(proposal.baselineVersion) || String(asset.activeVersion || asset.version) !== String(proposal.baselineActiveVersion || proposal.baselineVersion)) return true;
-        }
-        const operation = this.beginDecision();
-        el.setAttribute('aria-busy', 'true'); el.setAttribute('disabled', 'disabled');
-        try {
-          let result;
-          // The IPC client throws for ok:false, including conflicts. Re-read in
-          // finally so a failed response cannot leave a superseded item editable.
-          try { result = await NS.api.call('recall.assets.approval.decide', { proposalId: id, decision }); }
-          finally { await NS.reload(); }
-          if (!result?.ok) throw new Error(result?.message || T('cognition.activity_approval_blocked', '目标资产不可用、版本已变化或清单读取失败，请刷新核对后再处理。'));
-          if (decision !== 'defer') this.afterDecision('', false, operation);
-          NS.notify();
-        } catch (error) { await NS.alertUser(NS.recallErrorText ? NS.recallErrorText(error) : String(error.message || error)); }
-        finally { el.removeAttribute('aria-busy'); el.removeAttribute('disabled'); }
-        return true;
-      }
       if (act === 'activity-history') {
         if (!S.candidates.some(item => String(item.id) === id)) return true;
         const histories = S.activityHistory || (S.activityHistory = {});

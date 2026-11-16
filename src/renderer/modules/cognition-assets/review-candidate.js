@@ -140,7 +140,7 @@
    *  - 新建型没有"原方法"可回指，返回空串（措辞为「保存」）。 */
 
   /** 采用证据段（依据链第④段）：唯一权威 = usage 回执 `applied`（只读通道
-   *  `recall.assets.adoptionReceipts` 按目标方法拉，见 core.loadAdoptionReceipts）。
+   *  `cognition.assets.usage.list` 按目标方法拉，见 core.loadAdoptionReceipts）。
    *  候选记录了 taskRunId（同次任务）时只认那一次：对不上就如实说这次任务里没有，
    *  不拿别的任务的采用记录凑数；存量候选没有 taskRunId 时才展示该方法的采用记录。 */
   function adoptionEvidenceHtml(candidate, target) {

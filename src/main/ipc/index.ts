@@ -3140,6 +3140,44 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, asset: await readKnowledgeRecord(ctx.userId, assetId) };
   },
 
+  'cognition.assets.versions.list': async ({ assetId } = {}, ctx) => {
+    if (!safeId(assetId)) throw new Error('invalid cognition asset id');
+    const [{ listKnowledgeVersions }, { listAssetUsageReceipts }] = await Promise.all([
+      import('../features/cognition/knowledge-service'),
+      import('../features/recall/asset-usage-receipt'),
+    ]);
+    const versions = await listKnowledgeVersions(ctx.userId, assetId);
+    const counts = new Map<string, { version: string; applied: number; contradicted: number; total: number }>();
+    for (const receipt of await listAssetUsageReceipts(ctx.userId)) {
+      if (String(receipt.assetId || '') !== assetId) continue;
+      const version = String(receipt.assetVersion || '');
+      if (!version) continue;
+      const entry = counts.get(version) || { version, applied: 0, contradicted: 0, total: 0 };
+      entry.total += 1;
+      if (receipt.status === 'applied') entry.applied += 1;
+      if (receipt.status === 'contradicted') entry.contradicted += 1;
+      counts.set(version, entry);
+    }
+    return {
+      ok: true,
+      versions: versions.map(row => ({
+        schemaVersion: 1, ownerId: ctx.userId, id: `${assetId}-v${row.version}`, assetId,
+        version: row.version, at: row.at, snapshot: row.snapshot,
+        ...(row.revisionId ? { revisionId: row.revisionId } : {}),
+      })),
+      usage: [...counts.values()],
+      audit: [],
+    };
+  },
+
+  'cognition.assets.usage.list': async ({ assetId, limit } = {}, ctx) => {
+    if (!safeId(assetId)) throw new Error('invalid cognition asset id');
+    const { listAssetUsageReceiptViews } = await import('../features/recall/asset-usage-receipt');
+    const bounded = Number(limit);
+    return { ok: true, items: await listAssetUsageReceiptViews(ctx.userId, assetId,
+      Number.isFinite(bounded) && bounded > 0 ? Math.min(bounded, 200) : 50) };
+  },
+
   'cognition.twoHomes.read': async ({ home, query, limit } = {}, ctx) => {
     if (home !== undefined && home !== 'ontology' && home !== 'skill') throw new Error('invalid knowledge home');
     const { readTwoHomes } = await import('../features/cognition/two-homes');

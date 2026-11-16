@@ -51,14 +51,12 @@
   const WRITE_ACTIONS = new Set([
     'refresh', 'cand-adopt-with-form', 'cand-decide', 'formation-recheck',
 
-    'asset-action', 'asset-recommend-ack', 'select-asset-version', 'delete-asset-version',
-    'asset-edit-save', 'edit-from-version', 'merge-asset-version', 'merge-asset', 'source-action',
+    'source-action',
     // 治理待办就地处断：全部经 cognition.inbox.resolve，由 core.actions 转发，
     // 不在渲染层写数据。
 
 
 
-    'proof-rate',
     'nightly-toggle', 'nightly-run-now', 'nightly-run-stop', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset', 'nightly-window-save', 'nightly-window-reset',
     // 认知技能归属：只改标记与本体指针，不新建技能存储。
     'skill-cognition-mark', 'skill-cognition-unmark', 'skill-evolution-rollback', 'skill-evolution-confirm', 'skill-evolution-promote',
@@ -182,7 +180,6 @@
       }
       const assetRow = event.target.closest('[data-go-asset]');
       if (assetRow) {
-        if (S.route.name === 'overview' && NS.library && !(await NS.library.guardNavigation())) return;
         if (S.route.name === 'activity' && NS.activityController && !(await NS.activityController.guardNavigation())) return;
         router.go({ name: 'ontology', objectId: assetRow.dataset.goAsset });
         return;
@@ -192,8 +189,6 @@
       const act = el.dataset.act;
       if (act === 'activity-history') event.preventDefault();
       const id = el.dataset.id || '';
-      if (NS.library && NS.library.shouldGuard(act) && !(await NS.library.guardNavigation())) return;
-      if (NS.library && await NS.library.handleClick(el)) return;
       if (NS.activityController && await NS.activityController.handleClick(el)) return;
       if (S.route.name === 'activity' && NS.activityController
         && ['tab', 'go-back', 'go-review', 'go-organize-settings', 'open-asset', 'go-inbox-asset', 'open-conversation', 'open-review-source', 'open-cleanup', 'open-cleanup-report', 'open-candidate', 'cand-decide'].includes(act)
@@ -405,7 +400,6 @@
             break;
           }
           case 'nightly-run-stop': await A.stopNightlyRun(); break;
-          case 'deleted-retry': await A.loadDeletedAssets(true); break;
           case 'nightly-run-now': {
             await A.runNightlyNow();
             break;
@@ -425,13 +419,12 @@
             if (target.attachmentName) {
               const file = await window.cogseed.invoke('attachments.absPath', { cid: target.conversationId, name: target.attachmentName });
               if (!file?.ok || typeof openChatFileViewer !== 'function') throw new Error(T('cognition.source_unavailable_label', '来源记录不可用'));
-              (activity ? NS.activityController : NS.library)?.closeForSourcePreview();
+              NS.activityController?.closeForSourcePreview();
               await openChatFileViewer(file.path, target.attachmentName, { cid: target.conversationId });
             } else NS.openConversation(target.conversationId);
             break;
           }
           case 'open-conversation': NS.openConversation(id); break;
-          case 'asset-timeline-retry': await NS.loadAssetTimeline(id, true); break;
           case 'asset-adoption-retry': await NS.loadAdoptionReceipts(id, true); break;
           case 'asset-versions-retry': await NS.loadAssetVersions(id, true); break;
           case 'activity-row': { const row = (S.activityRows || []).find(item => item.key === id); if (row) router.go(Object.assign({ name: 'activity', activityView: S.route.activityView || 'attention' }, currentRun(), row.route)); break; }
@@ -442,11 +435,7 @@
           case 'open-overview': router.go({ name: 'overview' }); break;
           case 'cand-adopt-with-form': await A.adoptCandidate(id, readCandidateForm(el) || undefined); break;
           case 'cand-decide': await A.decideCandidate(id, el.dataset.action); break;
-          case 'asset-action': await A.assetAction(id, el.dataset.action); break;
-          case 'asset-recommend-ack': await A.acknowledgeAssetRecommendation(id); break;
-          case 'select-asset-version': await A.selectAssetVersion(id, el.dataset.version || ''); break;
           case 'go-inbox-asset': router.go({ name: 'ontology', objectId: id }); break;
-          case 'delete-asset-version': await A.deleteAssetVersion(id, el.dataset.version || ''); break;
           case 'edit-asset': {
             // 进入/退出编辑态（纯路由切换，不压返回栈）。
             if (S.route.assetEdit) {
@@ -457,7 +446,6 @@
             router.go({ name: 'overview', assetId: String(S.route.assetId || ''), assetEdit: S.route.assetEdit ? '' : '1' }, { replace: true });
             break;
           }
-          case 'asset-edit-save': await A.editAsset(id); break;
           case 'asset-edit-cancel': {
             const drafts = Object.assign({}, S.assetEditDrafts || {});
             delete drafts[id];
@@ -480,15 +468,9 @@
             S.assetEditDrafts = Object.assign({}, drafts, {
               [id]: Object.assign({}, current, { scopeSelection, scopeUnrestrict }),
             });
-            if (NS.library && S.route.name === 'overview') NS.library.state.dirty = true;
             NS.notify();
             break;
           }
-          case 'edit-from-version':
-            await A.editFromVersion(id, el.dataset.version || '');
-            if (NS.library && S.route.assetEdit) NS.library.state.dirty = true;
-            break;
-          case 'merge-asset-version': await A.mergeAssetVersion(id, el.dataset.version || ''); break;
           case 'open-asset-version': {
             // 点版本行就地展开/收起（模式同 open-kstar-episode）：再点同一行
             // 收起；展开态只存路由键，数据已在 store.assetVersions 里。
@@ -530,7 +512,6 @@
             if (open) void NS.loadKstarEpisode(open);
             break;
           }
-          case 'merge-asset': await A.mergeAssets(id, el.dataset.target || ''); break;
           case 'source-action': await A.sourceAction(el.dataset.kind || '', id, el.dataset.action); break;
           case 'proof-toggle':
             // 使用记录已并入资产详情：事件展开/收起保持在
@@ -564,14 +545,12 @@
           : (NS.captureErrorText ? NS.captureErrorText(error) : String((error && error.message) || error));
         await NS.alertUser(message);
       } finally {
-        NS.library?.actionFinished();
         // reload 重画后原元素已脱离文档，清理无害；未重画时恢复可点。
         if (isWrite) { el.classList.remove('is-pending'); el.removeAttribute('disabled'); el.removeAttribute('aria-busy'); }
       }
     });
     document.addEventListener('keydown', async (event) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (NS.library && await NS.library.handleKeydown(event)) return;
       if (event.key === 'Escape') {
         const more = root.querySelector && root.querySelector('.ca-more-wrap [data-asset-more]');
         if (more && !more.hidden) {
@@ -590,7 +569,6 @@
     // 详情异步补数会触发整页重画；短期保存编辑中的控件值，views.js 会从
     // store 草稿恢复，避免用户输入被版本/回执/排序依据响应覆盖。
     root.addEventListener('input', (event) => {
-      if (NS.library) void NS.library.handleInput(event);
       const field = event.target.closest && event.target.closest('.ca-asset-edit [data-f]');
       const form = field && field.closest('.ca-asset-edit');
       const assetId = form ? String(form.dataset.assetEditId || '') : '';
@@ -611,7 +589,6 @@
       if (categoryAssetId) {
         S.assetEditDrafts = { ...S.assetEditDrafts, [categoryAssetId]: { ...S.assetEditDrafts?.[categoryAssetId], contentCategory: categoryField.value } };
       }
-      if (NS.library) void NS.library.handleInput(event);
       const field = event.target.closest && event.target.closest('.ca-asset-edit input[data-scope-kind]');
       const form = field && field.closest('.ca-asset-edit');
       const assetId = form ? String(form.dataset.assetEditId || '') : '';
@@ -915,15 +892,9 @@
       void NS.loadAssetVersions(approval.assetId);
       void NS.loadAssetEvidence(approval.assetId);
     }
-    // 「已删除」页签：保留期剩余天数由服务端现算，进这个页签时补拉一次。
-    if (String(S.route.category || '') === 'deleted') void A.loadDeletedAssets();
     // 会话标题同理：证据来源与使用记录里的 cid 要翻成
     // 会话名，五处展示同名；来源目录 100 条窗口外的会话靠这个批量口补齐。
     if (assetId) void NS.loadConversationTitles(assetId);
-    if (String(S.route.name || '') === 'overview') {
-      if (!S.assetScopeOptions || S.assetScopeOptions.status === 'idle') void A.loadAssetScopeOptions();
-      if (S.libraryView?.status === 'deleted' || S.libraryView?.status === 'all') void A.loadDeletedAssets();
-    }
     if (S.route.name === 'skill'
       && (!S.skillHome?.loaded || !S.skillEvolution?.loaded || !S.skillUsage?.loaded)
       && !S.skillHome?.loading) {
@@ -989,8 +960,7 @@
     try {
       let item = null;
       if (turnId) {
-        const result = await NS.api.call('recall.catalog.ranking', { taskRunId: turnId, assetId: id, limit: 1 });
-        item = (Array.isArray(result.items) ? result.items : [])[0] || null;
+        item = null;
       }
       next = { assetId: id, ...(turnId ? { turnId } : {}), ...(item ? { item } : {}) };
     } catch (error) {
