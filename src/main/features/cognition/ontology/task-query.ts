@@ -4,7 +4,7 @@ import { isCalendarDate, OntologyError, validateOntologyId, type OntologyDocumen
 import { readOntologyView } from './service';
 import { assessOntologySources, ontologyWithAdmittedSources, type OntologySourceContext } from './source-admission';
 import { ontologyModuleVisibleToTask, queryOntologyFacts, queryOntologyRules, searchOntologyRecordsWithMeta } from './query';
-import { matchesOntologySearch } from './search-text';
+import { matchesOntologySearch, ontologySearchScore } from './search-text';
 import { resolveOntologyRecordForModule } from './commands';
 import type { OntologyQueryReadRef } from './query-receipt';
 
@@ -239,6 +239,7 @@ export async function runOntologyTaskQuery(
   const definitionIds = new Set(scopedCandidateRows.filter(row => row.kind === 'definition').map(row => row.id));
   const facts: OntologyQueryFactRow[] = [];
   const uncertain: OntologyQueryFactRow[] = [];
+  const factPriority = new Map<string, number>();
   const rules: OntologyQueryRuleRow[] = [];
   const visible = (value: unknown) => queries.some(query => matchesOntologySearch([typeof value === 'string' || typeof value === 'number' ? value : String(value ?? '')], query));
   const resolvedRecords = new Map<string, ReturnType<typeof resolveOntologyRecordForModule>>();
@@ -270,6 +271,15 @@ export async function runOntologyTaskQuery(
       const definition = resolveRecord(module.id, assertion.definitionId);
       const object = assertion.object.kind === 'entity'
         ? resolveRecord(module.id, assertion.object.id) : null;
+      const exact = queries.some(query => ontologySearchScore([
+        subject?.kind === 'entity' ? subject.name : '',
+        subject?.kind === 'entity' ? subject.aliases.join(' ') : '',
+        definition?.kind === 'definition' ? definition.name : '',
+        object?.kind === 'entity' ? object.name : '',
+        object?.kind === 'entity' ? object.aliases.join(' ') : '',
+        assertion.object.kind === 'literal' ? String(assertion.object.value) : '',
+      ], query) >= 1);
+      factPriority.set(assertion.id, exact ? 1 : 0);
       return {
         match,
         statement: `${subject?.kind === 'entity' ? subject.name : assertion.subjectId} · ${definition?.kind === 'definition' ? definition.name : assertion.definitionId} · ${object?.kind === 'entity' ? object.name : assertion.object.kind === 'literal' ? assertion.object.value : assertion.object.id}`,
@@ -317,8 +327,11 @@ export async function runOntologyTaskQuery(
     }
   }
 
-  facts.sort(byCitation);
-  uncertain.sort(byCitation);
+  const factOrder = (left: OntologyQueryFactRow, right: OntologyQueryFactRow) =>
+    (factPriority.get(right.source.recordId) || 0) - (factPriority.get(left.source.recordId) || 0)
+    || byCitation(left, right);
+  facts.sort(factOrder);
+  uncertain.sort(factOrder);
   rules.sort(byRuleOrder);
   const visibleFacts = facts.slice(0, limits.maxFacts);
   const visibleUncertainFacts = uncertain.slice(0, limits.maxUncertainFacts);
