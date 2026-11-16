@@ -67,7 +67,7 @@ function recordVersion(record: OntologyRecord): string {
 
 function statusOf(record: { status: string }): RecallAbilityAssetRecord['status'] {
   if (record.status === 'paused') return 'paused';
-  if (record.status === 'archived') return 'archived';
+  if (record.status === 'archived' || record.status === 'corrected') return 'archived';
   if (record.status === 'deleted') return 'deleted';
   return 'active';
 }
@@ -201,7 +201,7 @@ export async function listKnowledgeRecords(
   const doc = readOntologyDocument(userId);
   const ontology = Object.values(doc.records)
     .filter(record => record.kind === 'rule' || record.kind === 'assertion')
-    .filter(record => record.status === 'active' || record.status === 'paused' || record.status === 'archived' || record.status === 'corrected')
+    .filter(record => record.status === 'active' || record.status === 'paused' || record.status === 'archived')
     .map(record => ontologyRecordToKnowledge(doc, record));
   if (options.includeSkills === false) return filterStatuses(ontology, options.statuses);
   const references = new Map(readSkillReferences(userId).map(row => [row.skillId, row]));
@@ -209,10 +209,11 @@ export async function listKnowledgeRecords(
   const skillRecords = await Promise.all(skills.map(async listing =>
     skillRecord(userId, listing, await readSkillBody(userId, listing), references.get(listing.id))));
   const known = new Set([...ontology, ...skillRecords].map(row => row.id));
+  const knownRecordIds = new Set(Object.keys(doc.records));
   const legacy = legacyAssetRecords(userId).filter(row => {
     if (known.has(row.id)) return false;
     const recordId = (row as { recordId?: unknown }).recordId;
-    return !(typeof recordId === 'string' && known.has(recordId));
+    return !(typeof recordId === 'string' && (known.has(recordId) || knownRecordIds.has(recordId)));
   });
   return filterStatuses([...ontology, ...legacy, ...skillRecords], options.statuses);
 }
@@ -251,30 +252,66 @@ export async function readKnowledgeRecord(userId: string, id: string): Promise<R
   return id === knowledge.id ? knowledge : { ...knowledge, id };
 }
 
+function sortVersionRows(rows: KnowledgeVersionRecord[]): KnowledgeVersionRecord[] {
+  return rows.sort((left, right) => Number(left.version) - Number(right.version));
+}
+
+function mergeVersionRows(...groups: KnowledgeVersionRecord[][]): KnowledgeVersionRecord[] {
+  const byVersion = new Map<string, KnowledgeVersionRecord>();
+  for (const row of groups.flat()) if (!byVersion.has(row.version)) byVersion.set(row.version, row);
+  return sortVersionRows([...byVersion.values()]);
+}
+
 export async function listKnowledgeVersions(userId: string, id: string): Promise<KnowledgeVersionRecord[]> {
   const skillId = skillIdOf(id);
   if (skillId) {
     const listing = (await listCognitionSkillsForUser(userId)).find(row => row.id === skillId);
     if (!listing) return [];
-    const versions = await listSkillVersions(userId, skillId);
-    return versions.map(row => {
+    const rows: KnowledgeVersionRecord[] = (await listSkillVersions(userId, skillId)).map(row => {
       const body = row.content || '';
       const snapshot = skillRecord(userId, { ...listing, version: row.version }, body);
       return { version: row.version, at: row.at, snapshot, revisionId: row.revisionId };
     });
+    const activeVersion = listing.version ? String(listing.version) : undefined;
+    if (activeVersion && !rows.some(row => row.version === activeVersion)) {
+      rows.push({
+        version: activeVersion,
+        at: new Date(0).toISOString(),
+        snapshot: skillRecord(userId, { ...listing, version: activeVersion }, await readSkillBody(userId, listing)),
+      });
+    }
+    return sortVersionRows(rows);
   }
+  const extraVersionRows = (): KnowledgeVersionRecord[] => {
+    const rows: KnowledgeVersionRecord[] = [];
+    const store = loadCognitionStoreSync(userId);
+    const alias = legacyAssetAliasFor(store, id);
+    const aliasRecord = alias ? legacyAssetAliasToAssetRecord(userId, alias, store) : undefined;
+    if (aliasRecord) rows.push({
+      version: knowledgeActiveVersion(aliasRecord),
+      at: aliasRecord.updatedAt || aliasRecord.createdAt || new Date(0).toISOString(),
+      snapshot: aliasRecord,
+    });
+    const skillAlias = skillAliasToAssetRecord(userId, id);
+    if (skillAlias) rows.push({
+      version: knowledgeActiveVersion(skillAlias),
+      at: skillAlias.updatedAt || skillAlias.createdAt || new Date(0).toISOString(),
+      snapshot: skillAlias,
+    });
+    return rows;
+  };
   const legacyVersionRows = async (): Promise<KnowledgeVersionRecord[]> => {
     const legacy = await listRecallJsonlRecords(userId, 'ability-asset-versions', id, 0, { skipMalformedLines: true });
     return legacy.map(row => ({
       version: String(row.version || ''),
       at: String(row.at || ''),
       snapshot: (row.snapshot || {}) as RecallAbilityAssetRecord,
-    })).filter(row => row.version).sort((left, right) => Number(left.version) - Number(right.version));
+    })).filter(row => row.version);
   };
   const doc = readOntologyDocument(userId);
   const recordId = ontologyIdForKnowledgeId(userId, id);
   const current = doc.records[recordId];
-  if (!current) return legacyVersionRows();
+  if (!current) return mergeVersionRows(extraVersionRows(), await legacyVersionRows());
   const revisions = doc.history.filter(row => row.after.id === recordId || row.before?.id === recordId);
   const byVersion = new Map<string, { at: string; record: OntologyRecord }>();
   for (const revision of revisions) {
@@ -285,9 +322,8 @@ export async function listKnowledgeVersions(userId: string, id: string): Promise
   }
   if (!byVersion.has(String(current.version))) byVersion.set(String(current.version), { at: current.updatedAt || new Date(0).toISOString(), record: current });
   const ontologyRows = [...byVersion.entries()]
-    .map(([version, row]) => ({ version, at: row.at, snapshot: ontologyRecordToKnowledge(doc, row.record) }))
-    .sort((left, right) => Number(left.version) - Number(right.version));
-  return ontologyRows.length ? ontologyRows : legacyVersionRows();
+    .map(([version, row]) => ({ version, at: row.at, snapshot: ontologyRecordToKnowledge(doc, row.record) }));
+  return mergeVersionRows(ontologyRows, extraVersionRows(), await legacyVersionRows());
 }
 
 export async function readKnowledgeVersion(
