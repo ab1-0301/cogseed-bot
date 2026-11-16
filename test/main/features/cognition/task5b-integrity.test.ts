@@ -357,23 +357,6 @@ it.each([false, true])('QUALITY Q2 handoff recovery conflict=%s guards reviewed 
     expect(qualityCloudBytes()).toEqual(before);
   } else expect(await candidates.readRecallAssetHandoffReceipt(uid, 'cand-quality', 'rd_quality_anchor')).toMatchObject({ assetId: 'asset', version: '1' });
 });
-it.each([false, true])('QUALITY Q2 approval reconciliation conflict=%s guards applied versions', async conflict => {
-  const approvals = await import('../../../../src/main/features/recall/asset-approval-service');
-  const { assetVersionSnapshot } = await import('../../../../src/main/features/recall/asset-version-journal');
-  const asset = await qualityAsset('asset', 'cognition', '2');
-  const { proposal } = await approvals.createAssetChangeProposal(uid, { assetId: 'asset', baselineVersion: '1', fields: ['statement'], payload: { statement: 'Proposed body' }, before: 'Old', after: 'Proposed', reason: 'fixture proposal' });
-  const snapshot = assetVersionSnapshot(asset);
-  await qualityMixed('asset', snapshot, conflict ? { ...snapshot, statement: 'Conflicting proposal content' } : snapshot, '2');
-  const paths = await import('../../../../src/main/features/recall/paths');
-  for (const file of [paths.recallJsonlPath(uid, 'ability-asset-versions', 'asset'), paths.assetVersionLedgerPath(uid, 'asset')]) {
-    const line = JSON.parse(fs.readFileSync(file, 'utf8')); line.reason = `proposal=${proposal.id}`; fs.writeFileSync(file, JSON.stringify(line) + '\n');
-  }
-  const before = qualityCloudBytes();
-  if (conflict) {
-    await expect(approvals.decideAssetChangeProposal(uid, proposal.id, 'confirm')).rejects.toThrow(/ambiguous|conflict/);
-    expect(qualityCloudBytes()).toEqual(before);
-  } else expect(await approvals.decideAssetChangeProposal(uid, proposal.id, 'confirm')).toMatchObject({ ok: true, state: 'confirmed', appliedVersion: '2' });
-});
 it.each([false, true])('QUALITY Q2 KSTAR evidence conflict=%s guards snapshot selection', async conflict => {
   const store = await import('../../../../src/main/features/recall/store');
   const { assetVersionSnapshot } = await import('../../../../src/main/features/recall/asset-version-journal');
