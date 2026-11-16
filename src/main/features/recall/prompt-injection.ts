@@ -2,8 +2,13 @@ import { readJsonl } from '../../storage';
 import { conversationMessageReadFile } from '../../util/project-layout';
 import { createLogger } from '../../logger';
 import { logErrorRef, maskId } from '../../util/log-redact';
-import { abilityAssetActiveVersion, readAbilityAssetVersionSnapshot } from './asset-service';
-import { listCognitionAssetRecords, readCognitionAssetRecord } from '../cognition/cognition-asset-read';
+import {
+  cognitionAssetActiveVersion,
+  listCognitionAssetRecords,
+  readCognitionAssetRecord,
+  readCognitionAssetVersionSnapshot,
+  type CognitionAssetVersionSnapshot,
+} from '../cognition/cognition-asset-read';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 import {
   createAutomaticContextProjection,
@@ -436,7 +441,7 @@ async function noteProjectionOmission(
       await recordInjectionReceipt(userId, { taskRunId: turnTaskRunId || projection.taskRunId,
         projectionId: projection.id, assetId: asset.id,
         // 轻量引用（只有可选 version，没有 activeVersion）不能走
-        // abilityAssetActiveVersion：投影冻结版本优先（在用版口径），回落
+        // cognitionAssetActiveVersion：投影冻结版本优先（在用版口径），回落
         // 引用自带 version、最后 '1'——与该函数的兜底语义保持一致。
         assetVersion: String(projection.assetVersions?.[asset.id] || asset.version || '1'),
         boundary: 'real', status: 'omitted', channel: 'projection', reason });
@@ -490,7 +495,7 @@ async function buildPromptContextForProjections(
         // standing default must retain current human intent and current sources,
         // so it cannot enter that frozen-only compatibility branch.
         if (standingRoute && (!liveAsset
-          || confirmedVersion !== abilityAssetActiveVersion(liveAsset)
+          || confirmedVersion !== cognitionAssetActiveVersion(liveAsset)
           || !(await hasUserAuthorizedStandingPreference(userId, liveAsset)))) {
           await noteProjectionOmission(userId, projection, { id: assetId, version: confirmedVersion }, 'version_changed', runtimeContext.taskRunId);
           continue;
@@ -499,7 +504,7 @@ async function buildPromptContextForProjections(
           // 无可用冻结副本且 live 缺失时，交给外层 catch 记录告警并省略该资产。
           throw liveError ?? new Error('recall ability asset not found');
         }
-        let snapshot: Awaited<ReturnType<typeof readAbilityAssetVersionSnapshot>> | null = null;
+        let snapshot: CognitionAssetVersionSnapshot['snapshot'] | null = null;
         if (confirmedVersion) {
           // The user confirmed this exact version. Prefer its immutable
           // snapshot; never inject a drifted live version under a confirmed
@@ -512,7 +517,7 @@ async function buildPromptContextForProjections(
           if (cachedFrozen && cachedFrozen.version === confirmedVersion) {
             snapshot = cachedFrozen.snapshot;
           } else {
-            snapshot = await readAbilityAssetVersionSnapshot(userId, assetId, confirmedVersion);
+            snapshot = await readCognitionAssetVersionSnapshot(userId, assetId, confirmedVersion);
             if (!snapshot) {
               if (liveAsset.version !== confirmedVersion) {
                 // 可恢复降级必须可见：冻结副本缺失且线上版本
@@ -744,7 +749,7 @@ async function buildPromptContextForCommittedProjection(
     lifecycle_status: liveAssets.get(asset.id)?.lifecycleStatus,
     maturity: liveAssets.get(asset.id)?.maturity ?? asset.maturity,
     scope: safePromptText(asset.scope, 500),
-    version: abilityAssetActiveVersion(asset),
+    version: cognitionAssetActiveVersion(asset),
     statement: promptStatement(asset.statement, asset.type),
     // committed 投影同样带边界条件（优先 live asset 的治理态——
     // 边界是运行时约束，与 governance 同源，不随快照冻结）。
@@ -761,7 +766,7 @@ async function buildPromptContextForCommittedProjection(
     type: asset.type,
     maturity: asset.maturity,
     scope: safePromptText(asset.scope, 500),
-    version: abilityAssetActiveVersion(asset),
+    version: cognitionAssetActiveVersion(asset),
     statement: promptStatement(asset.statement, asset.type),
     ...(asset.applicableWhen?.length ? { applicable_when: [...asset.applicableWhen] } : {}),
     ...(asset.forbiddenWhen?.length ? { forbidden_when: [...asset.forbiddenWhen] } : {}),
@@ -797,7 +802,7 @@ async function buildPromptContextForCommittedProjection(
     ? renderedAbilityAssets.map((asset) => ({
       assetId: asset.id,
       title: asset.title,
-      version: abilityAssetActiveVersion(asset),
+      version: cognitionAssetActiveVersion(asset),
       statement: asset.statement,
     }))
     : [];
@@ -820,7 +825,7 @@ async function buildPromptContextForCommittedProjection(
         ...(recordId ? { recordId } : {}),
         title: safePromptText(asset.title, 160),
         type: asset.type,
-        version: abilityAssetActiveVersion(asset),
+        version: cognitionAssetActiveVersion(asset),
         scope: safePromptText(asset.scope, 500),
         projectionId: knowledge.projectionId,
         ...(input.forecastId ? { forecastId: input.forecastId } : {}),
@@ -1082,7 +1087,7 @@ export async function buildDispatchedAssetsPromptBlock(
     const gate = await evaluateRecallAssetRuntimeEligibility(userId, asset, context, sourcesAvailable);
     if (!gate.eligible) continue;
     // The injected body is the selected active version, not the head counter.
-    const contentVersion = abilityAssetActiveVersion(asset);
+    const contentVersion = cognitionAssetActiveVersion(asset);
     records.push({
       asset_id: asset.id,
       title: safePromptText(asset.title, 160),
