@@ -19,7 +19,6 @@ import { createCrossSessionMemoryTool } from '../../../../src/core-agent/src/too
 import { createMetacognitionTool } from '../../../../src/core-agent/src/tools/metacognition-tool';
 import { createLocalTools, createFileTools } from '../../../../src/main/model/core-agent/local-tools';
 import { createKbTools } from '../../../../src/main/model/core-agent/kb-tools';
-import { createRecallToolSuite } from '../../../../src/main/model/core-agent/recall-tools';
 import { createCognitionCreateTools } from '../../../../src/main/model/core-agent/cognition-create-tools';
 import { createCognitionEditTools } from '../../../../src/main/model/core-agent/cognition-edit-tools';
 import { createPersonalOntologyTools } from '../../../../src/main/model/core-agent/personal-ontology-tools';
@@ -106,15 +105,6 @@ function enumerateAllInjectedTools(): AgentTool[] {
   }));
   tools.push(...createFileTools({ userId: 'testuid', cid: 'testcid' }));
   tools.push(...createKbTools({ userId: 'testuid' }));
-  // recall 组的三个工厂都要枚举到，否则目录缺项也无法被反漂移断言发现。
-  const previousSemantica = process.env.COGSEED_SEMANTICA_ENABLED;
-  process.env.COGSEED_SEMANTICA_ENABLED = '1';
-  try {
-    tools.push(...createRecallToolSuite({ userId: 'testuid', turnId: 'catalog-turn', onAssetUsageClaim: () => {} }).tools);
-  } finally {
-    if (previousSemantica === undefined) delete process.env.COGSEED_SEMANTICA_ENABLED;
-    else process.env.COGSEED_SEMANTICA_ENABLED = previousSemantica;
-  }
   tools.push(...createCognitionCreateTools({ userId: 'testuid' }));
   tools.push(...createCognitionEditTools({ userId: 'testuid' }));
   tools.push(...createPersonalOntologyTools({ userId: 'testuid' }));
@@ -207,7 +197,7 @@ describe('tool-catalog', () => {
     const injected = enumerateAllInjectedToolNames();
     // 枚举本身也要覆盖到 recall 组，避免遗漏整个工厂后反漂移断言失效。
     for (const name of [
-      'search_ability_assets', 'ontology_query', 'personal_ontology_fields',
+      'personal_ontology_fields',
       'create_cognition', 'edit_cognition',
     ]) {
       expect(injected.has(name), `enumerateAllInjectedTools 漏了 ${name}`).toBe(true);
@@ -420,7 +410,6 @@ describe('isToolVisibleToAgent (ownerAgent gate)', () => {
       grep_files: 'output_mode 语义需要展开',
       kb_search: '检索范围与命中口径说明',
       material_search: '与 kb_search 的范围差异需说明',
-      search_ability_assets: '资产检索的范围与分页说明',
       messaging_send: '渠道与投递语义说明',
     };
     // 已收敛到预算内的条目不得重新超出预算。

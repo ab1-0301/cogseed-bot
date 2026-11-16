@@ -306,17 +306,12 @@ describe('Task5B retry and integrity', () => {
     const source = path.join(cloud(), 'recall', 'records', 'ability-assets', assetId + '.json');
     json(source, record);
     const sourceBeforeMigration = JSON.parse(fs.readFileSync(source, 'utf8'));
-    const assets = await import('../../../../src/main/features/recall/asset-service');
-    const before = await assets.listAbilityAssetVersions(uid, assetId);
-    expect(before.map(r => r.id)).toEqual(pending.map(r => r.id));
     expect((await migration.migrateCognitionTwoHomes(uid, { dryRun: false })).errors).toEqual([]);
-    expect(await assets.listAbilityAssetVersions(uid, assetId)).toEqual(before);
     expect(JSON.parse(fs.readFileSync(source, 'utf8'))).toEqual(sourceBeforeMigration);
     const sourceBytes = fs.readFileSync(source);
     const retirement = await import('../../../../src/main/features/cognition/asset-retirement');
     const retired = await retirement.retireRecallAbilityAssets(uid, { dryRun: false });
     expect(retired.errors).toEqual([]);
-    expect(await assets.listAbilityAssetVersions(uid, assetId)).toEqual(before);
     expect(JSON.parse(fs.readFileSync(path.join(retired.backupDir!, 'baseline.json'), 'utf8')).histories[`versions/${assetId}`]).toEqual(pending);
     const target = path.join(cloud(), 'cognition', 'asset-versions', assetId + '.jsonl');
     const exactTarget = () => fs.readFileSync(target, 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -325,7 +320,6 @@ describe('Task5B retry and integrity', () => {
     expect(fs.readFileSync(source)).toEqual(sourceBytes);
     expect(await retirement.deleteRetiredAbilityAssetFiles(uid)).toMatchObject({ ok: true });
     expect(fs.existsSync(source)).toBe(false);
-    expect(await assets.listAbilityAssetVersions(uid, assetId)).toEqual(before);
     expect(exactTarget()).toEqual(pending);
   });
 
@@ -425,7 +419,6 @@ describe('Task5B retry and integrity', () => {
     expect(shadow.shadowCompareTwoHomes(uid, baseline)).toMatchObject({ zeroDiff: true });
     const assets = await import('../../../../src/main/features/recall/asset-service');
     expect(await assets.readAbilityAsset(uid, id)).toMatchObject({ version: '2', activeVersion: '1', statement: record.statement });
-    expect((await assets.listAbilityAssetVersions(uid, id)).map(r => r.id)).toEqual(['actual-1', 'actual-2']);
     const target = path.join(cloud(), 'cognition', 'asset-versions', id + '.jsonl');
     expect(fs.readFileSync(target)).toEqual(before);
     expect(fs.readFileSync(path.join(cloud(), 'cognition', 'asset-audit', id + '.jsonl'))).toEqual(auditBytes);
@@ -436,7 +429,6 @@ describe('Task5B retry and integrity', () => {
     // The CLI --verify path reads this saved baseline and uses this exact zeroDiff result.
     const cliBaseline = shadow.readTwoHomesBaseline(shadow.findLatestTwoHomesBaseline(uid)!)!;
     expect(shadow.shadowCompareTwoHomes(uid, cliBaseline)).toMatchObject({ zeroDiff: true });
-    expect((await assets.listAbilityAssetVersions(uid, id)).map(r => r.id)).toEqual(['actual-1', 'actual-2']);
     const correct = structuredClone(store.loadCognitionStoreSync(uid).objects[id]);
     for (const drift of [{ activeVersion: '2' }, { version: 1 }, { statement: 'Changed body' }]) {
       await store.editCognitionDocument(uid, doc => { Object.assign(doc.objects[id], drift); });

@@ -11,13 +11,6 @@
 import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
 import {
-  archiveAbilityAsset,
-  listAbilityAssetVersions,
-  mergeAbilityAssets,
-  readAbilityAsset,
-  updateAbilityAsset,
-} from '../recall/asset-service';
-import {
   comparableJudgmentText,
   ignoreRecallCandidate,
   listRecallCandidates,
@@ -28,7 +21,6 @@ import {
 import { RECALL_CANDIDATE_TERMINAL_ERROR_CODE } from '../recall/candidate-capabilities';
 import { assertProductionCandidateTarget } from '../recall/production-target';
 import { buildCognitionInbox, groupCognitionInbox, type CognitionInboxItem } from './candidate-inbox';
-import { validatePromotionByAssetType } from './candidate-rules';
 
 // 治理分组从本桶透出：IPC 层经 cognition.* 统一取件，
 // 不再开第二条 import 路径。
@@ -40,12 +32,6 @@ const log = createLogger('cognition.inbox');
  *  `item()` 调用点决定，是**稳定契约**（同样的事实必须算出同样的 id，否则前端
  *  列表会闪）——所以这里按前缀分发，而不是重新算一遍"这条待办是什么"。 */
 const CANDIDATE_ITEM_PREFIXES = ['candidate:', 'conflict:', 'ineligible:', 'evidence:'] as const;
-/** 缺边界类待办支持补充条件；技能、升级、范围、模板和来源问题在资产详情编辑。 */
-const ASSET_ITEM_PREFIXES = [
-  'skill:', 'skill-upgrade:', 'rule-scope:',
-  'template:', 'rule-boundary:', 'source:',
-] as const;
-
 export interface CognitionInboxResolveInput {
   id?: unknown;
   action?: unknown;
@@ -91,52 +77,6 @@ function inboxResolveError(code: CognitionInboxResolveErrorCode, message: string
   error.code = code;
   if (extra) Object.assign(error, extra);
   return error;
-}
-
-/**
- * 写路径错误的稳定化翻译：乐观版本撞车 → `version_conflict`
- * （不静默覆盖、不落终态）；找不到对象 → `unsupported_item_kind`；其余原样透出
- * （不吞原因——晋升闸门自己的码表由渲染层翻译）。
- */
-async function settle<T>(work: () => Promise<T>): Promise<T> {
-  try {
-    return await work();
-  } catch (error) {
-    const message = String((error as Error)?.message || error);
-    if (/version conflict/i.test(message)) {
-      throw inboxResolveError('version_conflict', '这条资产刚被别的改动更新过（版本冲突），请重试');
-    }
-    if (/not found/i.test(message)) {
-      throw inboxResolveError('unsupported_item_kind', '这条待办指向的对象已经不存在了（可能刚被删除或合并）。');
-    }
-    // 写入前资产可能进入终态。把锁内终态拒绝映射为不可处置；
-    // already been merged 表示幂等合并达成，不属于此错误。
-    if (/has been purged/i.test(message) || /ability asset cannot be changed/i.test(message)) {
-      throw inboxResolveError('unsupported_item_kind', '这条待办涉及的资产已是终态（被删除/撤回/彻底清除），不能再在这里处置——请刷新清单。');
-    }
-    throw error;
-  }
-}
-
-/** 读一条可写的资产；终态（purged/revoked/deleted）如实拒绝，不给"看起来能处理"的假动作。 */
-async function readMutableAssetOrReject(userId: string, assetId: string) {
-  const asset = await settle(() => readAbilityAsset(userId, assetId));
-  if (['purged', 'revoked', 'deleted', 'archived'].includes(String(asset.status))) {
-    throw inboxResolveError('unsupported_item_kind', `这条资产已是终态（${asset.status}），不能再在这里处置。`);
-  }
-  return asset;
-}
-
-/** 处置前拒绝名单中的已清除、撤销或删除资产，防止保留失效目标后归档其余。
- * 归档资产仍可合并；预检后的并发终态变化由写路径守卫和 settle 处理。 */
-async function rejectInspectionTerminalAssets(userId: string, assetIds: readonly string[]): Promise<void> {
-  for (const assetId of assetIds) {
-    const asset = await readAbilityAsset(userId, assetId).catch(() => undefined);
-    const status = asset?.status;
-    if (status === 'purged' || status === 'revoked' || status === 'deleted') {
-      throw inboxResolveError('unsupported_item_kind', `名单里的资产 ${assetId} 已是终态（${status}），不能再在这里处置——请刷新清单。`);
-    }
-  }
 }
 
 /**
@@ -226,8 +166,7 @@ export async function resolveCognitionInboxItem(
         // 结构化错误码（recall_candidate_*：证据不足 / 高风险未确认 / 疑似
         // 重复 / 安全拦截……）原样透出，由渲染层码表翻译——把它们一刀切包
         // 成「没通过晋升检查」会误导用户去改内容，而真正的处置是补证据、
-        // 确认风险或裁定相似。not found / version conflict 沿用 settle 的
-        // 稳定化口径。
+        // 确认风险或裁定相似。not found / version conflict 在此稳定化。
         const message = error instanceof Error ? error.message : String(error);
         if (/not found/i.test(message)) {
           throw inboxResolveError('unsupported_item_kind', '这条冲突待办指向的候选已经不存在了。');
@@ -266,70 +205,6 @@ export async function resolveCognitionInboxItem(
     throw inboxResolveError(
       'unsupported_action',
       `候选类待办只支持 reject / ignore${candidatePrefix === 'conflict:' ? ' / claim' : ''}，收到 ${action || '(空)'}`,
-    );
-  }
-
-  // AI 提议的实质变化：清单里的「稍后处理」项在这里处置。
-  if (id.startsWith('proposal:')) {
-    throw inboxResolveError('unsupported_item_kind', '旧资产变更提议已下线；请使用本体或 SKILL。');
-  }
-
-  // 大扫除拿不准项：处置 = 给个意见，不是执行某个动作。
-  // 「不管它」= reject（从清单移走、报告留档）；「回头再看」= defer。
-  // accept 没有对应动作：当初就是因为我拿不准才没动手，凭空"接受"等于让我瞎猜。
-  if (id.startsWith('cleanup:')) {
-    throw inboxResolveError('unsupported_item_kind', '旧资产清理报告已下线；请使用本体或 SKILL。');
-  }
-
-  if (id.startsWith('inspection:')) {
-    throw inboxResolveError('unsupported_item_kind', '旧资产巡检已下线；请使用本体或 SKILL。');
-  }
-
-  // ── 缺边界：就地补条件─────────────────────────
-  // 通过判据 = 产生待办的**同一道闸门**（validatePromotionByAssetType，system
-  // 档）：不通过就拒绝且**不落库**——不允许"先存进来再说"的坏规则。
-  if (id.startsWith('rule-boundary:')) {
-    throw inboxResolveError('unsupported_item_kind', '旧资产边界编辑已下线；请使用本体或 SKILL。');
-  }
-  if (id.startsWith('rule-boundary:')) {
-    const assetId = id.slice('rule-boundary:'.length);
-    if (!safeId(assetId)) throw inboxResolveError('invalid_item_id', `待办 id 不合法：${id}`);
-    if (action !== 'set_boundary') {
-      throw inboxResolveError('unsupported_action', `缺边界待办支持 set_boundary，收到 ${action || '(空)'}`);
-    }
-    const applicableWhen = Array.isArray(input.applicableWhen)
-      ? input.applicableWhen.filter((value) => typeof value === 'string' && value.trim()).map((value) => String(value).trim())
-      : [];
-    const forbiddenWhen = Array.isArray(input.forbiddenWhen)
-      ? input.forbiddenWhen.filter((value) => typeof value === 'string' && value.trim()).map((value) => String(value).trim())
-      : [];
-    // 「合不合法」不在这里另立标准——空条件留给下面的同一道闸门判
-    //（validatePromotionByAssetType 是"什么叫有边界"的唯一判据）。
-    const asset = await readMutableAssetOrReject(userId, assetId);
-    const validation = validatePromotionByAssetType({
-      judgment: asset.statement,
-      suggestedType: 'rule',
-      suggestedScope: asset.scope,
-      applicableWhen,
-      forbiddenWhen,
-    }, { actor: 'system' });
-    if (validation.reasons.includes('rule_boundary_required')) {
-      throw inboxResolveError('invalid_boundary', '条件仍未通过规则门禁：规则的适用与禁用范围需要补齐。');
-    }
-    await settle(() => updateAbilityAsset(userId, assetId, {
-      applicableWhen,
-      forbiddenWhen,
-      expectedVersion: asset.version,
-      reason: note || '治理待办：补齐规则边界',
-      actor: 'user',
-    }));
-    return { ok: true, target: 'asset', status: 'boundary_set' };
-  }
-
-  if (ASSET_ITEM_PREFIXES.some((prefix) => id.startsWith(prefix))) {
-    throw inboxResolveError(
-      'unsupported_item_kind',
-      '这类待办要改的是资产内容本身（换证据 / 重新生成 Skill / 改范围），没有一键处置动作——请到资产详情里处理。',
     );
   }
 

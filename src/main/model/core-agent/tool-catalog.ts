@@ -160,7 +160,7 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
   // 主会话已在 runner 侧停挂这些旧读工具（知识正文走本体查询或 SKILL.md）；
   // 目录行保留给兼容调用与既有测试，不代表主模型仍可见。
   { name: 'create_cognition', group: 'recall', summary: 'Create user-requested durable cognition, ontology records or a joint shared rule through one complete host confirmation and the governed storage pipeline; returns actual saved IDs and receipt.' },
-  { name: 'edit_cognition', group: 'recall', summary: 'Edit an existing user-named cognition or ontology record, merge/split named cognitions, or batch-organize a user-authorized ontology module (dry-run diff, one confirmation, revision receipt and undo), preserving source/access boundaries, reviewed user intent and shared rule bodies in one commit; AI rewrites require one complete preview confirmation.' },
+  { name: 'edit_cognition', group: 'recall', summary: 'Edit one user-named existing ontology record, or batch-organize a user-authorized ontology module (dry-run diff, one confirmation, revision receipt and undo), preserving source/access boundaries and reviewed user intent in one commit.' },
   { name: 'edit_cognition_skill', group: 'recall', summary: 'Edit the package text of one user-named cognition skill (SKILL.md or references/*.md); cognition-owned self-built skills only (system skills are read-only), find/replace or full rewrite with an optional version baseline, propose returns a preview without saving.' },
   { name: 'propose_skill_tree_update', group: 'recall', summary: 'Stage a complete-tree versioned update for an existing self-built skill from a workspace staging directory; never touches live, the user confirms and promotes in the cognition skill page.' },
 

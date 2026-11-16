@@ -40,9 +40,6 @@ export type { RecallCaptureStatsRecord, RecallCaptureStatsTotals } from './captu
 export { isWithinNightlyWindow, nextNightlyRunAt, readRecallCaptureSettings, updateRecallCaptureSettings } from './capture-settings';
 export type { RecallCaptureExecutionPolicy, RecallCaptureSettingsRecord, UpdateRecallCaptureSettingsInput } from './capture-settings';
 
-export { archiveAbilityAsset, deleteAbilityAsset, downgradeAbilityAssetMaturityForRevokedEvidence, initializeAbilityAsset, listAbilityAssetAudit, listAbilityAssetVersions, listAbilityAssets, pauseAbilityAsset, purgeAbilityAsset, readAbilityAsset, recordAbilityAssetValidation, recommendAbilityAssetAction, restoreAbilityAsset, resumeAbilityAsset, revokeAbilityAsset, rollbackAbilityAsset, setAbilityAssetCrossScopeConfirmation, setAbilityAssetMaturity, updateAbilityAsset } from './asset-service';
-export type { AbilityAssetActor, AbilityAssetAuditRecord, AbilityAssetRecommendedAction, AbilityAssetUserActionInput, AbilityAssetVersionRecord, RecommendAbilityAssetActionInput, UpdateAbilityAssetInput } from './asset-service';
-
 export { confirmRecallSkillDraft, decideRecallSkillDraft, prepareRecallSkillDraft, readInstalledSkillForAsset, readRecallSkillDraft } from './skill-draft-service';
 export type { RecallSkillDraftFile, RecallSkillDraftPreview, RecallSkillDraftRecord, RecallSkillDraftValidation } from './skill-draft-service';
 
@@ -73,9 +70,6 @@ export type { PostProjectionCardMessageInput, PostProjectionCardMessageResult, P
 export { buildConfirmedProjectionPromptBlock, findConfirmedProjectionForTaskRun, listConfirmedProjectionIdsForConversation, projectionIdsForConversation } from './prompt-injection';
 export { handleRecallTaskTerminal } from './terminal-proof';
 export type { RecallTaskTerminalEvent, RecallTaskTerminalStatus } from './terminal-proof';
-export { recordEffectivenessFeedback, recordTaskEffectivenessFeedback } from './effectiveness-feedback';
-export type { RecallEffectivenessFeedback, RecordEffectivenessFeedbackInput, RecordTaskEffectivenessFeedbackInput } from './effectiveness-feedback';
-
 export { applyCausalRules, buildWorldModelForecastRecord, collectWorldSnapshot, readWorldModelForecast, reconcileWorldModel, saveWorldModelForecast } from './world-model';
 export { normalizeCausalRule } from './world-model-types';
 export type { WorldModelReconciliationOptions } from './world-model-reconciliation';

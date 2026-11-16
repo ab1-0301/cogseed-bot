@@ -72,7 +72,6 @@ import * as recallCandidates from '../features/recall/candidate-service';
 import { deferRecallCandidate } from '../features/recall/candidate-defer';
 import { projectActivityCandidates, projectLegacyActivityCandidates } from '../features/recall/activity-projection';
 import { withRecallCandidateCapabilities, projectReviewQueueCandidates } from '../features/recall/candidate-capabilities';
-import * as recallAssets from '../features/recall/asset-service';
 import { assertProductionCandidateTarget } from '../features/recall/production-target';
 import * as recallSkillDrafts from '../features/recall/skill-draft-service';
 import * as recallWorkspaceRefs from '../features/recall/workspace-refs';
@@ -2488,7 +2487,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       const conflicts = recallCandidates.recallCandidateConflictingTypes(all);
       const withDetails = await Promise.all(all.map(candidate => recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, candidate)));
       const withCaps = withDetails.map((candidate) => withRecallCandidateCapabilities(candidate, conflicts.get(candidate.id)));
-      if (view === 'activity-queue') return projectReviewQueueCandidates(projectActivityCandidates(withCaps, await recallAssets.listAbilityAssets(ctx.userId)), true);
+      if (view === 'activity-queue') return projectReviewQueueCandidates(projectActivityCandidates(withCaps, await (await import('../features/cognition/knowledge-service')).listKnowledgeRecords(ctx.userId)), true);
       if (view === 'review-queue') return projectReviewQueueCandidates(withCaps);
       return withCaps;
     })(),

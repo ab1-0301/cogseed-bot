@@ -2,7 +2,7 @@
  *  对外沿用当前消费方仍需的只读记录形状，字段由两家实时合成。 */
 import { readOntologyDocument } from './ontology/service';
 import { loadCognitionStoreSync } from '../cognition_kernel/store';
-import { legacyAssetAliasFor, legacyAssetAliasToAssetRecord, objectToAssetRecord } from './object-compat';
+import { legacyAssetAliasFor, legacyAssetAliasToAssetRecord, objectToAssetRecord, skillAliasToAssetRecord } from './object-compat';
 import { listRecallJsonlRecords, readRecallJsonRecord } from '../recall/store';
 import { readSkillReferences } from './skill-home';
 import { listCognitionSkillsForUser, readSkillFileForUser, type SkillListing } from '../skills';
@@ -242,6 +242,7 @@ export async function readKnowledgeRecord(userId: string, id: string): Promise<R
   const record = doc.records[ontologyIdForKnowledgeId(userId, id)];
   if (!record || (record.kind !== 'rule' && record.kind !== 'assertion') || !['active', 'paused', 'archived', 'corrected'].includes(record.status)) {
     const legacy = legacyAssetFor(userId, id)
+      ?? skillAliasToAssetRecord(userId, id)
       ?? await readRecallJsonRecord(userId, 'ability-assets', id).catch(() => undefined);
     if (legacy) return { ...(legacy as unknown as RecallAbilityAssetRecord), id };
     throw new Error('knowledge record not found');
