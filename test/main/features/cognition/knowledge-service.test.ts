@@ -77,6 +77,42 @@ function seedStore() {
   fs.writeFileSync(path.join(dir, 'cognition-store.json'), JSON.stringify(store, null, 2));
 }
 
+function patchStore(edit: (store: any) => void) {
+  const file = path.join(tmpDir, uid, 'cloud', 'cognition', 'cognition-store.json');
+  const store = JSON.parse(fs.readFileSync(file, 'utf8'));
+  edit(store);
+  fs.writeFileSync(file, JSON.stringify(store, null, 2));
+}
+
+function seedOwnerOnlyStore() {
+  const now2 = new Date().toISOString();
+  const alias = {
+    schemaVersion: 2, ownerId: uid, id: 'aa-private', type: 'rule', title: '旧私密', scope: 'general',
+    status: 'active', version: '2', activeVersion: '2', createdAt: now2, updatedAt: now2,
+    recordId: 'rule-private', candidateId: 'cand-private', reviewDecisionId: 'rd-private', evidenceRefs: [],
+    ontologyRefs: [{ groupId: 'mod-private', moduleId: 'mod-private', recordId: 'rule-private', versionPolicy: 'current' }],
+  };
+  const store = {
+    schemaVersion: 1, objects: {}, homes: [], appliedDeltas: {}, appliedOrder: [], updatedAt: now2,
+    compatibility: {
+      mode: 'unified', revision: 1, migratedAt: now2, pendingProjection: false,
+      records: { 'ability-assets': {}, candidates: {} }, po: { groups: [], trash: [] },
+      assetAliases: { 'aa-private': alias },
+    },
+    ontology: {
+      schemaVersion: 1, ownerId: uid, revision: 1,
+      records: {
+        'mod-private': { id: 'mod-private', kind: 'module', version: 1, status: 'active', access: 'owner_only', createdAt: now2, updatedAt: now2, source: { kind: 'legacy', label: 'seed' }, name: '私密', description: '', scope: { kind: 'personal' } },
+        'rule-private': { id: 'rule-private', kind: 'rule', moduleId: 'mod-private', version: 1, status: 'active', access: 'task', createdAt: now2, updatedAt: now2, source: { kind: 'legacy', label: 'seed' }, name: '私密规则', requirement: 'PRIVATE_MARKER', strength: 'required', condition: null, effect: { kind: 'note' }, exception: '' },
+      },
+      history: [], receipts: {},
+    },
+  };
+  const dir = path.join(tmpDir, uid, 'cloud', 'cognition');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'cognition-store.json'), JSON.stringify(store, null, 2));
+}
+
 describe('knowledge service legacy identities', () => {
   it('does not list an alias when its ontology record is already listed', async () => {
     seedStore();
@@ -117,5 +153,42 @@ describe('knowledge service legacy identities', () => {
       version: '11',
       snapshot: expect.objectContaining({ id: 'aa-rule-1', statement: '本体正文' }),
     });
+  });
+
+  it('uses conversation guidance and assertion labels for canonical and alias reads', async () => {
+    seedStore();
+    patchStore(store => {
+      store.ontology.records['rule-1'].conversationGuidance = '对话正文';
+    });
+    const { readKnowledgeRecord } = await import('../../../../src/main/features/cognition/knowledge-service');
+    await expect(readKnowledgeRecord(uid, 'rule-1')).resolves.toMatchObject({ statement: '对话正文' });
+    await expect(readKnowledgeRecord(uid, 'aa-rule-1')).resolves.toMatchObject({ statement: '对话正文' });
+  });
+
+  it('inherits legacy maturity and evidence without borrowing the legacy body', async () => {
+    seedStore();
+    patchStore(store => {
+      Object.assign(store.compatibility.assetAliases['aa-rule-1'], {
+        maturity: 'transfer_validated',
+        evidenceRefs: [{ kind: 'conversation', id: 'conv-legacy' }],
+      });
+    });
+    const { readKnowledgeRecord } = await import('../../../../src/main/features/cognition/knowledge-service');
+    await expect(readKnowledgeRecord(uid, 'rule-1')).resolves.toMatchObject({
+      statement: '本体正文', maturity: 'transfer_validated',
+      evidenceRefs: [expect.objectContaining({ id: 'conv-legacy' })],
+    });
+  });
+
+  it('hides owner_only records by default but keeps them readable for the owner', async () => {
+    seedOwnerOnlyStore();
+    const { listKnowledgeRecords, readKnowledgeRecord } = await import('../../../../src/main/features/cognition/knowledge-service');
+    const rows = await listKnowledgeRecords(uid, { includeSkills: false });
+    expect(rows.map(row => row.id)).not.toContain('rule-private');
+    expect(rows.map(row => row.id)).not.toContain('aa-private');
+    const all = await listKnowledgeRecords(uid, { includeSkills: false, includeOwnerOnly: true });
+    expect(all.find(row => row.id === 'rule-private')).toMatchObject({ access: 'owner_only' });
+    await expect(readKnowledgeRecord(uid, 'rule-private')).resolves.toMatchObject({ access: 'owner_only' });
+    await expect(readKnowledgeRecord(uid, 'aa-private')).resolves.toMatchObject({ access: 'owner_only' });
   });
 });

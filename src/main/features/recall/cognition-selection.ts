@@ -249,6 +249,7 @@ export function classifyInheritedAsset(
     status: asset.status,
     maturity: asset.maturity,
     scope: asset.scope,
+    ...(asset.access ? { access: asset.access } : {}),
     ...(asset.crossScopeConfirmedAt ? { crossScopeConfirmedAt: asset.crossScopeConfirmedAt } : {}),
   }, {
     ...(context.scope !== undefined ? { scope: context.scope } : {}),

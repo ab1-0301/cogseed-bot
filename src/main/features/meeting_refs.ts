@@ -176,6 +176,7 @@ async function admitAsset(uid: string, assetId: string): Promise<RecallAbilityAs
     maturity: asset.maturity,
     lifecycleStatus: asset.lifecycleStatus,
     scope: asset.scope,
+    ...(asset.access ? { access: asset.access } : {}),
     ...(asset.crossScopeConfirmedAt ? { crossScopeConfirmedAt: asset.crossScopeConfirmedAt } : {}),
     ...(asset.scopePolicy ? { scopePolicy: asset.scopePolicy } : {}),
     ...(asset.applicableWhen ? { applicableWhen: asset.applicableWhen } : {}),

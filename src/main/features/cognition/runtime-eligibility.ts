@@ -36,6 +36,7 @@ export type AssetRuntimeBlockReason =
   | 'status_not_active'
   | 'maturity_below_default_use'
   | 'scope_mismatch'
+  | 'owner_only'
   | 'forbidden_context'
   | 'not_applicable_context'
   | 'target_agent_not_allowed'
@@ -48,7 +49,7 @@ export type AssetRuntimeBlockReason =
  *  说法才不会打架。 */
 export type AssetRuntimeBlockRule =
   | 'paused' | 'archived' | 'revoked' | 'deleted' | 'purged' | 'inactive'
-  | 'missing' | 'source_unavailable' | 'agent' | 'scope'
+  | 'missing' | 'source_unavailable' | 'agent' | 'scope' | 'owner_only'
   | 'maturity'
   | 'forbidden_context' | 'not_applicable_context'
   | 'version_changed' | 'versions_missing' | 'unknown';
@@ -63,6 +64,7 @@ export function assetRuntimeBlockRule(
       : 'inactive';
   }
   if (reasons.includes('source_unavailable')) return 'source_unavailable';
+  if (reasons.includes('owner_only')) return 'owner_only';
   if (reasons.includes('target_agent_not_allowed')) return 'agent';
   if (reasons.includes('maturity_below_default_use')) return 'maturity';
   if (reasons.includes('forbidden_context')) return 'forbidden_context';
@@ -74,6 +76,7 @@ export function assetRuntimeBlockRule(
 export interface AssetRuntimeCandidate extends AssetPolicyInput {
   scope: string;
   scopePolicy?: RecallAbilityAssetScopePolicy;
+  access?: 'task' | 'owner_only';
   applicableWhen?: readonly string[];
   forbiddenWhen?: readonly string[];
   targetAgents?: readonly string[];
@@ -135,6 +138,7 @@ export function evaluateAssetRuntimeEligibility(
   const defaultUsePolicy = resolveAssetUsePolicy(asset, sameScope);
 
   if (asset.status !== 'active') reasons.push('status_not_active');
+  if (asset.access === 'owner_only') reasons.push('owner_only');
   if (context.sourceAvailable === false) reasons.push('source_unavailable');
   if (!isAssetScopeAllowed(asset.scopePolicy, context)) reasons.push('scope_mismatch');
   if (matchesAnyCondition(asset.forbiddenWhen, context.taskText)) reasons.push('forbidden_context');

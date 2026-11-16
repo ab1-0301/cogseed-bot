@@ -50,6 +50,7 @@ const RUNTIME_OMISSION_REASON: Partial<Record<AssetRuntimeBlockReason, OmittedAs
   forbidden_context: 'forbidden_context',
   target_agent_not_allowed: 'target_agent_not_allowed',
   scope_mismatch: 'scope_mismatch',
+  owner_only: 'scope_mismatch',
   source_unavailable: 'source_unavailable',
 };
 
@@ -689,6 +690,7 @@ async function isAssetEligibleForProjection(
   runtimeScope: AssetScopeContext = {},
 ): Promise<boolean> {
   if (asset.status !== 'active') throw new Error('context projection asset is not active');
+  if (asset.access === 'owner_only') return false;
   const needsConversationContext = (runtimeScope.projectId === undefined && projection.projectId === undefined)
     || (runtimeScope.workspaceId === undefined && projection.workspaceId === undefined)
     || (runtimeScope.conversationKind === undefined && projection.conversationKind === undefined);
@@ -1181,6 +1183,7 @@ const ATTACH_BLOCKING_REASONS: ReadonlySet<AssetRuntimeBlockReason> = new Set([
   'status_not_active',
   'source_unavailable',
   'maturity_below_default_use',
+  'owner_only',
 ]);
 
 function explicitAttachError(

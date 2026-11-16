@@ -5861,6 +5861,7 @@
   "cognition.block_reason_source_unavailable": "A autorização da fonte foi revogada ou o registro da fonte foi perdido, então não é possível continuar referenciando",
   "cognition.block_reason_agent": "O destinatário está fora dos agentes permitidos para este conteúdo",
   "cognition.block_reason_scope": "O escopo declarado para este conteúdo não cobre o contexto atual",
+  "cognition.block_reason_owner_only": "Este conteúdo é visível apenas para você e não pode ser usado por tarefas",
   "cognition.block_reason_maturity": "O contrato de uso deste conteúdo não permite trazê-lo desta forma",
   "cognition.block_reason_forbidden_context": "A tarefa atual corresponde a um contexto que este conteúdo declara como proibido",
   "cognition.block_reason_not_applicable_context": "A tarefa atual não corresponde ao contexto que este conteúdo declara como aplicável",

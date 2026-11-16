@@ -288,6 +288,8 @@ export interface RecallAbilityAssetRecord extends RecallJsonRecord {
   crossScopeConfirmedAt?: string;
   scope: string;
   scopePolicy?: RecallAbilityAssetScopePolicy;
+  /** Ontology/SKILL 的访问边界；owner_only 仅本人管理读，绝不进入任务链路。 */
+  access?: 'task' | 'owner_only';
   recommendedAction?: 'pause' | 'rework';
   recommendationReason?: string;
   recommendationAt?: string;

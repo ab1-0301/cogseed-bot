@@ -12,7 +12,7 @@ import type { RecallAbilityAssetRecord } from '../recall/candidate-service';
 
 export type CognitionAssetVersionSnapshotRecord = Pick<
   RecallAbilityAssetRecord,
-  | 'title' | 'statement' | 'value' | 'type' | 'contentCategory' | 'scope' | 'scopePolicy' | 'evidenceRefs'
+  | 'title' | 'statement' | 'value' | 'type' | 'contentCategory' | 'scope' | 'scopePolicy' | 'access' | 'evidenceRefs'
   | 'status' | 'maturity' | 'version' | 'learningSignal' | 'learningProvenance'
   | 'ontologyRefs' | 'relations' | 'derivedFrom'
   | 'applicableWhen' | 'forbiddenWhen' | 'sourceSessionIds'

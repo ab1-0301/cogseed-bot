@@ -1,6 +1,7 @@
 /** 统一知识读服务：只读本体记录与 SKILL 包，不再拥有第三套资产存储。
  *  对外沿用当前消费方仍需的只读记录形状，字段由两家实时合成。 */
 import { readOntologyDocument } from './ontology/service';
+import { ontologyKnowledgeBody } from './ontology/record-guidance';
 import { loadCognitionStoreSync } from '../cognition_kernel/store';
 import { legacyAssetAliasFor, legacyAssetAliasToAssetRecord, objectToAssetRecord, skillAliasToAssetRecord } from './object-compat';
 import { listRecallJsonlRecords, readRecallJsonRecord } from '../recall/store';
@@ -9,11 +10,15 @@ import { listCognitionSkillsForUser, readSkillFileForUser, type SkillListing } f
 import { listSkillVersions } from '../skills/version-store';
 import type { RecallAbilityAssetRecord } from '../recall/candidate-service';
 import type { OntologyDocument, OntologyRecord } from './ontology/model';
+import { normalizeCognitionSourceRefs } from '../recall/source-service';
 
 export interface KnowledgeListOptions {
   includeSkills?: boolean;
+  includeOwnerOnly?: boolean;
   statuses?: RecallAbilityAssetRecord['status'][];
 }
+
+const PERSONAL_MODULE = 'mod-personal';
 
 export interface KnowledgeVersionRecord {
   version: string;
@@ -22,7 +27,8 @@ export interface KnowledgeVersionRecord {
   revisionId?: string;
 }
 
-const SKILL_PREFIX = 'skill:';
+const SKILL_PREFIX = 'skill-';
+const LEGACY_SKILL_PREFIX = 'skill:';
 
 function legacyAssetFor(userId: string, id: string): RecallAbilityAssetRecord | undefined {
   const doc = loadCognitionStoreSync(userId);
@@ -58,7 +64,9 @@ function ontologyIdForKnowledgeId(userId: string, id: string): string {
 }
 
 function skillIdOf(recordId: string): string | undefined {
-  return recordId.startsWith(SKILL_PREFIX) ? recordId.slice(SKILL_PREFIX.length) : undefined;
+  if (recordId.startsWith(SKILL_PREFIX)) return recordId.slice(SKILL_PREFIX.length);
+  if (recordId.startsWith(LEGACY_SKILL_PREFIX)) return recordId.slice(LEGACY_SKILL_PREFIX.length);
+  return undefined;
 }
 
 function recordVersion(record: OntologyRecord): string {
@@ -72,10 +80,18 @@ function statusOf(record: { status: string }): RecallAbilityAssetRecord['status'
   return 'active';
 }
 
-function typeOf(record: OntologyRecord): RecallAbilityAssetRecord['type'] {
+function typeOf(doc: OntologyDocument, record: OntologyRecord): RecallAbilityAssetRecord['type'] {
   if (record.kind === 'rule') return 'rule';
-  if (record.kind === 'assertion') return 'fact';
+  if (record.kind === 'assertion') {
+    const module = doc.records[record.moduleId];
+    return record.moduleId === PERSONAL_MODULE || (module?.kind === 'module' && module.scope.kind === 'personal') ? 'personal' : 'fact';
+  }
   return 'cognition';
+}
+
+function effectiveOntologyAccess(doc: OntologyDocument, record: OntologyRecord): 'task' | 'owner_only' {
+  const module = record.kind === 'module' ? record : doc.records[(record as { moduleId: string }).moduleId];
+  return record.access === 'owner_only' || module?.access === 'owner_only' ? 'owner_only' : 'task';
 }
 
 function moduleScope(doc: OntologyDocument, moduleId: string): string {
@@ -97,23 +113,43 @@ function recordTitle(doc: OntologyDocument, record: OntologyRecord): string {
   return record.id;
 }
 
-function recordStatement(record: OntologyRecord): string {
-  if (record.kind === 'rule') return record.requirement;
-  if (record.kind === 'assertion') {
-    return record.object.kind === 'literal' ? String(record.object.value) : record.object.id;
-  }
-  if (record.kind === 'definition' || record.kind === 'entity' || record.kind === 'module') return record.description;
-  return record.description || record.targetRecordId || '';
+function recordStatement(doc: OntologyDocument, record: OntologyRecord): string {
+  return ontologyKnowledgeBody(doc.records, record);
 }
 
-function evidenceRefsOf(_record: OntologyRecord): RecallAbilityAssetRecord['evidenceRefs'] {
-  // 新两家记录的来源由本体/技能包自身持有；这里不再伪造资产级 evidence ref。
-  return [];
+function evidenceRefsOf(
+  record: OntologyRecord,
+  compatibility?: RecallAbilityAssetRecord,
+): RecallAbilityAssetRecord['evidenceRefs'] {
+  const refs = [
+    ...normalizeCognitionSourceRefs((record.source.refs || [])
+      .filter(ref => ref.kind === 'asset' || ref.kind === 'candidate')),
+    ...(compatibility?.evidenceRefs || []),
+  ];
+  const seen = new Set<string>();
+  return refs.filter(ref => {
+    const key = `${ref.kind}:${ref.id}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function legacyCompatibilityForRecord(userId: string, store: ReturnType<typeof loadCognitionStoreSync>, recordId: string): RecallAbilityAssetRecord | undefined {
+  for (const alias of Object.values(store.compatibility?.assetAliases ?? {}) as Array<{ recordId?: string } & Record<string, unknown>>) {
+    if (alias.recordId !== recordId) continue;
+    const record = legacyAssetAliasFor(store, String(alias.id));
+    if (!record) continue;
+    const converted = legacyAssetAliasToAssetRecord(userId, record, store);
+    if (converted) return converted;
+  }
+  return undefined;
 }
 
 function ontologyRecordToKnowledge(
   doc: OntologyDocument,
   record: OntologyRecord,
+  compatibility?: RecallAbilityAssetRecord,
 ): RecallAbilityAssetRecord {
   const moduleId = record.kind === 'module' ? record.id : ((record as { moduleId?: string }).moduleId || '');
   return {
@@ -122,10 +158,10 @@ function ontologyRecordToKnowledge(
     id: record.id,
     candidateId: record.source.recordId || record.id,
     reviewDecisionId: record.source.recordId || record.id,
-    type: typeOf(record),
+    type: typeOf(doc, record),
     contentCategory: record.kind === 'rule' ? 'rule' : undefined,
     title: recordTitle(doc, record),
-    statement: recordStatement(record),
+    statement: recordStatement(doc, record),
     ...(record.kind === 'rule'
       ? {
           value: record.conversationGuidance || record.requirement,
@@ -134,17 +170,23 @@ function ontologyRecordToKnowledge(
         }
       : {}),
     scope: moduleScope(doc, moduleId),
+    access: effectiveOntologyAccess(doc, record) === 'owner_only' || compatibility?.access === 'owner_only'
+      ? 'owner_only' : 'task',
     status: statusOf(record),
-    lifecycleStatus: record.source.kind === 'user' ? 'user_confirmed_unverified'
+    lifecycleStatus: compatibility?.lifecycleStatus ?? (record.source.kind === 'user' ? 'user_confirmed_unverified'
       : record.source.kind === 'candidate' ? 'automatically_extracted_unverified'
-        : 'system_precipitated_unverified',
-    maturity: 'seed',
+        : 'system_precipitated_unverified'),
+    maturity: compatibility?.maturity ?? 'seed',
+    ...(compatibility?.scopePolicy ? { scopePolicy: compatibility.scopePolicy } : {}),
+    ...(compatibility?.sensitivity ? { sensitivity: compatibility.sensitivity } : {}),
+    ...(compatibility?.crossScopeConfirmedAt ? { crossScopeConfirmedAt: compatibility.crossScopeConfirmedAt } : {}),
+    ...(compatibility?.learningSignal ? { learningSignal: compatibility.learningSignal } : {}),
     version: recordVersion(record),
     activeVersion: recordVersion(record),
     home: 'ontology',
     homeKind: record.kind === 'rule' ? 'rule' : 'assertion',
-    sourceRefs: evidenceRefsOf(record),
-    evidenceRefs: evidenceRefsOf(record),
+    sourceRefs: evidenceRefsOf(record, compatibility),
+    evidenceRefs: evidenceRefsOf(record, compatibility),
     ontologyRefs: record.kind === 'reference'
       ? [{ groupId: record.moduleId, moduleId: record.moduleId, recordId: record.targetRecordId || '', versionPolicy: record.versionPolicy }]
       : moduleId ? [{ groupId: moduleId, moduleId, recordId: record.id, versionPolicy: 'current' }] : [],
@@ -168,7 +210,10 @@ function skillRecord(userId: string, listing: SkillListing, body: string, refere
     value: listing.description_zh || listing.description_en,
     evidenceRefs: [],
     scope: 'general',
-    status: reference?.record.status === 'paused' ? 'paused' : reference?.record.status === 'archived' ? 'archived' : 'active',
+    access: reference?.record.access === 'owner_only' ? 'owner_only' : 'task',
+    status: listing.enabled === false ? 'paused'
+      : reference?.record.status === 'paused' ? 'paused'
+        : reference?.record.status === 'archived' ? 'archived' : 'active',
     lifecycleStatus: listing.cognitionSource === 'formed' ? 'system_precipitated_unverified'
       : listing.cognitionSource === 'manual' ? 'user_confirmed_unverified' : 'automatically_extracted_unverified',
     maturity: 'seed',
@@ -199,13 +244,13 @@ export async function listKnowledgeRecords(
   options: KnowledgeListOptions = {},
 ): Promise<RecallAbilityAssetRecord[]> {
   const doc = readOntologyDocument(userId);
+  const store = loadCognitionStoreSync(userId);
   const ontology = Object.values(doc.records)
     .filter(record => record.kind === 'rule' || record.kind === 'assertion')
     .filter(record => record.status === 'active' || record.status === 'paused' || record.status === 'archived')
-    .map(record => ontologyRecordToKnowledge(doc, record));
-  if (options.includeSkills === false) return filterStatuses(ontology, options.statuses);
+    .map(record => ontologyRecordToKnowledge(doc, record, legacyCompatibilityForRecord(userId, store, record.id)));
   const references = new Map(readSkillReferences(userId).map(row => [row.skillId, row]));
-  const skills = await listCognitionSkillsForUser(userId);
+  const skills = options.includeSkills === false ? [] : await listCognitionSkillsForUser(userId);
   const skillRecords = await Promise.all(skills.map(async listing =>
     skillRecord(userId, listing, await readSkillBody(userId, listing), references.get(listing.id))));
   const known = new Set([...ontology, ...skillRecords].map(row => row.id));
@@ -215,7 +260,9 @@ export async function listKnowledgeRecords(
     const recordId = (row as { recordId?: unknown }).recordId;
     return !(typeof recordId === 'string' && (known.has(recordId) || knownRecordIds.has(recordId)));
   });
-  return filterStatuses([...ontology, ...legacy, ...skillRecords], options.statuses);
+  const rows = [...ontology, ...legacy, ...skillRecords]
+    .filter(row => options.includeOwnerOnly === true || row.access !== 'owner_only');
+  return filterStatuses(rows, options.statuses);
 }
 
 function filterStatuses(
@@ -248,7 +295,7 @@ export async function readKnowledgeRecord(userId: string, id: string): Promise<R
     if (legacy) return { ...(legacy as unknown as RecallAbilityAssetRecord), id };
     throw new Error('knowledge record not found');
   }
-  const knowledge = ontologyRecordToKnowledge(doc, record);
+  const knowledge = ontologyRecordToKnowledge(doc, record, legacyCompatibilityForRecord(userId, store, record.id));
   return id === knowledge.id ? knowledge : { ...knowledge, id };
 }
 

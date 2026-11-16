@@ -5861,6 +5861,7 @@
   "cognition.block_reason_source_unavailable": "ソースの認可が取り消されたか、ソース記録が失効したため、参照を続けられません",
   "cognition.block_reason_agent": "受信側はこの内容が許可するエージェントの範囲外です",
   "cognition.block_reason_scope": "この内容が宣言する適用範囲に現在の場面は含まれていません",
+  "cognition.block_reason_owner_only": "この内容は自分のみ表示でき、タスクでは使用できません",
   "cognition.block_reason_maturity": "この内容の利用契約では、この形での持ち込みは許可されていません",
   "cognition.block_reason_forbidden_context": "現在のタスクがこの内容の宣言する禁止場面に該当します",
   "cognition.block_reason_not_applicable_context": "現在のタスクがこの内容の宣言する適用場面と一致しません",

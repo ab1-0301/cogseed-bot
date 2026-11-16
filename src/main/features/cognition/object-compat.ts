@@ -196,6 +196,17 @@ function aliasStatus(
   return 'archived';
 }
 
+function aliasAccess(
+  doc: Pick<CognitionStoreDocument, 'ontology'>,
+  alias: LegacyAssetAlias,
+): 'task' | 'owner_only' {
+  const recordId = alias.ontologyRefs?.find(ref => ref.recordId)?.recordId || alias.recordId;
+  const record = recordId ? doc.ontology?.records[recordId] : undefined;
+  if (!record) return 'task';
+  const module = record.kind === 'module' ? record : doc.ontology?.records[record.moduleId];
+  return record.access === 'owner_only' || module?.access === 'owner_only' ? 'owner_only' : 'task';
+}
+
 /** 别名 + 本体记录 → 运行时资产视图；本体记录缺失时返回 undefined，绝不回退旧正文。 */
 export function legacyAssetAliasToAssetRecord(
   userId: string,
@@ -212,6 +223,7 @@ export function legacyAssetAliasToAssetRecord(
     statement: guidance.body,
     applicableWhen: guidance.applicableWhen ?? [],
     forbiddenWhen: guidance.forbiddenWhen ?? [],
+    access: aliasAccess(doc, alias),
     status: aliasStatus(alias.status, guidance.status),
     recordId: guidance.recordId,
   } as RecallAbilityAssetRecord;
@@ -235,6 +247,7 @@ export interface SkillAliasInfo {
   title: string;
   description: string;
   targetVersion?: number;
+  access?: 'task' | 'owner_only';
   /** 指针记录的时间戳：合成资产必须沿用，不能读一次造一次 now。 */
   createdAt: string | null;
   updatedAt: string | null;
@@ -264,6 +277,7 @@ export function findSkillAlias(userId: string, id: string): SkillAliasInfo | und
       assetId: refs.find((ref) => ref.kind === 'asset')?.id ?? id,
       title,
       description,
+      access: record.access === 'owner_only' ? 'owner_only' : 'task',
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
       ...(record.kind === 'reference' && record.targetVersion ? { targetVersion: record.targetVersion } : {}),
@@ -340,6 +354,7 @@ export function skillAliasToAssetRecord(userId: string, id: string): RecallAbili
     statement: alias.description,
     evidenceRefs: [],
     scope: 'general',
+    access: alias.access === 'owner_only' ? 'owner_only' : 'task',
     status: 'active',
     lifecycleStatus: 'user_confirmed_unverified',
     maturity: 'bud',

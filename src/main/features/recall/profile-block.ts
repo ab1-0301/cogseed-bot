@@ -50,7 +50,7 @@ function ontologyProfileFacts(doc: CognitionStoreDocument): { texts: string[]; h
     .filter((record) => record.status === 'active' && record.access === 'task' && record.certainty !== 'unknown')
     .filter((record) => {
       const module = records[record.moduleId];
-      return module?.kind === 'module' && module.status === 'active';
+      return module?.kind === 'module' && module.status === 'active' && module.access === 'task';
     })
     .sort((left, right) => (Date.parse(right.updatedAt || '') || 0) - (Date.parse(left.updatedAt || '') || 0)
       || left.id.localeCompare(right.id));

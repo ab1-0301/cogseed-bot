@@ -8340,6 +8340,7 @@
   "cognition.block_reason_source_unavailable": "Source authorization was revoked or the source record is gone, so it cannot be referenced",
   "cognition.block_reason_agent": "The recipient is outside the agents allowed for this item",
   "cognition.block_reason_scope": "The scope declared for this item does not cover the current context",
+  "cognition.block_reason_owner_only": "This item is visible only to you and cannot be used by tasks",
   "cognition.block_reason_maturity": "This item's use contract does not allow it to be brought in this way",
   "cognition.block_reason_forbidden_context": "The current task matches a context this item declares as forbidden",
   "cognition.block_reason_not_applicable_context": "The current task does not match the context this item declares as applicable",

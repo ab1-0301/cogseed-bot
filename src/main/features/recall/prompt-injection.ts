@@ -284,6 +284,7 @@ export async function evaluateRecallAssetRuntimeEligibility(
     maturity: asset.maturity,
     lifecycleStatus: asset.lifecycleStatus,
     scope: asset.scope,
+    ...(asset.access ? { access: asset.access } : {}),
     ...(asset.crossScopeConfirmedAt ? { crossScopeConfirmedAt: asset.crossScopeConfirmedAt } : {}),
     ...(asset.scopePolicy ? { scopePolicy: asset.scopePolicy } : {}),
     // A human-approved response preference is supplied as conditional guidance.

@@ -3128,7 +3128,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const allowed = new Set(['cognition', 'personal', 'rule', 'template', 'skill_method', 'fact']);
     if (type !== undefined && !allowed.has(String(type))) throw new Error('invalid cognition asset type');
     const { listKnowledgeRecords } = await import('../features/cognition/knowledge-service');
-    const all = (await listKnowledgeRecords(ctx.userId)).filter(row => type === undefined || row.type === type);
+    const all = (await listKnowledgeRecords(ctx.userId, { includeOwnerOnly: true })).filter(row => type === undefined || row.type === type);
     const n = limit === undefined ? undefined : Number(limit);
     const bounded = Number.isFinite(n) && (n as number) > 0 ? Math.min(n as number, 500) : undefined;
     return { ok: true, assets: bounded ? all.slice(0, bounded) : all, total: all.length };
