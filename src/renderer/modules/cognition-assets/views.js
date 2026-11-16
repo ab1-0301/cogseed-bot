@@ -854,46 +854,6 @@
    *  否则一次带入被数成两次。没有投影关联的 usage 行按明确曝光路线计入；反馈不计数。明确是"另一条路线"
    *  （注入 / 模型自读 / 派发 / 迁移核对）时才另计；否则视作该投影自身的记录，
    *  **宁可少算不多算**。撤销事件单列不计。 */
-  function assetProofItems(assetId) {
-    const timeline = S.assetTimeline;
-    if (timeline && String(timeline.assetId || '') === String(assetId)
-      && !timeline.loading && !timeline.failed && Array.isArray(timeline.items)) return timeline.items;
-    return S.proofs;
-  }
-
-  function taskExposureProofs(assetId, proofItems) {
-    const realKinds = new Set(Array.isArray(S.realUsageKinds) ? S.realUsageKinds : []);
-    const routes = new Set(['injected', 'agent_read', 'dispatched', 'succeeded', 'degraded', 'rejected']);
-    const byExposure = new Map();
-    for (const proof of (Array.isArray(proofItems) ? proofItems : S.proofs)) {
-      const kind = String(proof.kind || '');
-      const refs = proof.refs || {};
-      if (!realKinds.has(kind) || String(refs.assetId || '') !== String(assetId)) continue;
-      if (kind !== 'projection_confirmed' && !(kind === 'usage_recorded' && routes.has(String(refs.usageOutcome || 'injected')))) continue;
-      const key = refs.projectionId ? `projection:${refs.projectionId}` : `event:${proof.id}`;
-      const previous = byExposure.get(key);
-      if (!previous || String(proof.occurredAt || '') > String(previous.occurredAt || '')) byExposure.set(key, proof);
-    }
-    return [...byExposure.values()];
-  }
-
-  function broughtInCountFor(assetId, proofItems) {
-    return taskExposureProofs(assetId, proofItems).length;
-  }
-
-  /** Scan each timeline item once; reuse the same whitelist and exposure
-   * deduplication as the per-asset count, without a long-lived stale cache. */
-  function broughtInCountsFor(proofItems) {
-    const grouped = new Map();
-    for (const proof of (Array.isArray(proofItems) ? proofItems : S.proofs)) {
-      const id = String(proof.refs?.assetId || '');
-      if (!id) continue;
-      if (!grouped.has(id)) grouped.set(id, []);
-      grouped.get(id).push(proof);
-    }
-    return new Map([...grouped].map(([id, items]) => [id, broughtInCountFor(id, items)]));
-  }
-
   /** 资产详情的使用记录区（原独立「使用记录」页的按资产切片）。 */
 
   function detailTitleActions(options = {}) {
@@ -2277,5 +2237,5 @@
   // render 内部（闭包捕获每帧状态），不在此列。
   // resolveSourceRef 一并导出：五处来源展示与用例都
   // 认这一份解析结果，避免测试各自复制一套判据。
-  NS.ui = { cognitionHistory, savedDecisionContent, cognitionSourceParts, cognitionSourceSection, cognitionSourceRows, cognitionContentFields, cognitionRelated, cognitionSources, versionContent, broughtInCountFor, broughtInCountsFor, chip, assetStatusChip, resolveSourceRef, evidenceChip, btn, roleBtn, hero, empty, sectionHead, termNote, otherActions, CATEGORIES, categoryLabel, CONTENT_CATEGORIES, contentCategoryOf, contentCategoryLabel, contentCategorySelect, evidenceChipParts, isKstarEvidenceRef, isLiveKstarEvidenceRef, evidenceGroupsHtml, stripMarkdown, attributionLabel, sourceRefKind, sourceIndex, reviewOutcomeText, stripInternalIds, foldValue, kstarEpisodeSection, detailTitleActions };
+  NS.ui = { cognitionHistory, savedDecisionContent, cognitionSourceParts, cognitionSourceSection, cognitionSourceRows, cognitionContentFields, cognitionRelated, cognitionSources, versionContent, chip, assetStatusChip, resolveSourceRef, evidenceChip, btn, roleBtn, hero, empty, sectionHead, termNote, otherActions, CATEGORIES, categoryLabel, CONTENT_CATEGORIES, contentCategoryOf, contentCategoryLabel, contentCategorySelect, evidenceChipParts, isKstarEvidenceRef, isLiveKstarEvidenceRef, evidenceGroupsHtml, stripMarkdown, attributionLabel, sourceRefKind, sourceIndex, reviewOutcomeText, stripInternalIds, foldValue, kstarEpisodeSection, detailTitleActions };
 })();

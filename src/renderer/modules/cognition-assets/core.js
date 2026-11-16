@@ -232,8 +232,6 @@
     nightlyRuns: {},
     /** 资产详情按需拉的版本链：{assetId, versions}。 */
     assetVersions: null,
-    /** 单资产完整事实链：全局最近记录有数量上限，不能用来判断旧版本挂载是否仍有效。 */
-    assetTimeline: null,
     /** 资产编辑器的范围目标目录（只含用户可读名称与稳定 id）。失败时只
      *  禁用范围修改；正文编辑仍可保存，并且不会覆盖原范围策略。 */
     assetScopeOptions: { status: 'idle', agents: [], spaces: [], error: '' },
@@ -275,11 +273,6 @@
      *  真正迁入必须从「待我处理」逐项勾选并确认。 */
     /** Agent / Space / 旧 Project 记忆迁移：按来源文件指纹逐项核对，保留各自权限边界。 */
     sources: [],
-    proofs: [],
-    /** 「真实使用」白名单：由主进程单一定义、随
-     *  由统一使用记录读口下发；列表侧「最近使用」与详情侧使用记录共用它。
-     *  缺失时按空集处理（fail-closed）——绝不回落成"不过滤"（那正是缺陷本体）。 */
-    realUsageKinds: [],
     /** 资产详情的采用回执：{assetId, items, loading}。
      *  「实际采用」只认这里（回执 applied），usage_recorded 一律归「被带入任务」。 */
     adoptionReceipts: null,
@@ -288,10 +281,9 @@
     captureContext: null,
     /** 整理页：会话列表是否展开全部（默认收拢 5 条）。 */
     /** 路由：{name, category, assetId, candidateId, proofEventId, captureBucket, captureId, sourceIssueOpen} */
-    route: { name: 'settings', category: '', assetId: '', candidateId: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', manage: '' },
+    route: { name: 'settings', category: '', assetId: '', candidateId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', kstarEpisodeId: '', candCreate: '', manage: '' },
     /** 资产详情异步补数会触发整页 render；编辑表单草稿留在 store，防止
      * 版本/回执/排序依据到达时替换 DOM 并丢掉用户尚未保存的输入。 */
-    assetEditDrafts: {},
     backStack: [],
     /** 上一帧的路由名：渲染层据此判断「离开 ontology 页」需要先归还本体 section。 */
     prevRouteName: 'overview',
@@ -326,9 +318,8 @@
       .flatMap((group) => (Array.isArray(group && group.items) ? group.items : []))
       .filter((item) => item && item.lastTurnFailed === true
         && !captureConvIds.has(String(item.id || ''))).length;
-    const coveredAssets = new Set(s.proofs.map((p) => String((p.refs || {}).assetId || '')).filter(Boolean)).size;
     const attention = s.assets.filter((a) => String(a.status || 'active') === 'paused' || String(a.status || '') === 'archived').length;
-    return { confirmed, pending, validated, transferOk, sourceIssues, failedTasks, taskFailed, coveredAssets, proofCount: s.proofs.length, attention };
+    return { confirmed, pending, validated, transferOk, sourceIssues, failedTasks, taskFailed, attention };
   };
 
   /* ────────────────────────── 数据加载 ────────────────────────── */
@@ -375,12 +366,7 @@
   }
   function invalidateAssetDetails() {
     store.assetVersions = null;
-    invalidateAssetUsageDetails();
-  }
-  function invalidateAssetUsageDetails() {
-    store.assetTimeline = null;
     store.adoptionReceipts = null;
-    NS.rankingWhy = null;
   }
   NS.reload = async function reload() {
     invalidateReviewEvidence();
@@ -593,19 +579,12 @@
     'captures': ['captures'],
     'capture-settings': ['nightly'],
     'evolution-nightly': ['nightly'],
-    'usage-records': ['timeline'],
-    'asset-usage-receipts': ['timeline'],
-    'injection-receipts': ['timeline'],
-    'transfer-proofs': ['timeline'],
     // 治理待办的数据源写入后，治理分区（inbox 区块）也要
     // 重拉——此前全表无 inbox 映射，事件刷新永远轮不到它，只靠动作后全量
     // reload 兜底。巡检 runs 不经 recall store 广播，其处置后的刷新由动作
     // 响应路径补。
     'cleanup-reports': ['inbox'],
-    'effectiveness-proofs': ['timeline'],
-    'validation-records': ['timeline'],
     'asset-approvals': ['assets', 'candidates', 'inbox'],
-    'asset-handoff-receipts': ['timeline'],
     'workspace-refs': ['assets'],
     'workspace-ref-history': ['assets'],
     // 旧停驻页退役：ontology 区块 applier 随旧模块删除，冲突仍走 inbox。
@@ -652,9 +631,6 @@
   function flushPendingRefresh() {
     const visible = changeRailVisible();
     if (refreshDrain || !visible || !readablePendingBlocks().length) {
-      // A records dialog can have its own detail reads without ever loading the
-      // global timeline. Wake that visible consumer; leave the global block lazy.
-      if (visible && pendingRefresh.has('timeline')) NS.notify();
       return refreshDrain || Promise.resolve();
     }
     refreshDrain = (async () => {
@@ -715,11 +691,6 @@
       else if (collection === 'source-controls') {
         invalidateReviewEvidence();
         invalidateAssetDetails();
-      }
-      if (blocks.includes('timeline')) {
-        invalidateAssetUsageDetails();
-        // The version response includes adoption counts for each version.
-        if (collection === 'asset-usage-receipts') store.assetVersions = null;
       }
       for (const block of blocks) pendingRefresh.add(block);
       if (changeRailVisible()) void flushPendingRefresh();
@@ -881,37 +852,6 @@
     }
     if (changed) NS.notify();
   }
-
-  /** 资产详情的会话类证据 + 使用记录事件的 cid 一起补标题（使用记录要「可定位
-   *  会话」）。版本快照里的证据一并纳入——与 kse 摘要同一处坑：
-   *  历史版本的引用此前从没拉过。 */
-  NS.loadConversationTitles = async function loadConversationTitles(assetId) {
-    const id = String(assetId || '');
-    const ids = [];
-    const asset = store.assets.find((a) => String(a.id) === id);
-    if (asset) {
-      for (const ref of asset.evidenceRefs || []) {
-        if (String(ref && ref.kind || '') === 'conversation') ids.push(String(ref.id || ''));
-      }
-    }
-    if (store.assetVersions && String(store.assetVersions.assetId || '') === id) {
-      for (const version of store.assetVersions.versions || []) {
-        for (const ref of (version.snapshot && version.snapshot.evidenceRefs) || []) {
-          if (String(ref && ref.kind || '') === 'conversation') ids.push(String(ref.id || ''));
-        }
-      }
-    }
-    const timeline = store.assetTimeline;
-    const proofItems = timeline && String(timeline.assetId || '') === id
-      && !timeline.loading && !timeline.failed && Array.isArray(timeline.items)
-      ? timeline.items : store.proofs;
-    for (const proof of proofItems || []) {
-      const refs = (proof && proof.refs) || {};
-      if (id && String(refs.assetId || '') !== id) continue;
-      if (refs.conversationId) ids.push(String(refs.conversationId));
-    }
-    await fetchConversationTitles(ids);
-  };
 
   /** 按 id 批量补（候选详情/整理页用，与 loadKstarEpisodeSummariesByIds 同形）：
    *  只收会话类引用，其余 kind 由解析器各自处理。 */
@@ -1094,7 +1034,7 @@
         target = Object.assign({}, target, { activityView: 'done', activityDone: '1' });
       }
       if (target.candCreate) target = Object.assign({}, target, { candCreate: '' });
-      const merged = Object.assign({ name: 'ontology', category: '', assetId: '', objectId: '', skillId: '', candidateId: '', approvalId: '', moduleId: '', recordId: '', recordVersion: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', taskFailedOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', manage: '', activityDone: '' }, target);
+      const merged = Object.assign({ name: 'ontology', category: '', assetId: '', objectId: '', skillId: '', candidateId: '', approvalId: '', moduleId: '', recordId: '', recordVersion: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', taskFailedOpen: '', kstarEpisodeId: '', candCreate: '', manage: '', activityDone: '' }, target);
       // 旧「我的认知」深链归一：资产 id 与对象 id 同源，统一交给本体工作台定位记录。
       if (merged.name === 'overview') {
         merged.name = 'ontology';
@@ -1664,15 +1604,7 @@
       if (activityOperation) NS.activityController.afterDecision(candidateId, action === 'defer', activityOperation);
       NS.notify();
     },
-    /** 手动跑一轮巡检（与开关无关）。 */
-    async runInspection() {
-      const result = await api.call('recall.inspection.run', {});
-      const run = (result && result.run) || null;
-      toast(T('cognition.inspection_done', '巡检完成：发现 {n} 条待处理', { n: String(((run && run.findings) || []).length) }));
-      store.inspection = { loading: false, stale: true, settings: (store.inspection && store.inspection.settings) || null, latestRun: run };
-      await NS.reload();
-    },
-    async sourceAction(kind, sourceId, action) {
+        async sourceAction(kind, sourceId, action) {
       const channels = {
         pause: 'recall.sources.pause', resume: 'recall.sources.resume',
         retry: 'recall.sources.retry', reconnect: 'recall.sources.reconnect',

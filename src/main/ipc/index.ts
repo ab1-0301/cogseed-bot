@@ -2774,9 +2774,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     assertProductionCandidateTarget(ctx.userId, organization.proposalTarget);
     if (riskAcknowledged !== undefined && typeof riskAcknowledged !== 'boolean') throw new Error('invalid risk acknowledgment');
     if (forceCreateSimilar !== undefined && typeof forceCreateSimilar !== 'boolean') throw new Error('invalid force-create flag');
-    // 版本冲突后的显式重锚：形状与 `recall.candidates.save` 的 targetVersionUsed
-    // 同一口径（/^[0-9]{1,9}$/）。这里只校验形状与长度——"这个版本是不是当前
-    // 在用版"由主进程在 updateAbilityAsset **锁内**判，IPC 层不重判版本。
+    // 旧客户端可能继续传显式重锚参数；只校验形状，不再参与资产写入。
     if (confirmBaselineVersion !== undefined
       && (typeof confirmBaselineVersion !== 'string' || !/^[0-9]{1,9}$/.test(confirmBaselineVersion))) {
       throw new Error('invalid confirm baseline version');
@@ -2793,39 +2791,17 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         throw new Error('invalid personal profile target');
       }
     }
-    // 版本重检不一致：候选确认时
-    // 资产已被改动 → 返回结构化冲突，**候选不落终态、资产零改动**（比对发生在
-    // `updateAbilityAsset` 锁内，这里只转形状，不做任何版本判定）。
-    // 用户看过"对当前版差异"后带 `confirmBaselineVersion` 再确认 = 显式重锚：
-    // 成不成同样由锁内那次比对说了算，成功时结果体带 `rebasedFrom`（原锚）。
-    // 成功路径的 `versionCheckSkipped`（存量候选没有 targetVersionUsed 可核对）
-    // 由 candidate-service 放在结果体里，随下面的展开一起回传。
-    try {
-      const promoted = await recallCaptures.promoteRecallCaptureCandidate(ctx.userId, candidateId, {
-        riskAcknowledged: riskAcknowledged === true,
-        ...(forceCreateSimilar === true ? { forceCreateSimilar: true } : {}),
-        ...(profileTarget ? { profileTarget: { fieldRef: profileTarget.fieldRef } } : {}),
-        ...(confirmBaselineVersion ? { confirmBaselineVersion } : {}),
-      });
-      return {
-        ok: true,
-        ...promoted,
-        ...(promoted.candidate ? { candidate: withRecallCandidateCapabilities(promoted.candidate) } : {}),
-      };
-    } catch (error) {
-      // `?.` 是为测试替身留的：vi.mock 的假模块可能没有这个 helper，
-      // 那时按原样抛（错误面与改动前一致），绝不把真错误吞成成功。
-      const versionConflict = recallCandidates.recallCandidateVersionConflictOf?.(error);
-      if (!versionConflict) throw error;
-      return {
-        ok: false,
-        // 与审批卡同一状态名（待处理），不是候选内部状态名。
-        state: 'pending',
-        code: recallCandidates.RECALL_CANDIDATE_VERSION_CONFLICT_CODE,
-        versionConflict,
-        message: `这条资产在你确认之前被改过（候选基于 v${versionConflict.baselineVersion}，现在是用 v${versionConflict.currentVersion}），所以这次没有生效。请按最新在用版重新看一眼差异再确认。`,
-      };
-    }
+    const promoted = await recallCaptures.promoteRecallCaptureCandidate(ctx.userId, candidateId, {
+      riskAcknowledged: riskAcknowledged === true,
+      ...(forceCreateSimilar === true ? { forceCreateSimilar: true } : {}),
+      ...(profileTarget ? { profileTarget: { fieldRef: profileTarget.fieldRef } } : {}),
+      ...(confirmBaselineVersion ? { confirmBaselineVersion } : {}),
+    });
+    return {
+      ok: true,
+      ...promoted,
+      ...(promoted.candidate ? { candidate: withRecallCandidateCapabilities(promoted.candidate) } : {}),
+    };
   },
 
   // 资产读口统一走 canonical layer：出去的每一条必然是四类正式资产，
@@ -3108,8 +3084,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     };
   },
 
-  // 「使用与证明」视图：timeline-service 已按资产把使用、迁移证明、效果证明和
-  // 治理事件聚合成一条事实链，但此前没有 IPC 暴露，渲染层拿不到。
+  // 使用反馈写入统一使用记录；治理事件不再聚合成旧资产事实链。
   'recall.usage.feedback': async ({ cid, messageId, feedback, assetId } = {}, ctx) => {
     if (!safeId(cid) || !safeId(messageId) || (feedback !== 'positive' && feedback !== 'negative')) {
       throw new Error('invalid Recall usage feedback');
@@ -3219,7 +3194,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       resolved: report?.issues.filter(row => row.status === 'resolved') ?? [] };
   },
 
-  // 「待我处理」的唯一读口。判断规则在 formal-assets/inbox.ts，与晋升 gate、
+  // 「待我处理」的唯一读口。判断规则在 cognition/inbox-adapter.ts，与晋升 gate、
   // Runtime gate 复用同一批函数——渲染层不再自己判断什么算待办。
   'cognition.inbox.list': async (_args, ctx) => {
     // 待办读口本身不截断，所以 total 恒等于 items.length；仍显式返回，

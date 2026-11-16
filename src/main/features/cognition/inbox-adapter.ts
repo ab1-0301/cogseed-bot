@@ -27,8 +27,8 @@ export { groupCognitionInbox };
 
 const log = createLogger('cognition.inbox');
 
-/** 待办条目的 id 前缀 → 它背后真正的对象。前缀由 formal-assets/inbox.ts 的
- *  `item()` 调用点决定，是**稳定契约**（同样的事实必须算出同样的 id，否则前端
+/** 待办条目的 id 前缀 → 它背后真正的对象。前缀由本模块的 `item()` 调用点决定，
+ *  是**稳定契约**（同样的事实必须算出同样的 id，否则前端
  *  列表会闪）——所以这里按前缀分发，而不是重新算一遍"这条待办是什么"。 */
 const CANDIDATE_ITEM_PREFIXES = ['candidate:', 'conflict:', 'ineligible:', 'evidence:'] as const;
 export interface CognitionInboxResolveInput {

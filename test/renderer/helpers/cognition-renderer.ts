@@ -31,10 +31,6 @@ const storeDefaults = {
   captureBuckets: null,
   captureSettings: null,
   sources: [],
-  proofs: [],
-  // 与真实载荷同默认（主进程随 recall.timeline.list 下发）：列表与详情共用它。
-  // 用例要考「白名单缺失时 fail-closed」就显式传 []。
-  realUsageKinds: ['usage_recorded', 'projection_confirmed'],
   captureContext: null,
   organizeListExpanded: false,
   backStack: [],
@@ -120,11 +116,4 @@ export function loadCognitionAssets(
       return root.innerHTML;
     },
   };
-}
-
-/** Render the new cognition page surface. Legacy library dialog entry points
- * were removed with the old asset detail page; keeping this helper name avoids
- * forcing unrelated tests to change their import while making it render-only. */
-export function renderCognitionWithDialogs(route: Record<string, unknown>, state: Record<string, unknown> = {}, windowStubs: Record<string, unknown> = {}): string {
-  return loadCognitionAssets(state, route, windowStubs).render();
 }

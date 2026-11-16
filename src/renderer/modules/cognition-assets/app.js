@@ -323,9 +323,6 @@
             break;
           }
           case 'filter-cat': router.go({ name: 'overview', category: id }); break;
-          // 目录视图切换：同一个列表页换一种行形态（模型视角），
-          // 不新增 tab。assetView 必须进 router.go 的归一化白名单，否则被丢弃。
-          case 'asset-view': router.go(id === 'tree' ? { name: 'tree' } : { name: 'overview', assetView: id === 'catalog' ? 'catalog' : '' }); break;
           case 'go-review': router.go({ name: 'activity' }); break;
           case 'go-processed': router.go({ name: 'activity', activityView: 'done', activityDone: '1' }); break;
           case 'go-run-review': {
@@ -425,7 +422,6 @@
             break;
           }
           case 'open-conversation': NS.openConversation(id); break;
-          case 'asset-adoption-retry': await NS.loadAdoptionReceipts(id, true); break;
           case 'asset-versions-retry': await NS.loadAssetVersions(id, true); break;
           case 'activity-row': { const row = (S.activityRows || []).find(item => item.key === id); if (row) router.go(Object.assign({ name: 'activity', activityView: S.route.activityView || 'attention' }, currentRun(), row.route)); break; }
           case 'activity-page': router.go({ name: 'activity', ...currentRun(), activityView: S.route.activityView, activityQuery: S.route.activityQuery, activityPage: id }, { replace: true }); break;
@@ -436,62 +432,6 @@
           case 'cand-adopt-with-form': await A.adoptCandidate(id, readCandidateForm(el) || undefined); break;
           case 'cand-decide': await A.decideCandidate(id, el.dataset.action); break;
           case 'go-inbox-asset': router.go({ name: 'ontology', objectId: id }); break;
-          case 'edit-asset': {
-            // 进入/退出编辑态（纯路由切换，不压返回栈）。
-            if (S.route.assetEdit) {
-              const drafts = Object.assign({}, S.assetEditDrafts || {});
-              delete drafts[id];
-              S.assetEditDrafts = drafts;
-            }
-            router.go({ name: 'overview', assetId: String(S.route.assetId || ''), assetEdit: S.route.assetEdit ? '' : '1' }, { replace: true });
-            break;
-          }
-          case 'asset-edit-cancel': {
-            const drafts = Object.assign({}, S.assetEditDrafts || {});
-            delete drafts[id];
-            S.assetEditDrafts = drafts;
-            router.go({ name: 'overview', assetId: String(S.route.assetId || ''), assetEdit: '' }, { replace: true });
-            break;
-          }
-          case 'asset-scope-options-retry':
-            await A.loadAssetScopeOptions();
-            break;
-          case 'asset-scope-unrestrict': {
-            const form = el.closest('.ca-asset-edit');
-            const kind = String(el.dataset.kind || '');
-            const field = kind === 'agent' ? 'agentIds' : kind === 'space' ? 'workspaceIds' : '';
-            if (!form || !field || String(form.dataset.assetEditId || '') !== id) break;
-            const drafts = S.assetEditDrafts || {};
-            const current = drafts[id] || {};
-            const scopeSelection = Object.assign({}, current.scopeSelection || {}, { [field]: [] });
-            const scopeUnrestrict = Array.from(new Set([...(current.scopeUnrestrict || []), kind]));
-            S.assetEditDrafts = Object.assign({}, drafts, {
-              [id]: Object.assign({}, current, { scopeSelection, scopeUnrestrict }),
-            });
-            NS.notify();
-            break;
-          }
-          case 'open-asset-version': {
-            // 点版本行就地展开/收起（模式同 open-kstar-episode）：再点同一行
-            // 收起；展开态只存路由键，数据已在 store.assetVersions 里。
-            const prev = String(S.route.assetVersionId || '');
-            const next = String(el.dataset.version || '');
-            const open = next && next !== prev ? next : '';
-            router.go({ name: 'overview', assetId: String(S.route.assetId || ''), assetVersionId: open }, { replace: true });
-            break;
-          }
-          case 'diff-asset-version': {
-            // 展开块内「与在用版对比」：就地开/收（数据已在渲染层，前端自算）。
-            // 必须带全 route 上下文（含 assetVersionId）——否则展开块被默认值清掉。
-            const cur = String(S.route.assetVersionDiff || '');
-            const next = String(el.dataset.version || '');
-            router.go({ name: 'overview', assetId: String(S.route.assetId || ''), assetVersionId: String(S.route.assetVersionId || ''), assetVersionDiff: next && next !== cur ? next : '' }, { replace: true });
-            break;
-          }
-          case 'toggle-asset-versions-noise': {
-            router.go({ name: 'overview', assetId: String(S.route.assetId || ''), assetVersionId: String(S.route.assetVersionId || ''), assetVersionsExpanded: S.route.assetVersionsExpanded ? '' : '1' }, { replace: true });
-            break;
-          }
           case 'open-kstar-episode': {
             // 再点同一 chip 或点「收起」（id 空）即收起；展开时拉详情。
             // 就地展开不动宿主页：保持当前 name 与全部详情上下文（候选/资产/采集/
@@ -505,28 +445,12 @@
               assetId: String(S.route.assetId || ''),
               candidateId: String(S.route.candidateId || ''),
               captureId: String(S.route.captureId || ''),
-              assetVersionId: String(S.route.assetVersionId || ''),
-              assetVersionDiff: String(S.route.assetVersionDiff || ''),
               kstarEpisodeId: open,
             }, { replace: true });
             if (open) void NS.loadKstarEpisode(open);
             break;
           }
           case 'source-action': await A.sourceAction(el.dataset.kind || '', id, el.dataset.action); break;
-          case 'proof-toggle':
-            // 使用记录已并入资产详情：事件展开/收起保持在
-            // 当前资产详情页内切换。
-            router.go({
-              name: 'overview',
-              assetId: String(S.route.assetId || ''),
-              // 带全上下文：使用记录与版本区同页，丢了
-              // assetVersionId/kstarEpisodeId 会把就地展开的版本/复盘收起。
-              assetVersionId: String(S.route.assetVersionId || ''),
-              assetVersionDiff: String(S.route.assetVersionDiff || ''),
-              kstarEpisodeId: String(S.route.kstarEpisodeId || ''),
-              proofEventId: String(S.route.proofEventId) === id ? '' : id,
-            });
-            break;
           default: break;
         }
       } catch (error) {
@@ -555,60 +479,14 @@
       }
       const overlay = document.querySelector?.('.ui-modal:not([hidden]), .ca-modal:not([hidden]), .chat-file-viewer.is-open');
       const overlayOpen = !!overlay && (typeof overlay.getClientRects !== 'function' || (!overlay.closest?.('[hidden]') && overlay.getClientRects().length > 0));
-      if (event.key === 'Escape' && !event.defaultPrevented && !overlayOpen && (S.route.assetId)) router.back();
-    });
-    // 树光斑悬停提示（原型 #tip 行为）：.spot 自带 data-title/data-sub，
-    // 详情异步补数会触发整页重画；短期保存编辑中的控件值，views.js 会从
-    // store 草稿恢复，避免用户输入被版本/回执/排序依据响应覆盖。
-    root.addEventListener('input', (event) => {
-      const field = event.target.closest && event.target.closest('.ca-asset-edit [data-f]');
-      const form = field && field.closest('.ca-asset-edit');
-      const assetId = form ? String(form.dataset.assetEditId || '') : '';
-      const name = field ? String(field.dataset.f || '') : '';
-      if (!assetId || !name) return;
-      const drafts = S.assetEditDrafts || {};
-      S.assetEditDrafts = Object.assign({}, drafts, {
-        [assetId]: Object.assign({}, drafts[assetId] || {}, { [name]: String(field.value || '') }),
-      });
+      if (event.key === 'Escape' && !event.defaultPrevented && !overlayOpen && S.route.assetId
+        && S.route.name === 'overview') router.back();
     });
     root.addEventListener('change', (event) => {
       const overflowTarget = event.target.closest?.('[data-overflow-target-field]');
       if (overflowTarget) {
         NS.assetSettings.selectOverflowTarget(String(overflowTarget.dataset.overflowKey || ''), String(overflowTarget.value || ''));
       }
-      const categoryField = event.target.closest?.('.ca-asset-edit select[data-f="contentCategory"]');
-      const categoryAssetId = categoryField?.closest('.ca-asset-edit')?.dataset.assetEditId;
-      if (categoryAssetId) {
-        S.assetEditDrafts = { ...S.assetEditDrafts, [categoryAssetId]: { ...S.assetEditDrafts?.[categoryAssetId], contentCategory: categoryField.value } };
-      }
-      const field = event.target.closest && event.target.closest('.ca-asset-edit input[data-scope-kind]');
-      const form = field && field.closest('.ca-asset-edit');
-      const assetId = form ? String(form.dataset.assetEditId || '') : '';
-      const kind = field ? String(field.dataset.scopeKind || '') : '';
-      if (!assetId || !['agent', 'space'].includes(kind)) return;
-      const policyField = kind === 'agent' ? 'agentIds' : 'workspaceIds';
-      const scopedInputs = Array.from(form.querySelectorAll(`input[data-scope-kind="${kind}"]`));
-      const selected = scopedInputs.filter((input) => input.checked)
-        .map((input) => String(input.dataset.scopeId || '')).filter(Boolean);
-      const drafts = S.assetEditDrafts || {};
-      const current = drafts[assetId] || {};
-      const asset = (S.assets || []).find((item) => String(item.id) === assetId);
-      const policy = asset && asset.scopePolicy && typeof asset.scopePolicy === 'object' ? asset.scopePolicy : {};
-      const scopeUnrestrict = Array.isArray(current.scopeUnrestrict) ? current.scopeUnrestrict : [];
-      const existingIds = Array.isArray(policy[policyField]) ? policy[policyField] : [];
-      if (!selected.length && existingIds.length > 0 && !scopeUnrestrict.includes(kind)) {
-        const priorSelection = current.scopeSelection && Object.prototype.hasOwnProperty.call(current.scopeSelection, policyField)
-          ? current.scopeSelection[policyField] : existingIds;
-        const priorIds = new Set(Array.isArray(priorSelection) ? priorSelection.map((value) => String(value)) : existingIds.map((value) => String(value)));
-        scopedInputs.forEach((input) => { input.checked = priorIds.has(String(input.dataset.scopeId || '')); });
-        NS.toast(T('cognition.asset_scope_edit_limit_note', '当前有限定范围：仅勾选对象可以使用。至少保留一个；要取消整项限制，请点“取消此项限制”。'), 'warning');
-        return;
-      }
-      const scopeSelection = Object.assign({}, current.scopeSelection || {}, { [policyField]: selected });
-      const nextScopeUnrestrict = scopeUnrestrict.filter((entry) => entry !== kind);
-      S.assetEditDrafts = Object.assign({}, drafts, {
-        [assetId]: Object.assign({}, current, { scopeSelection, scopeUnrestrict: nextScopeUnrestrict }),
-      });
     });
     // 鼠标进出示一条跟随光标的黑底提示——树上节点密度高，常显标签会糊。
     const treeTip = () => document.getElementById('ca-tree-tip');
@@ -827,17 +705,14 @@
   let scopeOptionsRouteKey = '';
   NS.onChange(() => {
     if (!panelVisible()) return;
-    const activeAssetId = S.route.name === 'overview' && S.route.assetEdit === '1'
-      ? String(S.route.assetId || '') : '';
     const candidateRoute = S.route.name === 'activity';
     const needsCandidateDirectory = candidateRoute && (Array.isArray(S.candidates) ? S.candidates : []).some((candidate) => {
       const policy = candidate && candidate.scopePolicy && typeof candidate.scopePolicy === 'object' ? candidate.scopePolicy : {};
       return (Array.isArray(policy.agentIds) && policy.agentIds.length > 0)
         || (Array.isArray(policy.workspaceIds) && policy.workspaceIds.length > 0);
     });
-    const nextKey = activeAssetId
-      ? `asset:${activeAssetId}`
-      : needsCandidateDirectory ? `candidate:${S.route.name}:${String(S.route.candidateId || S.route.captureId || '')}` : '';
+    const nextKey = needsCandidateDirectory
+      ? `candidate:${S.route.name}:${String(S.route.candidateId || S.route.captureId || '')}` : '';
     if (nextKey === scopeOptionsRouteKey) return;
     scopeOptionsRouteKey = nextKey;
     if (nextKey) void A.loadAssetScopeOptions();
@@ -865,13 +740,6 @@
     if (captureId && (!S.captureContext || S.captureContext.captureId !== captureId)) {
       void NS.loadCaptureContext(captureId);
     }
-    // Compact details need only content/boundaries. Editing may need snapshots;
-    // versions/usage/ranking otherwise belong to their explicit dialog entry.
-    const assetId = String(S.route.assetId || '');
-    if (assetId && S.route.assetEdit === '1' && (!S.assetVersions || S.assetVersions.assetId !== assetId)) {
-      void NS.loadAssetVersions(assetId);
-    }
-    if (assetId) void NS.loadAssetEvidence(assetId);
     const candidate = S.candidates.find(item => item.id === (S.route.candidateId || S.activityDetailTarget?.candidateId));
     if (S.route.name === 'activity' && candidate?.ontologyFormation) void NS.loadActivityOntology();
     const candidateAssetId = candidate?.promotedAssetId || candidate?.targetAssetId;
@@ -884,9 +752,6 @@
       void NS.loadAssetVersions(approval.assetId);
       void NS.loadAssetEvidence(approval.assetId);
     }
-    // 会话标题同理：证据来源与使用记录里的 cid 要翻成
-    // 会话名，五处展示同名；来源目录 100 条窗口外的会话靠这个批量口补齐。
-    if (assetId) void NS.loadConversationTitles(assetId);
     if (S.route.name === 'skill'
       && (!S.skillHome?.loaded || !S.skillEvolution?.loaded || !S.skillUsage?.loaded)
       && !S.skillHome?.loading) {
@@ -905,8 +770,6 @@
         void NS.loadConversationTitlesByIds(candRefs);
       }
     }
-    // Only the legacy catalog exposes model-selected attachments.
-    if (S.route.assetView === 'catalog') void NS.loadModelSelectedAssets();
   });
 
   /** 静默刷新指示：同页 reload（操作后/轮询）期间顶部走一条细进度条。
@@ -917,55 +780,6 @@
     app.classList.toggle('is-refreshing', Boolean(S.loading && S.loaded));
   }
   NS.onChange(() => { requestAnimationFrame(syncRefreshIndicator); });
-
-  /* 排序依据装载器：视图通过 NS.rankingWhy 读取结果，与 NS.api 的跨层发布方式一致。 */
-
-  /** 该资产最近一次真实使用的回合 id：使用记录时间线（refs.taskRunId）优先，
-   *  采用回执兜底；都没有 = ''（视图按「这一轮没有进入目录」如实呈现）。 */
-  function latestTurnForAsset(assetId) {
-    const id = String(assetId || '');
-    const detail = S.assetTimeline;
-    const proofs = detail?.assetId === id && !detail.loading && !detail.failed && Array.isArray(detail.items)
-      ? detail.items : S.proofs;
-    const fromProofs = (Array.isArray(proofs) ? proofs : [])
-      .filter((p) => String(((p && p.refs) || {}).assetId || '') === id && String(((p && p.refs) || {}).taskRunId || ''))
-      .sort((a, b) => String(b.occurredAt || '').localeCompare(String(a.occurredAt || '')));
-    if (fromProofs.length) return String(fromProofs[0].refs.taskRunId || '');
-    const adoptions = (S.adoptionReceipts && String(S.adoptionReceipts.assetId || '') === id
-      && Array.isArray(S.adoptionReceipts.items)) ? S.adoptionReceipts.items : [];
-    const newest = [...adoptions].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))[0];
-    return newest ? String(newest.taskRunId || '') : '';
-  }
-
-  let rankingWhyLast = { assetId: '', turnId: null };
-  /** 详情「为什么这一轮排在前面」：先定位回合，再查该回合该资产的回执拆解。
-   *  同资产同回合只拉一次；换回合（新一轮使用记录落进时间线）会自动重拉。 */
-  async function loadRankingWhy(assetId, force) {
-    const id = String(assetId || '');
-    if (!id) return;
-    const turnId = latestTurnForAsset(id);
-    if (!force && NS.rankingWhy && rankingWhyLast.assetId === id && rankingWhyLast.turnId === turnId) return;
-    rankingWhyLast = { assetId: id, turnId };
-    const state = NS.rankingWhy = { assetId: id, loading: true };
-    NS.render();
-    let next;
-    try {
-      let item = null;
-      if (turnId) {
-        item = null;
-      }
-      next = { assetId: id, ...(turnId ? { turnId } : {}), ...(item ? { item } : {}) };
-    } catch (error) {
-      next = { assetId: id, ...(turnId ? { turnId } : {}), failed: true, error: String((error && error.message) || error) };
-    }
-    // 回执到达前用户已切走/换资产/换回合：这帧作废（不把 A 资产的拆解画给
-    // B 资产，也不把旧回合的拆解盖到新回合上——与发起判重双键对称）。
-    if (NS.rankingWhy !== state) return;
-    NS.rankingWhy = next;
-    NS.notify();
-  }
-
-  NS.loadRankingWhy = loadRankingWhy;
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', scheduleBoot, { once: true });

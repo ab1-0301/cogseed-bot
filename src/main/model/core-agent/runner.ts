@@ -491,8 +491,8 @@ export const _splitCommanderOrchestrationBlock = splitCommanderOrchestrationBloc
  * 语义是「**无副作用 actor 的最小工具集**」，不是「所有读操作」：
  *   - 这里每一个工具都只读本机文件/网络/库，不写用户数据；
  *   - **资产工具一律不在其中（读与写都不进）**——资产库是用户私有全量数据，
- *     开给从属 actor 属权限扩张；而且资产读取本身就会写注入回执与使用流水
- *     （见 recall-tools 的 agent_read 留痕），根本不是无副作用的。
+ *     开给从属 actor 属权限扩张；而且知识读取本身就会写注入回执与使用流水
+ *     （agent_read 留痕），根本不是无副作用的。
  *     从属 actor 需要资产时走「任务装配时注入允许切片」，不开全库工具。
  *
  * 导出是为了让不变量可被测试钉住，不是给

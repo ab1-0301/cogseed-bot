@@ -226,7 +226,7 @@ function hasReviewableEvidence(candidate: RecallCandidateCapabilityInput): boole
 /**
  * 跑一次**正式资产准入门槛**，得到 eligibility。
  *
- * 用的就是晋升时那一个函数（`formal-assets/promotion.ts`），`actor: 'user'`
+ * 与 `promoteRecallCandidate` 的准入判断使用同一批函数，`actor: 'user'`
  * 对齐"用户点确认"真实走的那条路——用 'system' 会把"缺边界的规则候选"判成
  * 不合格，而它用户确认确实能成功，那样 UI 会比真实可做的事更保守。
  *

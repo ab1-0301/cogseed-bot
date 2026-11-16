@@ -40,25 +40,13 @@ describe('cognition-assets 页签结构(认知树灰色占位 + 五个并列入�
 
   it('默认路由是运行总控台，旧树深链归一到本体且详情键保留', () => {
     expect(core2).toContain("route: { name: 'settings'");
-    expect(core2).toContain("Object.assign({ name: 'overview'");
     expect(core2).toContain("if (legacyName === 'tree') target = Object.assign({}, target, { name: 'ontology' })");
     // 深链兼容:既有详情路由键一个都不能少(资产/候选/整理/版本/KSTAR)。
-    for (const key of ['assetId', 'candidateId', 'captureId', 'assetVersionId', 'kstarEpisodeId', 'assetEdit']) {
+    for (const key of ['assetId', 'candidateId', 'captureId', 'kstarEpisodeId']) {
       expect(core2).toContain(`${key}: ''`);
     }
     // 旧路由名在 router.go 入栈前归一(organize/organize-settings)。
     expect(core2).toContain("legacyName === 'organize-settings'");
-  });
-
-  it('认知树是独立页面,overview 列表不内嵌树图', () => {
-    expect(views2).toContain('function viewTree(');
-    expect(views2).toContain("route.name === 'tree'");
-    expect(views2).toContain('function viewOntology(');
-    // viewOverview 函数体内不调用 treeBlocks——树整卡是独立页。
-    const start = views2.indexOf('function viewOverview');
-    const end = views2.indexOf('\n  function ', start + 10);
-    const overviewBlock = views2.slice(start, end);
-    expect(overviewBlock).not.toContain('treeBlocks(');
   });
 
   it('页面壳只建一次:持久壳 + 内容区局部重绘(旧停驻页已退役)', () => {
