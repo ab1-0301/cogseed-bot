@@ -624,6 +624,15 @@ describe('Recall candidate/asset › 空间归属（spaceId）管线', () => {
       expect((await store.readRecallJsonRecord('user-origin', 'candidates', id))?.origin).toBeUndefined();
       await expect(candidates.promoteRecallCandidate('user-origin', id, { actor: 'user' })).rejects.toThrow(/资产库已退役|formation evidence/);
     }
+    await store.writeRecallJsonRecord('user-origin', 'candidates', 'legacy-stock-origin', {
+      schemaVersion: 2, ownerId: 'user-origin', id: 'legacy-stock-origin', status: 'ignored', origin: 'stock_organization',
+      judgment: 'Historical stock candidate remains readable.', value: 'Historical reconciliation.',
+      summary: 'Historical stock origin', suggestedType: 'cognition', suggestedScope: 'general', suggestedAction: 'create',
+      sourceRefs: [], evidenceRefs: [], stockOrganizationProvenance: { version: 1 }, createdAt: now, updatedAt: now,
+    });
+    expect(await candidates.readRecallCandidate('user-origin', 'legacy-stock-origin')).toMatchObject({
+      id: 'legacy-stock-origin', status: 'ignored', origin: 'capture',
+    });
     const nightly = await createNightlyCandidateFixture('user-origin', { judgment: 'Keep reusable user requirements traceable.',
       summary: 'Traceable user requirements', suggestedType: 'personal', suggestedScope: 'personal',
       sourceRefs: [{ kind: 'execution', id: 'execution-supplement' }], captureKey: 'capture-nightly-retry-id' });

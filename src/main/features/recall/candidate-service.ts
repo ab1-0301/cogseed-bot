@@ -1114,8 +1114,13 @@ function asCandidate(value: RecallJsonRecord): RecallCandidateRecord {
   const evidenceRefs = Array.isArray(value.evidenceRefs)
     ? normalizeCognitionSourceRefs(value.evidenceRefs)
     : sourceRefs;
+  const legacyEvidenceExempt = (value as { origin?: unknown }).origin === 'manual'
+    || (value as { origin?: unknown }).origin === 'stock_organization'
+    || (value as { origin?: unknown }).origin === 'organization'
+    || value.stockOrganizationProvenance !== undefined
+    || value.contentOrganization !== undefined;
   if ((!sourceRefs.length || !evidenceRefs.length) && status !== 'observed' && status !== 'weak_observation'
-    && (value as { origin?: unknown }).origin !== 'manual') {
+    && !legacyEvidenceExempt) {
     throw new Error('malformed recall candidate evidence');
   }
   const learningSignal = normalizeLearningSignal(value.learningSignal);
