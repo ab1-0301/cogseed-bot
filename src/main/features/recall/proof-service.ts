@@ -312,8 +312,8 @@ export async function evaluateEffectivenessProof(userId: string, input: { transf
   }
   if (effectivenessMaturity) {
     for (const item of transfer.assetVersions) {
-    if (await canAdvanceAssetMaturity(userId, item.assetId)) await setAbilityAssetMaturity(userId, item.assetId, effectivenessMaturity, item.version);
-  }
+      if (await canAdvanceAssetMaturity(userId, item.assetId)) await setAbilityAssetMaturity(userId, item.assetId, effectivenessMaturity, item.version);
+    }
   }
   return asEffectiveness(record);
 }

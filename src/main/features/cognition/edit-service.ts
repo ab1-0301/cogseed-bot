@@ -30,7 +30,7 @@ export interface CognitionEditHost {
   signal?: AbortSignal;
   /** Notify the tool runner only when the first irreversible write starts. */
   onCommitStarted?: () => void;
-  /** Compatibility with the pre-existing singular "this asset" editor. */
+  /** Compatibility with the singular "this record" deictic target. */
   allowDeicticTarget?: boolean;
 }
 export interface CognitionEditInput {
@@ -94,6 +94,7 @@ export function assertCognitionManagementTarget(host: CognitionEditHost, record:
     if (matches.length > 1) throw new OntologyError('ambiguous_identity', '存在同名本体条目，请用户指定条目 ID');
   }
 }
+/** 仅服务历史本体来源准入；旧资产本身已没有编辑或管理入口。 */
 export async function assertAssetManagementSources(userId: string, asset: RecallAbilityAssetRecord): Promise<void> {
   if (asset.ownerId !== userId) throw new OntologyError('not_authorized', '该条目正文当前不可管理读取');
   // Keep the canonical asset-service invariant messages: callers, audit
@@ -104,10 +105,8 @@ export async function assertAssetManagementSources(userId: string, asset: Recall
   for (const source of asset.evidenceRefs) if (!await isCognitionSourceEnabled(userId, source))
     throw new OntologyError('source_unavailable', '来源已停用或撤权，正文不可读取或编辑');
 }
-/** An ontology record can only cite an asset, never own its lifecycle. The
- * linked source's status-specific messages must not leak through an ontology
- * preview, so collapse them into the same authorization failure used for any
- * unmanageable source. */
+/** 历史本体来源核对：本体记录只能引用旧资产身份，不能拥有其生命周期。
+ * 旧来源的状态错误不能通过本体预览泄露，统一收敛成不可管理读取。 */
 async function assertOntologyAssetSource(userId: string, assetId: string): Promise<void> {
   try {
     await assertAssetManagementSources(userId, await readAbilityAsset(userId, assetId));

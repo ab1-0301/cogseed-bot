@@ -85,7 +85,7 @@ export async function loadAssetProfileEntriesWithAvailability(
   }
   // 画像只认本体 personal assertion；没有个人事实就保持为空，不再回退旧资产。
   const { listAbilityAssets } = await import('./asset-service');
-  const listAssets = deps.listAssets || ((uid: string) => listAbilityAssets(uid, { includeLegacyAliases: true }));
+  const listAssets = deps.listAssets || ((uid: string) => listAbilityAssets(uid));
   const records = await listAssets(userId);
   return { entries: [], hasPersonalAssets: records.some((asset) => asset.type === 'personal') };
 }

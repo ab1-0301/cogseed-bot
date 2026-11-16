@@ -65,19 +65,24 @@ function issueAssetIds(key: string): string[] {
   return id ? [id] : [];
 }
 
+function issueToRunFinding(row: TwoHomesInspectionIssue, at: string): TwoHomesInspectionRunFinding {
+  return {
+    key: row.key,
+    category: runCategory(row.kind),
+    assetIds: issueAssetIds(row.key),
+    title: row.summary,
+    detail: row.detail,
+    at,
+  };
+}
+
 function toRun(report: InspectionReport): TwoHomesInspectionRun {
   return {
     id: `two-homes:${report.generatedAt}`,
     trigger: report.trigger ?? 'manual',
     scope: { statuses: [] },
-    findings: report.issues.filter((row) => row.status === 'open').map((row) => ({
-      key: row.key,
-      category: runCategory(row.kind),
-      assetIds: issueAssetIds(row.key),
-      title: row.summary,
-      detail: row.detail,
-      at: row.updatedAt ?? row.createdAt,
-    })),
+    findings: report.issues.filter((row) => row.status === 'open')
+      .map((row) => issueToRunFinding(row, row.updatedAt ?? row.createdAt)),
     scanned: report.scanned ?? 0,
     startedAt: report.generatedAt,
     finishedAt: report.generatedAt,
@@ -304,14 +309,7 @@ export async function runTwoHomesInspection(
     id: `two-homes:${startedAt}`,
     trigger,
     scope: { statuses: [] },
-    findings: result.issues.map((issue) => ({
-      key: issue.key,
-      category: runCategory(issue.kind),
-      assetIds: issueAssetIds(issue.key),
-      title: issue.summary,
-      detail: issue.detail,
-      at: finishedAt,
-    })),
+    findings: result.issues.map((issue) => issueToRunFinding(issue, finishedAt)),
     scanned: result.scanned.skills + result.scanned.objects,
     startedAt,
     finishedAt,

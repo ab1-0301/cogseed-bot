@@ -828,15 +828,9 @@ export async function readAbilityAsset(userId: string, assetId: string): Promise
   return readKnowledgeRecord(userId, assetId);
 }
 
-export interface ListAbilityAssetsOptions {
-  includeLegacyAliases?: boolean;
-}
-
-export async function listAbilityAssets(
-  userId: string,
-  _options: ListAbilityAssetsOptions = {},
-): Promise<RecallAbilityAssetRecord[]> {
-  return listKnowledgeRecords(userId);
+export async function listAbilityAssets(userId: string): Promise<RecallAbilityAssetRecord[]> {
+  const rows = await listKnowledgeRecords(userId);
+  return rows.sort((left, right) => String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')));
 }
 
 export async function readAbilityAssets(userId: string, assetIds: string[]): Promise<RecallAbilityAssetRecord[]> {

@@ -1,11 +1,10 @@
 /**
  * 「待我处理」的读适配器。
  *
- * 只做一件事：把 canonical 层的资产、统一候选池、来源目录读出来，喂给
- * `buildCognitionInbox`。判断"什么算待办"的规则一条都不在这里——那些在
- * formal-assets/inbox.ts，与晋升 gate、Runtime gate 复用同一批函数。
- * 这里如果自己加一句 if，待办就会和 gate 分叉，用户看到的和系统执行的
- * 就不是同一套标准了。
+ * 只做一件事：把统一候选池、来源目录读出来，喂给 `buildCognitionInbox`。
+ * 判断"什么算待办"的规则一条都不在这里——那些在 `candidate-inbox.ts`，
+ * 与晋升 gate、Runtime gate 复用同一批函数。这里如果自己加一句 if，
+ * 待办就会和 gate 分叉，用户看到的和系统执行的就不是同一套标准了。
  */
 
 import { createLogger } from '../../logger';
@@ -43,8 +42,7 @@ export interface CognitionInboxResolveInput {
   targetAssetId?: unknown;
 }
 
-export type CognitionInboxResolveAction = 'accept' | 'reject' | 'defer' | 'ignore'
-  | 'claim' | 'set_boundary' | 'keep' | 'merge';
+export type CognitionInboxResolveAction = 'reject' | 'ignore' | 'claim';
 
 export type CognitionInboxResolveErrorCode =
   /** id 形状就不对。 */
@@ -66,7 +64,7 @@ export type CognitionInboxResolveErrorCode =
 export interface CognitionInboxResolveResult {
   ok: true;
   /** 实际被动到的对象类型与状态，供前端原地更新。 */
-  target: 'recall_candidate' | 'asset_change_proposal' | 'cleanup_uncertain' | 'inspection_finding' | 'asset';
+  target: 'recall_candidate';
   status: string;
 }
 

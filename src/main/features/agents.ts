@@ -3722,7 +3722,7 @@ async function recordBirthInheritance(
     await inheritance.recordAgentInheritance(context.userId, {
       agentId: agent.agent_id,
       rolePrompt: workflow,
-      assets: await listAbilityAssets(context.userId, { includeLegacyAliases: true }),
+      assets: await listAbilityAssets(context.userId),
       origin: {
         ...(context.conversationId ? { conversationId: context.conversationId } : {}),
         ...(context.projectId ? { projectId: context.projectId } : {}),
