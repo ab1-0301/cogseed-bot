@@ -10,7 +10,7 @@ vi.mock('../../../../src/main/features/cogseed_backend/task-store', async import
 }));
 vi.mock('../../../../src/main/features/cogseed_runtime/store', () => ({ readRuntimeRunMeta: mocks.meta, readRuntimeRunEvents: mocks.events }));
 vi.mock('../../../../src/main/features/chats', () => ({ getConversation: async () => ({ conversation_id: 'conv-runtime', project_id: 'project-a', kind: 'normal' }) }));
-vi.mock('../../../../src/main/features/recall/asset-service', () => ({ readAbilityAsset: mocks.head, readAbilityAssetVersionSnapshot: mocks.snapshot }));
+vi.mock('../../../../src/main/features/cognition/knowledge-service', () => ({ readKnowledgeRecord: mocks.head, readKnowledgeVersionSnapshot: mocks.snapshot }));
 vi.mock('../../../../src/main/features/recall/prompt-injection', () => ({ filterRecallAssetsForAgentRead: mocks.readable }));
 vi.mock('../../../../src/main/features/recall/capture-model-routing', () => ({ runRecallCaptureModel: mocks.model }));
 vi.mock('../../../../src/main/features/recall/context-projection', () => ({ readContextProjection: mocks.projection }));

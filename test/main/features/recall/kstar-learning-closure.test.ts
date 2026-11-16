@@ -37,7 +37,7 @@ describe('KSTAR learning evidence', () => {
       judgment: 'Use a verified review checklist.',
       suggestedType: 'rule',
       suggestedScope: 'review',
-      sourceRefs: [{ kind: 'execution', id: 'episode-a' }],
+      sourceRefs: [{ kind: 'execution', id: 'exec-a' }],
     });
     const promoted = await candidates.promoteRecallCandidate('user-a', candidate.id, { actor: 'user' });
     const receipt = await receipts.recordInjectionReceipt('user-a', {
@@ -58,7 +58,7 @@ describe('KSTAR learning evidence', () => {
       judgment: 'Keep validation evidence independent from injection.',
       suggestedType: 'rule',
       suggestedScope: 'review',
-      sourceRefs: [{ kind: 'execution', id: 'episode-b' }],
+      sourceRefs: [{ kind: 'execution', id: 'exec-b' }],
     });
     const first = await validation.recordValidation('user-a', {
       assetId: 'asset-b', candidateId: candidate.id, taskRunId: 'run-b', outcome: 'success',
@@ -84,7 +84,7 @@ describe('KSTAR learning evidence', () => {
     const candidate = await createNightlyCandidateFixture('user-a', {
       judgment: 'Recover a partially applied validation.',
       suggestedType: 'rule', suggestedScope: 'review',
-      sourceRefs: [{ kind: 'execution', id: 'episode-replay' }],
+      sourceRefs: [{ kind: 'execution', id: 'exec-replay' }],
     });
 
     await validation.recordValidation('user-a', {
@@ -96,7 +96,7 @@ describe('KSTAR learning evidence', () => {
     await seedStoredAbilityAsset('user-a', {
       schemaVersion: 1, ownerId: 'user-a', id: 'asset-created-later', candidateId: candidate.id,
       title: 'Recoverable validation asset', statement: candidate.judgment, type: 'rule', scope: 'review',
-      evidenceRefs: [{ kind: 'execution', id: 'episode-replay' }], reviewDecisionId: 'legacy-replay',
+      evidenceRefs: [{ kind: 'execution', id: 'exec-replay' }], reviewDecisionId: 'legacy-replay',
       lifecycleStatus: 'user_confirmed_unverified', status: 'active', maturity: 'seed', version: '1',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     }, 'replay test asset');
@@ -125,7 +125,7 @@ describe('KSTAR learning evidence', () => {
       judgment: 'Pause a candidate after repeated independent failures.',
       suggestedType: 'rule',
       suggestedScope: 'review',
-      sourceRefs: [{ kind: 'execution', id: 'episode-pause' }],
+      sourceRefs: [{ kind: 'execution', id: 'exec-pause' }],
     });
     for (const taskRunId of ['run-pause-a', 'run-pause-b', 'run-pause-c']) {
       await validation.recordValidation('user-a', {
@@ -148,12 +148,12 @@ describe('KSTAR learning evidence', () => {
     const candidate = await createNightlyCandidateFixture('user-a', {
       judgment: 'Repeat the independently validated review method.',
       suggestedType: 'rule', suggestedScope: 'review',
-      sourceRefs: [{ kind: 'execution', id: 'episode-repeatability' }],
+      sourceRefs: [{ kind: 'execution', id: 'exec-repeatability' }],
     });
     const asset = await seedStoredAbilityAsset('user-a', {
       schemaVersion: 1, ownerId: 'user-a', id: 'asset-repeatability', candidateId: candidate.id,
       title: 'Repeatable review method', statement: candidate.judgment, type: 'rule', scope: 'review',
-      evidenceRefs: [{ kind: 'execution', id: 'episode-repeatability' }], reviewDecisionId: 'legacy-untracked',
+      evidenceRefs: [{ kind: 'execution', id: 'exec-repeatability' }], reviewDecisionId: 'legacy-untracked',
       lifecycleStatus: 'user_confirmed_unverified', status: 'active', maturity: 'seed', version: '1',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     }, 'test validation asset');

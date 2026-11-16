@@ -149,7 +149,8 @@ function asSettings(value: RecallJsonRecord): RecallCaptureSettingsRecord {
     autoApproval: value.autoApproval === true && value.autoApprovalPolicyVersion === 2 && typeof value.autoApprovalEpoch === 'string'
       && /^[a-f0-9-]{36}$/.test(value.autoApprovalEpoch) && typeof value.autoApprovalEnabledAt === 'string'
       && Number.isFinite(Date.parse(value.autoApprovalEnabledAt)),
-    catchUpMissed: value.catchUpMissed === true,
+    // Daytime catch-up was retired; historical true is read-compatible but never offered.
+    catchUpMissed: false,
     autoApprovalPolicyVersion: value.autoApprovalPolicyVersion === 2 ? 2 : undefined,
     autoApprovalEpoch: typeof value.autoApprovalEpoch === 'string' ? value.autoApprovalEpoch : undefined,
     autoApprovalEnabledAt: typeof value.autoApprovalEnabledAt === 'string' ? value.autoApprovalEnabledAt : undefined,
@@ -187,7 +188,7 @@ export async function updateRecallCaptureSettings(
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('invalid recall capture settings');
   }
-  const allowed = new Set(['modelCandidates', 'enabled', 'autoApproval', 'executionPolicy', 'reviewPolicy', 'quietMinutes', 'nightlyStart', 'nightlyEnd', 'kstarDraftsEnabled', 'kstarDraftDailyLimit', 'catchUpMissed']);
+  const allowed = new Set(['modelCandidates', 'enabled', 'autoApproval', 'executionPolicy', 'reviewPolicy', 'quietMinutes', 'nightlyStart', 'nightlyEnd', 'kstarDraftsEnabled', 'kstarDraftDailyLimit']);
   for (const key of Object.keys(input)) {
     if (!allowed.has(key)) throw new Error('invalid recall capture settings field');
   }
