@@ -218,12 +218,8 @@
     inboxGroups: [],
     inboxError: '',
     /** 独立旧内容整理方案：候选被拒后仍保留，活动列表单独成行。 */
-    oldContentPlans: [],
-    oldContentPlansError: '',
     /** 方案详情按需读取：{planId: {loading, loaded, plan, error}}。 */
-    oldContentPlanDetails: {},
     /** 审阅明细（前后对照、来源摘录、删除影响），按方案缓存。 */
-    oldContentPlanReviews: {},
     /** 本体候选：与资产候选同页展示，读失败单独记错。 */
     captures: [],
     capturesError: '',
@@ -340,7 +336,7 @@
     async snapshot() {
       store.errors = [];
       // 事件驱动刷新与冷启动共用具名 BLOCK_FETCHERS，避免位置解构导致区块错配。
-      await loadBlocks(['assets', 'ontology', 'candidates', 'captures', 'nightly', 'timeline', 'inbox', 'oldContentPlans'], true);
+      await loadBlocks(['assets', 'ontology', 'candidates', 'captures', 'nightly', 'timeline', 'inbox'], true);
       // 跨区块联动 stale（改复盘/沉淀/打标后回来别吃旧值）：按需加载器的
       // stale 守卫会跳过从未拉过的场景，这里只标记已存在的状态。
       if (store.improvementOutcomes) store.improvementOutcomes = { ...store.improvementOutcomes, stale: true };
@@ -455,20 +451,6 @@
         store.assetsError = String(error?.message || error || 'load_failed');
       }
     },
-    async oldContentPlans() {
-      const gen = beginBlockRead('oldContentPlans');
-      try {
-        const result = await api.call('recall.oldContent.plan.list', {});
-        if (isStaleBlockRead('oldContentPlans', gen)) return;
-        if (!Array.isArray(result?.plans)) throw new Error('invalid old-content plan list response');
-        store.oldContentPlans = result.plans;
-        store.oldContentPlansError = '';
-      } catch (error) {
-        if (isStaleBlockRead('oldContentPlans', gen)) return;
-        // 读失败不伪装成“没有待处理方案”：保留上次结果并进入错误态。
-        store.oldContentPlansError = String(error?.message || error || 'load_failed');
-      }
-    },
     async inbox() {
       const gen = beginBlockRead('inbox');
       try {
@@ -576,7 +558,7 @@
       ...(store.libraryView?.sort === 'used' ? ['timeline'] : []),
       ...(route.assetId ? ['inbox'] : []),
     ];
-    return ['assets', 'candidates', 'captures', 'nightly', 'timeline', 'inbox', 'oldContentPlans'];
+    return ['assets', 'candidates', 'captures', 'nightly', 'timeline', 'inbox'];
   }
   async function loadBlocks(names, force = false) {
     let started = false;
@@ -615,8 +597,8 @@
     'ability-asset-versions': ['assets', 'candidates', 'inbox'],
     'ability-asset-audit': ['assets', 'timeline'],
     'source-controls': ['assets', 'candidates', 'sources', 'timeline', 'inbox'],
-    'candidates': ['candidates', 'inbox', 'oldContentPlans'],
-    'old-content-plans': ['oldContentPlans', 'candidates', 'inbox'],
+    'candidates': ['candidates', 'inbox'],
+
     // 旧停驻页退役：po 候选与 Recall 候选同住「待我处理」收件箱，
     // 广播改刷 candidates 区块（两个列表一并重拉），旧页面刷新入口已删除。
     'ontology-candidates': ['candidates', 'inbox'],
