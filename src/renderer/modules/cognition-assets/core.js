@@ -1216,6 +1216,8 @@
       '内容太长，先精简后再保存。'],
     two_homes_target_retired: ['cognition.candidate_error_two_homes_retired',
       '资产库已退役：新知识只能保存到本体或 SKILL，这条旧资产候选不能再确认。'],
+    skill_candidate_requires_user_confirmation: ['cognition.skill_candidate_requires_confirmation',
+      'SKILL 正文需要你亲自确认，夜间不会自动写入。'],
     ontology_meaning_unresolved: ['cognition.ontology_meaning_unresolved',
       '本体建议仍有未明确的含义，本次没有保存。请核对“价值与不确定性”，明确说明后保存修改并重新核对建议。'],
     recall_capture_not_review_ready: ['cognition.candidate_error_capture_not_review_ready',

@@ -19,8 +19,8 @@
 import {
   assessRecallCandidateClassification,
   type RecallCandidateClassificationReason,
-} from '../capture-value-screening';
-import type { AbilityAssetType, RecallCandidateAction } from '../candidate-service';
+} from '../recall/capture-value-screening';
+import type { AbilityAssetType, RecallCandidateAction } from '../recall/candidate-service';
 
 export type PromotionBlockReason =
   | RecallCandidateClassificationReason

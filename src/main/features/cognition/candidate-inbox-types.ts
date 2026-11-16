@@ -22,7 +22,7 @@ import type {
   AbilityAssetType,
   RecallAbilityAssetLifecycleStatus,
   RecallAbilityAssetRecord,
-} from '../candidate-service';
+} from '../recall/candidate-service';
 
 export type FormalAssetType = AbilityAssetType;
 

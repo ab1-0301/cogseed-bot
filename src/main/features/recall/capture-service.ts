@@ -50,7 +50,7 @@ import {
 } from '../group_chat/bus';
 import { readMembers } from '../group_chat/state';
 import type { GroupMessage } from '../group_chat/visibility';
-import { readAbilityAsset, readAbilityAssets, matchesAbilityAssetActiveVersion, readAbilityAssetVersionSnapshot } from './asset-service';
+import { listKnowledgeRecords, matchesKnowledgeActiveVersion, readKnowledgeRecord, readKnowledgeVersionSnapshot } from '../cognition/knowledge-service';
 import { assertFeedbackResultContextsCurrent, readFeedbackResultContext, readFeedbackVersionContext, type FeedbackResultContext } from './feedback-version-context';
 import {
   isAutoCaptureEligible,
@@ -1267,7 +1267,7 @@ async function summarizeRecallCaptures(
     if (!safeId(assetId)) return Promise.resolve(undefined);
     const cached = assetReads.get(assetId);
     if (cached) return cached;
-    const pending = readAbilityAsset(userId, assetId).catch((error: unknown) => {
+    const pending = readKnowledgeRecord(userId, assetId).catch((error: unknown) => {
       if (abilityAssetUnavailableForWorkflow(error)) return undefined;
       throw error;
     });
@@ -1880,10 +1880,10 @@ async function setCaptureStage(
 async function captureFeedbackEvaluatedBody(userId: string, assetId: string, version: string,
   sourceScope: RecallCaptureFormationCheckpoint['sourceScope'], head?: RecallAbilityAssetRecord) {
   try {
-    const current = head || await readAbilityAsset(userId, assetId);
+    const current = head || await readKnowledgeRecord(userId, assetId);
     const context = captureExistingAssetReadContext({ sourceScope });
     if (current.ownerId !== userId || current.status !== 'active' || !isAssetScopeAllowed(current.scopePolicy, context)) return undefined;
-    const snapshot = await readAbilityAssetVersionSnapshot(userId, assetId, version);
+    const snapshot = await readKnowledgeVersionSnapshot(userId, assetId, version);
     if (!snapshot || typeof snapshot.statement !== 'string' || !snapshot.statement.trim()) return undefined;
     const { filterRecallAssetsForAgentRead } = await import('./prompt-injection');
     const historical = { ...current, ...snapshot, status: current.status, scope: current.scope, scopePolicy: current.scopePolicy,
@@ -2194,11 +2194,11 @@ async function persistPreparedCaptureCore(userId: string, capture: RecallCapture
       }
       if (input.targetAssetId) {
         let target: RecallAbilityAssetRecord;
-        try { target = await readAbilityAsset(userId, input.targetAssetId); }
+        try { target = await readKnowledgeRecord(userId, input.targetAssetId); }
         catch { throw new CaptureFailure('formation_baseline_unavailable', 'prepared target is unavailable'); }
         const version = String(target.activeVersion || target.version);
         if (version !== target.version) {
-          const snapshot = await readAbilityAssetVersionSnapshot(userId, target.id, version);
+          const snapshot = await readKnowledgeVersionSnapshot(userId, target.id, version);
           if (!snapshot) throw new CaptureFailure('formation_baseline_unavailable', 'prepared target snapshot is unavailable');
           target = { ...target, ...snapshot, status: target.status, scope: target.scope, scopePolicy: target.scopePolicy };
         }

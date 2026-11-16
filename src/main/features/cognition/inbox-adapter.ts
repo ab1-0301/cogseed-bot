@@ -27,8 +27,8 @@ import {
 } from '../recall/candidate-service';
 import { RECALL_CANDIDATE_TERMINAL_ERROR_CODE } from '../recall/candidate-capabilities';
 import { assertProductionCandidateTarget } from '../recall/production-target';
-import { buildCognitionInbox, groupCognitionInbox, type CognitionInboxItem } from '../recall/formal-assets/inbox';
-import { validatePromotionByAssetType } from '../recall/formal-assets/promotion';
+import { buildCognitionInbox, groupCognitionInbox, type CognitionInboxItem } from './candidate-inbox';
+import { validatePromotionByAssetType } from './candidate-rules';
 
 // 治理分组从本桶透出：IPC 层经 cognition.* 统一取件，
 // 不再开第二条 import 路径。

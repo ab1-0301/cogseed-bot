@@ -13,7 +13,7 @@ import {
   resolveDefaultUsePolicy,
   type AbilityAssetUsePolicy,
 } from '../recall/asset-semantics';
-import type { FormalAssetMaturity, FormalAssetStatus } from '../recall/formal-assets/types';
+import type { FormalAssetMaturity, FormalAssetStatus } from './candidate-inbox-types';
 
 /** 策略判断需要的最小资产形状。用结构类型而不是完整记录，
  *  这样 runtime / UI / 证明链都能直接喂进来。 */

@@ -2766,21 +2766,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.keepCurrentRecallCandidate(ctx.userId, candidateId, note))) };
   },
 
-  'recall.candidates.undoAutomaticPreview': async ({ candidateId } = {}, ctx) => {
-    if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
-    const service = await import('../features/recall/automatic-formation-undo');
-    return { ok: true, preview: await service.previewAutomaticFormationUndo(ctx.userId, candidateId) };
-  },
-  'recall.candidates.undoAutomatic': async ({ candidateId, previewToken } = {}, ctx) => {
-    if (!safeId(candidateId) || typeof previewToken !== 'string' || !/^[a-f0-9]{64}$/.test(previewToken)) throw new Error('invalid automatic undo request');
-    const service = await import('../features/recall/automatic-formation-undo');
-    return { ok: true, ...(await service.undoAutomaticFormation(ctx.userId, candidateId, previewToken)) };
-  },
 
-  'recall.candidates.promoteBatch': async ({ candidateIds } = {}, ctx) => {
-    if (!Array.isArray(candidateIds) || candidateIds.length > 100 || candidateIds.some((id) => !safeId(id))) throw new Error('invalid recall candidate ids');
-    return { ok: true, ...(await recallCandidates.batchPromoteRecallCandidates(ctx.userId, candidateIds)) };
-  },
+
 
   'recall.candidates.promote': async ({ candidateId, riskAcknowledged, profileTarget, forceCreateSimilar, confirmBaselineVersion } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');

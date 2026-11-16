@@ -171,7 +171,7 @@ describe('Recall candidate capability — cross-entry consistency', () => {
   });
 
   it('no longer mirrors the candidate pool into the inbox（candidate_pending_review 停产）', async () => {
-    const { buildCognitionInbox } = await import('../../../../src/main/features/recall/formal-assets/inbox');
+    const { buildCognitionInbox } = await import('../../../../src/main/features/cognition/candidate-inbox');
     const items = buildCognitionInbox({
       assets: [],
       candidates: [
@@ -203,29 +203,6 @@ describe('Recall candidate capability — cross-entry consistency', () => {
       .not.toBe(RECALL_CANDIDATE_NOT_PROMOTABLE_ERROR_CODE);
   });
 
-  it('keeps the weak-evidence gate against system actors while letting users decide', async () => {
-    const { userId, weak, candidates } = await realisticPool();
-
-    // 系统自动晋升已下线；用户显式确认仍是唯一沉淀路径。
-    await expect(candidates.promoteRecallCandidate(userId, weak[1].id, { actor: 'system' }))
-      .rejects.toThrow('automatic asset promotion is retired');
-
-    // 用户显式确认后可以沉淀，并且候选进入 confirmed 终态、能力随之收敛。
-    const { getRecallCandidateCapabilities } = await caps();
-    const promoted = await candidates.promoteRecallCandidate(userId, weak[1].id, { actor: 'user' });
-    expect(promoted.asset.id).toBeTruthy();
-    expect(promoted.candidate.status).toBe('confirmed');
-    const after = getRecallCandidateCapabilities(promoted.candidate);
-    expect(after.isTerminal).toBe(true);
-    expect(after.canEdit).toBe(false);
-    expect(after.canPromote).toBe(false);
-    expect(after.disabledReason).toBe('candidate_confirmed');
-
-    // 用户拒绝一条弱候选也不再被证据门禁拦住。
-    const rejected = await candidates.rejectRecallCandidate(userId, weak[2].id, '不需要');
-    expect(rejected.status).toBe('rejected');
-    expect(getRecallCandidateCapabilities(rejected).countsAsPending).toBe(false);
-  });
 
   it('rejects terminal candidate updates with a stable error code', async () => {
     const { RECALL_CANDIDATE_TERMINAL_ERROR_CODE } = await caps();

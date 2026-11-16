@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 
 import { safeId } from '../../storage';
-import { listAbilityAssets } from './asset-service';
+import { listKnowledgeRecords } from '../cognition/knowledge-service';
 import { recallJsonRecordPath } from './paths';
 import {
   COGNITION_SOURCE_TYPES,
@@ -249,7 +249,7 @@ export async function removeCognitionSource(
 ): Promise<RemoveCognitionSourceResult> {
   const source = requireCatalogSource(sourceInput);
   const control = await setSourceControl(userId, source, 'removed');
-  const assets = await listAbilityAssets(userId);
+  const assets = await listKnowledgeRecords(userId);
   const affected = assets.filter(asset => asset.evidenceRefs.some(ref => cognitionSourceDependsOn(ref, source)));
   const affectedAssetIds = affected.map((asset) => asset.id);
   // 旧资产生命周期已只读；注入时由 source availability 直接判定不可用。
@@ -262,7 +262,7 @@ export async function previewCognitionSourceRemoval(
   sourceInput: CognitionSourceRef,
 ): Promise<CognitionSourceRemovalImpact> {
   const source = requireCatalogSource(sourceInput);
-  const assets = await listAbilityAssets(userId);
+  const assets = await listKnowledgeRecords(userId);
   const affected = assets.filter(asset => asset.evidenceRefs.some(ref => cognitionSourceDependsOn(ref, source)));
   return {
     affectedAssetCount: affected.length,

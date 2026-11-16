@@ -1,7 +1,7 @@
 import { safeId } from '../../storage';
 import { getConversation, getMessages } from '../chats';
 import { readRecallCandidate } from './candidate-service';
-import { readAbilityAsset } from './asset-service';
+import { readKnowledgeRecord } from '../cognition/knowledge-service';
 import { isCognitionSourceEnabled } from './source-control';
 import { normalizeCognitionSourceRef, redactSourceExcerpt, type CognitionSourceRef } from './source-service';
 
@@ -26,7 +26,7 @@ export async function readReviewEvidence(
   const id = query.candidateId || query.assetId;
   if (!safeId(id)) throw new Error('invalid review target id');
   const candidate = query.candidateId ? await readRecallCandidate(userId, query.candidateId) : undefined;
-  const record = candidate || await readAbilityAsset(userId, query.assetId!);
+  const record = candidate || await readKnowledgeRecord(userId, query.assetId!);
   const refs = record.evidenceRefs?.length ? record.evidenceRefs : candidate?.sourceRefs || [];
   return readReviewEvidenceRefs(userId, refs, record.createdAt);
 }

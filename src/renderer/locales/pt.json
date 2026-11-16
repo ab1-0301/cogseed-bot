@@ -9377,5 +9377,6 @@
   "cognition.nightly_reason_unknown_message": "A mensagem citada não está nesta conversa",
   "cognition.nightly_view_results": "Ver resultados desta execução",
   "cognition.nightly_outside_candidates": "{n} sugestões desta execução não estão listadas abaixo; revise-as na página de aprovação.",
-  "cognition.nightly_reason_stock_retired": "Propostas de reescrita de ontologia independente foram desativadas"
+  "cognition.nightly_reason_stock_retired": "Propostas de reescrita de ontologia independente foram desativadas",
+  "cognition.skill_candidate_requires_confirmation": "O corpo da SKILL exige a sua confirmação; ele nunca é gravado automaticamente à noite."
 }

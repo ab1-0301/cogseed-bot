@@ -127,8 +127,6 @@ describe('IPC 通道登记一致性', () => {
       // 与 installAgent 共用同一份依赖规划，不写本机。
       'marketplace.agentInstallPlan',
       // Nightly formation undo and the explicit manual sweep share canonical handlers.
-      'recall.candidates.undoAutomatic',
-      'recall.candidates.undoAutomaticPreview',
       // 用户标记稍后，候选保留在需要关注中。
       // 独立 candidate-defer 服务保留生命周期与来源，不恢复旧 deferred 静音语义。
       'recall.candidates.defer',

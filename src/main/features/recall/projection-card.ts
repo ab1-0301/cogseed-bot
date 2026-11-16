@@ -1,4 +1,4 @@
-import { listAbilityAssets } from './asset-service';
+import { listKnowledgeRecords } from '../cognition/knowledge-service';
 import { readContextProjection, type ContextProjectionRecord, type OmittedAssetRef, type RecallAssetMatchMethod } from './context-projection';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 import type { CognitionSourceRef } from './source-service';
@@ -83,7 +83,7 @@ function toSummary(
 
 export async function buildProjectionCard(userId: string, projectionId: string): Promise<RecallProjectionCard> {
   const projection = await readContextProjection(userId, projectionId);
-  const assets = await listAbilityAssets(userId, { includeLegacyAliases: true });
+  const assets = await listKnowledgeRecords(userId);
   const assetById = new Map(assets.map((asset) => [asset.id, asset]));
   const matchesByAsset = new Map((projection.assetMatches || []).map((match) => [match.assetId, match]));
   // 版本漂移只对**已确认**投影有意义：preview 在确认那一刻才钉版本，

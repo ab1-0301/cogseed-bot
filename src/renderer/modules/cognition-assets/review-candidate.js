@@ -1134,7 +1134,6 @@
 
   function candidateStatusPresentation(candidate) {
     const state = candidateDisplayState(candidate);
-    if (candidate.automaticUndo) return { state, label: T('cognition.automatic_undo_done', '已撤销自动保存'), tone: 'gray' };
     const copy = {
       needs_review: ['cognition.candidate_status_pending', '待确认', 'amber'],
       weak_evidence: ['cognition.candidate_status_weak_evidence', '证据不足', 'amber'],
@@ -1160,7 +1159,7 @@
     const status = candidateStatusPresentation(candidate);
     const isTerminal = Boolean((candidate.capabilities || {}).isTerminal)
       || ['confirmed', 'integrated', 'rejected', 'ignored', 'expired', 'superseded'].includes(status.state);
-    const stateHint = candidate.automaticUndo ? T('cognition.automatic_undo_done_hint', '本次自动保存已撤销，原决定和版本历史继续保留。') : status.state === 'confirmed' && !candidate.promotedAssetId
+    const stateHint = status.state === 'confirmed' && !candidate.promotedAssetId
       ? T('cognition.activity_result_unlocated_hint', '记录已标为保存，但没有提供可定位的资产结果；请刷新核对，暂不重复确认。')
       : status.state === 'confirmed'
       ? T('cognition.candidate_detail_saved_hint', '已保存为正式资产。后续修改或暂停，请到资产详情操作。')
@@ -1169,7 +1168,7 @@
       : status.state === 'integrated'
         ? T('cognition.candidate_detail_integrated_hint', '已整理到本体，没有另存为普通认知资产。')
         : T('cognition.candidate_detail_terminal_hint', '这条建议已处理，不能再次确认；原记录保留供查看。');
-    const nextStep = candidate.automaticUndo ? '' : status.state === 'integrated' && candidate.ontologyHandoff?.recordIds?.length
+    const nextStep = status.state === 'integrated' && candidate.ontologyHandoff?.recordIds?.length
       ? btn(T('cognition.candidate_detail_open_ontology', '查看本体记录'), 'open-ontology', {
         small: true, className: 'rnm', data: { 'module-id': String(candidate.ontologyHandoff.moduleIds?.[0] || ''), 'record-id': String(candidate.ontologyHandoff.recordIds[0]) },
       })
@@ -1190,7 +1189,6 @@
       ${options.compact ? '' : `<div class="cand-head">
         ${chip(status.label, status.tone)}${!options.compact || ['medium', 'high'].includes(candidate.risk) ? candidateRiskBadge(candidate) : ''}${broken ? chip(T('cognition.candidate_evidence_weak', '来源待核对'), 'amber') : ''}
       </div>`}
-      ${candidate.capabilities?.canUndoAutomatic ? btn(T('cognition.automatic_undo_preview', '查看撤销影响'), 'activity-undo-automatic', { id: candidate.id, small: true, className: 'o' }) : ''}
       ${options.compact ? '' : `<h2 class="cand-title">${esc(fullTitle)}</h2>`}
       ${!options.compact && isTerminal && stateHint ? `<div class="note ca-candidate-state-note">${esc(stateHint)}${nextStep ? `<div class="actions">${nextStep}</div>` : ''}</div>` : ''}
       ${options.compact && isTerminal && (stateHint || nextStep || options.processing) ? `<section class="ca-review-result ca-detail-section"><h3 class="ca-detail-section-title">${esc(T('cognition.activity_result', '处理结果'))}</h3><div class="ca-detail-notice">${stateHint ? `<p>${esc(stateHint)}</p>` : ''}${nextStep ? `<div class="actions">${nextStep}</div>` : ''}${options.processing || ''}</div></section>` : ''}

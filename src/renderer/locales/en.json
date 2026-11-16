@@ -11850,5 +11850,6 @@
   "cognition.nightly_reason_unknown_message": "The cited message is not in this conversation",
   "cognition.nightly_view_results": "View this run's results",
   "cognition.nightly_outside_candidates": "{n} suggestions from this run are not listed below; review them on the approval page.",
-  "cognition.nightly_reason_stock_retired": "Standalone ontology rewording proposals are retired"
+  "cognition.nightly_reason_stock_retired": "Standalone ontology rewording proposals are retired",
+  "cognition.skill_candidate_requires_confirmation": "The SKILL body requires your confirmation; it is never written automatically at night."
 }

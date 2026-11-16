@@ -20,7 +20,7 @@ import { createLogger } from '../../logger';
 import { evaluatePromotionPolicy } from './promotion-policy';
 import { ContentContractError, RECALL_TEXT_LIMITS, assertContentWithinContract, contentExceedsContract, normalizeStatementText } from './content-contract';
 
-import { describePromotionBlock, validatePromotionByAssetType, type PromotionBlockReason } from './formal-assets/promotion';
+import { describePromotionBlock, validatePromotionByAssetType, type PromotionBlockReason } from '../cognition/candidate-rules';
 import { appendJsonlAtomic, genId12, nowIso, safeId } from '../../storage';
 import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
 import { fileEditLock } from '../../util/locks';

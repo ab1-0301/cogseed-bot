@@ -290,3 +290,18 @@ export async function readKnowledgeVersion(
 export function knowledgeActiveVersion(record: Pick<RecallAbilityAssetRecord, 'activeVersion' | 'version'>): string {
   return String(record.activeVersion || record.version || '1');
 }
+
+export function matchesKnowledgeActiveVersion(
+  record: Pick<RecallAbilityAssetRecord, 'activeVersion' | 'version'>,
+  expected: string | undefined,
+): boolean {
+  return expected === undefined || knowledgeActiveVersion(record) === expected;
+}
+
+export async function readKnowledgeVersionSnapshot(
+  userId: string,
+  id: string,
+  version: string,
+): Promise<RecallAbilityAssetRecord | null> {
+  return (await readKnowledgeVersion(userId, id, version))?.snapshot ?? null;
+}

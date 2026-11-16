@@ -243,12 +243,12 @@ function detectHookCodeInMeetingLine(files: Map<string, string>): string[] {
  *  源码投影，git 提交级证据在实现日志）。 */
 const BOUNDARY_FILES: readonly string[] = [
   'src/main/features/recall/asset-service.ts',            // 008
-  'src/main/features/recall/formal-assets/promotion.ts',  // 008
+  'src/main/features/cognition/candidate-rules.ts',  // 008
   'src/main/features/recall/context-projection.ts',       // 015 投影记录
   'src/main/features/recall/prompt-injection.ts',         // 008/015
   'src/main/features/recall/projection-card.ts',          // 008/015
   'src/main/features/personal_ontology_groups.ts',        // 009
-  'src/main/features/recall/formal-assets/inbox.ts',      // 010
+  'src/main/features/cognition/candidate-inbox.ts',      // 010
 ];
 
 function detectMeetingReferencesInBoundaryFiles(files: Map<string, string>): string[] {

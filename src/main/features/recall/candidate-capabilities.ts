@@ -17,7 +17,7 @@
 import type { RecallCandidateRisk, RecallCandidateStatus } from './candidate-service';
 import type { AbilityAssetType, RecallCandidateAction } from './candidate-service';
 import type { RecallCandidateClassificationReason } from './capture-value-screening';
-import { validatePromotionByAssetType, type PromotionBlockReason } from './formal-assets/promotion';
+import { validatePromotionByAssetType, type PromotionBlockReason } from '../cognition/candidate-rules';
 import { hasReviewableCandidateEvidence } from './candidate-evidence';
 
 /** 用户可见的产品态。后端枚举不直接进 UI。 */
@@ -324,7 +324,6 @@ export function getRecallCandidateCapabilities(
   const batchBlocked = base.canPromote && blocksBatch(candidate.risk);
   return {
     ...base,
-    ...(candidate.processingDecisionActor === 'system' && !candidate.automaticUndo && ['confirmed', 'integrated'].includes(candidate.status) ? { canUndoAutomatic: true } : {}),
     eligibility: eligibility.eligibility,
     ineligibleReasons: eligibility.ineligibleReasons,
     eligibilityAdvisories: eligibility.advisories,

@@ -18,10 +18,10 @@
 
 interface AssetVersionDiff { actor?: string; kinds: string[]; changes: Array<{ kind: string; before: string; after: string }>; reason?: string; fromVersion: string; toVersion: string }
 
-import { tryGetRecallCandidateCapabilities } from '../candidate-capabilities';
-import { comparableJudgmentText } from '../candidate-service';
-import { validatePromotionByAssetType } from './promotion';
-import type { FormalAbilityAsset, FormalAssetType } from './types';
+import { tryGetRecallCandidateCapabilities } from '../recall/candidate-capabilities';
+import { comparableJudgmentText } from '../recall/candidate-service';
+import { validatePromotionByAssetType } from './candidate-rules';
+import type { FormalAbilityAsset, FormalAssetType } from './candidate-inbox-types';
 
 export type CognitionInboxKind =
   /** 已确认拥有的方法，还没落成可执行 Skill。 */
