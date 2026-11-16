@@ -149,7 +149,8 @@ function asSettings(value: RecallJsonRecord): RecallCaptureSettingsRecord {
     autoApproval: value.autoApproval === true && value.autoApprovalPolicyVersion === 2 && typeof value.autoApprovalEpoch === 'string'
       && /^[a-f0-9-]{36}$/.test(value.autoApprovalEpoch) && typeof value.autoApprovalEnabledAt === 'string'
       && Number.isFinite(Date.parse(value.autoApprovalEnabledAt)),
-    catchUpMissed: value.catchUpMissed === true,
+    // Daytime catch-up was retired; historical true is read-compatible but never offered.
+    catchUpMissed: false,
     autoApprovalPolicyVersion: value.autoApprovalPolicyVersion === 2 ? 2 : undefined,
     autoApprovalEpoch: typeof value.autoApprovalEpoch === 'string' ? value.autoApprovalEpoch : undefined,
     autoApprovalEnabledAt: typeof value.autoApprovalEnabledAt === 'string' ? value.autoApprovalEnabledAt : undefined,
@@ -179,41 +180,6 @@ export async function readRecallCaptureSettings(userId: string): Promise<RecallC
   return stored ? asSettings(stored) : defaultSettings(userId);
 }
 
-const UNIFIED_DISCOVERY_MIGRATION_ID = 'unified-discovery-migration';
-
-/** One-shot migration from the retired independent inspection switch. The
- * enabled flag is copied directly (never through `updateRecallCaptureSettings`)
- * so an automatic migration cannot mint a fresh auto-approval grant. Legacy
- * dismissed/deferred keys stay in `inspection-settings` and keep applying. */
-export async function migrateUnifiedDiscoverySettings(userId: string): Promise<void> {
-  if (!userId) return;
-  const marker = await readRecallJsonRecord(userId, SETTINGS_COLLECTION, UNIFIED_DISCOVERY_MIGRATION_ID)
-    .catch(() => undefined);
-  if (marker) return;
-  await withRecallAutoApprovalLock(userId, async () => {
-    const again = await readRecallJsonRecord(userId, SETTINGS_COLLECTION, UNIFIED_DISCOVERY_MIGRATION_ID)
-      .catch(() => undefined);
-    if (again) return;
-    const { readInspectionSettings } = await import('./asset-inspection-service');
-    // A failed read must not be stamped as "no legacy switch"; leave the marker
-    // unwritten so the next boot retries the migration.
-    const inspection = await readInspectionSettings(userId);
-    if (inspection?.enabled) {
-      await updateRecallJsonRecord(userId, SETTINGS_COLLECTION, SETTINGS_ID, current => {
-        const base = current ? asSettings(current) : defaultSettings(userId);
-        if (base.enabled) return base;
-        return { ...base, enabled: true, updatedAt: new Date().toISOString() };
-      });
-    }
-    await updateRecallJsonRecord(userId, SETTINGS_COLLECTION, UNIFIED_DISCOVERY_MIGRATION_ID, current => current || {
-      schemaVersion: 1,
-      ownerId: userId,
-      id: UNIFIED_DISCOVERY_MIGRATION_ID,
-      legacyInspectionEnabled: inspection?.enabled === true,
-      migratedAt: new Date().toISOString(),
-    } as RecallJsonRecord);
-  });
-}
 
 export async function updateRecallCaptureSettings(
   userId: string,
@@ -222,7 +188,7 @@ export async function updateRecallCaptureSettings(
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('invalid recall capture settings');
   }
-  const allowed = new Set(['modelCandidates', 'enabled', 'autoApproval', 'executionPolicy', 'reviewPolicy', 'quietMinutes', 'nightlyStart', 'nightlyEnd', 'kstarDraftsEnabled', 'kstarDraftDailyLimit', 'catchUpMissed']);
+  const allowed = new Set(['modelCandidates', 'enabled', 'autoApproval', 'executionPolicy', 'reviewPolicy', 'quietMinutes', 'nightlyStart', 'nightlyEnd', 'kstarDraftsEnabled', 'kstarDraftDailyLimit']);
   for (const key of Object.keys(input)) {
     if (!allowed.has(key)) throw new Error('invalid recall capture settings field');
   }

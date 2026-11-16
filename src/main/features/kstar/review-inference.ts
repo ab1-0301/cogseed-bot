@@ -28,7 +28,7 @@ import type {
 } from './types';
 import type { AssetUsageReceipt } from '../recall/asset-usage-receipt';
 import type { InjectionReceipt } from '../recall/injection-receipt';
-import { readAbilityAsset } from '../recall/asset-service';
+import { readKnowledgeRecord } from '../cognition/knowledge-service';
 import { readOntologyAssetGuidance } from '../recall/standing-preference-guidance';
 import { filterRecallAssetsForCommittedProjection } from '../recall/prompt-injection';
 import { readContextProjection } from '../recall/context-projection';
@@ -333,10 +333,10 @@ function inferenceSystemPrompt(): string {
  *  重写导致新版丢失旧版仍然有效的信息。读取失败静默跳过（复盘不阻断）。 */
 async function referencedAssetsForReview(userId: string, episode: KstarEpisodeRecord) {
   const refs = [...new Set((episode.k.abilityAssetRefs || []))].slice(0, 5);
-  const assets: Awaited<ReturnType<typeof readAbilityAsset>>[] = [];
+  const assets: Awaited<ReturnType<typeof readKnowledgeRecord>>[] = [];
   for (const assetId of refs) {
     try {
-      const asset = await readAbilityAsset(userId, assetId);
+      const asset = await readKnowledgeRecord(userId, assetId);
       if (asset) assets.push(asset);
     } catch {
       // 单条资产读取失败不影响其余引用的复盘上下文。

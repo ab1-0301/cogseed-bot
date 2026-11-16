@@ -36,7 +36,7 @@ export const DEFAULT_INLINE_RESULT_TOKENS = 8_000;
 /** These readers must recheck current domain permissions for every further
  * read. A session Result Store ref is not a lasting source-read capability. */
 export function isGovernedCognitionResult(toolName: string): boolean {
-  return toolName === 'cognition_ontology_query' || toolName === 'read_ability_asset';
+  return toolName === 'cognition_ontology_query';
 }
 function sourceReadDeferred(toolName: string): ToolResult {
   return { isError: true, content: JSON.stringify({ code: 'E_SOURCE_READ_OUTPUT_BUDGET', tool: toolName,

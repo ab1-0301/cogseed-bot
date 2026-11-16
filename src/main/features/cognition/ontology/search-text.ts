@@ -66,9 +66,11 @@ export function ontologySearchScore(values: Array<string | number | undefined>, 
   const coverage = matched.length / tokens.length;
   const asciiMatched = matched.some((token) => /^[a-z0-9]+$/.test(token));
   const cjkMatched = matched.filter((token) => !/^[a-z0-9]+$/.test(token)).length;
-  if (tokens.length === 1) return 1;
+  // Single-token fallback is still a fuzzy match; keep it below exact
+  // containment so an exact alias/name is never outranked by a shared word.
+  if (tokens.length === 1) return 0.5;
   if (coverage < 0.34 || (!asciiMatched && cjkMatched < 2)) return 0;
-  return coverage;
+  return 0.5 + coverage * 0.49;
 }
 
 export function matchesOntologySearch(values: Array<string | number | undefined>, query: string): boolean {

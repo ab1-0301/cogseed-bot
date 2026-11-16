@@ -358,8 +358,10 @@ export function searchOntologyRecordsWithMeta(
       r.kind === 'reference' && targetModule?.kind === 'module' ? targetModule.name : '',
       r.kind === 'reference' && targetRecord ? (targetRecord.kind === 'entity' || targetRecord.kind === 'definition' || targetRecord.kind === 'rule' ? targetRecord.name : targetRecord.id) : '',
       r.kind === 'assertion' && subject?.kind === 'entity' ? subject.name : '',
+      r.kind === 'assertion' && subject?.kind === 'entity' ? subject.aliases.join(' ') : '',
       r.kind === 'assertion' && definition?.kind === 'definition' ? definition.name : '',
-      r.kind === 'assertion' && value && typeof value === 'object' && 'name' in value ? value.name : value]
+      r.kind === 'assertion' && value && typeof value === 'object' && 'name' in value ? value.name : value,
+      r.kind === 'assertion' && value && typeof value === 'object' && 'aliases' in value ? value.aliases.join(' ') : '']
       .filter(value => value != null).map(String);
     const score = ontologySearchScore(searchable, q);
     if (score > 0) scores.set(r.id, score);

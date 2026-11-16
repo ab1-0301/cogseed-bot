@@ -6,8 +6,8 @@
  * capture 记录是过程收据，不是永久认知资产；候选仍由统一候选入口写入。
  */
 import { createLogger } from '../../logger';
-import { listCognitionInbox } from '../cognition/inbox-adapter';
-import { migrateUnifiedDiscoverySettings, readRecallCaptureSettings } from '../recall/capture-settings';
+import { twoHomesInboxEntries } from '../cognition/two-homes-inspection';
+import { readRecallCaptureSettings } from '../recall/capture-settings';
 import {
   manualNightlyReviewDay,
   nightlyReviewDay,
@@ -136,31 +136,19 @@ export function mapExtractionResult(
     .map(item => conversationItem(item, at));
   const findings = uniqueStrings(receipt.findingKeys || []);
   const findingsItems = inspectionItems(findings, inbox, at);
-  const stockCandidates = uniqueStrings(result.stock?.candidateIds || []);
-  // Standalone ontology organization no longer runs at night; an empty stock
-  // pass should not add a "no change" row to every run.
-  const stockItems: NightlyExtractionItem[] = stockCandidates.length ? [{
-    stage: 'inspection',
-    title: `整理已有内容（${stockCandidates.length} 条建议）`,
-    outcome: 'awaiting_confirmation',
-    reasons: [],
-    at,
-    candidateIds: stockCandidates,
-  }] : [];
   const candidateIds = uniqueStrings([
     ...(receipt.candidateIds || []),
     ...conversationItems.flatMap(item => item.candidateIds || []),
-    ...stockCandidates,
   ]);
   return {
     ran: true,
     ...(result.reviewDay ? { reviewDay: result.reviewDay } : {}),
-    items: [...conversationItems, ...stockItems, ...findingsItems],
+    items: [...conversationItems, ...findingsItems],
     counts: {
       conversations: new Set(conversationItems.flatMap(item => item.conversationId ? [item.conversationId] : [])).size
         || conversationItems.length,
       candidates: candidateIds.length,
-      inspected: Number(result.inspection?.scanned) || Number(result.stock?.checked) || 0,
+      inspected: Number(result.inspection?.scanned) || 0,
       findings: findingsItems.length || findings.length,
       pendingBefore: Number(result.pendingBefore) || 0,
       ...(result.reconcile?.pendingAfter !== undefined ? { pendingAfter: result.reconcile.pendingAfter } : {}),
@@ -179,10 +167,6 @@ export async function runNightlyExtractionStage(
 ): Promise<NightlyExtractionResult> {
   let settings: Awaited<ReturnType<typeof readRecallCaptureSettings>>;
   try {
-    const { retireIndependentOntologyStockProposals } = await import('../recall/stock-organization');
-    const retired = await retireIndependentOntologyStockProposals(userId).catch(() => 0);
-    if (retired) log.info('retired independent ontology stock proposals', { userId, retired });
-    await migrateUnifiedDiscoverySettings(userId);
     settings = await readRecallCaptureSettings(userId);
   } catch (error) {
     log.warn('kstar nightly extraction settings unavailable', {
@@ -212,9 +196,5 @@ export async function runNightlyExtractionStage(
     });
     return emptyResult('extraction_failed');
   }
-  let inbox: Awaited<ReturnType<typeof listCognitionInbox>> = [];
-  try { inbox = await listCognitionInbox(userId); } catch {
-    // Findings remain count-only; the run record still shows the inspection result.
-  }
-  return mapExtractionResult(result, inbox);
+  return mapExtractionResult(result, twoHomesInboxEntries(userId));
 }

@@ -61,7 +61,12 @@ export function evaluateStandingPreferenceApplicability(
   if (EXPLICIT_MINIMIZATION_TERMS.some((term) => task.includes(term))) return 'forbidden';
   if (matchesAny(forbidden, task)) return 'forbidden';
   if (!applicable.length) return 'always';
-  return matchesAny(applicable, task) || keywordMatchesAny(applicable, task) ? 'applies' : 'not_applicable';
+  if (matchesAny(applicable, task) || keywordMatchesAny(applicable, task)) return 'applies';
+  // A general condition plus a recognizable scene signal is not enough to
+  // declare the preference inapplicable. Keep the complete conditions and let
+  // the model judge them against the actual request.
+  if (SCENE_KEYWORDS.some((keyword) => task.includes(keyword))) return 'unknown';
+  return 'not_applicable';
 }
 
 /** 同一判定也用于 KSTAR 等其它注入面；名字保留长期偏好兼容。 */

@@ -243,7 +243,7 @@ it.each([false, true])('freezes initial origin presence=%s across a later source
 
 it('keeps a valid explicit historical run override at start and capture', async () => {
   const service = await execution();
-  const instance = await service.startOrdinaryInstance(USER, { taskId: 'historical-task', requestId: 'req-historical',
+  const instance = await service.startOrdinaryInstance(USER, { taskId: 'cogseed-task-historical', requestId: 'req-historical',
     runId: 'historical-safe-run', route: 'joint-v1' });
   const capture = await (await formation()).captureFormationForRun(USER, { taskId: instance.taskId, requestId: 'req-historical',
     runId: instance.runId }, { now: () => AT });

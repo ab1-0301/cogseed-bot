@@ -2489,7 +2489,7 @@ async function _renderAgentDetailInheritance(agent) {
     if (inheritance) {
       // 继承记录只存引用，标题要另取——取不到就退回显示 id，而不是空着。
       // recall 频道在渲染层一律直接 invoke（与 skills.js 一致），不走 apiFetch。
-      const list = await window.cogseed.invoke('recall.assets.list').catch(() => null);
+      const list = await window.cogseed.invoke('cognition.assets.list').catch(() => null);
       assetTitles = new Map((list?.assets || []).map((a) => [a.id, a.title]));
     }
   } catch {
@@ -4441,7 +4441,7 @@ let _pickerArtifactRows = null;        // 空间产物（spaces.artifacts.list�
 let _pickerArtifactTitles = new Map(); // cid → 会话标题（引用 source_title）
 let _pickerArtifactLoading = null;
 let _pickerArtifactRenderSeq = 0;
-let _pickerAssetRows = null;           // 全局沉淀资产（recall.assets.list）
+let _pickerAssetRows = null;           // 全局沉淀资产（cognition.assets.list）
 let _pickerAssetLoading = null;
 let _pickerAssetRenderSeq = 0;
 // 任务引用 chips（composer 引用条）：conversation = 已持久化 task_references；
@@ -5403,8 +5403,8 @@ async function _loadAssetPickerRows(spaceId) {
   const notReferenceable = ['archived', 'deleted', 'purged'];
   try {
     const res = spaceId
-      ? await window.cogseed.invoke('recall.assets.listForSpace', { spaceId })
-      : await window.cogseed.invoke('recall.assets.list', {});
+      ? await window.cogseed.invoke('cognition.assets.list', { spaceId })
+      : await window.cogseed.invoke('cognition.assets.list', {});
     return Array.isArray(res && res.assets)
       ? res.assets
         .filter((a) => !notReferenceable.includes(String((a && a.status) || 'active')))

@@ -137,12 +137,12 @@ async function runNightlyProposal() {
   await settings.updateRecallCaptureSettings(USER_ID, { reviewPolicy: 'manual' });
   const stop = capture.startRecallCaptureOrchestrator();
   try {
-    await capture.runNightlyCaptureSweep(USER_ID, new Date(2026, 7, 15, 3).toISOString(), await settings.readRecallCaptureSettings(USER_ID));
+    const sweep = await capture.runNightlyCaptureSweep(USER_ID, new Date(2026, 7, 15, 3).toISOString(), await settings.readRecallCaptureSettings(USER_ID));
     const paths = await import('../../../../src/main/features/recall/paths');
     const directory = path.dirname(paths.recallJsonRecordPath(USER_ID, 'captures', 'placeholder'));
     const [name] = await fs.readdir(directory);
     const extracted = await capture.runRecallCapture(USER_ID, name.replace(/\.json$/, ''));
-    return { capture, candidates, extracted };
+    return { capture, candidates, extracted, sweep };
   } finally { stop(); }
 }
 
@@ -166,6 +166,7 @@ describe('Recall nightly extraction closed loop', () => {
     expect(mocks.buildRunner.mock.calls.map(call => call[0].sessionId)).toContainEqual(expect.stringMatching(/^memory-extract-/));
     expect(mocks.prepareSkillDraft).not.toHaveBeenCalled();
   });
+
 
   it('never extracts when the value judgment declines', async () => {
     mocks.runModel.mockResolvedValueOnce({ text: JSON.stringify({ eligible: false, reason: 'ordinary operation receipt', evidence: [] }), meta: {} });

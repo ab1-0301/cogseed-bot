@@ -62,7 +62,7 @@ app.whenReady().then(async () => {
   try {
     load('features/users.ts').activateUser(uid); load('features/onboarding_state.ts').setOnboardingCompleted(true);
     load('i18n.ts').setCurrentLang('zh'); load('i18n.ts').setCurrentUiLang('zh');
-    const at = new Date().toISOString(), store = load('features/recall/store.ts');
+    const at = new Date().toISOString();
     await load('features/cognition_bridge.ts').replaceCognitionSources(uid, { mode: 'unified', revision: 1,
       records: { 'ability-assets': {}, candidates: {} }, po: { groups: [], trash: [] }, pendingProjection: false, migratedAt: at });
     const ontology = load('features/cognition/ontology/service.ts');
@@ -72,21 +72,16 @@ app.whenReady().then(async () => {
       { intent: 'create', recordId: 'def-review', sourceLabel: '合成设备规范', record: { kind: 'definition', moduleId: 'module-review', name: '设备维护、交接与异常处置期间的检查周期及记录要求', description: '', definitionKind: 'attribute',
         subjectTypes: ['type-review'], objectTypes: [], valueType: 'text', cardinality: 'one', cardinalityAnchor: 'subject' } },
     ] });
-    const unit = (await load('features/recall/stock-organization.ts').inventoryStockOrganization(uid)).find(unit => unit.editableIds.includes('def-review'));
-    if (!unit) throw new Error('Synthetic ontology unit missing');
     const candidates = load('features/recall/candidate-service.ts'), jobId = 'ontology-review-job';
     const candidateId = candidates.candidateIdForCaptureKey(jobId);
     const description = '记录设备检查的周期，按维护计划填写。';
     const plan = load('features/recall/ontology-formation.ts').parseOntologyFormationProposal(ontology.readOntologyDocument(uid), candidateId,
-      { reason: '为检查周期补充说明，保留设备类型、文本取值和使用权限。', evidence: ['stored-version'],
-        actions: [{ intent: 'update', recordId: 'def-review', expectedVersion: 1, sourceLabel: '合成设备规范', patch: { description } }] }, '补充说明', at, 'ontology');
-    const prepared = { proposalTarget: 'ontology', captureKey: jobId, judgment: '补充属性描述，不改变结构。', summary: '检查周期',
+      { reason: '为检查周期补充说明，保留设备类型、文本取值和使用权限。', evidence: ['m1'],
+        actions: [{ intent: 'update', recordId: 'def-review', expectedVersion: 1, sourceLabel: 'Synthetic user evidence', patch: { description } }] }, '补充说明', at, 'ontology');
+    const { createNightlyCandidateFixture } = require(path.join(repo, 'test/helpers/nightly-formation-fixture.ts'));
+    await createNightlyCandidateFixture(uid, { proposalTarget: 'ontology', captureKey: jobId, judgment: '补充属性描述，不改变结构。', summary: '检查周期',
       evidenceSummary: '补充含义说明', suggestedType: 'cognition', suggestedScope: 'general', suggestedAction: 'create', risk: 'low', sourceRefs: [], evidenceRefs: [],
-      ontologyFormation: plan, stockOrganizationProvenance: { kind: 'stock_organization', schemaVersion: 1, ownerId: uid, jobId, unitKey: unit.key,
-        policyVersion: 1, checkedAt: at, originalSourceUnrecorded: true } };
-    await store.writeRecallJsonRecord(uid, 'stock-organization', jobId, { schemaVersion: 1, ownerId: uid, id: jobId, unit,
-      fingerprint: 'synthetic-checkpoint', state: 'prepared', candidateId, prepared, updatedAt: at });
-    await load('features/recall/stock-organization-provenance.ts').withStockOrganizationWrite(uid, prepared, () => candidates.saveRecallCandidate(uid, prepared));
+      ontologyFormation: plan });
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_details, callback) => callback({ cancel: true }));
     // `useContentSize` pins the *layout* viewport to 1512x949 instead of letting window
     // chrome decide it; `enableLargerThanScreen` (macOS) stops a small CI screen from
@@ -184,30 +179,6 @@ app.whenReady().then(async () => {
     await waitFor('saved readonly view', () => js(`document.querySelector('.ca-activity-detail')?.textContent.includes('本次保存内容')`));
     check('processed view retains content without editing or confirmation', await js(`document.querySelector('.ca-activity-detail').textContent.includes(${JSON.stringify(description)}) && !document.querySelector('[data-act="activity-edit"],[data-act="cand-adopt-with-form"]')`));
     await capture('ontology-review-saved');
-    // Same production detail template, with long prose, boundaries and a source quote.
-    const asset = { schemaVersion: 2, ownerId: uid, id: 'detail-style-asset', candidateId: 'synthetic-style-source', type: 'cognition', contentCategory: 'rule',
-      title: '设备检查记录规范', statement: '检查前核对设备编号。\n温度超过 80°C 时停止检查，不跳过记录。', value: '安排检查任务，核对设备状态与处置记录。',
-      applicableWhen: ['设备检查与交接'], forbiddenWhen: ['缺少编号时不作出放行结论'], scope: 'general', origin: 'manual',
-      status: 'active', maturity: 'seed', version: '1', activeVersion: '1', createdAt: at, updatedAt: at,
-      evidenceRefs: [{ kind: 'conversation', id: 'detail-style-source', title: '合成检查说明', excerpt: '检查前核对设备编号。温度超过 80°C 时停止检查。' }] };
-    await load('features/chats.ts').createConversation(uid, { conversationId: 'detail-style-source', kind: 'normal', title: '合成检查说明' });
-    await store.writeRecallJsonRecord(uid, 'ability-assets', asset.id, asset);
-    await js(`(async()=>{await CogAssets.reload();CogAssets.router.go({name:'overview',assetId:'detail-style-asset'});})()`);
-    await waitFor('asset style',()=>js(`document.querySelector('.ca-library-detail .ca-asset-body')?.textContent.includes('80°C')`));
-    check('cognition detail shares prose, heading and boundary styles', await js(`(() => {
-      const card=document.querySelector('.ca-library-detail'), css=s=>getComputedStyle(card.querySelector(s));
-      return css('h2').fontSize==='18px' && css('h3').fontSize==='14px' && css('.ca-asset-body').fontSize==='15px'
-        && css('.ca-detail-kv-label').fontSize==='13px' && css('.ca-detail-kv-value p').fontSize==='15px' && card.querySelector('.ca-detail-body').scrollWidth<=card.querySelector('.ca-detail-body').clientWidth;
-    })()`));
-    await capture('cognition-detail-desktop');
-    await js(`(()=>{const body=document.querySelector('.ca-library-detail-body');body.scrollTop=body.scrollHeight;})()`);
-    check('sources and open history retain readable text and reachable actions', await js(`(() => {
-      const body=document.querySelector('.ca-detail-body'), quote=body.querySelector('blockquote');
-      for(const detail of body.querySelectorAll('details')) detail.open=true;
-      return !!quote && getComputedStyle(quote).fontSize==='15px' && getComputedStyle(body.querySelector('summary')).fontSize==='13px'
-        && [...document.querySelectorAll('.ca-detail-footer button')].every(b=>b.getBoundingClientRect().bottom<=innerHeight);
-    })()`));
-    await capture('cognition-detail-history');
     await js(`CogAssets.openPersonalOntology({moduleId:'module-review',recordId:'def-review'})`);
     await waitFor('ontology inline inspector',()=>js(`!!document.querySelector('.ont-inspector.ca-detail-card')`));
     check('ontology inspector shares the field contract without changing its inline position',await js(`(() => {

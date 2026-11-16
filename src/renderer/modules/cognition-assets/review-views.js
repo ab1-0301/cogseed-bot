@@ -40,10 +40,9 @@
   };
   function activityResult(candidate, waiting) {
     if (candidate.contentPurgedAt) return T('cognition.content_purged', '内容已清除');
-    if (candidate.organizationReceipt?.undoneAt) return T('cognition.organization_undone', '本次整理已撤销');
     if (!waiting) {
       // A proposed action describes intent, not the recorded outcome of a completed write.
-      if (candidate.status === 'confirmed' && !candidate.promotedAssetId && !candidate.organizationReceipt)
+      if (candidate.status === 'confirmed' && !candidate.promotedAssetId)
         return T('cognition.activity_result_unlocated', '保存结果待核对');
       const label = activityOutcomeLabels[candidate.status];
       return label ? T(label[0], label[1]) : T('cognition.activity_check', '需要核对');
@@ -82,123 +81,23 @@
       const result = activityResult(c, waiting);
       const activityAt = waiting ? c.createdAt || c.updatedAt || '' : c.updatedAt || c.createdAt || '';
       const proposedText = c.proposalTarget === 'ontology' ? (c.ontologyFormation?.previewChanges || []).map(change => change.after?.description || change.after?.requirement || '').filter(Boolean).join('；') : '';
-      const kind = c.contentOrganization || c.stockOrganizationProvenance ? 'organize'
-        : (c.suggestedAction && c.suggestedAction !== 'create') ? 'update' : 'add';
+      const kind = (c.suggestedAction && c.suggestedAction !== 'create') ? 'update' : 'add';
       // A create proposal has no target, so its formationComparison is the only
       // evidence that it may touch the same assets as another pending suggestion.
       const relatedAssetIds = (c.formationComparison?.relatedAssets || [])
         .map(item => String(item.assetId || ''))
         .filter(id => id && readableAssetIds.has(id));
       const assetIds = [...new Set([c.targetAssetId, c.mergedIntoAssetId,
-        ...(c.contentOrganization?.draft.sourceAssetIds || []), ...relatedAssetIds].filter(Boolean).map(String))];
-      const row = { key: 'candidate:' + c.id, title: candidateTitle(c), detail: proposedText || c.judgment || c.value || '', scope: activityScope(c.suggestedScope), rawAt: activityAt, at: fmtDate(activityAt), result: waiting && (c.activityDeferredAt || c.capabilities?.isSnoozed) ? T('cognition.activity_deferred_result', '稍后 · 待处理') + ' · ' + result : result, route: { candidateId: c.id }, candidateIds: [c.id], kind, source: c.stockOrganizationProvenance ? 'inspection' : 'discovery', assetIds };
+        ...relatedAssetIds].filter(Boolean).map(String))];
+      const row = { key: 'candidate:' + c.id, title: candidateTitle(c), detail: proposedText || c.judgment || c.value || '', scope: activityScope(c.suggestedScope), rawAt: activityAt, at: fmtDate(activityAt), result: waiting && (c.activityDeferredAt || c.capabilities?.isSnoozed) ? T('cognition.activity_deferred_result', '稍后 · 待处理') + ' · ' + result : result, route: { candidateId: c.id }, candidateIds: [c.id], kind, source: 'discovery', assetIds };
       // 只折叠完全相同、同范围且同治理边界的建议；不同冲突/版本/风险绝不能合并。
       const hasConflict = (S.inbox || []).some(item => item.candidateId === c.id && item.kind !== 'candidate_pending_review');
-      const identity = waiting && !hasConflict && !NS.candidate.saveOutcomeUncertain(c) ? JSON.stringify([normalizeActivityText(c.judgment), c.suggestedType, normalizeActivityText(c.suggestedScope), action, c.targetAssetId, c.targetVersionUsed, c.scopePolicy, c.applicableWhen, c.forbiddenWhen, c.risk, c.capabilities?.displayState, c.capabilities?.eligibility, c.ontologyFormation, c.contentOrganization?.operationId])
+      const identity = waiting && !hasConflict && !NS.candidate.saveOutcomeUncertain(c) ? JSON.stringify([normalizeActivityText(c.judgment), c.suggestedType, normalizeActivityText(c.suggestedScope), action, c.targetAssetId, c.targetVersionUsed, c.scopePolicy, c.applicableWhen, c.forbiddenWhen, c.risk, c.capabilities?.displayState, c.capabilities?.eligibility, c.ontologyFormation])
         : !waiting && c.reviewDecisionId ? JSON.stringify(['decision', c.reviewDecisionId, c.promotedAssetId || c.targetAssetId, c.suggestedType, c.suggestedScope, normalizeActivityText(c.judgment)]) : row.key;
       const previous = decisionGroups.get(identity);
       if (previous) { previous.candidateIds.push(c.id); continue; }
       decisionGroups.set(identity, row);
       (waiting ? attention : done).push(row);
-    }
-    const assetTitle = assetId => (S.assets || []).find(asset => String(asset.id) === String(assetId))?.title || '';
-    // Old-content plans are independent records: they stay visible after the
-    // candidate that proposed them is rejected, and shared plans appear once.
-    for (const plan of S.oldContentPlans || []) {
-      if (!plan || !plan.id) continue;
-      if (runFilter && !(plan.candidateIds || []).some(id => runFilter.candidates.has(String(id)))) continue;
-      const titles = (plan.assetIds || []).map(assetTitle).filter(Boolean);
-      const title = titles.join(' / ') || (plan.assets || []).map(asset => asset.title).filter(Boolean).join(' / ')
-        || T('cognition.old_content_plan_untitled', '旧内容整理');
-      const unresolved = Number(plan.unresolvedCount) || 0;
-      const applied = plan.status === 'applied';
-      const blocked = plan.status === 'blocked';
-      const at = plan.updatedAt || plan.lastExecutionAt || '';
-      const result = applied ? T('cognition.old_content_plan_row_applied', '已处理，可撤销')
-        : blocked ? T('cognition.old_content_plan_row_blocked', '内容已变化，需重新核对')
-          : T('cognition.old_content_plan_row_pending', '旧内容整理 · 待处理');
-      const detail = unresolved
-        ? T('cognition.old_content_plan_row_detail_unresolved', '还有 {n} 项需要你核对。', { n: String(unresolved) })
-        : T('cognition.old_content_plan_row_detail', '涉及 {n} 项旧内容，确认后按方案处理。', { n: String(Number(plan.itemCount) || 0) });
-      (applied ? done : attention).push({
-        key: 'plan:' + plan.id,
-        title,
-        detail,
-        scope: T('cognition.activity_scope_assets', '已有内容'),
-        rawAt: at,
-        at: at ? fmtDate(at) : '',
-        result,
-        route: { planId: String(plan.id) },
-        candidateIds: (plan.candidateIds || []).map(String),
-        kind: 'organize',
-        source: 'old_content',
-        assetIds: [...(plan.assetIds || [])],
-      });
-    }
-    const inspectionAt = '';
-    for (const item of S.inbox || []) {
-      if (item.kind !== 'inspection_finding') continue;
-      if (runFilter && !runFilter.findings.has(String(item.id))) continue;
-      const category = item.findingCategory;
-      const title = (item.assetIds || []).map(assetTitle).filter(Boolean).join(' / ')
-        || item.title || T('cognition.activity_inbox_untitled', '巡检发现');
-      const kind = category === 'conflict' ? 'conflict' : category === 'outdated' ? 'outdated' : 'organize';
-      attention.push({
-        key: `inbox:${item.id}`,
-        title,
-        detail: item.detail || '',
-        scope: T('cognition.activity_scope_assets', '已有内容'),
-        rawAt: inspectionAt,
-        at: inspectionAt ? fmtDate(inspectionAt) : '',
-        result: item.deferred ? T('cognition.activity_deferred_result', '稍后 · 待处理') : T('cognition.activity_inbox_pending', '巡检发现 · 待处理'),
-        route: { inboxId: item.id },
-        candidateIds: [],
-        kind,
-        source: 'inspection',
-        assetIds: [...(item.assetIds || [])],
-      });
-    }
-    for (const item of S.inboxResolved || []) {
-      if (item.kind !== 'inspection_finding') continue;
-      if (runFilter && !runFilter.findings.has(String(item.id))) continue;
-      const category = item.findingCategory;
-      const title = (item.assetIds || []).map(assetTitle).filter(Boolean).join(' / ')
-        || item.title || T('cognition.activity_inbox_untitled', '巡检发现');
-      const kind = category === 'conflict' ? 'conflict' : category === 'outdated' ? 'outdated' : 'organize';
-      done.push({
-        key: `inbox:${item.id}`,
-        title,
-        detail: item.detail || '',
-        scope: T('cognition.activity_scope_assets', '已有内容'),
-        rawAt: item.at || '',
-        at: item.at ? fmtDate(item.at) : '',
-        result: T('cognition.activity_inbox_dismissed', '不再提醒'),
-        route: { inboxId: item.id },
-        candidateIds: [],
-        kind,
-        source: 'inspection',
-        assetIds: [...(item.assetIds || [])],
-      });
-    }
-    // Asset update approvals already have their own version-checked decision service.
-    // Project them directly; never manufacture nightly extraction provenance.
-    for (const proposal of S.assetApprovals || []) {
-      if (runFilter) continue;
-      if (!proposal?.id || !proposal.assetId || !proposal.payload || !Array.isArray(proposal.fields)
-        || !['pending', 'deferred', 'confirmed', 'rejected', 'superseded'].includes(proposal.state)) continue;
-      const asset = (S.assets || []).find(item => String(item.id) === String(proposal.assetId));
-      const waiting = !proposal.contentPurgedAt && ['pending', 'deferred'].includes(proposal.state);
-      const label = proposal.contentPurgedAt ? T('cognition.content_purged', '内容已清除') : proposal.state === 'confirmed' ? T('cognition.activity_outcome_update', '已更新')
-        : proposal.state === 'rejected' ? T('cognition.inbox_action_reject', '拒绝')
-          : proposal.state === 'superseded' ? T('cognition.candidate_status_expired', '已失效')
-            : proposal.state === 'deferred' ? T('cognition.activity_deferred_result', '稍后 · 待处理')
-              : T('cognition.candidate_status_pending', '待确认');
-      const at = waiting ? proposal.createdAt : proposal.decidedAt || proposal.createdAt;
-      (waiting ? attention : done).push({ key: 'approval:' + proposal.id,
-        title: proposal.contentPurgedAt ? T('cognition.content_purged', '内容已清除') : asset?.title || proposal.assetId, detail: proposal.reason, scope: activityScope(asset?.scope),
-        result: label, rawAt: at, at: fmtDate(at), route: { approvalId: proposal.id }, candidateIds: [],
-        kind: 'update', source: 'approval', assetIds: [String(proposal.assetId)],
-      });
     }
     // 本体逐次保存历史只在对应对象的详情查看；共同确认结果由候选的 integrated 记录承载。
     // Terminal rows never advertise possible further work. Pending rows only
@@ -219,7 +118,7 @@
   NS.activityModel = activityModel;
 
   const ACTIVITY_PAGE_SIZE = 50;
-  const ACTIVITY_ACTIONS = Object.freeze(['activity-edit', 'activity-edit-cancel', 'activity-select', 'activity-tab', 'activity-clear', 'activity-page-select', 'activity-close', 'activity-expand', 'activity-expand-close', 'activity-next', 'activity-save-draft', 'activity-defer', 'activity-history', 'activity-undo-automatic', 'activity-undo-organization', 'activity-approval', 'formation-recheck', 'activity-inbox', 'activity-filter']);
+  const ACTIVITY_ACTIONS = Object.freeze(['activity-edit', 'activity-edit-cancel', 'activity-select', 'activity-tab', 'activity-clear', 'activity-page-select', 'activity-close', 'activity-expand', 'activity-expand-close', 'activity-next', 'activity-save-draft', 'activity-defer', 'activity-history', 'activity-approval', 'formation-recheck', 'activity-inbox', 'activity-filter']);
   const ACTIVITY_WRITE_ACTIONS = Object.freeze(['activity-save-draft', 'activity-defer']);
   const activityDrafts = new Map();
   const activityEditors = new Set();
@@ -249,9 +148,9 @@
     if (typeof viewer.getClientRects !== 'function') return true;
     return !viewer.closest?.('[hidden]') && viewer.getClientRects().length > 0;
   }
-  const activityRoute = (patch = {}) => Object.assign({}, S.route, { name: 'activity', candidateId: '', inboxId: '', planId: '', poCandidateId: '', captureId: '', approvalId: '' }, patch);
+  const activityRoute = (patch = {}) => Object.assign({}, S.route, { name: 'activity', candidateId: '', inboxId: '', poCandidateId: '', captureId: '', approvalId: '' }, patch);
   function selectedActivityKey(route) {
-    return route.approvalId ? 'approval:' + route.approvalId : route.candidateId ? 'candidate:' + route.candidateId : route.inboxId ? 'inbox:' + route.inboxId : route.planId ? 'plan:' + route.planId : route.poCandidateId ? 'legacy:' + route.poCandidateId : activitySelection;
+    return route.approvalId ? 'approval:' + route.approvalId : route.candidateId ? 'candidate:' + route.candidateId : route.inboxId ? 'inbox:' + route.inboxId : route.poCandidateId ? 'legacy:' + route.poCandidateId : activitySelection;
   }
   function nightlyRunById(runId) {
     const id = String(runId || '');
@@ -345,7 +244,7 @@
       ${processed ? '' : `<div class="actions actions-right" data-activity-primary-actions>${btn(T('cognition.activity_save_update', '保存更新'), 'activity-approval', { id: proposal.id, data: { decision: 'confirm' }, primary: true, disabled: !canConfirm })}${btn(T('cognition.activity_defer', '稍后处理'), 'activity-approval', { id: proposal.id, data: { decision: 'defer' }, disabled: !!S.candidatesError })}${btn(T('cognition.inbox_action_reject', '拒绝'), 'activity-approval', { id: proposal.id, data: { decision: 'reject' }, danger: true, disabled: !!S.candidatesError })}</div>`}`;
   }
   function activityInbox(row, processed) {
-    const item = [...(S.inbox || []), ...(S.inboxResolved || [])]
+    const item = (S.inbox || [])
       .find(entry => String(entry.id) === String(row.route.inboxId));
     if (!item) return `<p role="status">${esc(T('cognition.activity_inbox_missing', '这条建议已处理或已刷新。'))}</p>${btn(T('common.refresh', '刷新'), 'refresh', { small: true })}`;
     const assets = (item.assetIds || [])
@@ -378,163 +277,6 @@
       closeAct: presentation === 'expanded' ? 'activity-expand-close' : 'activity-close',
     });
   }
-  function activityPlan(row) {
-    const planId = String(row.route.planId);
-    const summary = (S.oldContentPlans || []).find(item => String(item.id) === planId);
-    const state = (S.oldContentPlanDetails || {})[planId];
-    const plan = state?.plan || null;
-    if (!summary && !plan) return `<p role="status">${esc(T('cognition.old_content_plan_missing', '这条整理方案已处理或不可用。'))}</p>${btn(T('common.refresh', '刷新'), 'refresh', { small: true })}`;
-    const assetTitle = assetId => (S.assets || []).find(asset => String(asset.id) === String(assetId))?.title
-      || plan?.assets?.find(asset => String(asset.id) === String(assetId))?.title
-      || summary?.assets?.find(asset => String(asset.id) === String(assetId))?.title
-      || T('cognition.old_content_plan_asset_fallback', '旧内容 {id}', { id: String(assetId) });
-    const assetNames = assetIds => assetIds.map(assetTitle).join('、');
-    const status = plan?.status || summary?.status;
-    const statusText = {
-      ready: T('cognition.old_content_plan_status_ready', '方案已完成校验，确认后按下列动作处理旧内容。'),
-      needs_review: T('cognition.old_content_plan_status_needs_review', '方案包含需要你裁定的内容，暂不能确认。'),
-      blocked: T('cognition.old_content_plan_status_blocked', '方案所需内容发生变化，需要重新核对后才能执行。'),
-      applied: T('cognition.old_content_plan_status_applied', '旧内容已按方案处理。'),
-      undone: T('cognition.old_content_plan_status_undone', '本次旧内容处理已撤销。'),
-      dismissed: T('cognition.old_content_plan_status_dismissed', '本次旧内容整理已放弃。'),
-    }[status] || T('cognition.old_content_plan_status_unavailable', '本次旧内容整理没有形成可用方案。');
-    // Execution controls only exist for plans the service still accepts; an
-    // undone, blocked or finished plan must not offer a dead action.
-    const executableStatuses = ['ready', 'needs_review'];
-    const canExecutePlan = Boolean(plan) && executableStatuses.includes(String(plan.status));
-    const blockedReasons = {
-      asset_missing_during_recovery: T('cognition.old_content_plan_blocked_missing', '方案涉及的某条内容已经不存在，无法继续执行。'),
-      mixed_execution_state: T('cognition.old_content_plan_blocked_mixed', '上一次处理只完成了一部分；请核对当前内容后重新整理。'),
-    };
-    const blockedNote = plan?.status === 'blocked'
-      ? `<p role="status">${esc(blockedReasons[String(plan.blockedReason || '')]
-        || T('cognition.old_content_plan_blocked_unknown', '方案当前不可执行；请刷新后核对内容状态。'))}</p>` : '';
-    const assets = (summary?.assets || []).map(asset =>
-      `<li>${esc(asset.title || asset.id)} · v${esc(asset.version || '?')}</li>`).join('');
-    const actionLabel = {
-      merge: T('cognition.old_content_plan_action_merge', '合并'),
-      keep: T('cognition.old_content_plan_action_keep', '保留'),
-      archive: T('cognition.old_content_plan_action_archive', '归档'),
-      delete: T('cognition.old_content_plan_action_delete', '删除'),
-    };
-    const executedByUnit = new Map();
-    for (const execution of plan?.executions || []) for (const receipt of execution.items) executedByUnit.set(receipt.itemId, receipt);
-    const reviewState = (S.oldContentPlanReviews || {})[planId];
-    const reviewUnits = new Map(((reviewState?.review?.units) || []).map(unit => [unit.unitId, unit]));
-    const reviewDetail = unitId => {
-      const unit = reviewUnits.get(unitId);
-      if (!unit) return '';
-      const assetBlocks = (unit.assets || []).map(asset => {
-        const changes = (asset.changes || []).map(change =>
-          `<li><strong>${esc(change.field)}</strong>：${esc(change.before)} → ${esc(change.after)}</li>`).join('');
-        const excerpts = (asset.excerpts || []).filter(item => item.excerpt)
-          .map(item => `<li>${esc(item.excerpt)}</li>`).join('');
-        const impact = (asset.deleteImpact || []).length
-          ? `<p role="status">${esc(T('cognition.old_content_plan_review_impact', '仍被引用：{items}', {
-            items: asset.deleteImpact.map(item => item.title || item.id).join('、'),
-          }))}</p>` : '';
-        return `<div><strong>${esc(asset.title || asset.id)}</strong> · v${esc(asset.version || '?')}${impact}${changes ? `<ul>${changes}</ul>` : ''}${excerpts ? `<details><summary>${esc(T('cognition.old_content_plan_review_sources', '来源摘录'))}</summary><ul>${excerpts}</ul></details>` : ''}</div>`;
-      }).join('');
-      const target = unit.targetVersion
-        ? `<p class="note">${esc(T('cognition.old_content_plan_review_target', '目标版本 v{n}', { n: String(unit.targetVersion) }))}</p>` : '';
-      const blockers = (unit.blockers || []).map(code => NS.oldContentUnitErrorText?.(code) || String(code));
-      const blocked = blockers.length
-        ? `<p role="alert">${esc(T('cognition.old_content_plan_review_blockers', '这项现在不能执行：{reasons}', {
-          reasons: blockers.join('；'),
-        }))}</p>` : '';
-      return `<details class="details"><summary>${esc(T('cognition.old_content_plan_review_summary', '查看修改前后与来源'))}</summary>${assetBlocks || `<p class="note">${esc(T('cognition.old_content_plan_review_empty', '没有可展示的差异。'))}</p>`}${target}${blocked}</details>`;
-    };
-    const unitControl = (unitId, label) => {
-      if (!canExecutePlan || executedByUnit.has(unitId)) return '';
-      const controlId = `ca-old-unit-${planId}-${unitId}`;
-      return `<label for="${esc(controlId)}">${window.uiCheckbox({ id: controlId, value: unitId, label,
-        attrs: { 'data-old-content-unit': '1' } })}<span>${esc(label)}</span></label>`;
-    };
-    const receiptNote = unitId => {
-      const receipt = executedByUnit.get(unitId);
-      if (!receipt) return '';
-      const text = receipt.status === 'kept'
-        ? T('cognition.old_content_plan_unit_kept', '已保留')
-        : T('cognition.old_content_plan_unit_applied', '已处理');
-      return `<p class="note">${esc(text)}${receipt.targetVersion ? ` · v${esc(receipt.targetVersion)}` : ''}</p>`;
-    };
-    const itemRows = (plan?.items || []).map(item => {
-      const action = item.state === 'excluded' ? 'keep' : item.action;
-      const label = `${actionLabel[action] || action} ${assetNames(item.assetIds)}`;
-      const control = unitControl(item.itemId, label);
-      const target = action === 'merge' && item.targetAssetId
-        ? `<p class="note">${esc(T('cognition.old_content_plan_target', '合并目标：{target}', { target: assetTitle(item.targetAssetId) }))}</p>` : '';
-      const merged = item.merged?.statement
-        ? `<details><summary>${esc(T('cognition.old_content_plan_merged_body', '查看合并后的正文'))}</summary><div class="content-text">${esc(item.merged.statement)}</div></details>` : '';
-      const mergedSource = item.merged?.bodySource === 'user'
-        ? `<p class="note">${esc(T('cognition.old_content_plan_merge_body_user', '已由你修改'))}</p>` : '';
-      // The user can fix the model's merged wording before it is applied;
-      // the host still validates the text and records it as user-authored.
-      const mergeEdit = item.merged && action === 'merge' && item.state !== 'excluded'
-        && plan && ['needs_review', 'ready', 'blocked'].includes(plan.status)
-        ? `<details class="details"><summary>${esc(T('cognition.old_content_plan_edit_merge', '编辑合并正文'))}</summary>
-          ${window.uiTextarea({ id: `ca-old-merge-${planId}-${item.itemId}`, className: 'ca-old-content-merge-body',
-            value: item.merged.statement, attrs: { rows: 3, 'data-old-content-merge-body': item.itemId,
-              'aria-label': T('cognition.old_content_plan_edit_merge_label', '合并后的正文') } })}
-          <div class="actions">${btn(T('cognition.old_content_plan_edit_merge_save', '保存正文'), 'old-content-edit-merge-save', {
-            id: planId, small: true, primary: true, data: { 'item-id': item.itemId },
-          })}</div></details>` : '';
-      return `<li>${control || `<strong>${esc(actionLabel[action] || action)}</strong> ${esc(assetNames(item.assetIds))}`}${target}<p>${esc(item.reason)}</p>${merged}${mergedSource}${mergeEdit}${reviewDetail(item.itemId)}${receiptNote(item.itemId)}</li>`;
-    }).join('');
-    const unresolvedRows = (plan?.unresolved || []).map(item => {
-      const resolved = item.resolution && item.resolution !== 'keep'
-        ? (item.resolution.kind === 'merge'
-          ? T('cognition.old_content_plan_resolution_merge', '已选择合并到 {target}', { target: assetTitle(item.resolution.targetAssetId) })
-          : T('cognition.old_content_plan_resolution_archive', '已选择归档'))
-        : item.resolution === 'keep' ? T('cognition.old_content_plan_resolution_keep', '已选择保留') : '';
-      const controls = !item.resolution && item.itemId
-        ? `<div class="actions">${btn(T('cognition.old_content_plan_keep_item', '保留，不执行'), 'old-content-unresolved-keep', {
-          id: planId, small: true, className: 'o', data: { 'item-id': item.itemId },
-        })}${item.assetIds.length === 1 ? btn(T('cognition.old_content_plan_action_archive', '归档'), 'old-content-unresolved-archive', {
-          id: planId, small: true, className: 'o', data: { 'item-id': item.itemId },
-        }) : item.assetIds.map(assetId => btn(T('cognition.old_content_plan_merge_into', '合并到「{title}」', { title: assetTitle(assetId) }),
-          'old-content-unresolved-merge', { id: planId, small: true, className: 'o',
-            data: { 'item-id': item.itemId, target: assetId } })).join('')}</div>` : '';
-      const unitId = item.itemId || '';
-      const control = item.resolution && unitId ? unitControl(unitId, assetNames(item.assetIds)) : '';
-      return `<li>${control || esc(assetNames(item.assetIds))}：${esc(item.reason)}${resolved ? `<p class="note">${esc(resolved)}</p>` : ''}${reviewDetail(unitId)}${receiptNote(unitId)}${controls}</li>`;
-    }).join('');
-    const openUnresolved = (plan?.unresolved || []).filter(item => !item.resolution).length;
-    const keepAll = openUnresolved
-      ? `<div class="actions">${btn(T('cognition.old_content_plan_keep_unresolved', '全部保留，不再裁定'), 'old-content-plan-keep-unresolved', {
-        id: planId, small: true, className: 'o',
-      })}</div>` : '';
-    const executableUnits = [...(plan?.items || []).map(item => item.itemId),
-      ...(plan?.unresolved || []).filter(item => item.resolution && item.itemId).map(item => item.itemId)]
-      .filter(unitId => unitId && !executedByUnit.has(unitId));
-    const executeSelected = canExecutePlan && executableUnits.length
-      ? `<div class="actions actions-right">${btn(T('cognition.old_content_plan_execute_selected', '执行选中'), 'old-content-plan-execute', {
-        id: planId, primary: true,
-      })}</div>` : '';
-    const hasActiveExecution = (plan?.executions || []).some(execution => !execution.undoneAt);
-    const undoButton = plan && hasActiveExecution && plan.status !== 'undone'
-      ? `<div class="actions actions-right">${btn(T('cognition.old_content_plan_undo', '撤销本次整理'), 'old-content-plan-undo', {
-        id: planId, small: true, className: 'o',
-      })}</div>` : '';
-    const loading = state && !state.loaded ? `<p class="note">${esc(T('cognition.old_content_plan_loading', '正在读取方案明细…'))}</p>` : '';
-    const failed = state?.error ? `<p role="status">${esc(T('cognition.old_content_plan_read_failed', '方案明细暂时无法读取，请重试。'))}</p>${btn(T('common.retry', '重试'), 'old-content-plan-reload', { id: planId, small: true })}` : '';
-    const reviewFailed = reviewState?.error
-      ? `<p role="status">${esc(T('cognition.old_content_plan_review_failed', '审阅明细暂时无法读取。'))}</p>${btn(T('common.retry', '重试'), 'old-content-plan-review-reload', { id: planId, small: true })}` : '';
-    return `<section class="ca-review-content"><h3>${esc(T('cognition.old_content_plan_title', '旧内容整理方案'))}</h3>
-      <p>${esc(statusText)}</p>
-      ${blockedNote}
-      <ul>${assets}</ul>
-      ${itemRows ? `<h4>${esc(T('cognition.old_content_plan_items_title', '按方案处理'))}</h4><ul>${itemRows}</ul>` : ''}
-      ${unresolvedRows ? `<h4>${esc(T('cognition.old_content_plan_unresolved_title', '需要你核对'))}</h4><ul>${unresolvedRows}</ul>${keepAll}` : ''}
-      ${loading}${failed}${reviewFailed}${executeSelected}${undoButton}
-      <p class="note">${esc(T('cognition.old_content_plan_counts', '方案项 {items} · 未决 {unresolved} · 已处理 {executed}', {
-        items: String(Number(summary?.itemCount ?? plan?.items?.length) || 0),
-        unresolved: String(Number(summary?.unresolvedCount ?? openUnresolved) || 0),
-        executed: String(Number(summary?.executedCount) || 0),
-      }))}</p>
-      <p class="note">${esc(T('cognition.old_content_plan_linked_candidates', '关联建议 {n} 条', { n: String((summary?.candidateIds || plan?.candidateIds || []).length) }))}</p>
-    </section>`;
-  }
   function activityDetail(row, processed, options = {}) {
     const chrome = activityChrome(options.presentation);
     if (!row) {
@@ -550,7 +292,6 @@
     if (row.route.candidateId) content = activityCandidate(row, processed);
     else if (row.route.approvalId) content = activityApproval(row, processed);
     else if (row.route.inboxId) content = activityInbox(row, processed);
-    else if (row.route.planId) content = activityPlan(row);
     else content = '';
     let fixedActions = '';
     const actionPattern = (row.route.candidateId || row.route.approvalId) ? /<div class="actions actions-right" data-activity-primary-actions>([\s\S]*?)<\/div>/ : /<div class="actions actions-right">([\s\S]*?)<\/div>/;
@@ -560,10 +301,10 @@
     const ontologyOnly = candidate?.proposalTarget === 'ontology';
     const ontologyChanges = candidate?.ontologyFormation?.previewChanges || [];
     const proposal = row.route.approvalId && (S.assetApprovals || []).find(item => item.id === row.route.approvalId);
-    const inboxItem = row.route.inboxId && [...(S.inbox || []), ...(S.inboxResolved || [])]
+    const inboxItem = row.route.inboxId && (S.inbox || [])
       .find(item => String(item.id) === String(row.route.inboxId));
     const baseline = proposal && !proposal.contentPurgedAt && NS.ui.versionContent(proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion);
-    const saved = processed && !candidate?.contentPurgedAt && !proposal?.contentPurgedAt ? (candidate?.status === 'confirmed' && !candidate.contentOrganization ? NS.ui.savedDecisionContent('candidate', candidate) : proposal?.state === 'confirmed' ? NS.ui.savedDecisionContent('approval', proposal) : null) : null;
+    const saved = processed && !candidate?.contentPurgedAt && !proposal?.contentPurgedAt ? (candidate?.status === 'confirmed' ? NS.ui.savedDecisionContent('candidate', candidate) : proposal?.state === 'confirmed' ? NS.ui.savedDecisionContent('approval', proposal) : null) : null;
     const detailTitle = saved?.content.title || (ontologyOnly && ontologyChanges.length === 1 ? ontologyChanges[0].after?.name : '') || (candidate ? String(candidate.summary || row.title) : baseline?.title || row.title);
     const version = saved?.version || (ontologyOnly && ontologyChanges.length === 1 ? processed && candidate.status === 'integrated' ? ontologyChanges[0].after?.version : ontologyChanges[0].before?.version : '') || candidate?.targetVersionUsed || proposal?.baselineActiveVersion || proposal?.baselineVersion;
     const type = inboxItem ? T('cognition.activity_inbox_type', '巡检发现') : ontologyOnly ? T('cognition.ontology_record', '本体记录') : candidate ? NS.ui.contentCategoryLabel(candidate) : baseline ? NS.ui.contentCategoryLabel(baseline) : '';
@@ -585,7 +326,7 @@
   function viewActivity(route) {
     const model = activityModelForRoute(route);
     const isNarrow = narrowActivity();
-    if (!activityRendered && isNarrow && (route.candidateId || route.approvalId || route.inboxId || route.planId || route.poCandidateId)) activityDrawer = true;
+    if (!activityRendered && isNarrow && (route.candidateId || route.approvalId || route.inboxId || route.poCandidateId)) activityDrawer = true;
     if (activityRendered && isNarrow !== activityWasNarrow) activityDrawer = false;
     activityRendered = true; activityWasNarrow = isNarrow;
     const processed = route.activityView === 'done' || route.activityDone === '1';
@@ -597,7 +338,6 @@
       ['all', T('cognition.activity_filter_all_types', '全部类型')],
       ['add', T('cognition.activity_filter_add', '新增')],
       ['update', T('cognition.activity_filter_update', '更新')],
-      ['organize', T('cognition.activity_filter_organize', '整理')],
       ['conflict', T('cognition.activity_filter_conflict', '冲突')],
       ['outdated', T('cognition.activity_filter_outdated', '建议复核')],
     ];
@@ -611,7 +351,7 @@
     let selected = all.find(row => row.key === key
       || (row.route.candidateId && row.candidateIds.includes(route.candidateId)));
     // Deep links can refer to an excluded or already processed item; retain its original content.
-    if (!selected && !route.activityRunId && (route.candidateId || route.approvalId || route.inboxId || route.planId || route.poCandidateId)) {
+    if (!selected && !route.activityRunId && (route.candidateId || route.approvalId || route.inboxId || route.poCandidateId)) {
       selected = [...model.attention, ...model.done].find(row => row.key === key
         || (row.route.candidateId && row.candidateIds.includes(route.candidateId)));
       if (!selected && route.candidateId) {
@@ -620,21 +360,11 @@
           scope: activityScope(historical.suggestedScope), route: { candidateId: route.candidateId },
           candidateIds: [route.candidateId], result: activityResult(historical, false) };
       }
-      // 深链到一个已处理/已清理的方案时保留入口，由详情明确说明不可用；
-      // 不能静默退回列表让用户以为链接失效。
-      if (!selected && route.planId) selected = { key: 'plan:' + route.planId,
-        title: T('cognition.old_content_plan_untitled', '旧内容整理'), detail: '', scope: '',
-        route: { planId: route.planId }, candidateIds: [], result: '' };
     }
 
     if (selected) activitySelection = selected.key;
-    else if (!(route.candidateId || route.approvalId || route.inboxId || route.planId || route.poCandidateId)) activitySelection = '';
+    else if (!(route.candidateId || route.approvalId || route.inboxId || route.poCandidateId)) activitySelection = '';
     S.activityDetailTarget = selected?.route || null;
-    // 方案详情按需读取；放到微任务里，避免在渲染中同步触发通知。
-    if (selected?.route?.planId) Promise.resolve().then(() => {
-      NS.loadOldContentPlan?.(selected.route.planId);
-      NS.loadOldContentPlanReview?.(selected.route.planId);
-    });
     const showDetail = !!selected || !!route.approvalId;
     if (!showDetail) activityExpanded = false;
     const showDrawer = isNarrow && showDetail && activityDrawer;
@@ -854,77 +584,6 @@
         await NS.actions.recheckCandidateFormation(id);
         return true;
       }
-      if (act === 'activity-approval') {
-        const proposal = (S.assetApprovals || []).find(item => String(item.id) === id);
-        const decision = el.dataset.decision;
-        if (!proposal || proposal.contentPurgedAt || !['pending', 'deferred'].includes(proposal.state) || S.loading || S.candidatesError
-          || !['confirm', 'defer', 'reject'].includes(decision)) return true;
-        if (decision === 'confirm') {
-          const asset = (S.assets || []).find(item => String(item.id) === String(proposal.assetId));
-          // 版本链已读却拿不到基线版本时同样不能确认：此时拿当前记录顶替
-          // 会把「现在的内容」当成「提议基于的原版本」。
-          const versionState = S.assetVersions;
-          const baselineMissing = versionState?.assetId === proposal.assetId && !versionState.loading
-            && (versionState.failed || (versionState.versions !== undefined
-              && !(versionState.versions || []).some(row => String(row.version) === String(proposal.baselineActiveVersion || proposal.baselineVersion))));
-          if (baselineMissing || !NS.ui.versionContent(proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion) || S.assetsError || !readableApproval(proposal) || !asset || !['active', 'paused'].includes(asset.status) || String(asset.version) !== String(proposal.baselineVersion) || String(asset.activeVersion || asset.version) !== String(proposal.baselineActiveVersion || proposal.baselineVersion)) return true;
-        }
-        const operation = this.beginDecision();
-        el.setAttribute('aria-busy', 'true'); el.setAttribute('disabled', 'disabled');
-        try {
-          let result;
-          // The IPC client throws for ok:false, including conflicts. Re-read in
-          // finally so a failed response cannot leave a superseded item editable.
-          try { result = await NS.api.call('recall.assets.approval.decide', { proposalId: id, decision }); }
-          finally { await NS.reload(); }
-          if (!result?.ok) throw new Error(result?.message || T('cognition.activity_approval_blocked', '目标资产不可用、版本已变化或清单读取失败，请刷新核对后再处理。'));
-          if (decision !== 'defer') this.afterDecision('', false, operation);
-          NS.notify();
-        } catch (error) { await NS.alertUser(NS.recallErrorText ? NS.recallErrorText(error) : String(error.message || error)); }
-        finally { el.removeAttribute('aria-busy'); el.removeAttribute('disabled'); }
-        return true;
-      }
-      if (act === 'activity-undo-automatic') {
-        const candidate = S.candidates.find(item => String(item.id) === id);
-        if (!candidate?.capabilities?.canUndoAutomatic || el.getAttribute('aria-busy') === 'true') return true;
-        el.setAttribute('aria-busy', 'true'); el.setAttribute('disabled', 'disabled');
-        try {
-          const result = await NS.api.call('recall.candidates.undoAutomaticPreview', { candidateId: id });
-          const preview = result.preview;
-          if (!result.ok || !preview?.token || !Array.isArray(preview.ontologyChanges)) throw new Error(T('cognition.automatic_undo_changed', '保存内容已有变化，请刷新后重新核对。'));
-          if (preview.alreadyUndone) { await NS.reload(); return true; }
-          const note = T('cognition.automatic_undo_preserves_history', '原决定和版本历史继续保留。有后续修改或引用时，系统会要求重新核对。');
-          const change = preview.assetChange;
-          const assetHtml = change ? `<section class="ca-review-notice"><h3>${esc(change.title)}</h3><h4>${esc(T('cognition.automatic_undo_before', '当前内容：'))}</h4><p class="content-text">${esc(change.before)}</p><h4>${esc(T('cognition.automatic_undo_after', '恢复后的内容：'))}</h4><p class="content-text">${esc(change.action === 'delete' ? T('cognition.automatic_undo_delete', '撤销新增：移入已删除，保留历史。') : change.after)}</p></section>` : '';
-          const ontologyHtml = preview.ontologyChanges.length ? NS.candidate.formationPreviewHtml({ ...candidate,
-            ontologyFormation: { schemaVersion: 1, reason: note, blockedReasons: [], requiresTReview: false,
-              previewChanges: preview.ontologyChanges.map(item => ({ ...item, intent: 'undo_command', recordId: item.after.id,
-                box: item.after.kind === 'rule' ? 'R' : ['module', 'definition', 'reference'].includes(item.after.kind) ? 'T' : 'A' })) } }, true) : '';
-          if (typeof window.uiModal !== 'function' || !document.getElementById('ca-root')) throw new Error(T('cognition.automatic_undo_changed', '保存内容已有变化，请刷新后重新核对。'));
-          const dialog = window.uiModal({ title: T('cognition.automatic_undo_title', '撤销本次自动保存'), size: 'md',
-            closeLabel: T('common.close', '关闭'), bodyHtml: `<p>${esc(note)}</p>${assetHtml}${ontologyHtml}`,
-            actions: [{ id: 'cancel', label: T('common.cancel', '取消') }, { id: 'confirm', label: T('common.confirm', '确认'), role: 'danger' }] });
-          document.getElementById('ca-root').appendChild(dialog.overlay);
-          if ((await dialog).value !== 'confirm') return true;
-          const saved = await NS.api.call('recall.candidates.undoAutomatic', { candidateId: id, previewToken: preview.token });
-          if (!saved.ok || !saved.candidate?.automaticUndo) throw new Error(T('cognition.automatic_undo_changed', '保存内容已有变化，请刷新后重新核对。'));
-          delete (S.activityHistory || {})[id];
-          await NS.reload();
-        } catch (error) { await NS.alertUser(NS.recallErrorText ? NS.recallErrorText(error) : String(error.message || error)); }
-        finally { el.removeAttribute('aria-busy'); el.removeAttribute('disabled'); NS.notify(); }
-        return true;
-      }
-      if (act === 'activity-undo-organization') {
-        if (!(await mayLeaveActivity())) return true;
-        const response = await NS.api.call('recall.candidates.organization.undoPreview', { candidateId: id });
-        const preview = response.preview;
-        if (!preview || preview.alreadyUndone) { await NS.reload(); return true; }
-        const detail = `${T('cognition.organization_restore', '恢复原条目')}：${preview.restore.map(row => row.title).join('、')}\n${T('cognition.organization_archive_results', '归档本次结果')}：${preview.archive.map(row => row.title).join('、')}\n${T('cognition.organization_undo_note', '本体关系随本次整理恢复，版本与处理历史保留。')}`;
-        const ontologyImpact = (preview.ontologyChanges || []).map(row => `${row.before ? T('cognition.organization_restore', '恢复原条目') : T('cognition.organization_archive_results', '归档本次结果')}：${row.after.name || row.after.id}`).join('\n');
-        if (!(await NS.confirmUser([detail, ontologyImpact].filter(Boolean).join('\n')))) return true;
-        await NS.api.call('recall.candidates.organization.undo', { candidateId: id, previewToken: preview.token });
-        await NS.reload(); return true;
-      }
       if (act === 'activity-history') {
         if (!S.candidates.some(item => String(item.id) === id)) return true;
         const histories = S.activityHistory || (S.activityHistory = {});
@@ -955,11 +614,7 @@
           }
           if (card?.dataset.candType) values.suggestedType = card.dataset.candType;
           if (act === 'activity-save-draft') {
-            let result;
-            if (candidate.contentOrganization) {
-              const outputs = NS.candidate.readOrganizationOutputs(candidate, card);
-              result = await NS.api.call('recall.candidates.organization.update', { candidateId: id, outputs });
-            } else result = await NS.api.call('recall.candidates.update', Object.assign({}, candidate, values, { candidateId: id, sourceRefs: candidate.sourceRefs || candidate.evidenceRefs || [], evidenceRefs: candidate.evidenceRefs || candidate.sourceRefs || [] }));
+            const result = await NS.api.call('recall.candidates.update', Object.assign({}, candidate, values, { candidateId: id, sourceRefs: candidate.sourceRefs || candidate.evidenceRefs || [], evidenceRefs: candidate.evidenceRefs || candidate.sourceRefs || [] }));
             if (!result?.candidate?.id) throw new Error(T('cognition.activity_draft_missing', '没有读到保存后的候选，请刷新后核对。'));
             S.candidates[S.candidates.findIndex(item => String(item.id) === id)] = result.candidate;
             activityDrafts.delete(id);
@@ -1012,7 +667,7 @@
         return true;
       }
       if (act === 'activity-expand') {
-        if (!(activitySelection || S.route.candidateId || S.route.approvalId || S.route.inboxId || S.route.planId || S.route.poCandidateId)) return true;
+        if (!(activitySelection || S.route.candidateId || S.route.approvalId || S.route.inboxId || S.route.poCandidateId)) return true;
         activityExpanded = true; NS.notify(); return true;
       }
       if (act === 'activity-expand-close') { activityExpanded = false; NS.notify(); focusAfterFrame(() => document.querySelector?.('.ca-activity-detail:not(.is-mirror) [data-act="activity-expand"]')?.focus?.({ preventScroll: true })); return true; }
@@ -1046,15 +701,6 @@
       const card = field.closest?.('.ca-candidate-detail');
       if (card?.closest?.('[data-detail-mirror]')) return false;
       const property = candidateFields[field.dataset?.f];
-      if (card && field.dataset?.orgField) {
-        const candidateId = String(card.dataset.candId);
-        const candidate = S.candidates.find(item => item.id === candidateId);
-        if (!candidate?.contentOrganization) return false;
-        const contentOrganization = structuredClone(candidate.contentOrganization);
-        contentOrganization.draft.outputs = NS.candidate.readOrganizationOutputs(candidate, card);
-        activityDrafts.set(candidateId, { contentOrganization });
-        return true;
-      }
       if (!card || !property) return false;
       const candidateId = String(card.dataset.candId);
       const draft = Object.assign({}, activityDrafts.get(candidateId) || {}, { suggestedType: card.dataset.candType });

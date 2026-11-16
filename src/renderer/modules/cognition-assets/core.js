@@ -123,6 +123,7 @@
     if (rule === 'source_unavailable') return T('cognition.block_reason_source_unavailable', '来源授权已撤回或来源记录已失效，不能继续引用');
     if (rule === 'agent') return T('cognition.block_reason_agent', '接收方不在这条内容允许的 Agent 范围内');
     if (rule === 'scope') return T('cognition.block_reason_scope', '这条内容声明的作用范围不包含当前场景');
+    if (rule === 'owner_only') return T('cognition.block_reason_owner_only', '这条内容仅自己可见，不能提供给任务使用');
     if (rule === 'maturity') return T('cognition.block_reason_maturity', '这条内容的使用契约不允许这样带入');
     if (rule === 'forbidden_context') return T('cognition.block_reason_forbidden_context', '当前任务命中了这条内容声明的禁用场景');
     if (rule === 'not_applicable_context') return T('cognition.block_reason_not_applicable_context', '当前任务与这条内容声明的适用场景不匹配');
@@ -213,19 +214,13 @@
     skillCandidates: null,
     ontologyError: '',
     candidates: [],
-    assetApprovals: [],
-    /** Unified suggestion read model: candidates, approvals and inspection findings. */
+    /** Unified suggestion read model: candidates and approvals. */
     inbox: [],
-    inboxResolved: [],
     inboxGroups: [],
     inboxError: '',
     /** 独立旧内容整理方案：候选被拒后仍保留，活动列表单独成行。 */
-    oldContentPlans: [],
-    oldContentPlansError: '',
     /** 方案详情按需读取：{planId: {loading, loaded, plan, error}}。 */
-    oldContentPlanDetails: {},
     /** 审阅明细（前后对照、来源摘录、删除影响），按方案缓存。 */
-    oldContentPlanReviews: {},
     /** 本体候选：与资产候选同页展示，读失败单独记错。 */
     captures: [],
     capturesError: '',
@@ -237,8 +232,6 @@
     nightlyRuns: {},
     /** 资产详情按需拉的版本链：{assetId, versions}。 */
     assetVersions: null,
-    /** 单资产完整事实链：全局最近记录有数量上限，不能用来判断旧版本挂载是否仍有效。 */
-    assetTimeline: null,
     /** 资产编辑器的范围目标目录（只含用户可读名称与稳定 id）。失败时只
      *  禁用范围修改；正文编辑仍可保存，并且不会覆盖原范围策略。 */
     assetScopeOptions: { status: 'idle', agents: [], spaces: [], error: '' },
@@ -280,11 +273,6 @@
      *  真正迁入必须从「待我处理」逐项勾选并确认。 */
     /** Agent / Space / 旧 Project 记忆迁移：按来源文件指纹逐项核对，保留各自权限边界。 */
     sources: [],
-    proofs: [],
-    /** 「真实使用」白名单：由主进程单一定义、随
-     *  `recall.timeline.list/forAsset` 载荷下发；列表侧「最近使用」与详情侧使用记录共用它。
-     *  缺失时按空集处理（fail-closed）——绝不回落成"不过滤"（那正是缺陷本体）。 */
-    realUsageKinds: [],
     /** 资产详情的采用回执：{assetId, items, loading}。
      *  「实际采用」只认这里（回执 applied），usage_recorded 一律归「被带入任务」。 */
     adoptionReceipts: null,
@@ -293,10 +281,9 @@
     captureContext: null,
     /** 整理页：会话列表是否展开全部（默认收拢 5 条）。 */
     /** 路由：{name, category, assetId, candidateId, proofEventId, captureBucket, captureId, sourceIssueOpen} */
-    route: { name: 'settings', category: '', assetId: '', candidateId: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', manage: '' },
+    route: { name: 'settings', category: '', assetId: '', candidateId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', kstarEpisodeId: '', candCreate: '', manage: '' },
     /** 资产详情异步补数会触发整页 render；编辑表单草稿留在 store，防止
      * 版本/回执/排序依据到达时替换 DOM 并丢掉用户尚未保存的输入。 */
-    assetEditDrafts: {},
     backStack: [],
     /** 上一帧的路由名：渲染层据此判断「离开 ontology 页」需要先归还本体 section。 */
     prevRouteName: 'overview',
@@ -331,9 +318,8 @@
       .flatMap((group) => (Array.isArray(group && group.items) ? group.items : []))
       .filter((item) => item && item.lastTurnFailed === true
         && !captureConvIds.has(String(item.id || ''))).length;
-    const coveredAssets = new Set(s.proofs.map((p) => String((p.refs || {}).assetId || '')).filter(Boolean)).size;
     const attention = s.assets.filter((a) => String(a.status || 'active') === 'paused' || String(a.status || '') === 'archived').length;
-    return { confirmed, pending, validated, transferOk, sourceIssues, failedTasks, taskFailed, coveredAssets, proofCount: s.proofs.length, attention };
+    return { confirmed, pending, validated, transferOk, sourceIssues, failedTasks, taskFailed, attention };
   };
 
   /* ────────────────────────── 数据加载 ────────────────────────── */
@@ -342,7 +328,7 @@
     async snapshot() {
       store.errors = [];
       // 事件驱动刷新与冷启动共用具名 BLOCK_FETCHERS，避免位置解构导致区块错配。
-      await loadBlocks(['assets', 'ontology', 'candidates', 'captures', 'nightly', 'timeline', 'inbox', 'oldContentPlans'], true);
+      await loadBlocks(['assets', 'ontology', 'candidates', 'captures', 'nightly', 'inbox'], true);
       // 跨区块联动 stale（改复盘/沉淀/打标后回来别吃旧值）：按需加载器的
       // stale 守卫会跳过从未拉过的场景，这里只标记已存在的状态。
       if (store.improvementOutcomes) store.improvementOutcomes = { ...store.improvementOutcomes, stale: true };
@@ -380,12 +366,7 @@
   }
   function invalidateAssetDetails() {
     store.assetVersions = null;
-    invalidateAssetUsageDetails();
-  }
-  function invalidateAssetUsageDetails() {
-    store.assetTimeline = null;
     store.adoptionReceipts = null;
-    NS.rankingWhy = null;
   }
   NS.reload = async function reload() {
     invalidateReviewEvidence();
@@ -445,7 +426,7 @@
     async assets() {
       const gen = beginBlockRead('assets');
       try {
-        const assets = await api.call('recall.assets.list', {});
+        const assets = await api.call('cognition.assets.list', {});
         if (isStaleBlockRead('assets', gen)) return;
         if (!Array.isArray(assets) && !Array.isArray(assets?.assets) && !Array.isArray(assets?.items)) throw new Error('invalid asset list response');
         store.assets = toArr(assets, ['assets', 'items']);
@@ -457,27 +438,12 @@
         store.assetsError = String(error?.message || error || 'load_failed');
       }
     },
-    async oldContentPlans() {
-      const gen = beginBlockRead('oldContentPlans');
-      try {
-        const result = await api.call('recall.oldContent.plan.list', {});
-        if (isStaleBlockRead('oldContentPlans', gen)) return;
-        if (!Array.isArray(result?.plans)) throw new Error('invalid old-content plan list response');
-        store.oldContentPlans = result.plans;
-        store.oldContentPlansError = '';
-      } catch (error) {
-        if (isStaleBlockRead('oldContentPlans', gen)) return;
-        // 读失败不伪装成“没有待处理方案”：保留上次结果并进入错误态。
-        store.oldContentPlansError = String(error?.message || error || 'load_failed');
-      }
-    },
     async inbox() {
       const gen = beginBlockRead('inbox');
       try {
         const result = await api.call('cognition.inbox.list', {});
         if (isStaleBlockRead('inbox', gen)) return;
         store.inbox = toArr(result, ['items']);
-        store.inboxResolved = Array.isArray(result?.resolvedInspectionFindings) ? result.resolvedInspectionFindings : [];
         store.inboxGroups = Array.isArray(result?.groups) ? result.groups : [];
         store.inboxError = '';
       } catch (error) {
@@ -510,9 +476,7 @@
         const candidates = await api.call('recall.candidates.list', { view: 'activity-queue' }, {});
         if (isStaleBlockRead('candidates', gen)) return;
         if (!Array.isArray(candidates) && !Array.isArray(candidates?.candidates) && !Array.isArray(candidates?.items)) throw new Error('invalid candidate list response');
-        if (candidates?.assetApprovals !== undefined && !Array.isArray(candidates.assetApprovals)) throw new Error('invalid asset approval list response');
         store.candidates = toArr(candidates, ['candidates', 'items']);
-        store.assetApprovals = candidates?.assetApprovals || [];
         store.candidatesError = '';
       } catch (error) {
         if (isStaleBlockRead('candidates', gen)) return;
@@ -555,17 +519,6 @@
       if (isStaleBlockRead('sources', gen)) return;
       store.sources = toArr(sources, ['groups', 'sources']);
     },
-    async timeline() {
-      const gen = beginBlockRead('timeline');
-      const proofs = await api.soft('recall.timeline.list', { limit: 500 }, {});
-      if (isStaleBlockRead('timeline', gen)) return;
-      store.proofs = toArr(proofs, ['items', 'events']);
-      store.realUsageKinds = Array.isArray(proofs && proofs.realUsageKinds)
-        ? proofs.realUsageKinds.map((kind) => String(kind || '')).filter(Boolean)
-        : [];
-      if (store.assetTimeline) store.assetTimeline = { ...store.assetTimeline, stale: true };
-      if (store.adoptionReceipts) store.adoptionReceipts = null;
-    },
   };
 
   // Route reads are request-local and independent. A full reload keeps its existing
@@ -576,12 +529,8 @@
     if (route.name === 'ontology') return ['ontology', 'assets'];
     if (route.name === 'settings') return ['nightly'];
     // 统一收件箱只在会展示它的页面读取：认知生长，或已打开资产详情的我的认知。
-    if (route.name === 'overview') return [
-      'assets',
-      ...(store.libraryView?.sort === 'used' ? ['timeline'] : []),
-      ...(route.assetId ? ['inbox'] : []),
-    ];
-    return ['assets', 'candidates', 'captures', 'nightly', 'timeline', 'inbox', 'oldContentPlans'];
+    if (route.name === 'overview') return ['assets', ...(route.assetId ? ['inbox'] : [])];
+    return ['assets', 'candidates', 'captures', 'nightly', 'inbox'];
   }
   async function loadBlocks(names, force = false) {
     let started = false;
@@ -616,12 +565,12 @@
   /** collection → 需要刷新的区块/动作。没列出的 collection（world-model 等）
    *  面板没有对应区块，静默忽略——主进程广播所有认知写入，订阅端自取所需。 */
   const COLLECTION_BLOCKS = {
-    'ability-assets': ['assets', 'timeline', 'candidates', 'inbox'],
+    'ability-assets': ['assets', 'candidates', 'inbox'],
     'ability-asset-versions': ['assets', 'candidates', 'inbox'],
-    'ability-asset-audit': ['assets', 'timeline'],
-    'source-controls': ['assets', 'candidates', 'sources', 'timeline', 'inbox'],
-    'candidates': ['candidates', 'inbox', 'oldContentPlans'],
-    'old-content-plans': ['oldContentPlans', 'candidates', 'inbox'],
+    'ability-asset-audit': ['assets'],
+    'source-controls': ['assets', 'candidates', 'sources', 'inbox'],
+    'candidates': ['candidates', 'inbox'],
+
     // 旧停驻页退役：po 候选与 Recall 候选同住「待我处理」收件箱，
     // 广播改刷 candidates 区块（两个列表一并重拉），旧页面刷新入口已删除。
     'ontology-candidates': ['candidates', 'inbox'],
@@ -630,19 +579,12 @@
     'captures': ['captures'],
     'capture-settings': ['nightly'],
     'evolution-nightly': ['nightly'],
-    'usage-records': ['timeline'],
-    'asset-usage-receipts': ['timeline'],
-    'injection-receipts': ['timeline'],
-    'transfer-proofs': ['timeline'],
     // 治理待办的数据源写入后，治理分区（inbox 区块）也要
     // 重拉——此前全表无 inbox 映射，事件刷新永远轮不到它，只靠动作后全量
     // reload 兜底。巡检 runs 不经 recall store 广播，其处置后的刷新由动作
     // 响应路径补。
-    'cleanup-reports': ['timeline', 'inbox'],
-    'effectiveness-proofs': ['timeline'],
-    'validation-records': ['timeline'],
+    'cleanup-reports': ['inbox'],
     'asset-approvals': ['assets', 'candidates', 'inbox'],
-    'asset-handoff-receipts': ['timeline'],
     'workspace-refs': ['assets'],
     'workspace-ref-history': ['assets'],
     // 旧停驻页退役：ontology 区块 applier 随旧模块删除，冲突仍走 inbox。
@@ -689,9 +631,6 @@
   function flushPendingRefresh() {
     const visible = changeRailVisible();
     if (refreshDrain || !visible || !readablePendingBlocks().length) {
-      // A records dialog can have its own detail reads without ever loading the
-      // global timeline. Wake that visible consumer; leave the global block lazy.
-      if (visible && pendingRefresh.has('timeline')) NS.notify();
       return refreshDrain || Promise.resolve();
     }
     refreshDrain = (async () => {
@@ -753,11 +692,6 @@
         invalidateReviewEvidence();
         invalidateAssetDetails();
       }
-      if (blocks.includes('timeline')) {
-        invalidateAssetUsageDetails();
-        // The version response includes adoption counts for each version.
-        if (collection === 'asset-usage-receipts') store.assetVersions = null;
-      }
       for (const block of blocks) pendingRefresh.add(block);
       if (changeRailVisible()) void flushPendingRefresh();
     });
@@ -765,59 +699,6 @@
   /** 供 app.js 的可见性监听在面板回到前台时调用（隐藏期间挂起的区块此刻补拉）。 */
   NS.changeRailVisible = (visible) => { changeRailVisible = () => visible; };
   NS.isChangeRailVisible = () => changeRailVisible();
-
-  /** 方案详情按需读取。失败保留状态供界面区分「没读到」与「没有方案」。 */
-  NS.loadOldContentPlan = async function loadOldContentPlan(planId, force) {
-    const id = String(planId || '');
-    if (!id) return;
-    const states = store.oldContentPlanDetails || (store.oldContentPlanDetails = {});
-    if (!force && (states[id]?.loading || states[id]?.loaded)) return;
-    const state = states[id] = { loading: true, loaded: false, plan: states[id]?.plan || null, error: '' };
-    NS.notify();
-    try {
-      const result = await api.call('recall.oldContent.plan.read', { planId: id });
-      if (states[id] !== state) return;
-      state.plan = result?.plan || null;
-      state.loaded = true;
-    } catch (error) {
-      if (states[id] !== state) return;
-      state.error = String(error?.message || error || 'load_failed');
-      state.loaded = true;
-    } finally {
-      if (states[id] === state) { state.loading = false; NS.notify(); }
-    }
-  };
-  NS.loadOldContentPlanReview = async function loadOldContentPlanReview(planId, force) {
-    const id = String(planId || '');
-    if (!id) return;
-    const states = store.oldContentPlanReviews || (store.oldContentPlanReviews = {});
-    if (!force && (states[id]?.loading || states[id]?.loaded)) return;
-    const state = states[id] = { loading: true, loaded: false, review: states[id]?.review || null, error: '' };
-    try {
-      const result = await api.call('recall.oldContent.plan.review', { planId: id });
-      if (states[id] !== state) return;
-      state.review = result?.review || null;
-      state.loaded = true;
-    } catch (error) {
-      if (states[id] !== state) return;
-      state.error = String(error?.message || error || 'load_failed');
-      state.loaded = true;
-    } finally {
-      if (states[id] === state) { state.loading = false; NS.notify(); }
-    }
-  };
-  function applyOldContentPlanResult(plan) {
-    if (!plan?.id) return;
-    const states = store.oldContentPlanDetails || (store.oldContentPlanDetails = {});
-    states[plan.id] = { loading: false, loaded: true, plan, error: '' };
-  }
-  /** A candidate save or undo changes executions outside the plan detail call;
-   * drop the cached detail/review so the next open reloads the real state. */
-  function invalidateOldContentPlan(planId) {
-    if (!planId) return;
-    if (store.oldContentPlanDetails) delete store.oldContentPlanDetails[planId];
-    if (store.oldContentPlanReviews) delete store.oldContentPlanReviews[planId];
-  }
 
   /** 整理详情页按需拉「对话上下文」（本次整理实际读到的消息 + 参与角色）。
    *  按任务缓存；失败降级为 data:null（不进全局 errors——上下文缺席不该
@@ -839,53 +720,6 @@
     NS.notify();
   };
 
-  /** 后台巡检状态：开关 + 最近一轮的概要。
-   *  失败降级为空但不冻结——失败置 stale（巡检读不到不该让
-   *  整理页报"部分数据读取失败"，视图照旧；stale 让下次触发自愈重拉，
-   *  「没读到」不再永久伪装「没有」）。 */
-  NS.loadInspection = async function loadInspection(force) {
-    if (store.inspection?.loading || (!force && store.inspection && (!store.inspection.stale || store.inspection.failed))) return;
-    store.inspection = { loading: true, settings: (store.inspection && store.inspection.settings) || null, latestRun: (store.inspection && store.inspection.latestRun) || null };
-    NS.notify();
-    let settings = null;
-    let latestRun = null;
-    let stale = false;
-    try {
-      const [settingsResult, runsResult] = await Promise.all([
-        api.call('recall.inspection.settings', {}),
-        api.call('recall.inspection.list', { limit: 1 }),
-      ]);
-      settings = (settingsResult && settingsResult.settings) || null;
-      latestRun = ((runsResult && runsResult.runs) || [])[0] || null;
-    } catch (error) {
-      settings = null;
-      latestRun = null;
-      stale = true;
-    }
-    store.inspection = { loading: false, settings, latestRun, stale, failed: stale };
-    NS.notify();
-  };
-
-  /** 整理报告按需拉取。按次缓存；失败降级为空列表——
-   *  报告读不到不该让整页报"部分数据读取失败"，它只是整理页的一块。
-   *  失败置 stale（同 loadInspection，自愈重拉不冻结）。 */
-  NS.loadCleanupReports = async function loadCleanupReports(force) {
-    if (store.cleanupReports?.loading || (!force && store.cleanupReports && (!store.cleanupReports.stale || store.cleanupReports.failed))) return;
-    store.cleanupReports = { loading: true, reports: (store.cleanupReports && store.cleanupReports.reports) || [] };
-    NS.notify();
-    let reports = [];
-    let stale = false;
-    try {
-      const result = await api.call('recall.cleanup.list', { limit: 20 });
-      reports = (result && result.reports) || [];
-    } catch (error) {
-      reports = [];
-      stale = true;
-    }
-    store.cleanupReports = { loading: false, reports, stale, failed: stale };
-    NS.notify();
-  };
-
   /** 资产详情按需拉版本链。按资产缓存；读失败保留显式
    *  failed 标记 + 重试入口（与 loadAssetTimeline 一致）——
    *  版本链区是版本组 UI 的主入口，失败时整体消失等于把「没读到」伪装成
@@ -902,7 +736,7 @@
     let audit = [];
     let failed = false;
     try {
-      const result = await api.call('recall.assets.versions.list', { assetId: id });
+      const result = await api.call('cognition.assets.versions.list', { assetId: id });
       versions = (result && result.versions) || [];
       usage = (result && result.usage) || [];
       audit = (result && result.audit) || [];
@@ -914,35 +748,6 @@
     }
     if (store.assetVersions !== state) return;
     store.assetVersions = { assetId: id, versions, usage, audit, failed };
-    NS.notify();
-  };
-
-  /** 按资产读取使用与管理记录；保留失败状态供记录弹窗重试。 */
-  NS.loadAssetTimeline = async function loadAssetTimeline(assetId, force) {
-    const id = String(assetId || '');
-    if (!id || (!force && store.assetTimeline && store.assetTimeline.assetId === id && !store.assetTimeline.stale)) return;
-    const cachedItems = store.assetTimeline && store.assetTimeline.assetId === id
-      ? store.assetTimeline.items || []
-      : [];
-    const state = store.assetTimeline = { assetId: id, items: cachedItems, loading: true, failed: false };
-    NS.notify();
-    let items = [];
-    let realUsageKinds = [];
-    let failed = false;
-    try {
-      const result = await api.call('recall.timeline.forAsset', { assetId: id });
-      items = (result && result.items) || [];
-      realUsageKinds = Array.isArray(result && result.realUsageKinds)
-        ? result.realUsageKinds.map((kind) => String(kind || '')).filter(Boolean)
-        : [];
-    } catch (error) {
-      failed = true;
-    }
-    if (store.assetTimeline !== state) return;
-    // A library-first visit may never load the global timeline. Consume the
-    // same host whitelist with this detail response; missing metadata stays closed.
-    if (!failed) store.realUsageKinds = realUsageKinds;
-    store.assetTimeline = { assetId: id, items, loading: false, failed };
     NS.notify();
   };
 
@@ -958,8 +763,8 @@
     let items = [];
     let failed = false;
     try {
-      const result = await api.call('recall.assets.adoptionReceipts', { assetId: id });
-      items = (result && result.receipts) || [];
+      const result = await api.call('cognition.assets.usage.list', { assetId: id });
+      items = (result && result.items) || [];
     } catch (error) {
       failed = true;
     }
@@ -1047,37 +852,6 @@
     }
     if (changed) NS.notify();
   }
-
-  /** 资产详情的会话类证据 + 使用记录事件的 cid 一起补标题（使用记录要「可定位
-   *  会话」）。版本快照里的证据一并纳入——与 kse 摘要同一处坑：
-   *  历史版本的引用此前从没拉过。 */
-  NS.loadConversationTitles = async function loadConversationTitles(assetId) {
-    const id = String(assetId || '');
-    const ids = [];
-    const asset = store.assets.find((a) => String(a.id) === id);
-    if (asset) {
-      for (const ref of asset.evidenceRefs || []) {
-        if (String(ref && ref.kind || '') === 'conversation') ids.push(String(ref.id || ''));
-      }
-    }
-    if (store.assetVersions && String(store.assetVersions.assetId || '') === id) {
-      for (const version of store.assetVersions.versions || []) {
-        for (const ref of (version.snapshot && version.snapshot.evidenceRefs) || []) {
-          if (String(ref && ref.kind || '') === 'conversation') ids.push(String(ref.id || ''));
-        }
-      }
-    }
-    const timeline = store.assetTimeline;
-    const proofItems = timeline && String(timeline.assetId || '') === id
-      && !timeline.loading && !timeline.failed && Array.isArray(timeline.items)
-      ? timeline.items : store.proofs;
-    for (const proof of proofItems || []) {
-      const refs = (proof && proof.refs) || {};
-      if (id && String(refs.assetId || '') !== id) continue;
-      if (refs.conversationId) ids.push(String(refs.conversationId));
-    }
-    await fetchConversationTitles(ids);
-  };
 
   /** 按 id 批量补（候选详情/整理页用，与 loadKstarEpisodeSummariesByIds 同形）：
    *  只收会话类引用，其余 kind 由解析器各自处理。 */
@@ -1208,7 +982,7 @@
     if (!failed) NS.notify();
   };
 
-  /** 进候选详情：依据链的采用证据按目标方法补拉（`recall.assets.adoptionReceipts`，
+  /** 进候选详情：依据链的采用证据按目标方法补拉（`cognition.assets.usage.list`，
    *  与资产详情「实际采用记录」同一个只读口、同一份缓存）；同次任务的复盘摘要
    *  可能不在候选的引用里（在 learningProvenance.episodeId 上），这里补上。 */
   NS.onChange(() => {
@@ -1260,7 +1034,7 @@
         target = Object.assign({}, target, { activityView: 'done', activityDone: '1' });
       }
       if (target.candCreate) target = Object.assign({}, target, { candCreate: '' });
-      const merged = Object.assign({ name: 'overview', category: '', assetId: '', objectId: '', skillId: '', candidateId: '', approvalId: '', moduleId: '', recordId: '', recordVersion: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', taskFailedOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', manage: '', activityDone: '' }, target);
+      const merged = Object.assign({ name: 'ontology', category: '', assetId: '', objectId: '', skillId: '', candidateId: '', approvalId: '', moduleId: '', recordId: '', recordVersion: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', taskFailedOpen: '', kstarEpisodeId: '', candCreate: '', manage: '', activityDone: '' }, target);
       // 旧「我的认知」深链归一：资产 id 与对象 id 同源，统一交给本体工作台定位记录。
       if (merged.name === 'overview') {
         merged.name = 'ontology';
@@ -1335,20 +1109,12 @@
       '检测到与现有资产高度相似——确认是新条目，还是同一条的修订（改为更新）。'],
     recall_candidate_changed_during_confirmation: ['cognition.candidate_error_changed_during_confirmation',
       '确认过程中这条候选被改动过，当前内容可能已更新。请重新核对后再确认。'],
-    recall_candidate_related_group_unavailable: ['cognition.candidate_error_related_group_unavailable',
-      '这条建议当前没有可合并的多条旧内容，或所属整理任务暂时不能重新核对。内容没有改动，请刷新后按当前状态重试。'],
-    recall_candidate_old_content_plan: ['cognition.candidate_error_old_content_pending',
-      '旧内容整理方案还有需要你核对的内容；先打开方案处理，再保存这条建议。'],
-    plan_needs_review: ['cognition.candidate_error_old_content_pending',
-      '旧内容整理方案还有需要你核对的内容；先打开方案处理，再保存这条建议。'],
-    plan_blocked: ['cognition.candidate_error_old_content_pending',
-      '旧内容整理方案还有需要你核对的内容；先打开方案处理，再保存这条建议。'],
-    plan_executing: ['cognition.candidate_error_old_content_pending',
-      '旧内容整理方案还有需要你核对的内容；先打开方案处理，再保存这条建议。'],
     recall_candidate_content_too_long: ['cognition.candidate_error_content_too_long',
       '内容太长，先精简后再保存。'],
     two_homes_target_retired: ['cognition.candidate_error_two_homes_retired',
       '资产库已退役：新知识只能保存到本体或 SKILL，这条旧资产候选不能再确认。'],
+    skill_candidate_requires_user_confirmation: ['cognition.skill_candidate_requires_confirmation',
+      'SKILL 正文需要你亲自确认，夜间不会自动写入。'],
     ontology_meaning_unresolved: ['cognition.ontology_meaning_unresolved',
       '本体建议仍有未明确的含义，本次没有保存。请核对“价值与不确定性”，明确说明后保存修改并重新核对建议。'],
     recall_capture_not_review_ready: ['cognition.candidate_error_capture_not_review_ready',
@@ -1381,22 +1147,6 @@
     return entry ? T(entry[0], entry[1]) : '';
   };
 
-  /* 多条关联内容归并的逐条原因（主进程返回稳定码）。合并/重判都是可重试的
-   * 写动作，原因必须逐条说清，不能只报一句"失败"。 */
-  const RELATED_MERGE_REASON_TEXTS = {
-    not_found: ['cognition.formation_related_reason_not_found', '这条内容已经不在了'],
-    not_mutable: ['cognition.formation_related_reason_not_mutable', '这条内容当前不在生效状态'],
-    already_merged: ['cognition.formation_related_reason_already_merged', '这条内容已经并入其他条目'],
-    type_mismatch: ['cognition.formation_related_reason_type_mismatch', '内容类型不一致'],
-    boundary_mismatch: ['cognition.formation_related_reason_boundary_mismatch', '作用范围或使用授权不一致'],
-    version_conflict: ['cognition.formation_related_reason_version_conflict', '判断后内容已有新版本'],
-    merge_failed: ['cognition.formation_related_reason_merge_failed', '合并没有完成'],
-  };
-  NS.relatedMergeReasonText = function relatedMergeReasonText(reason) {
-    const entry = RELATED_MERGE_REASON_TEXTS[String(reason || '')];
-    return entry ? T(entry[0], entry[1]) : T('cognition.formation_related_reason_unknown', '当前无法合并');
-  };
-
   /** 把 IPC 失败体（{code, error, blockRule, promotionReasons}）翻成给用户看的话。 */
   NS.recallErrorText = function recallErrorText(result) {
     const code = String((result && result.code) || '');
@@ -1414,9 +1164,6 @@
     }
     if (code === 'baseline_changed') {
       return T('cognition.ontology_baseline_changed', '本体版本发生变化，本次没有保存，原建议保留。请核对目标记录及关联内容，再点击“重新核对关联建议”。');
-    }
-    if (code === 'stock_organization_baseline_changed') {
-      return T('cognition.stock_baseline_changed', '整理依据发生变化，本次没有保存，原建议保留。请核对当前内容、在用版本、来源及关联记录后更新建议。');
     }
     if (code === 'ontology_meaning_unresolved') {
       return T('cognition.ontology_meaning_unresolved', '本体建议仍有未明确的含义，本次没有保存。请核对“价值与不确定性”，明确说明后保存修改并重新核对建议。');
@@ -1575,7 +1322,7 @@
         return confirmedPromotion({ candidate, ontologyHandoff: handoff }, candidateId);
       }
       if (String(candidate?.id || '') !== String(candidateId) || candidate.status !== 'confirmed' || !candidate.promotedAssetId) return null;
-      const saved = await api.call('recall.assets.read', { assetId: candidate.promotedAssetId });
+      const saved = await api.call('cognition.assets.read', { assetId: candidate.promotedAssetId });
       return confirmedPromotion({ candidate, asset: saved?.asset }, candidateId);
     } catch {
       return null;
@@ -1591,31 +1338,6 @@
     }
     return asset;
   }
-
-  function oldContentUndoErrorText(code) {
-    const value = String(code || '');
-    if (value.includes('changed_since')) return T('cognition.old_content_plan_undo_changed', '内容在处理后被修改过');
-    if (value.includes('referenced_since')) return T('cognition.old_content_plan_undo_referenced', '处理后有新的内容引用了它');
-    if (value.includes('asset_purged')) return T('cognition.old_content_plan_undo_purged', '内容已被彻底清除');
-    if (value.includes('asset_missing') || value.includes('version unavailable'))
-      return T('cognition.old_content_plan_undo_missing', '处理前的版本已不可用');
-    return T('cognition.old_content_plan_error_generic', '这项没有完成');
-  }
-  function oldContentUnitErrorText(code) {
-    const value = String(code || '');
-    if (value.includes('baseline_changed')) return T('cognition.old_content_plan_error_baseline', '内容已变化，需要重新核对');
-    if (value.includes('asset_missing') || value.includes('asset_inactive'))
-      return T('cognition.old_content_plan_error_unreadable', '内容不可读或状态不可处理');
-    if (value.includes('merge_body_not_contained'))
-      return T('cognition.old_content_plan_error_not_contained', '无法证明合并后覆盖全部来源');
-    if (value.includes('merge_condition_mismatch') || value.includes('merge_boundary'))
-      return T('cognition.old_content_plan_error_boundary', '类型、范围或适用条件不一致');
-    if (value.includes('referenced')) return T('cognition.old_content_plan_error_referenced', '仍被其他内容引用，不能删除');
-    if (value.includes('unresolved_open')) return T('cognition.old_content_plan_error_unresolved', '还没选择处理方式');
-    if (value.includes('single_asset_action')) return T('cognition.old_content_plan_error_single', '这项只能按单条内容处理');
-    return T('cognition.old_content_plan_error_generic', '这项没有完成');
-  }
-  NS.oldContentUnitErrorText = oldContentUnitErrorText;
 
   const actions = {
     /** 资产编辑按需加载可读的 Agent / 工作空间名称。目录失败不阻断正文
@@ -1651,18 +1373,6 @@
       const activityOperation = activityRoute ? NS.activityController?.beginDecision() : undefined;
       const candidate = store.candidates.find((c) => c.id === candidateId);
       if (!candidate) return;
-      if (candidate.contentOrganization) {
-        if (formValues?.outputs) await api.call('recall.candidates.organization.update', { candidateId, outputs: formValues.outputs });
-        const result = await api.call('recall.candidates.promote', { candidateId, organizationOutputs: formValues?.outputs || candidate.contentOrganization.draft.outputs });
-        const receipt = result.candidate?.organizationReceipt;
-        if (!receipt || receipt.assets?.length !== candidate.contentOrganization.draft.outputs.length)
-          throw new Error(T('cognition.activity_draft_missing', '没有读到保存后的候选，请刷新后核对。'));
-        NS.activityController?.clearDraft?.(candidateId);
-        await NS.reload();
-        if (activityOperation) NS.activityController.afterDecision(candidateId, false, activityOperation);
-        toast(T('cognition.organization_saved', '整组内容已保存，原条目已归档。'), 'success');
-        return;
-      }
 
       // Keep the user's edits available for alternate decisions later in this
       // flow (for example, changing a similar new item into an update). The
@@ -1732,27 +1442,14 @@
         }
         return payload;
       };
-      const finalize = async (mode, options = {}) => {
-        return api.call('recall.candidates.finalize', {
-          candidateId,
-          mode,
-          ...(options.forceCreateSimilar ? { forceCreateSimilar: true } : {}),
-          ...(candidate.risk === 'high' ? { riskAcknowledged: true } : {}),
-          ...(options.confirmBaselineVersion ? { confirmBaselineVersion: options.confirmBaselineVersion } : {}),
-        });
-      };
       let result;
       try {
-        if (candidate.oldContentPlanId) {
-          result = await finalize('old_then_new', { confirmBaselineVersion });
-        } else {
-          result = await promote(false, confirmBaselineVersion);
-        }
+        result = await promote(false, confirmBaselineVersion);
       } catch (error) {
         // 版本冲突：这条资产在确认前被改过——**这次没有
         // 生效**（不是部分生效、更不是静默覆盖）。把结构化冲突摆到页面上，按
         // 当前在用版重新展示差异并等用户显式重新确认；不自动重试。
-        if (['baseline_changed', 'stock_organization_baseline_changed'].includes(error?.code)) {
+        if (error?.code === 'baseline_changed') {
           const message = NS.recallErrorText(error);
           const states = store.formationRechecks || (store.formationRechecks = {});
           if (candidate.ontologyFormation) states[candidateId] = { running: false, error: message, completed: false };
@@ -1796,14 +1493,7 @@
             choice = await confirmUser(T('cognition.candidate_similar_asset_confirm', '检测到与现有资产高度相似（{info}）。确认 = 保存为新条目；取消 = 改为对它的更新。', { info })) ? 'create' : 'update';
           }
           if (choice === 'create') {
-            if (candidate.oldContentPlanId) {
-              result = await finalize('old_then_new', {
-                forceCreateSimilar: true,
-                ...(confirmBaselineVersion ? { confirmBaselineVersion } : {}),
-              });
-            } else {
-              result = await promote(true);
-            }
+            result = await promote(true);
           } else if (choice === 'update') {
             const match = String(error.message || '').match(/^similar asset ([A-Za-z0-9-]+)/);
             const targetAssetId = match ? match[1] : '';
@@ -1842,7 +1532,6 @@
         return;
       }
       result = Object.assign({}, promotionResult, confirmed);
-      invalidateOldContentPlan(candidate.oldContentPlanId);
       // 存量候选没有记录任务当时的版本（`versionCheckSkipped`）：主进程没有可
       // 核对的对象，这次确认照常生效——但必须如实说清"无法核对改进对象"，绝不
       // 假装核过。这条只出现在确认成功的返回体上。
@@ -1915,590 +1604,7 @@
       if (activityOperation) NS.activityController.afterDecision(candidateId, action === 'defer', activityOperation);
       NS.notify();
     },
-    /** 多条关联内容的一次性处置：把这些旧内容并成一份后重新核对，或保留全部。
-     *  合并前用共享确认弹窗说清"其余条目会归档"；服务端先整体预检，任何冲突
-     *  零写入并逐条回报原因——这里只翻译与反馈，不重做归并判定。 */
-    async resolveRelatedFormation(candidateId, action, targetAssetId) {
-      const candidate = store.candidates.find(c => String(c.id) === String(candidateId));
-      if (!candidate) throw new Error(T('cognition.candidate_error_not_found', '这条候选已经不在了，可能已被处理或已过期。'));
-      const relatedAssets = ((candidate.formationComparison && candidate.formationComparison.relatedAssets) || [])
-        .map(item => (store.assets || []).find(asset => String(asset.id) === String(item.assetId) && asset.status === 'active'))
-        .filter(Boolean);
-      // 已归并但重判失败后的重试：沿用原目标，不再二次确认归并（资产不会再次写入）。
-      const retrying = action === 'merge' && candidate.relatedResolution?.action === 'merged';
-      const effectiveTargetId = targetAssetId || (retrying ? String(candidate.relatedResolution.targetAssetId || '') : '');
-      if (action === 'merge' && !retrying) {
-        const target = relatedAssets.find(asset => String(asset.id) === String(effectiveTargetId || ''));
-        if (!target) throw new Error(T('cognition.formation_related_target_required', '请选择要保留的旧内容，再合并。'));
-        const archive = relatedAssets.filter(asset => String(asset.id) !== String(target.id));
-        const confirmed = await confirmUser(T('cognition.formation_related_merge_confirm', '将保留「{target}」，其余 {count} 条旧内容的版本并入它并归档，然后按合并后的内容重新核对这条建议。确认合并？', {
-          target: String(target.title || target.id), count: String(archive.length),
-        }), true);
-        if (!confirmed) return null;
-      }
-      const result = await api.call('recall.candidates.resolveRelated', {
-        candidateId, action, ...(effectiveTargetId ? { targetAssetId: effectiveTargetId } : {}),
-      });
-      const updated = result && result.candidate;
-      if (updated && updated.id) {
-        const index = store.candidates.findIndex(c => String(c.id) === String(updated.id));
-        if (index >= 0) store.candidates[index] = updated;
-        else store.candidates.push(updated);
-      }
-      const receipts = Array.isArray(result && result.receipts) ? result.receipts : [];
-      const failed = receipts.filter(row => row && row.status !== 'merged');
-      const mergedCount = receipts.filter(row => row && row.status === 'merged').length;
-      if (action === 'keep') {
-        toast(T('cognition.formation_related_kept_toast', '已记录：保留全部旧内容，不合并。'));
-      } else if (result && result.resolved === false) {
-        const reasons = [...new Set(failed.map(row => NS.relatedMergeReasonText(row.reason)))];
-        await alertUser(T('cognition.formation_related_conflict', '这次没有合并，旧内容保持不变。{reasons}', {
-          reasons: reasons.length ? reasons.join('；') : T('cognition.formation_related_reason_unknown', '当前无法合并'),
-        }));
-      } else if (failed.length) {
-        toast(T('cognition.formation_related_partial', '已合并 {n} 条，仍有条目没有归并；可重新核对后再处理。', { n: String(mergedCount) }), 'warning');
-      } else if (result && result.reformation && result.reformation.status === 'failed') {
-        await alertUser(T('cognition.formation_related_reformation_toast_failed', '旧内容已合并，但重新核对没有完成；这条旧建议仍保留在待处理中，可以重试。'));
-      } else if (mergedCount) {
-        toast(T('cognition.formation_related_merge_done', '已合并 {n} 条旧内容，正在按合并后的内容重新核对。', { n: String(mergedCount) }));
-      } else {
-        toast(T('cognition.formation_related_merged_toast', '已按当前内容重新核对这条建议。'));
-      }
-      // 归并会归档来源条目并改写目标版本链：缓存必须失效，列表按真实状态重画。
-      if (action === 'merge') store.assetVersions = null;
-      NS.notify();
-      await NS.reload();
-      return result;
-    },
-    async reviseOldContentPlan(candidateId, op) {
-      const candidate = store.candidates.find(c => String(c.id) === String(candidateId));
-      if (!candidate?.oldContentPlanId || !candidate.oldContentPlanRevision)
-        throw new Error(T('cognition.old_content_plan_edit_failed', '方案没有更新，请刷新后重试。'));
-      await api.call('recall.oldContent.plan.update', {
-        planId: candidate.oldContentPlanId, expectedRevision: candidate.oldContentPlanRevision, ops: [op],
-      });
-      const read = await api.call('recall.candidates.read', { candidateId });
-      const updated = read && read.candidate;
-      if (updated && updated.id) {
-        const index = store.candidates.findIndex(c => String(c.id) === String(updated.id));
-        if (index >= 0) store.candidates[index] = updated;
-        else store.candidates.push(updated);
-      }
-      NS.notify();
-      return updated;
-    },
-    async keepOldContentItem(candidateId, itemId) {
-      await this.reviseOldContentPlan(candidateId, { op: 'keep_item', itemId });
-      toast(T('cognition.old_content_plan_keep_done', '已改为保留，不执行该项。'));
-    },
-    async keepOldContentUnresolved(candidateId) {
-      await this.reviseOldContentPlan(candidateId, { op: 'keep_unresolved' });
-      toast(T('cognition.old_content_plan_keep_unresolved_done', '未决项已改为保留，方案可以执行。'));
-    },
-    async reviseOldContentPlanById(planId, op) {
-      const plan = store.oldContentPlanDetails?.[planId]?.plan;
-      if (!plan?.id) throw new Error(T('cognition.old_content_plan_edit_failed', '方案没有更新，请刷新后重试。'));
-      const result = await api.call('recall.oldContent.plan.update', {
-        planId, expectedRevision: plan.revision, ops: [op],
-      });
-      applyOldContentPlanResult(result?.plan);
-      await loadBlocks(['oldContentPlans', 'candidates'], true);
-      NS.notify();
-      return result?.plan;
-    },
-    /** Merge bodies come from the model; a person can rewrite the wording before
-     *  executing. The host re-validates and marks the body as user-authored. */
-    async editOldContentMergeBody(planId, itemId, statement) {
-      const plan = store.oldContentPlanDetails?.[planId]?.plan;
-      const item = (plan?.items || []).find(row => row.itemId === itemId);
-      if (!plan?.id || !item)
-        throw new Error(T('cognition.old_content_plan_edit_failed', '方案没有更新，请刷新后重试。'));
-      const next = String(statement || '').trim();
-      if (!next) {
-        toast(T('cognition.old_content_plan_edit_merge_empty', '合并正文不能为空。'), 'warning');
-        return null;
-      }
-      if (next === item.merged?.statement) {
-        toast(T('cognition.old_content_plan_edit_merge_unchanged', '合并正文没有变化。'));
-        return null;
-      }
-      const result = await api.call('recall.oldContent.plan.update', {
-        planId, expectedRevision: plan.revision, ops: [{ op: 'edit_merge_body', itemId, statement: next }],
-      });
-      applyOldContentPlanResult(result?.plan);
-      await loadBlocks(['oldContentPlans', 'candidates'], true);
-      NS.notify();
-      toast(T('cognition.old_content_plan_edit_merge_saved', '合并正文已更新，将按这段内容执行。'));
-      return result?.plan;
-    },
-    async resolveOldContentUnresolved(planId, itemId, resolution) {
-      const plan = store.oldContentPlanDetails?.[planId]?.plan;
-      if (!plan?.id) throw new Error(T('cognition.old_content_plan_edit_failed', '方案没有更新，请刷新后重试。'));
-      const result = await api.call('recall.oldContent.plan.resolve', {
-        planId, expectedRevision: plan.revision, resolutions: [{ itemId, resolution }],
-      });
-      applyOldContentPlanResult(result?.plan);
-      await loadBlocks(['oldContentPlans', 'candidates'], true);
-      NS.notify();
-      const kind = resolution === 'keep' ? 'keep' : resolution.kind;
-      toast(kind === 'merge' ? T('cognition.old_content_plan_resolved_merge', '已选择合并目标，方案已更新。')
-        : kind === 'archive' ? T('cognition.old_content_plan_resolved_archive', '已选择归档，方案已更新。')
-          : T('cognition.old_content_plan_resolved_keep', '已选择保留，方案已更新。'));
-      return result?.plan;
-    },
-    async keepOldContentUnresolvedByPlan(planId) {
-      await this.reviseOldContentPlanById(planId, { op: 'keep_unresolved' });
-      toast(T('cognition.old_content_plan_keep_unresolved_done', '未决项已改为保留，方案可以执行。'));
-    },
-    async finalizeOldContentOnly(candidateId) {
-      const payload = await api.call('recall.candidates.finalize', { candidateId, mode: 'old_only' });
-      if (payload?.ok === false) {
-        await alertUser(payload.error?.message || T('cognition.old_content_plan_finalize_failed', '处理没有完成：{reason}', {
-          reason: T('cognition.old_content_plan_error_generic', '这项没有完成'),
-        }));
-        return payload;
-      }
-      const updated = payload?.candidate;
-      if (updated?.id) {
-        const index = store.candidates.findIndex(c => String(c.id) === String(updated.id));
-        if (index >= 0) store.candidates[index] = updated;
-        else store.candidates.push(updated);
-      }
-      store.assetVersions = null;
-      invalidateOldContentPlan(payload?.plan?.id || store.candidates.find(c => String(c.id) === String(candidateId))?.oldContentPlanId);
-      await loadBlocks(['oldContentPlans', 'candidates'], true);
-      NS.notify();
-      toast(T('cognition.old_content_plan_old_only_done', '旧内容已处理；这条建议仍保留，稍后可以继续保存。'));
-      return payload;
-    },
-    async retryOldContentNew(candidateId) {
-      const candidate = store.candidates.find(c => String(c.id) === String(candidateId));
-      if (candidate?.risk === 'high') {
-        const ok = await confirmUser(T('cognition.candidate_high_risk_confirm', '这是高风险资产变更。确认继续保存吗？'));
-        if (!ok) return undefined;
-      }
-      const conflict = store.candidateVersionConflict
-        && String(store.candidateVersionConflict.candidateId) === String(candidateId)
-        ? store.candidateVersionConflict : null;
-      const payload = await api.call('recall.candidates.finalize', {
-        candidateId, mode: 'new_only',
-        ...(candidate?.risk === 'high' ? { riskAcknowledged: true } : {}),
-        ...(conflict?.currentVersion ? { confirmBaselineVersion: String(conflict.currentVersion) } : {}),
-      });
-      store.candidateVersionConflict = null;
-      invalidateOldContentPlan(store.candidates.find(c => String(c.id) === String(candidateId))?.oldContentPlanId);
-      await NS.reload();
-      const saved = payload?.promotion?.candidate?.status === 'confirmed';
-      toast(saved ? T('cognition.old_content_plan_new_retry_done', '新内容已保存。')
-        : T('cognition.manual_save_unconfirmed', '内容已提交，暂时无法确认正式保存结果。请打开这条记录核对状态，不必重复提交。'),
-      saved ? 'success' : 'warning');
-      return payload;
-    },
-    async undoOldContentPlan(planId) {
-      const preview = await api.call('recall.oldContent.plan.undoPreview', { planId });
-      const detail = preview?.preview || null;
-      const blockers = Array.isArray(detail?.blockers) ? detail.blockers : [];
-      if (blockers.length) {
-        await alertUser(T('cognition.old_content_plan_undo_blocked', '现在不能撤销：{reasons}', {
-          reasons: blockers.map(oldContentUndoErrorText).join('；'),
-        }));
-        return preview;
-      }
-      const effects = Array.isArray(detail?.effects) ? detail.effects : [];
-      const ok = await confirmUser(T('cognition.old_content_plan_undo_confirm',
-        '撤销会把 {n} 条旧内容恢复到处理前的状态，并保留本次版本历史。继续？',
-        { n: String(effects.length) }));
-      if (!ok) return null;
-      const result = await api.call('recall.oldContent.plan.undo', { planId, token: detail?.token });
-      if (result?.ok === false) {
-        await alertUser(T('cognition.old_content_plan_undo_blocked', '现在不能撤销：{reasons}', {
-          reasons: (result.blockers || []).map(oldContentUndoErrorText).join('；'),
-        }));
-        return result;
-      }
-      applyOldContentPlanResult(result?.plan);
-      await loadBlocks(['oldContentPlans', 'candidates'], true);
-      NS.notify();
-      toast(T('cognition.old_content_plan_undo_done', '已撤销本次旧内容整理。'));
-      return result;
-    },
-    async executeOldContentPlan(planId, itemIds) {
-      const plan = store.oldContentPlanDetails?.[planId]?.plan;
-      if (!plan?.id) throw new Error(T('cognition.old_content_plan_edit_failed', '方案没有更新，请刷新后重试。'));
-      const result = await api.call('recall.oldContent.plan.execute', {
-        planId, expectedRevision: plan.revision, itemIds,
-      });
-      applyOldContentPlanResult(result?.plan);
-      await loadBlocks(['oldContentPlans', 'candidates'], true);
-      NS.notify();
-      const rows = Array.isArray(result?.results) ? result.results : [];
-      const failed = rows.filter(row => row.status === 'failed');
-      if (failed.length) {
-        await alertUser(T('cognition.old_content_plan_execute_partial', '已处理 {done} 项，{failed} 项没有完成：{reasons}', {
-          done: String(rows.filter(row => row.status !== 'failed').length),
-          failed: String(failed.length),
-          reasons: failed.map(row => oldContentUnitErrorText(row.code)).join('；'),
-        }));
-      } else {
-        toast(T('cognition.old_content_plan_execute_done', '已执行选中的 {n} 项。', { n: String(rows.length) }));
-      }
-      return result;
-    },
-    async rateProof(proofId, feedback, extra) {
-      const busy = store.proofRatingsBusy || (store.proofRatingsBusy = {});
-      if (busy[proofId]) return;
-      busy[proofId] = true;
-      try {
-      const details = Object.assign({}, extra || {});
-      const result = await api.call('recall.proofs.effectiveness.feedback', Object.assign({ transferProofId: proofId, feedback }, details));
-      toast(result?.proof?.outcome === 'insufficient_evidence'
-        ? T('cognition.effect_insufficient', '评价已记录；证据不足，未提升验证程度。') : T('cognition.proof_rating_done', '已记下这次评价'));
-      await NS.reload();
-      return result;
-      } finally { delete busy[proofId]; }
-    },
-    async assetAction(assetId, action) {
-      const channels = {
-        pause: 'recall.assets.pause', resume: 'recall.assets.resume',
-        archive: 'recall.assets.archive', restore: 'recall.assets.restore',
-        delete: 'recall.assets.delete', purge: 'recall.assets.purge',
-      };
-      const channel = channels[action];
-      if (!channel) return;
-      const dangerCopy = {
-        delete: T('cognition.asset_delete_confirm', '删除会从资产列表移除该资产，但保留历史；确认删除？'),
-        purge: T('cognition.asset_purge_confirm', '彻底清除会删除全部历史与证据，且不可恢复。确认清除？'),
-      };
-      if (dangerCopy[action]) {
-        const ok = await confirmUser(dangerCopy[action], true);
-        if (!ok) return;
-      }
-      requireLibraryAsset(assetId, { pause: ['active'], resume: ['paused'], restore: ['archived', 'deleted'], purge: ['deleted'] }[action] || ['active', 'paused']);
-      await api.call(channel, { assetId });
-      // 删除反馈说明当前保留期；恢复资格仍以服务端记录为准。
-      toast(action === 'delete'
-        ? T('cognition.asset_delete_done_retention', '已删除，30 天内可在「已删除」中恢复')
-        : T('cognition.asset_action_done', '已完成'));
-      if (action === 'delete' || action === 'purge') router.go({ name: 'overview' });
-      await NS.reload();
-    },
-    /** 选用历史版本为在用版：切指针不产生新版本号。 */
-    async selectAssetVersion(assetId, version) {
-      requireLibraryAsset(assetId);
-      await api.call('recall.assets.versions.select', { assetId, version });
-      toast(T('cognition.asset_version_selected', '已选用 v{n}', { n: String(version) }));
-      store.assetVersions = null;
-      await NS.reload();
-    },
-    /** 维护只检查并生成建议；不改资产、候选或历史。 */
-    async runMaintenance() {
-      store.cleanupReports = { loading: true, reports: (store.cleanupReports && store.cleanupReports.reports) || [] };
-      NS.notify();
-      try {
-        const result = await api.call('recall.maintenance.run', {});
-        const run = (result && result.inspection) || null;
-        const report = (result && result.cleanup) || null;
-        toast(T('cognition.maint_run_done', '检查完成：发现 {findings} 条 · 整理建议 {uncertain} 项；没有修改内容', {
-          findings: String(((run && run.findings) || []).length),
-          applied: String(((report && report.items) || []).filter((item) => item.status === 'applied').length),
-          uncertain: String(((report && report.uncertain) || []).length),
-        }));
-        store.cleanupReports = { loading: false, stale: true, reports: [] };
-      } catch (error) {
-        store.cleanupReports = { loading: false, stale: true, reports: [] };
-        throw error;
-      }
-      await NS.reload();
-    },
-    /** 「已删除」列表按需拉：保留期剩余天数由服务端现算。 */
-    async loadDeletedAssets(force = false) {
-      if (!force && store.deletedAssets && !store.deletedAssets.stale) return;
-      store.deletedAssets = { loading: true, items: (store.deletedAssets && store.deletedAssets.items) || [], total: (store.deletedAssets && store.deletedAssets.total) || 0, error: undefined };
-      NS.notify();
-      let items = [];
-      let total = 0;
-      let error;
-      // 失败置 stale——「没读到」不得伪装成
-      // 「没有」后被判重挡死；置 stale 后守卫放行，用户可点重试或下次进页自愈。
-      try {
-        const result = await api.call('recall.assets.deleted.list', { limit: 200 });
-        items = (result && result.items) || [];
-        total = Number(result && result.total) || items.length;
-      } catch (failure) {
-        items = [];
-        total = 0;
-        error = (failure && failure.message) || T('cognition.deleted_read_failed', '已删除列表读取失败，请重试。');
-      }
-      store.deletedAssets = { loading: false, items, total, stale: !!error, ...(error ? { error } : {}) };
-      NS.notify();
-    },
-    /** 保留期内的「立即彻底删除」入口。 */
-    async purgeDeletedAsset(assetId) {
-      await api.call('recall.assets.deleted.purgeNow', { assetId: String(assetId || '') });
-      toast(T('cognition.deleted_purged', '已彻底删除：内容与记录一并清除，不可恢复'));
-      store.deletedAssets = { loading: false, stale: true, items: (store.deletedAssets && store.deletedAssets.items) || [], total: (store.deletedAssets && store.deletedAssets.total) || 0 };
-      await NS.reload();
-    },
-    /** 巡检开关：关掉之后不再自动运行；
-     *  手动触发不受影响（那是用户自己要的）。
-     *  opts.silent：自动维护总开关联动时用——不弹自己的 toast（总开关已有
-     *  统一反馈），数据照常置 stale 供「最近检查」行刷新。 */
-    async setInspectionEnabled(enabled, opts = {}) {
-      await api.call('recall.inspection.settings.set', { enabled: Boolean(enabled) });
-      if (!opts.silent) {
-        toast(enabled
-          ? T('cognition.inspection_switch_on_toast', '已开启定期检查')
-          : T('cognition.inspection_switch_off_toast', '已关闭定期检查'));
-      }
-      store.inspection = { loading: false, stale: true, settings: (store.inspection && store.inspection.settings) || null, latestRun: (store.inspection && store.inspection.latestRun) || null };
-      await NS.reload();
-    },
-    /** 手动跑一轮巡检（与开关无关）。 */
-    async runInspection() {
-      await api.call('recall.inspection.run', {});
-      const result = await api.call('recall.inspection.list', { limit: 1 });
-      const run = ((result && result.runs) || [])[0] || null;
-      toast(T('cognition.inspection_done', '巡检完成：发现 {n} 条待处理', { n: String(((run && run.findings) || []).length) }));
-      store.inspection = { loading: false, stale: true, settings: (store.inspection && store.inspection.settings) || null, latestRun: run };
-      await NS.reload();
-    },
-    /** 逐项回滚：报告项自带的锚点就是回滚入口。 */
-    async rollbackCleanupItem(assetId, version) {
-      await api.call('recall.assets.rollback', { assetId, version });
-      toast(T('cognition.cleanup_rolled_back', '已回滚到整理前的内容（生成新版本）'));
-      store.cleanupReports = { loading: false, stale: true, reports: (store.cleanupReports && store.cleanupReports.reports) || [] };
-      await NS.reload();
-    },
-    /** 拿不准项的处置：只给意见，不执行动作（当初就是因为拿不准才没动手）。 */
-    async decideCleanupItem(reportId, assetId, decision) {
-      await api.call('cognition.inbox.resolve', { id: `cleanup:${reportId}:${assetId}`, action: decision });
-      toast(decision === 'reject'
-        ? T('cognition.cleanup_decided_dismissed', '已标记不管，从清单移走')
-        : T('cognition.cleanup_decided_deferred', '已放到回头再看'));
-      store.cleanupReports = { loading: false, stale: true, reports: (store.cleanupReports && store.cleanupReports.reports) || [] };
-      await NS.reload();
-    },
-    /** 真删单个版本：物理移除该版本记录；引用它的已确认注入
-     *  在服务端冻结内容副本后继续可用。危险操作，双按钮确认。 */
-    async deleteAssetVersion(assetId, version) {
-      const ok = await confirmUser(T('cognition.asset_version_delete_confirm',
-        '永久删除 v{n}，不可恢复。引用过它的已确认注入会继续使用保留的内容副本。确认删除？', { n: String(version) }), true);
-      if (!ok) return;
-      requireLibraryAsset(assetId);
-      await api.call('recall.assets.versions.delete', { assetId, version });
-      toast(T('cognition.asset_version_deleted', '已删除 v{n}', { n: String(version) }));
-      if (String(store.route.assetVersionId || '') === String(version)) {
-        router.go({ name: 'overview', assetId: String(store.route.assetId || ''), assetVersionId: '' }, { replace: true });
-      }
-      store.assetVersions = null;
-      await NS.reload();
-    },
-    /** 基于某一版修改：编辑入口在版本行；历史版
-     *  先设为在用（select 通道，切指针不产新版本），再进入编辑——"切回+
-     *  编辑"合一步，每个版本都能成为编辑起点。 */
-    async editFromVersion(assetId, version) {
-      const asset = requireLibraryAsset(assetId);
-      if (String(asset.activeVersion || asset.version) !== String(version)) {
-        await api.call('recall.assets.versions.select', { assetId, version });
-        toast(T('cognition.asset_version_selected', '已选用 v{n}', { n: String(version) }));
-        store.assetVersions = null;
-        await NS.reload();
-      }
-      router.go({ name: 'overview', assetId, assetVersionId: '', assetVersionDiff: '', assetEdit: '1' }, { replace: true });
-    },
-    /** 手动编辑资产：改动自己写的话不该以"系统先
-     *  产候选"为前提。与现值逐字段比对，无实际修改不提交——后端没有内容
-     *  等价检查，相同内容也会 bump 出空版本。 */
-    async editAsset(assetId) {
-      const card = document.querySelector('.ca-detail-expand .ca-asset-edit') || document.querySelector('.ca-library-detail:not(.is-mirror) .ca-asset-edit') || document.querySelector('.ca-asset-edit');
-      if (!card) return;
-      const asset = requireLibraryAsset(assetId);
-      const editDraft = (store.assetEditDrafts || {})[String(assetId)] || {};
-      const raw = (name) => { const el = card.querySelector(`[data-f="${name}"]`); return el ? String(el.value || '').trim() : ''; };
-      const splitList = (text) => (text ? String(text).split(/[、;；,，\n]/).map((s) => s.trim()).filter(Boolean) : []);
-      const reviewBase = editDraft.baseReviewDetails;
-      const originalConditionText = (field) => (Array.isArray(reviewBase?.[field]) ? reviewBase[field].join('、').trim() : undefined);
-      const conditionValue = (name, field) => {
-        if (!card.querySelector(`[data-f="${name}"]`)) return reviewBase?.[field] || asset[field] || [];
-        // Existing prose can contain punctuation that is also the entry
-        // separator. An untouched display string must preserve its exact array.
-        if (originalConditionText(field) === raw(name)) return [...reviewBase[field]];
-        return splitList(raw(name));
-      };
-      const payload = {
-        ...(card.querySelector('[data-f="contentCategory"]') ? { contentCategory: raw('contentCategory') } : {}),
-        title: raw('title'),
-        statement: raw('statement'),
-        ...(card.querySelector('[data-f="value"]') ? { value: raw('value') } : {}),
-        applicableWhen: conditionValue('applicable', 'applicableWhen'),
-        forbiddenWhen: conditionValue('forbidden', 'forbiddenWhen'),
-      };
-      // 范围编辑以可读目录作选择，持久层仍写稳定 id。只修改用户实际碰过的
-      // 两个维度；角色/项目/用途等其他维度保持原样。目录不可用时不提交策略，
-      // 因此用户仍可保存正文而不会意外放宽现有权限。
-      const policy = asset.scopePolicy && typeof asset.scopePolicy === 'object' ? asset.scopePolicy : {};
-      const scopeSelection = editDraft.scopeSelection && typeof editDraft.scopeSelection === 'object'
-        ? editDraft.scopeSelection : {};
-      const scopeUnrestrict = new Set(Array.isArray(editDraft.scopeUnrestrict) ? editDraft.scopeUnrestrict : []);
-      const directoryReady = store.assetScopeOptions && store.assetScopeOptions.status === 'ready';
-      let visibilityChanged = false;
-      if (directoryReady) {
-        const nextPolicy = { ...policy };
-        const dimensions = [
-          { kind: 'agent', field: 'agentIds' },
-          { kind: 'space', field: 'workspaceIds' },
-        ];
-        const sameIds = (left, right) => {
-          const normalize = (values) => Array.from(new Set((Array.isArray(values) ? values : [])
-            .map((value) => String(value || '').trim()).filter(Boolean))).sort();
-          return JSON.stringify(normalize(left)) === JSON.stringify(normalize(right));
-        };
-        for (const dimension of dimensions) {
-          const hasCurrent = Object.prototype.hasOwnProperty.call(policy, dimension.field);
-          if (scopeUnrestrict.has(dimension.kind)) {
-            if (hasCurrent) {
-              delete nextPolicy[dimension.field];
-              visibilityChanged = true;
-            }
-            continue;
-          }
-          if (!Object.prototype.hasOwnProperty.call(scopeSelection, dimension.field)) continue;
-          const selected = Array.from(new Set((Array.isArray(scopeSelection[dimension.field]) ? scopeSelection[dimension.field] : [])
-            .map((value) => String(value || '').trim()).filter(Boolean)));
-          if (!selected.length) {
-            if (editDraft.scopeSelectionModes?.[dimension.field] === 'restrict') throw new Error(T('cognition.library_scope_selection_required', '选择“仅所选对象”后，请至少选择一个仍可用的对象。'));
-            // 空选择不能隐式扩大范围。已有维度只有通过显式 scopeUnrestrict
-            // 动作才能删除；无现有限制时空选择仍代表不新增限制。
-            continue;
-          } else if (!sameIds(selected, policy[dimension.field])) {
-            nextPolicy[dimension.field] = selected;
-            visibilityChanged = true;
-          }
-        }
-        if (visibilityChanged) payload.scopePolicy = nextPolicy;
-      }
-      // 敏感级变更检测已随敏感级机制整体删除：表单不再有该控件，
-      // 保存负载也不携带 sensitivity。
-      const unchanged = payload.title === String(asset.title || '')
-        && (!Object.prototype.hasOwnProperty.call(payload, 'contentCategory') || payload.contentCategory === NS.ui.contentCategoryOf(asset))
-        && payload.statement === String(asset.statement || '')
-        && (!Object.prototype.hasOwnProperty.call(payload, 'value') || payload.value === String(asset.value || ''))
-        && JSON.stringify(payload.applicableWhen) === JSON.stringify((asset.applicableWhen || []))
-        && JSON.stringify(payload.forbiddenWhen) === JSON.stringify((asset.forbiddenWhen || []))
-        && !visibilityChanged;
-      const exitEdit = () => {
-        const drafts = Object.assign({}, store.assetEditDrafts || {});
-        delete drafts[String(assetId)];
-        store.assetEditDrafts = drafts;
-        router.go({ name: 'overview', assetId, assetEdit: '' }, { replace: true });
-      };
-      if (unchanged) {
-        toast(T('cognition.asset_edit_unchanged', '内容没有变化，未保存'));
-        exitEdit();
-        return;
-      }
-      // 编辑基准属于草稿，不能拿广播刷新后的资产版本替代。
-      const retainFailure = (message, conflict = false) => {
-        store.assetEditDrafts = { ...(store.assetEditDrafts || {}), [String(assetId)]: {
-          ...editDraft, ...(Object.prototype.hasOwnProperty.call(payload, 'contentCategory') ? { contentCategory: payload.contentCategory } : {}), title: raw('title'), statement: raw('statement'), applicable: raw('applicable'), forbidden: raw('forbidden'), saveError: message, saveConflict: conflict,
-        } };
-        toast(message, 'warning');
-        NS.notify();
-      };
-      if (!editDraft.baseVersion || !editDraft.baseActiveVersion) {
-        retainFailure(T('cognition.library_edit_baseline_missing', '编辑基准未能读取，草稿已保留。请重新核对当前版本后再保存。'));
-        return;
-      }
-      if (store.assetCapabilities?.versionedUpdate !== true) {
-        retainFailure(T('cognition.library_restart_required', '当前后台版本较旧，暂时无法保存修改。请先复制草稿，再完全退出并重新打开 CogSeed。'));
-        return;
-      }
-      const semanticText = (value) => String(value || '').trim().replace(/\s+/g, ' ');
-      const semanticConditions = (values) => JSON.stringify([...new Set((values || []).map(semanticText).filter(Boolean))].sort());
-      const conditionEdited = (name, field) => semanticText(raw(name)) !== semanticText(originalConditionText(field))
-        && semanticConditions(payload[field]) !== semanticConditions(reviewBase?.[field]);
-      const reviewedDetails = !!reviewBase && ['statement', 'applicable', 'forbidden'].every(name => card.querySelector(`[data-f="${name}"]`))
-        && (semanticText(payload.statement) !== semanticText(reviewBase.statement)
-          || conditionEdited('applicable', 'applicableWhen') || conditionEdited('forbidden', 'forbiddenWhen'));
-      let result;
-      try {
-        result = await api.call('recall.assets.update', { assetId, ...payload, ...(reviewedDetails ? { reviewedDetails: true } : {}), expectedVersion: String(editDraft.baseVersion), expectedActiveVersion: String(editDraft.baseActiveVersion), reason: 'user manual edit' });
-      } catch (error) {
-        const conflict = /version conflict/i.test(String(error?.message || ''));
-        retainFailure(conflict ? T('cognition.library_edit_conflict', '内容或在用版本已在其他位置变化，未覆盖现有内容。草稿已保留，请核对最新版本后重试。') : T('cognition.library_edit_save_failed', '保存未完成，草稿已保留，请稍后重试。'), conflict);
-        return;
-      }
-      const version = String((result && result.asset && result.asset.version) || '');
-      if (String(result?.asset?.id || '') !== String(assetId) || !version) {
-        retainFailure(T('cognition.manual_save_unconfirmed', '内容已提交，暂时无法确认正式保存结果。请打开这条记录核对状态，不必重复提交。'));
-        return;
-      }
-      toast(T('cognition.asset_edit_saved', '已保存为新版本 v{n}', { n: version }));
-      store.assetVersions = null;
-      exitEdit();
-      await NS.reload();
-    },
-    /** 推荐卡「知道了」：确认已了解系统建议
-     *  （暂停/返工），后端清除 recommendedAction 并写 recommendation_cleared
-     *  审计。推荐是告知不是强制——确认只清卡，不改变资产状态。 */
-    async acknowledgeAssetRecommendation(assetId) {
-      requireLibraryAsset(assetId);
-      const result = await api.call('recall.assets.update', {
-        assetId,
-        acknowledgeRecommendation: true,
-        reason: 'user acknowledged recommendation',
-      });
-      if (!result || !result.ok) return;
-      toast(T('cognition.asset_recommend_cleared', '已确认，推荐卡已清除'));
-      store.assetVersions = null;
-      await NS.reload();
-    },
-    /** 两版合并为新版：把所选版正文接在在用版正文
-     *  之后存为新版本（只合并正文，标题/范围取在用版）；合并后可用「编辑」
-     *  整理措辞。合成结果与在用版相同则不提交（后端无内容等价检查）。 */
-    async mergeAssetVersion(assetId, version) {
-      const state = store.assetVersions;
-      const asset = requireLibraryAsset(assetId);
-      if (!state || state.assetId !== String(assetId) || !asset) return;
-      const pick = (v) => (state.versions || []).find((x) => String(x.version) === String(v));
-      const activeV = pick(asset.activeVersion || asset.version);
-      const targetV = pick(version);
-      if (!activeV || !targetV) return;
-      const activeText = String((activeV.snapshot && activeV.snapshot.statement) || '').trim();
-      const targetText = String((targetV.snapshot && targetV.snapshot.statement) || '').trim();
-      if (!targetText || targetText === activeText) {
-        toast(T('cognition.asset_version_merge_same', '所选版正文与在用版一致，无需合并'));
-        return;
-      }
-      const ok = await confirmUser(T('cognition.asset_version_merge_confirm',
-        '将把 v{n} 的正文接在在用版正文之后，保存为新版本；保存后可用「编辑」整理措辞。确认合并？', { n: String(version) }), true);
-      if (!ok) return;
-      const merged = `${activeText}\n\n${targetText}`;
-      const result = await api.call('recall.assets.update', {
-        assetId, statement: merged, reason: `merge versions v${String(asset.activeVersion || asset.version)}+v${String(version)}`,
-      });
-      toast(T('cognition.asset_edit_saved', '已保存为新版本 v{n}', { n: String((result && result.asset && result.asset.version) || '') }));
-      store.assetVersions = null;
-      await NS.reload();
-    },
-    /** 同义资产归并：本条并入目标条目（版本链续接、
-     *  本条归档）。破坏性低但影响面大（两条合一），双重确认。 */
-    async mergeAssets(sourceAssetId, targetAssetId) {
-      const target = requireLibraryAsset(targetAssetId);
-      const source = requireLibraryAsset(sourceAssetId);
-      if (source.id === target.id || source.type !== target.type) throw new Error(T('cognition.library_action_unavailable', '当前内容状态不允许此操作，请刷新核对后再试。'));
-      const ok = await confirmUser(T('cognition.asset_merge_confirm', '将把本条的全部历史版本并入「{title}」，本条归档不再单独显示。确认版本归组？', { title: (target && target.title) || targetAssetId }), true);
-      if (!ok) return;
-      requireLibraryAsset(sourceAssetId);
-      requireLibraryAsset(targetAssetId);
-      await api.call('recall.assets.merge', { sourceAssetId, targetAssetId });
-      toast(T('cognition.asset_merge_done', '已合并为同一版本组'));
-      // 检修剪：target 的版本链缓存必须失效（曾在本次会话打开过它的详情）。
-      store.assetVersions = null;
-      router.go({ name: 'overview', assetId: targetAssetId });
-      await NS.reload();
-    },
-    async sourceAction(kind, sourceId, action) {
+        async sourceAction(kind, sourceId, action) {
       const channels = {
         pause: 'recall.sources.pause', resume: 'recall.sources.resume',
         retry: 'recall.sources.retry', reconnect: 'recall.sources.reconnect',

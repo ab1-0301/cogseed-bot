@@ -1000,7 +1000,6 @@ export * from './types';
 export * from './gate';
 export * from './candidates-adapter';
 export * from './receipts-adapter';
-export * from './assets-adapter';
 export * from './inbox-adapter';
 // P-r1-23（2026-10-01 死代码真删批）：version-diff-adapter（资产版本 diff 读口）
 // 已删——其唯一出口是 cognition.assets.diff 通道，渲染层零调用（版本治理页的

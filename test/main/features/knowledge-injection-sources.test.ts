@@ -73,7 +73,7 @@ describe('knowledge injection source registry', () => {
   it('prompt assembly does not read old recall collections', () => {
     for (const file of PROMPT_ASSEMBLY_FILES) {
       const text = read(file);
-      for (const collection of ['candidates', 'views', 'stock-organization']) {
+      for (const collection of ['candidates', 'views']) {
         expect(text).not.toMatch(new RegExp(`['"]${collection}['"]`));
       }
     }

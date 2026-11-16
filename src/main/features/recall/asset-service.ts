@@ -18,7 +18,6 @@ import type { RecallJsonRecord } from './types';
 import { assetVersionSnapshot, pendingAssetVersions, withAssetVersionMetadata } from './asset-version-journal';
 import { normalizeAbilityAssetOntologyRefs } from './ontology-refs';
 import type { RecallAbilityAssetRecord, RecallAbilityAssetLifecycleStatus } from './candidate-service';
-import { ensureAbilityTags, normalizeAbilityTagList, sameAbilityTagSet } from './ability-tag-service';
 import { readAbilityAssetRelationContract } from './asset-relations';
 import { readAbilityAssetSemantics } from './asset-semantics';
 import { normalizeAbilityAssetScopePolicy, resolveScopeForAsset, normalizeAssetScopeValue, isRecallScopeTerm, type RecallAbilityAssetScopePolicy } from './scope-policy';
@@ -32,6 +31,15 @@ import { createLogger } from '../../logger';
 import { organizationContentAssetIds, purgedOrganizationRecord } from './organization-content-lifecycle';
 
 const log = createLogger('recall.assets');
+// 旧标签库已退役；旧写入面不可达，保留纯字符串规范化供历史记录读取。
+const normalizeAbilityTagList = (value: unknown): string[] => Array.isArray(value)
+  ? [...new Set(value.filter((tag): tag is string => typeof tag === 'string' && Boolean(tag.trim())).map(tag => tag.trim()))]
+  : [];
+const ensureAbilityTags = async (_userId: string, _tags: string[], _actor: string): Promise<void> => {};
+const sameAbilityTagSet = (left: string[], right: string[]): boolean =>
+  left.length === right.length && left.every((tag, index) => tag === right[index]);
+
+import { knowledgeActiveVersion, listKnowledgeRecords, listKnowledgeVersions, readKnowledgeRecord, readKnowledgeVersion } from '../cognition/knowledge-service';
 
 /** Shared active-version comparison; the committing check must run under the asset record lock. */
 export function matchesAbilityAssetActiveVersion(asset: Pick<RecallAbilityAssetRecord, 'activeVersion' | 'version'>, expected: string | undefined): boolean {
@@ -244,7 +252,7 @@ const ABILITY_ASSET_TYPES = new Set<RecallAbilityAssetRecord['type']>([
 
 /**
  * 删除保留期长度（天）：删除后 30 天内可恢复，也可立即彻底删除。
- * 到期由 asset-retention-service 自动删除内容和记录，之后不可恢复。
+ * 到期由旧资产保留期策略删除内容和记录，之后不可恢复。
  * 记录保存 deletedAt 而非计算后的到期时间，调整常量无需迁移数据。
  */
 export const ABILITY_ASSET_DELETION_RETENTION_DAYS = 30;
@@ -268,7 +276,7 @@ export function isWithinDeletionRetention(
 /** deletedAt 是否指向未来（时钟回拨/坏档迁移）：不可能的删除时刻
  *  不能作为「还能恢复」的依据——恢复侧按不在保留期内拒绝，等待真实时间
  *  追上或走人工处置。刻意不改 isWithinDeletionRetention 本身：清扫服务
- *  （asset-retention-service）以它为 false 判「已到期」，把未来时间戳折进
+ *  （旧资产保留期策略）以它为 false 判「已到期」，把未来时间戳折进
  *  去会让时间不明的记录被自动彻底清除——「时间不明 ≠ 已到期」。 */
 function hasFutureDeletedAt(
   asset: Pick<RecallAbilityAssetRecord, 'deletedAt'>,
@@ -733,7 +741,7 @@ function activeVersionOf(asset: RecallAbilityAssetRecord): string {
 export function abilityAssetActiveVersion(
   asset: Pick<RecallAbilityAssetRecord, 'activeVersion' | 'version'>,
 ): string {
-  return activeVersionOf(asset as RecallAbilityAssetRecord);
+  return knowledgeActiveVersion(asset);
 }
 
 export async function initializeAbilityAsset(userId: string, asset: RecallAbilityAssetRecord, metadata: { reason?: string; actor?: AbilityAssetActor } = {}): Promise<void> {
@@ -817,9 +825,18 @@ export async function createAbilityAsset(
 }
 
 export async function readAbilityAsset(userId: string, assetId: string): Promise<RecallAbilityAssetRecord> {
-  const raw = await readRecallJsonRecord(userId, 'ability-assets', assetId);
-  if (!raw) throw new Error('recall ability asset not found');
-  return asAsset(raw);
+  return readKnowledgeRecord(userId, assetId);
+}
+
+export async function listAbilityAssets(userId: string): Promise<RecallAbilityAssetRecord[]> {
+  const rows = await listKnowledgeRecords(userId);
+  return rows.sort((left, right) => String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')));
+}
+
+export async function readAbilityAssets(userId: string, assetIds: string[]): Promise<RecallAbilityAssetRecord[]> {
+  const ids = [...new Set(assetIds.filter((id): id is string => typeof id === 'string' && safeId(id)))];
+  const rows = await Promise.all(ids.map(id => readKnowledgeRecord(userId, id).catch(() => undefined)));
+  return rows.filter((row): row is RecallAbilityAssetRecord => Boolean(row));
 }
 
 /** 画像投影的类型资格锚：personal 的认定只认评审落位时的
@@ -849,132 +866,10 @@ export async function hasReviewAnchoredPersonalType(userId: string, asset: Recal
  * prompt reader also rechecks live eligibility, so a transient cleanup failure
  * cannot make a paused or restricted asset visible to a task. */
 export async function reconcilePersonalProfileProjection(
-  userId: string,
-  asset: RecallAbilityAssetRecord,
+  _userId: string,
+  _asset: RecallAbilityAssetRecord,
 ): Promise<void> {
-  try {
-    const profileSync = await import('./personal-profile-sync');
-    const canProject = asset.type === 'personal'
-      && asset.status === 'active'
-      && !(asset.ontologyRefs?.length)
-      && await hasReviewAnchoredPersonalType(userId, asset);
-    if (canProject) {
-      await profileSync.schedulePersonalProfileSync(userId, { assetId: asset.id });
-      return;
-    }
-    const result = await profileSync.removePersonalProfileProjectionForAsset(userId, asset.id);
-    if (!result.ok) {
-      if (asset.status === 'purged') throw new Error(result.error || 'personal profile projection cleanup incomplete');
-      log.warn('personal profile projection cleanup needs review', {
-        userId,
-        assetId: asset.id,
-        error: result.error,
-      });
-    }
-  } catch (error) {
-    // 清除必须失败可重试：画像/模板副本还在时不能报成功。
-    if (asset.status === 'purged') throw error;
-    log.warn('personal profile projection reconciliation failed', {
-      userId,
-      assetId: asset.id,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
-export interface ListAbilityAssetsOptions {
-  /** 运行时注入需要旧资产壳（历史 citation / 投影 / 授权），管理面默认不列。 */
-  includeLegacyAliases?: boolean;
-}
-
-export async function listAbilityAssets(
-  userId: string,
-  options: ListAbilityAssetsOptions = {},
-): Promise<RecallAbilityAssetRecord[]> {
-  let names: string[];
-  const reader = createRecallCollectionReader(userId, 'ability-assets');
-  const unifiedIds = reader.ids;
-  try { names = unifiedIds ? unifiedIds.map(id => `${id}.json`) : await fs.readdir(assetsDirectory(userId)); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw error;
-  }
-  const ids = names
-    .filter((name) => name.endsWith('.json') && safeId(name.slice(0, -5)))
-    .map((name) => name.slice(0, -5));
-  // 逐条降级，而不是让一条坏资产把全部资产列表读失败（照抄同目录
-  // listRecallCandidates / listExperiences 的既有口径）：记录形状的不变量
-  // 分布在两层——store 的 validateRecallRecord 和这里的 asAsset——任一层
-  // 一抛，主列表/空间 tab/收件箱聚合/巡检/启动迁移全挂，好资产也列不出。
-  //
-  // 只降级**记录形状**的错。真正的 IO 故障（EACCES / EISDIR……）带 errno code，
-  // 照旧上抛：那种情况下静默少几条，等于把磁盘问题伪装成「资产变少了」。
-  const reads = await Promise.all(ids.map(async (id) => {
-    try {
-      return { id, record: await reader.read(id) };
-    } catch (error) {
-      if (typeof (error as NodeJS.ErrnoException).code === 'string') throw error;
-      return { id, error: error as Error };
-    }
-  }));
-  const assets: RecallAbilityAssetRecord[] = [];
-  for (const read of reads) {
-    if (read.error) {
-      log.warn('skipped an unreadable recall ability asset', { assetId: read.id, error: read.error.message });
-      continue;
-    }
-    if (!read.record) continue;
-    try {
-      assets.push(asAsset(read.record));
-    } catch (error) {
-      log.warn('skipped a malformed recall ability asset', { assetId: read.id, error: (error as Error).message });
-    }
-  }
-  const aliasIds = options.includeLegacyAliases
-    ? undefined
-    : new Set(Object.keys(cognitionCompatibility(userId)?.assetAliases ?? {}));
-  const visible = aliasIds ? assets.filter((asset) => !aliasIds.has(asset.id)) : assets;
-  return visible.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-}
-
-/** Read a bounded set of assets by id with the same per-record degradation as
- *  listAbilityAssets: one collection snapshot for the whole set, malformed
- *  records skipped, real IO failures propagated. */
-export async function readAbilityAssets(userId: string, assetIds: string[]): Promise<RecallAbilityAssetRecord[]> {
-  const ids = [...new Set(assetIds.filter((id): id is string => typeof id === 'string' && safeId(id)))];
-  if (!ids.length) return [];
-  const reader = createRecallCollectionReader(userId, 'ability-assets');
-  const reads = await Promise.all(ids.map(async (id) => {
-    try {
-      return { id, record: await reader.read(id) };
-    } catch (error) {
-      if (typeof (error as NodeJS.ErrnoException).code === 'string') throw error;
-      return { id, error: error as Error };
-    }
-  }));
-  const assets: RecallAbilityAssetRecord[] = [];
-  for (const read of reads) {
-    if (read.error) {
-      log.warn('skipped an unreadable recall ability asset', { assetId: read.id, error: read.error.message });
-      continue;
-    }
-    if (!read.record) continue;
-    try {
-      assets.push(asAsset(read.record));
-    } catch (error) {
-      log.warn('skipped a malformed recall ability asset', { assetId: read.id, error: (error as Error).message });
-    }
-  }
-  return assets;
-}
-
-/** 某空间沉淀的资产（按 spaceId 过滤；资产随 recall 全局存储，不随空间删）。
- *  空间能读到全局资产（引用/检索走 listAbilityAssets），但空间资产 tab 只显示本空间的。
- *  **已撤销（revoked）的资产不显示**（用户撤销后从空间资产列表消失；全局认知资产页仍可见）。 */
-export async function listAbilityAssetsForSpace(userId: string, spaceId: string): Promise<RecallAbilityAssetRecord[]> {
-  if (!safeId(spaceId)) return [];
-  const all = await listAbilityAssets(userId);
-  return all.filter((asset) => asset.spaceId === spaceId && asset.status !== 'revoked');
+  // 画像块已改读本体断言；旧资产画像投影不再维护。
 }
 
 /** tags-only 更新判定：除 tags/reason/actor/expectedVersion 外
@@ -1595,15 +1490,10 @@ async function purgeAbilityAssetLocked(userId: string, assetId: string, input: A
   if (beforePurge?.status === 'purged') return resumePurgedAssetCascade(userId, assetId);
   if (!beforePurge) throw new Error('recall ability asset not found');
   const purgedStatement = String(beforePurge.statement || '').trim();
-  const purgedTitle = String(beforePurge.title || '').trim();
   const purgedOntologyRecordIds = ((beforePurge as RecallAbilityAssetRecord).ontologyRefs || [])
     .map(ref => ref.recordId).filter((id): id is string => typeof id === 'string' && id.length > 0);
   const { candidateTextHash } = await import('../personal_ontology_candidates');
   const purgedTextHash = purgedStatement ? candidateTextHash(purgedStatement) : undefined;
-  // Persist ownership while text is available; a failed write leaves the asset
-  // intact. Report writes share this transition lock through tombstoning.
-  const { linkCleanupReportsToAsset } = await import('./cleanup-report-service');
-  await linkCleanupReportsToAsset(userId, assetId, [purgedTitle, purgedStatement].filter(Boolean));
   const asset = await setStatus(userId, assetId, 'purged', input, () => ({
     title: '',
     statement: '',
@@ -1804,7 +1694,6 @@ async function sweepPurgedAssetRetainedCopies(userId: string, assetId: string): 
   if (scrubbedAudit > 0) {
     log.info(`purge cascade scrubbed legacy audit summaries assetId=${assetId} records=${scrubbedAudit}`);
   }
-  await sweepPurgedAssetReportCopies(userId, assetId);
 }
 
 /** Scrub ontology history, its sideline archives and the unified-store version
@@ -1935,23 +1824,6 @@ async function scrubPurgedAssetAuditFile(file: string): Promise<number> {
   });
 }
 
-async function sweepPurgedAssetReportCopies(userId: string, assetId: string): Promise<void> {
-  // 报告/巡检台账不留正文——写入侧已改口径，存量残留（旧报告
-  // 引用了被清除资产的标题/正文）在此清成不可识别形式。失败上抛，由级联
-  // 的可重入通道（墓碑已落仍可重试）兜住，不吞错。
-  const { sweepPurgedAssetFromCleanupReports } = await import('./cleanup-report-service');
-  const sweptReports = await sweepPurgedAssetFromCleanupReports(
-    userId, assetId,
-  );
-  if (sweptReports > 0) {
-    log.info(`purge cascade redacted cleanup report entries assetId=${assetId} reports=${sweptReports}`);
-  }
-  const { sweepPurgedAssetFromInspectionRuns } = await import('./asset-inspection-service');
-  const sweptRuns = await sweepPurgedAssetFromInspectionRuns(userId, assetId);
-  if (sweptRuns > 0) {
-    log.info(`purge cascade redacted inspection findings assetId=${assetId} runs=${sweptRuns}`);
-  }
-}
 
 /** 启动期清扫已清除或已移出记录名下残留的版本流与投影冻结副本。
  * 版本流段：枚举版本流目录，只删除对应主记录为 purged 或已不存在的流。
@@ -2643,25 +2515,17 @@ async function mergeAbilityAssetsInTransition(
   return merged;
 }
 
-export async function listAbilityAssetVersions(userId: string, assetId: string, recordSnapshot?: RecallAbilityAssetRecord): Promise<AbilityAssetVersionRecord[]> {
-  // A request that already read the canonical collection may reuse its own
-  // snapshot. Never cache across requests or substitute another user's head.
-  if (recordSnapshot && (recordSnapshot.id !== assetId || recordSnapshot.ownerId !== userId))
-    throw new Error('ability asset version snapshot identity mismatch');
-  // Capture pending snapshots first: recovery can append and clear them
-  // between reads, so reading the ledger first could miss the same version twice.
-  const raw = recordSnapshot ?? await readRecallJsonRecord(userId, 'ability-assets', assetId);
-  // 版本流读侧逐行降级（见 store.ts 的 skipMalformedLines 规则）：坏行只作废它自己。
-  const persisted = await listRecallJsonlRecords(userId, 'ability-asset-versions', assetId, 0, { skipMalformedLines: true });
-  const versions = new Map(persisted.map(row => [row.id, row]));
-  if (raw?.status !== 'purged') for (const row of pendingAssetVersions(raw)) {
-    const existing = versions.get(row.id);
-    // A pending write is provisional metadata, never a replacement of the
-    // immutable historical row. Its body must agree before recovery can clear it.
-    if (existing && !isDeepStrictEqual(existing.snapshot, row.snapshot)) throw new Error('immutable version snapshot conflict');
-    if (!existing) versions.set(row.id, row);
-  }
-  return [...versions.values()].map(parseAbilityAssetVersion).sort((a, b) => Number(a.version) - Number(b.version));
+export async function listAbilityAssetVersions(userId: string, assetId: string, _recordSnapshot?: RecallAbilityAssetRecord): Promise<AbilityAssetVersionRecord[]> {
+  const rows = await listKnowledgeVersions(userId, assetId);
+  return rows.map(row => ({
+    schemaVersion: 1,
+    ownerId: userId,
+    id: `${assetId}-v${row.version}`,
+    assetId,
+    version: row.version,
+    at: row.at,
+    snapshot: row.snapshot,
+  } as AbilityAssetVersionRecord));
 }
 
 /** 版本链及按版本聚合的使用效果：供版本对比视图——
@@ -2708,14 +2572,12 @@ export async function readAbilityAssetVersionSnapshot(
   if (!safeId(userId) || !safeId(assetId) || typeof version !== 'string' || !version.trim()) {
     throw new Error('invalid ability asset version reference');
   }
-  const records = await listAbilityAssetVersions(userId, assetId);
-  return uniqueAssetVersion(records, version)?.snapshot ?? null;
+  return (await readKnowledgeVersion(userId, assetId, version))?.snapshot ?? null;
 }
 
-export async function listAbilityAssetAudit(userId: string, assetId: string): Promise<AbilityAssetAuditRecord[]> {
-  // 台账读侧逐行降级（见 store.ts 的 skipMalformedLines 规则）：坏行只作废它自己，
-  // 好行照常供时间线与幂等重放；撕裂字节保留在盘上（不做破坏性修复）。
-  return (await listRecallJsonlRecords(userId, 'ability-asset-audit', assetId, 0, { skipMalformedLines: true })) as AbilityAssetAuditRecord[];
+export async function listAbilityAssetAudit(_userId: string, _assetId: string): Promise<AbilityAssetAuditRecord[]> {
+  // 旧资产审计账随资产库退役；知识变更历史由本体 revision 与技能版本承接。
+  return [];
 }
 
 /** 「已删除」列表的一行。

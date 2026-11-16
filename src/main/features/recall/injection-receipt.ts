@@ -23,7 +23,7 @@ export interface InjectionReceipt extends RecallJsonRecord {
   /** Host coordinates for a supplied delegated turn; never a source grant. */
   dispatchBinding?: DispatchBinding;
   /** 被拦原因：status='omitted' 时带上
-   *  `formal-assets/runtime.ts::assetRuntimeBlockRule` 的稳定规则标识，界面据此
+   *  `cognition/runtime-eligibility.ts::assetRuntimeBlockRule` 的稳定规则标识，界面据此
    *  说明"本轮未带入 + 哪条规则"。只存标识——不存原因码原文、不存资产正文。
    *  旧回执没有该字段，读取侧按「原因未知」呈现，不编造。 */
   reason?: string;

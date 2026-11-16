@@ -78,7 +78,6 @@ import { createOfficeTools } from './office-tools';
 import { officeCliAvailable } from '../../features/office/office_engine';
 import { createKbTools } from './kb-tools';
 import { createTranscriptGlossaryTools } from './transcript-glossary-tools';
-import { createRecallToolSuite } from './recall-tools';
 import type { OntologyAnswerEvidenceBundle } from '../../features/recall/ontology-answer-validation';
 import { createCognitionEditTools } from './cognition-edit-tools';
 import { createCognitionSkillEditTools } from './cognition-skill-edit-tools';
@@ -492,11 +491,11 @@ export const _splitCommanderOrchestrationBlock = splitCommanderOrchestrationBloc
  * 语义是「**无副作用 actor 的最小工具集**」，不是「所有读操作」：
  *   - 这里每一个工具都只读本机文件/网络/库，不写用户数据；
  *   - **资产工具一律不在其中（读与写都不进）**——资产库是用户私有全量数据，
- *     开给从属 actor 属权限扩张；而且资产读取本身就会写注入回执与使用流水
- *     （见 recall-tools 的 agent_read 留痕），根本不是无副作用的。
+ *     开给从属 actor 属权限扩张；而且知识读取本身就会写注入回执与使用流水
+ *     （agent_read 留痕），根本不是无副作用的。
  *     从属 actor 需要资产时走「任务装配时注入允许切片」，不开全库工具。
  *
- * 导出是为了让不变量可被测试钉住（`asset-steward-tools.test.ts`），不是给
+ * 导出是为了让不变量可被测试钉住，不是给
  * 调用方拼装——要加工具请改这里并同步那条测试的判据。
  */
 export const READ_ONLY_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
@@ -593,7 +592,6 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   } | null;
   /** Per-turn ontology evidence gate. It remains inactive until a tool reads
    *  governed asset content or returns a persisted ontology relation. */
-  finalResponseGate?: import('./recall-tools').RecallFinalResponseGate;
 }> {
   assertUtilityResponseFormat(params);
   if (params.maxOutputTokens !== undefined
@@ -839,16 +837,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
         const legacy = tier === 'space'
           ? listSpaceEntriesWithProjectFallback(uid, spaceScopeId, legacyProjectScopeId)
           : listEntries(uid, toScope(tier));
-        const { listCrossSessionMemoryAssets } = await import('../../features/recall/cross-session-memory-assets');
-        const assets = await listCrossSessionMemoryAssets(uid, memoryAssetContext, assetTarget(tier));
-        return {
-          ...assets,
-          ok: assets.ok && legacy.ok,
-          ...(assets.ok && legacy.ok ? {} : { error: assets.error || legacy.error || 'The memory inventory is incomplete.' }),
-          ...(legacy.legacySource ? { legacySource: legacy.legacySource } : {}),
-          legacyEntryCount: legacy.entries.length,
-          entries: [...assets.entries, ...legacy.entries],
-        };
+        return legacy;
       },
     };
     const { createCrossSessionMemoryTool } = await import('../../../core-agent/src/tools/memory-tool');
@@ -1097,34 +1086,6 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     })
     : [];
 
-  // Recall tool suite: ontology relation navigator + KSTAR adoption report.
-  // Knowledge bodies are read through cognition_ontology_query or SKILL.md.
-  const recallRoleId = params.roleId
-    || (uid && params.spaceId ? await readSpacePrimaryTemplateId(uid, params.spaceId) : undefined);
-  // A trusted reception turn gets none of the receiver-private read lanes below
-  // (asset bodies, personal ontology, cognition/transcript
-  // queries). The contract exempts only the explicitly authorized Library KB, so
-  // every other private read surface is closed here and again by name below.
-  const recallToolSuite = uid && !params.disableTools && !receptionMode ? createRecallToolSuite({
-    userId: uid,
-    // Main conversation reads knowledge through ontology/SKILL only; the
-    // legacy asset reader remains available to other callers/tests.
-    includeLegacyAssetSearch: false,
-    ...(params.onAssetUsageClaim ? { onAssetUsageClaim: params.onAssetUsageClaim } : {}),
-    ...(params.suppliedAbilityAssets ? { suppliedAbilityAssets: params.suppliedAbilityAssets } : {}),
-    ...(agentId ? { agentId } : {}),
-    ...(recallRoleId ? { roleId: recallRoleId } : {}),
-    ...(params.conversationKind ? { conversationKind: params.conversationKind } : {}),
-    ...(params.fileKinds?.length ? { fileKinds: params.fileKinds } : {}),
-    ...(params.turnId ? { turnId: params.turnId } : {}),
-    ...(params.cid ? { cid: params.cid } : {}),
-    ...(params.spaceId ? { spaceId: params.spaceId } : {}),
-    ...(params.projectId ? { projectId: params.projectId } : {}),
-    ...(params.userMessage ? { taskText: params.userMessage } : {}),
-    ...(params.recallAnswerEvidence ? { initialEvidence: params.recallAnswerEvidence } : {}),
-  }) : undefined;
-  const recallTools = recallToolSuite?.tools || [];
-
   // Legacy personal-ontology template field lookup. Task ontology reads use the
   // scope-filtered cognition_ontology_query registered with cognition-kernel tools.
   const personalOntologyTools = uid && !params.disableTools && !receptionMode ? createPersonalOntologyTools({
@@ -1328,8 +1289,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     // managed-container writes / renderers with their own path scope
     'create_artifact', 'generate_image',
     'create_docx', 'create_xlsx', 'create_pptx', 'edit_office', 'office_render', 'office_read',
-    'edit_ability_asset', 'delete_ability_asset', 'merge_ability_assets', 'rollback_ability_asset',
-    'archive_ability_asset', 'restore_ability_asset', 'attach_assets_to_task',
+    'attach_assets_to_task',
     'create_cognition', 'edit_cognition', 'edit_cognition_skill',
     // cross-session / private stores outside the root
     'chat_search', 'chat_read', 'cross_session_memory', 'metacognition', 'project_instructions',
@@ -1399,7 +1359,6 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...fileTools,
     ...kbTools,
     ...transcriptGlossaryTools,
-    ...recallTools,
     ...(uid && !params.disableTools && !receptionMode ? createCognitionCreateTools({ userId: uid, cid: params.cid, turnId: params.turnId,
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
     ...(uid && !params.disableTools && !receptionMode ? createCognitionEditTools({ userId: uid, cid: params.cid, turnId: params.turnId,
@@ -1952,7 +1911,6 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     toolDefs,
     skillDisplayNameById,
     agentDisplayNameById,
-    finalResponseGate: recallToolSuite?.finalResponseGate,
     /**
      * Last deterministic-failure breaker trip of this run, or `null`.
      * Consulted after `runner.run()` resolves so the turn can carry a real

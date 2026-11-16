@@ -50,7 +50,7 @@ function ontologyProfileFacts(doc: CognitionStoreDocument): { texts: string[]; h
     .filter((record) => record.status === 'active' && record.access === 'task' && record.certainty !== 'unknown')
     .filter((record) => {
       const module = records[record.moduleId];
-      return module?.kind === 'module' && module.status === 'active';
+      return module?.kind === 'module' && module.status === 'active' && module.access === 'task';
     })
     .sort((left, right) => (Date.parse(right.updatedAt || '') || 0) - (Date.parse(left.updatedAt || '') || 0)
       || left.id.localeCompare(right.id));
@@ -85,7 +85,7 @@ export async function loadAssetProfileEntriesWithAvailability(
   }
   // 画像只认本体 personal assertion；没有个人事实就保持为空，不再回退旧资产。
   const { listAbilityAssets } = await import('./asset-service');
-  const listAssets = deps.listAssets || ((uid: string) => listAbilityAssets(uid, { includeLegacyAliases: true }));
+  const listAssets = deps.listAssets || ((uid: string) => listAbilityAssets(uid));
   const records = await listAssets(userId);
   return { entries: [], hasPersonalAssets: records.some((asset) => asset.type === 'personal') };
 }

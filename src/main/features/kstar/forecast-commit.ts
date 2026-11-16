@@ -5,7 +5,7 @@ import { fileEditLock } from '../../util/locks';
 import { hasConfiguredModelForUser } from '../auth';
 import { getWorkspacePath } from '../user_workspace';
 import { loadCommittedProjectionKnowledge } from '../recall/projection-knowledge';
-import { listAbilityAssets } from '../recall/asset-service';
+import { listKnowledgeRecords } from '../cognition/knowledge-service';
 import {
   filterRecallAssetsForDefaultInjection,
   filterRecallAssetsForCommittedProjection,
@@ -309,7 +309,7 @@ async function commitCommanderForecastUnlocked(
   // The host-side scorer also consumes asset bodies and causal rules. Apply
   // the same task and projection gates used by prompt/forecast generation so
   // a blocked asset cannot influence matched rules, risks, or the simulation.
-  const allAssets = await listAbilityAssets(userId, { includeLegacyAliases: true });
+  const allAssets = await listKnowledgeRecords(userId);
   const runtimeContext = {
     ...(knowledge.projectId ? { projectId: knowledge.projectId } : {}),
     ...(effectiveWorkspaceId ? { workspaceId: effectiveWorkspaceId } : {}),

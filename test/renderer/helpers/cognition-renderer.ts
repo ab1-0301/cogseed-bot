@@ -26,16 +26,11 @@ const storeDefaults = {
   assets: [],
   assetCapabilities: { versionedUpdate: true },
   candidates: [],
-  oldContentPlans: [],
   captures: [],
   captureCounts: {},
   captureBuckets: null,
   captureSettings: null,
   sources: [],
-  proofs: [],
-  // 与真实载荷同默认（主进程随 recall.timeline.list 下发）：列表与详情共用它。
-  // 用例要考「白名单缺失时 fail-closed」就显式传 []。
-  realUsageKinds: ['usage_recorded', 'projection_confirmed'],
   captureContext: null,
   organizeListExpanded: false,
   backStack: [],
@@ -76,7 +71,7 @@ function loadModule(
       { filename: file },
     );
   }
-  for (const file of ['core.js', 'vocabulary.js', 'settings.js', 'views.js', 'review-candidate.js', 'review-views.js', 'library.js']) {
+  for (const file of ['core.js', 'vocabulary.js', 'settings.js', 'views.js', 'review-candidate.js', 'review-views.js']) {
     vm.runInContext(
       fs.readFileSync(path.join(rendererRoot, 'modules/cognition-assets', file), 'utf8'),
       context,
@@ -85,7 +80,7 @@ function loadModule(
   }
 
   Object.assign(context.window.CogAssets.store, storeDefaults, state, {
-    blockStatus: state.blockStatus || Object.fromEntries(['assets', 'ontology', 'candidates', 'captures', 'nightly', 'timeline', 'inbox', 'oldContentPlans']
+    blockStatus: state.blockStatus || Object.fromEntries(['assets', 'ontology', 'candidates', 'captures', 'nightly', 'timeline', 'inbox']
       .map(name => [name, { loaded: state.loaded !== false, loading: Boolean(state.loading) }])),
     route: { ...routeDefaults, ...route },
   });
@@ -121,13 +116,4 @@ export function loadCognitionAssets(
       return root.innerHTML;
     },
   };
-}
-
-/** Read the actual prototype dialog bodies alongside the visible detail. This
- * helper is for data contracts which span the three distinct entry points. */
-export function renderCognitionWithDialogs(route: Record<string, unknown>, state: Record<string, unknown> = {}, windowStubs: Record<string, unknown> = {}): string {
-  const loaded = loadCognitionAssets(state, route, windowStubs);
-  const html = loaded.render();
-  const assetId = String(route.assetId || loaded.store.route.assetId || '');
-  return html + ['sources', 'versions', 'records'].map(kind => loaded.ns.renderLibraryDialog(kind, assetId, route.assetVersionId)).join('');
 }

@@ -1,7 +1,7 @@
 /** 本体记录 → 可注入正文与条件。规则优先于断言；没有匹配记录时返回
  *  undefined，由调用方决定是否允许旧兼容正文兜底。 */
 import type { CognitionStoreDocument } from '../../cognition_kernel/object-model';
-import type { OntologyAssertion, OntologyRule, OntologyStatus } from './model';
+import type { OntologyAssertion, OntologyRecord, OntologyRule, OntologyStatus } from './model';
 
 type Records = NonNullable<CognitionStoreDocument['ontology']>['records'];
 
@@ -73,6 +73,21 @@ function ruleGuidance(
     ...(applicable ? { applicableWhen: applicable } : {}),
     ...(forbidden ? { forbiddenWhen: forbidden } : {}),
   };
+}
+
+/** 单条本体记录的任务正文；canonical 知识投影与旧别名必须共用这一处。 */
+export function ontologyKnowledgeBody(
+  records: Records | undefined,
+  record: OntologyRecord,
+): string {
+  if (record.kind === 'rule') return ruleGuidance(record, undefined).body;
+  if (record.kind === 'assertion') {
+    const rendered = records ? renderAssertion(records, record) : '';
+    if (rendered) return rendered;
+    return record.object.kind === 'literal' ? String(record.object.value) : record.object.id;
+  }
+  if (record.kind === 'module' || record.kind === 'definition' || record.kind === 'entity') return record.description;
+  return record.description || record.targetRecordId || '';
 }
 
 export function resolveOntologyRecordGuidance(

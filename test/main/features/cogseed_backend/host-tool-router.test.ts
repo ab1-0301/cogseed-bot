@@ -391,12 +391,6 @@ describe('CogSeed host tool router', () => {
     expect(query.isError).toBeFalsy();
     expect(JSON.parse(query.content)).toMatchObject({ query: 'CogSeed' });
 
-    const catalog = await router.handle({
-      type: 'host_tool_call', request_id: 'req-parent', runtime_session_id: 'mruntime-parent',
-      call_id: 'host-cq2', name: 'search_ability_assets', input: {},
-    }, context);
-    expect(catalog.isError).toBeFalsy();
-    expect(catalog.content).toContain('认知资产');
 
     const escalated = await router.handle({
       type: 'host_tool_call', request_id: 'req-parent', runtime_session_id: 'mruntime-parent',

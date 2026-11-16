@@ -2,7 +2,13 @@ import { readJsonl } from '../../storage';
 import { conversationMessageReadFile } from '../../util/project-layout';
 import { createLogger } from '../../logger';
 import { logErrorRef, maskId } from '../../util/log-redact';
-import { abilityAssetActiveVersion, listAbilityAssets, readAbilityAsset, readAbilityAssetVersionSnapshot } from './asset-service';
+import {
+  cognitionAssetActiveVersion,
+  listCognitionAssetRecords,
+  readCognitionAssetRecord,
+  readCognitionAssetVersionSnapshot,
+  type CognitionAssetVersionSnapshot,
+} from '../cognition/cognition-asset-read';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 import {
   createAutomaticContextProjection,
@@ -22,7 +28,7 @@ import {
   assetRuntimeBlockRule,
   type AssetRuntimeContext,
   type AssetRuntimeEligibility,
-} from './formal-assets/runtime';
+} from '../cognition/runtime-eligibility';
 import { isSemanticaEnabled } from './semantica-settings';
 import { hasUserAuthorizedStandingPreference } from './standing-preference';
 import { citationHomeForAsset } from '../cognition/citation-homes';
@@ -263,7 +269,7 @@ async function hasUserAuthorizedPersonalDefaultUse(userId: string, asset: Recall
  * from drifting into three subtly different governance policies. */
 export async function evaluateRecallAssetRuntimeEligibility(
   userId: string,
-  asset: Awaited<ReturnType<typeof readAbilityAsset>>,
+  asset: RecallAbilityAssetRecord,
   context: AssetRuntimeContext = {},
   sourcesAvailable: AssetSourceAvailability = createAssetSourceAvailability(userId),
 ): Promise<AssetRuntimeEligibility> {
@@ -278,6 +284,7 @@ export async function evaluateRecallAssetRuntimeEligibility(
     maturity: asset.maturity,
     lifecycleStatus: asset.lifecycleStatus,
     scope: asset.scope,
+    ...(asset.access ? { access: asset.access } : {}),
     ...(asset.crossScopeConfirmedAt ? { crossScopeConfirmedAt: asset.crossScopeConfirmedAt } : {}),
     ...(asset.scopePolicy ? { scopePolicy: asset.scopePolicy } : {}),
     // A human-approved response preference is supplied as conditional guidance.
@@ -301,7 +308,7 @@ export type RecallAgentReadContext = Pick<
  * 自动消费必须经 filterRecallAssetsForDefaultInjection。 */
 export async function evaluateRecallAssetAgentReadEligibility(
   userId: string,
-  asset: Awaited<ReturnType<typeof readAbilityAsset>>,
+  asset: RecallAbilityAssetRecord,
   context: RecallAgentReadContext = {},
   sourcesAvailable: AssetSourceAvailability = createAssetSourceAvailability(userId),
 ): Promise<AssetRuntimeEligibility> {
@@ -406,6 +413,16 @@ function projectionRuntimeContext(
     .join('\n');
   return {
     ...base,
+    // A confirmed projection carries the scope it was confirmed under. Reuse it
+    // when the current runtime turn does not supply its own scope; otherwise a
+    // workspace/project-bound asset is re-gated against an empty context and
+    // silently disappears from the runtime injection.
+    ...(base.projectId === undefined && projection.projectId ? { projectId: projection.projectId } : {}),
+    ...(base.workspaceId === undefined && projection.workspaceId ? { workspaceId: projection.workspaceId } : {}),
+    ...(base.agentId === undefined && projection.agentId ? { agentId: projection.agentId } : {}),
+    ...(base.roleId === undefined && projection.roleId ? { roleId: projection.roleId } : {}),
+    ...(base.conversationKind === undefined && projection.conversationKind ? { conversationKind: projection.conversationKind } : {}),
+    ...(base.fileKinds === undefined && projection.fileKinds?.length ? { fileKinds: projection.fileKinds } : {}),
     ...(purpose ? { purpose } : {}),
     silentDefaultInjection,
   };
@@ -428,7 +445,7 @@ async function noteProjectionOmission(
       await recordInjectionReceipt(userId, { taskRunId: turnTaskRunId || projection.taskRunId,
         projectionId: projection.id, assetId: asset.id,
         // 轻量引用（只有可选 version，没有 activeVersion）不能走
-        // abilityAssetActiveVersion：投影冻结版本优先（在用版口径），回落
+        // cognitionAssetActiveVersion：投影冻结版本优先（在用版口径），回落
         // 引用自带 version、最后 '1'——与该函数的兜底语义保持一致。
         assetVersion: String(projection.assetVersions?.[asset.id] || asset.version || '1'),
         boundary: 'real', status: 'omitted', channel: 'projection', reason });
@@ -470,10 +487,10 @@ async function buildPromptContextForProjections(
         const confirmedVersion = projection.assetVersions?.[assetId];
         const cached = projection.assetVersionSnapshots?.[assetId];
         // 资产已不存在时，允许继续核对已确认版本的冻结副本。
-        let liveAsset: Awaited<ReturnType<typeof readAbilityAsset>> | null = null;
+        let liveAsset: RecallAbilityAssetRecord | null = null;
         let liveError: unknown = null;
         try {
-          liveAsset = await readAbilityAsset(userId, assetId);
+          liveAsset = await readCognitionAssetRecord(userId, assetId);
         } catch (error) {
           liveError = error;
         }
@@ -482,7 +499,7 @@ async function buildPromptContextForProjections(
         // standing default must retain current human intent and current sources,
         // so it cannot enter that frozen-only compatibility branch.
         if (standingRoute && (!liveAsset
-          || confirmedVersion !== abilityAssetActiveVersion(liveAsset)
+          || confirmedVersion !== cognitionAssetActiveVersion(liveAsset)
           || !(await hasUserAuthorizedStandingPreference(userId, liveAsset)))) {
           await noteProjectionOmission(userId, projection, { id: assetId, version: confirmedVersion }, 'version_changed', runtimeContext.taskRunId);
           continue;
@@ -491,7 +508,7 @@ async function buildPromptContextForProjections(
           // 无可用冻结副本且 live 缺失时，交给外层 catch 记录告警并省略该资产。
           throw liveError ?? new Error('recall ability asset not found');
         }
-        let snapshot: Awaited<ReturnType<typeof readAbilityAssetVersionSnapshot>> | null = null;
+        let snapshot: CognitionAssetVersionSnapshot['snapshot'] | null = null;
         if (confirmedVersion) {
           // The user confirmed this exact version. Prefer its immutable
           // snapshot; never inject a drifted live version under a confirmed
@@ -504,7 +521,7 @@ async function buildPromptContextForProjections(
           if (cachedFrozen && cachedFrozen.version === confirmedVersion) {
             snapshot = cachedFrozen.snapshot;
           } else {
-            snapshot = await readAbilityAssetVersionSnapshot(userId, assetId, confirmedVersion);
+            snapshot = await readCognitionAssetVersionSnapshot(userId, assetId, confirmedVersion);
             if (!snapshot) {
               if (liveAsset.version !== confirmedVersion) {
                 // 可恢复降级必须可见：冻结副本缺失且线上版本
@@ -669,7 +686,7 @@ async function buildPromptContextForCommittedProjection(
 ): Promise<RecallTurnPromptContext> {
   const projectionId = input.committedProjectionId!;
   const { ontologyRecordIdForAsset } = await import('./standing-preference-guidance');
-  const personalAssets = (await listAbilityAssets(userId, { includeLegacyAliases: true })).filter((asset) => asset.type === 'personal');
+  const personalAssets = (await listCognitionAssetRecords(userId)).filter((asset) => asset.type === 'personal');
   const readablePersonalAssets = await filterRecallAssetsForDefaultInjection(userId, personalAssets, {
     ...(input.agentId ? { agentId: input.agentId } : {}),
     ...(input.roleId ? { roleId: input.roleId } : {}),
@@ -699,7 +716,7 @@ async function buildPromptContextForCommittedProjection(
   }
   const matches = new Map((projection.assetMatches || []).map((match) => [match.assetId, match]));
   const carriesRelations = carriesSemanticaRelations(userId, projection);
-  const liveAssets = new Map<string, Awaited<ReturnType<typeof readAbilityAsset>>>();
+  const liveAssets = new Map<string, RecallAbilityAssetRecord>();
   for (const frozenAsset of knowledge.abilityAssets) {
     // 单次快照：knowledge 加载刚读过这批资产，这里直接复用本轮快照，
     // 不再对同一资产各读一遍全库；快照缺席（罕见）才回退直读。
@@ -709,7 +726,7 @@ async function buildPromptContextForCommittedProjection(
       continue;
     }
     try {
-      liveAssets.set(frozenAsset.id, await readAbilityAsset(userId, frozenAsset.id));
+      liveAssets.set(frozenAsset.id, await readCognitionAssetRecord(userId, frozenAsset.id));
     } catch (error) {
       log.warn('read committed projection asset for runtime admission failed', {
         projectionId: projection.id,
@@ -736,7 +753,7 @@ async function buildPromptContextForCommittedProjection(
     lifecycle_status: liveAssets.get(asset.id)?.lifecycleStatus,
     maturity: liveAssets.get(asset.id)?.maturity ?? asset.maturity,
     scope: safePromptText(asset.scope, 500),
-    version: abilityAssetActiveVersion(asset),
+    version: cognitionAssetActiveVersion(asset),
     statement: promptStatement(asset.statement, asset.type),
     // committed 投影同样带边界条件（优先 live asset 的治理态——
     // 边界是运行时约束，与 governance 同源，不随快照冻结）。
@@ -753,7 +770,7 @@ async function buildPromptContextForCommittedProjection(
     type: asset.type,
     maturity: asset.maturity,
     scope: safePromptText(asset.scope, 500),
-    version: abilityAssetActiveVersion(asset),
+    version: cognitionAssetActiveVersion(asset),
     statement: promptStatement(asset.statement, asset.type),
     ...(asset.applicableWhen?.length ? { applicable_when: [...asset.applicableWhen] } : {}),
     ...(asset.forbiddenWhen?.length ? { forbidden_when: [...asset.forbiddenWhen] } : {}),
@@ -789,7 +806,7 @@ async function buildPromptContextForCommittedProjection(
     ? renderedAbilityAssets.map((asset) => ({
       assetId: asset.id,
       title: asset.title,
-      version: abilityAssetActiveVersion(asset),
+      version: cognitionAssetActiveVersion(asset),
       statement: asset.statement,
     }))
     : [];
@@ -812,7 +829,7 @@ async function buildPromptContextForCommittedProjection(
         ...(recordId ? { recordId } : {}),
         title: safePromptText(asset.title, 160),
         type: asset.type,
-        version: abilityAssetActiveVersion(asset),
+        version: cognitionAssetActiveVersion(asset),
         scope: safePromptText(asset.scope, 500),
         projectionId: knowledge.projectionId,
         ...(input.forecastId ? { forecastId: input.forecastId } : {}),
@@ -1088,9 +1105,9 @@ export async function buildDispatchedAssetsPromptBlock(
   const grantedAssets: Array<{ id: string; version: string }> = [];
   for (const assetId of assetIds) {
     if (!assetId) continue;
-    let asset: Awaited<ReturnType<typeof readAbilityAsset>> | null = null;
+    let asset: RecallAbilityAssetRecord | null = null;
     try {
-      asset = await readAbilityAsset(userId, assetId);
+      asset = await readCognitionAssetRecord(userId, assetId);
     } catch {
       continue; // defensive: caller already validated, skip if gone
     }
@@ -1098,7 +1115,7 @@ export async function buildDispatchedAssetsPromptBlock(
     const gate = await evaluateRecallAssetRuntimeEligibility(userId, asset, context, sourcesAvailable);
     if (!gate.eligible) continue;
     // The injected body is the selected active version, not the head counter.
-    const contentVersion = abilityAssetActiveVersion(asset);
+    const contentVersion = cognitionAssetActiveVersion(asset);
     records.push({
       asset_id: asset.id,
       title: safePromptText(asset.title, 160),

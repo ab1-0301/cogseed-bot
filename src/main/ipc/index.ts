@@ -1,5 +1,4 @@
 import { requireContentCategory } from '../features/recall/content-category';
-import type { OldContentPlanOp } from '../features/recall/old-content-plan-contract';
 import { createHash } from 'node:crypto';
 /**
  * IPC wiring — replaces `bridge/routes.py` for the Electron era.
@@ -73,19 +72,12 @@ import * as recallCandidates from '../features/recall/candidate-service';
 import { deferRecallCandidate } from '../features/recall/candidate-defer';
 import { projectActivityCandidates, projectLegacyActivityCandidates } from '../features/recall/activity-projection';
 import { withRecallCandidateCapabilities, projectReviewQueueCandidates } from '../features/recall/candidate-capabilities';
-import * as recallAssets from '../features/recall/asset-service';
-import { RETIRED_ASSET_WRITE_CHANNELS, retiredLegacyAssetWrite } from '../features/recall/legacy-asset-contract';
 import { assertProductionCandidateTarget } from '../features/recall/production-target';
-import * as recallAssetApproval from '../features/recall/asset-approval-service';
-import * as recallCleanup from '../features/recall/cleanup-report-service';
-import * as recallInspection from '../features/recall/asset-inspection-service';
-import * as recallProfileSync from '../features/recall/personal-profile-sync';
 import * as recallSkillDrafts from '../features/recall/skill-draft-service';
 import * as recallWorkspaceRefs from '../features/recall/workspace-refs';
 import * as recallProjection from '../features/recall/context-projection';
 import * as recallProjectionCard from '../features/recall/projection-card';
 import * as recallProjectionMessage from '../features/recall/projection-message';
-import * as recallTimeline from '../features/recall/timeline-service';
 import * as kstarProjectionDecision from '../features/kstar/projection-decision-service';
 import { readKstarTaskLifecycle } from '../features/kstar/lifecycle-adapter';
 import * as kstarTaskClosure from '../features/kstar/task-closure';
@@ -96,16 +88,11 @@ import * as kstarFailures from '../features/kstar/failure-service';
 import { listKstarImprovementOutcomes, KSTAR_IMPROVEMENT_CONCLUSIONS, type KstarImprovementConclusion } from '../features/kstar/improvement-outcome';
 import * as kstarRunEvidence from '../features/kstar/run-evidence';
 import * as recallProofs from '../features/recall/proof-service';
-import * as recallTree from '../features/recall/tree-service';
-import * as formalAssets from '../features/recall/formal-assets';
-import * as abilityTags from '../features/recall/ability-tag-service';
 import * as rankingWeights from '../features/recall/catalog-ranking-weights';
 import { listInjectionReceipts } from '../features/recall/injection-receipt';
-import { REAL_USAGE_KINDS } from '../features/recall/timeline-service';
 import { listAssetUsageReceiptViews } from '../features/recall/asset-usage-receipt';
 import * as recallUsage from '../features/recall/usage-service';
 import * as recallUsageFeedback from '../features/recall/usage-feedback-service';
-import * as effectivenessFeedback from '../features/recall/effectiveness-feedback';
 import * as recallSources from '../features/recall/source-catalog';
 import * as recallCaptures from '../features/recall/capture-service';
 import * as recallCaptureSettings from '../features/recall/capture-settings';
@@ -2493,16 +2480,14 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // 细分（broken/weak/ready）仍由渲染层按 capabilities 做。
   'recall.candidates.list': async ({ view } = {}, ctx) => ({
     ok: true,
-    ...(view === 'activity-queue' ? { assetApprovals: await recallAssetApproval.listAssetChangeProposals(ctx.userId) } : {}),
     candidates: await (async () => {
       const all = await recallCandidates.listRecallCandidates(ctx.userId);
       // 冲突是跨候选判断，只有全量读口算得出来。不传的话列表会说"能确认"，
       // 而晋升闸门按同一批数据判冲突并拒绝——又是一次假审批。
       const conflicts = recallCandidates.recallCandidateConflictingTypes(all);
       const withDetails = await Promise.all(all.map(candidate => recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, candidate)));
-      const withRelated = await recallCandidates.withRecallCandidateRelatedFormation(ctx.userId, withDetails);
-      const withCaps = withRelated.map((candidate) => withRecallCandidateCapabilities(candidate, conflicts.get(candidate.id)));
-      if (view === 'activity-queue') return projectReviewQueueCandidates(projectActivityCandidates(withCaps, await recallAssets.listAbilityAssets(ctx.userId)), true);
+      const withCaps = withDetails.map((candidate) => withRecallCandidateCapabilities(candidate, conflicts.get(candidate.id)));
+      if (view === 'activity-queue') return projectReviewQueueCandidates(projectActivityCandidates(withCaps, await (await import('../features/cognition/knowledge-service')).listKnowledgeRecords(ctx.userId)), true);
       if (view === 'review-queue') return projectReviewQueueCandidates(withCaps);
       return withCaps;
     })(),
@@ -2655,14 +2640,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
 
   // 族改名：从锚资产起按 same_family 连通分量批量写。
-  'recall.families.rename': async ({ anchorAssetId, name } = {}, ctx) => {
-    if (typeof anchorAssetId !== 'string' || !anchorAssetId.trim()) throw new Error('invalid family anchor asset id');
-    const { renameAssetFamily } = await import('../features/recall/family');
-    const updated = await renameAssetFamily(ctx.userId, anchorAssetId.trim(), String(name ?? ''));
-    return { ok: true, updated };
-  },
-
-  // KSTAR 夜间子链控制台：设置、窗口、运行态、上一轮逐条结果与最近轮索引。
   'kstar.nightly.status': async (_input, ctx) => {
     const { readNightlyStatus } = await import('../features/kstar/nightly-evolution');
     const status = await readNightlyStatus(ctx.userId);
@@ -2716,9 +2693,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'recall.candidates.read': async ({ candidateId } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
-    return { ok: true, candidate: withRecallCandidateCapabilities((await recallCandidates.withRecallCandidateRelatedFormation(ctx.userId, [
-      await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.readRecallCandidate(ctx.userId, candidateId)),
-    ]))[0]) };
+    return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.readRecallCandidate(ctx.userId, candidateId))) };
   },
 
   // 逐条历史按当前用户和已存在候选寻址，不接受任意账本 target_ref。
@@ -2790,182 +2765,16 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, candidate: withRecallCandidateCapabilities(await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, await recallCandidates.keepCurrentRecallCandidate(ctx.userId, candidateId, note))) };
   },
 
-  'recall.oldContent.plan.list': async (_args, ctx) => {
-    const service = await import('../features/recall/old-content-plan-service');
-    return { ok: true, plans: await service.listActionableOldContentPlans(ctx.userId) };
-  },
-  'recall.oldContent.plan.undoPreview': async ({ planId } = {}, ctx) => {
-    if (!safeId(planId)) throw new Error('invalid old-content plan id');
-    const undo = await import('../features/recall/old-content-undo');
-    return { ok: true, preview: await undo.previewOldContentUndo(ctx.userId, planId) };
-  },
-  'recall.oldContent.plan.undo': async ({ planId, token } = {}, ctx) => {
-    if (!safeId(planId) || typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token))
-      throw new Error('invalid old-content undo request');
-    const undo = await import('../features/recall/old-content-undo');
-    const result = await undo.undoOldContentPlan(ctx.userId, planId, token);
-    return { ok: true, ...result };
-  },
-  'recall.oldContent.plan.review': async ({ planId } = {}, ctx) => {
-    if (!safeId(planId)) throw new Error('invalid old-content plan id');
-    const { buildOldContentPlanReview } = await import('../features/recall/old-content-plan-review');
-    return { ok: true, review: await buildOldContentPlanReview(ctx.userId, planId) };
-  },
-  'recall.oldContent.plan.read': async ({ planId } = {}, ctx) => {
-    if (!safeId(planId)) throw new Error('invalid old-content plan id');
-    const service = await import('../features/recall/old-content-plan-service');
-    return { ok: true, plan: await service.readOldContentPlan(ctx.userId, planId) };
-  },
-  'recall.oldContent.plan.forAssets': async ({ assetIds } = {}, ctx) => {
-    if (!Array.isArray(assetIds) || assetIds.length < 1 || assetIds.length > 6
-      || assetIds.some(assetId => typeof assetId !== 'string' || !safeId(assetId))) throw new Error('invalid old-content asset group');
-    const service = await import('../features/recall/old-content-plan-service');
-    return { ok: true, plans: await service.listOldContentPlansForAssets(ctx.userId, assetIds) };
-  },
-  'recall.oldContent.plan.resolve': async ({ planId, expectedRevision, resolutions } = {}, ctx) => {
-    if (!safeId(planId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1)
-      throw new Error('invalid old-content plan revision');
-    if (!Array.isArray(resolutions) || !resolutions.length || resolutions.length > 16)
-      throw new Error('invalid old-content resolutions');
-    const { oldContentPlanOpSchema } = await import('../features/recall/old-content-plan-contract');
-    const ops = resolutions.map(row => oldContentPlanOpSchema.parse({ op: 'resolve_unresolved', ...row })) as OldContentPlanOp[];
-    const service = await import('../features/recall/old-content-plan-service');
-    return { ok: true, plan: await service.resolveOldContentUnresolved(ctx.userId, planId, expectedRevision, ops) };
-  },
-  'recall.oldContent.plan.update': async ({ planId, expectedRevision, ops } = {}, ctx) => {
-    if (!safeId(planId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid old-content plan revision');
-    if (!Array.isArray(ops) || !ops.length || ops.length > 20) throw new Error('invalid old-content plan edits');
-    const { oldContentPlanOpSchema } = await import('../features/recall/old-content-plan-contract');
-    const parsed = ops.map(op => oldContentPlanOpSchema.parse(op)) as import('../features/recall/old-content-plan-contract').OldContentPlanOp[];
-    const service = await import('../features/recall/old-content-plan-service');
-    return { ok: true, plan: await service.updateOldContentPlan(ctx.userId, planId, expectedRevision, parsed) };
-  },
-  'recall.oldContent.plan.execute': async ({ planId, expectedRevision, candidateId, itemIds } = {}, ctx) => {
-    if (!safeId(planId)) throw new Error('invalid old-content plan id');
-    if (candidateId !== undefined && !safeId(candidateId)) throw new Error('invalid recall candidate id');
-    if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1))
-      throw new Error('invalid old-content plan revision');
-    if (itemIds !== undefined && (!Array.isArray(itemIds) || !itemIds.length || itemIds.length > 32
-      || itemIds.some(itemId => typeof itemId !== 'string' || !safeId(itemId))))
-      throw new Error('invalid old-content units');
-    const service = await import('../features/recall/old-content-plan-service');
-    const result = await service.executeOldContentPlan(ctx.userId, planId,
-      { ...(expectedRevision ? { expectedRevision } : {}), ...(candidateId ? { candidateId } : {}),
-        ...(itemIds ? { itemIds } : {}) });
-    return { ok: true, plan: result.plan, execution: result.execution, executions: result.executions,
-      results: result.results, ...(result.duplicate ? { duplicate: true } : {}) };
-  },
-  'recall.oldContent.plan.dismiss': async ({ planId, expectedRevision } = {}, ctx) => {
-    if (!safeId(planId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid old-content plan revision');
-    const service = await import('../features/recall/old-content-plan-service');
-    return { ok: true, plan: await service.dismissOldContentPlan(ctx.userId, planId, expectedRevision) };
-  },
-  'recall.candidates.finalize': async ({ candidateId, mode, forceCreateSimilar, riskAcknowledged, confirmBaselineVersion } = {}, ctx) => {
-    if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
-    if (mode !== undefined && !['old_then_new', 'old_only', 'new_only'].includes(mode)) throw new Error('invalid finalize mode');
-    if (confirmBaselineVersion !== undefined && (typeof confirmBaselineVersion !== 'string'
-      || !/^\d{1,9}$/.test(confirmBaselineVersion))) throw new Error('invalid finalize baseline');
-    const finalize = await import('../features/recall/old-content-finalize');
-    try {
-      const result = await finalize.finalizeCandidate(ctx.userId, candidateId, mode || 'old_then_new', {
-        ...(forceCreateSimilar === true ? { forceCreateSimilar: true } : {}),
-        ...(riskAcknowledged === true ? { riskAcknowledged: true } : {}),
-        ...(confirmBaselineVersion ? { confirmBaselineVersion } : {}),
-      });
-      return { ok: true, ...result, candidate: withRecallCandidateCapabilities(
-        await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, result.candidate)) };
-    } catch (error) {
-      if (error instanceof finalize.OldContentFinalizeError) {
-        const { error: detail, ...rest } = error.result;
-        return {
-          ok: false,
-          ...rest,
-          code: detail?.code || 'old_content_finalize_failed',
-          message: detail?.message || 'old-content finalize failed',
-          ...(detail?.versionConflict !== undefined ? { versionConflict: detail.versionConflict } : {}),
-          candidate: withRecallCandidateCapabilities(
-            await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, error.result.candidate)),
-        };
-      }
-      throw error;
-    }
-  },
-  // 多条关联内容的一次性处置：合并成一份后重新核对，或保留全部。
-  // 归并/版本/边界判定全在服务层；这里只收形状，并回传逐条回执与重判状态。
-  'recall.candidates.oldContent.confirm': async ({ candidateId } = {}, ctx) => {
-    if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
-    const { confirmOldContentPlan } = await import('../features/recall/old-content-execution');
-    const result = await confirmOldContentPlan(ctx.userId, candidateId);
-    return { ok: true, ...result, candidate: withRecallCandidateCapabilities(
-      await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, result.candidate)) };
-  },
-  'recall.candidates.resolveRelated': async ({ candidateId, action, targetAssetId } = {}, ctx) => {
-    if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
-    if (action !== 'merge' && action !== 'keep') throw new Error('invalid related formation action');
-    if (targetAssetId !== undefined && (typeof targetAssetId !== 'string' || !safeId(targetAssetId))) {
-      throw new Error('invalid related formation target');
-    }
-    if (action === 'keep' && targetAssetId !== undefined) throw new Error('keep cannot choose a merge target');
-    const result = await recallCandidates.resolveRelatedFormationCandidate(ctx.userId, candidateId, {
-      action, ...(targetAssetId ? { targetAssetId } : {}),
-    });
-    const conflicts = recallCandidates.recallCandidateConflictingTypes(await recallCandidates.listRecallCandidates(ctx.userId));
-    return {
-      ok: true,
-      resolved: result.resolved,
-      candidate: withRecallCandidateCapabilities(
-        await recallCandidates.withRecallCandidateProcessingDetails(ctx.userId, result.candidate),
-        conflicts.get(result.candidate.id),
-      ),
-      receipts: result.receipts,
-      ...(result.resolution ? { resolution: result.resolution } : {}),
-      ...(result.reformation ? { reformation: result.reformation } : {}),
-    };
-  },
 
-  'recall.candidates.organization.update': async ({ candidateId, outputs } = {}, ctx) => {
-    if (!safeId(candidateId)) throw new Error('invalid candidate');
-    return { ok: true, candidate: withRecallCandidateCapabilities(await (await import('../features/recall/content-organization')).updateContentOrganization(ctx.userId, candidateId, outputs)) };
-  },
-  'recall.candidates.organization.undoPreview': async ({ candidateId } = {}, ctx) => {
-    if (!safeId(candidateId)) throw new Error('invalid candidate');
-    return { ok: true, preview: await (await import('../features/recall/content-organization')).previewContentOrganizationUndo(ctx.userId, candidateId) };
-  },
-  'recall.candidates.organization.undo': async ({ candidateId, previewToken } = {}, ctx) => {
-    if (!safeId(candidateId) || typeof previewToken !== 'string') throw new Error('invalid undo');
-    return { ok: true, ...(await (await import('../features/recall/content-organization')).undoContentOrganization(ctx.userId, candidateId, previewToken)) };
-  },
 
-  'recall.candidates.undoAutomaticPreview': async ({ candidateId } = {}, ctx) => {
-    if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
-    const service = await import('../features/recall/automatic-formation-undo');
-    return { ok: true, preview: await service.previewAutomaticFormationUndo(ctx.userId, candidateId) };
-  },
-  'recall.candidates.undoAutomatic': async ({ candidateId, previewToken } = {}, ctx) => {
-    if (!safeId(candidateId) || typeof previewToken !== 'string' || !/^[a-f0-9]{64}$/.test(previewToken)) throw new Error('invalid automatic undo request');
-    const service = await import('../features/recall/automatic-formation-undo');
-    return { ok: true, ...(await service.undoAutomaticFormation(ctx.userId, candidateId, previewToken)) };
-  },
 
-  'recall.candidates.promoteBatch': async ({ candidateIds } = {}, ctx) => {
-    if (!Array.isArray(candidateIds) || candidateIds.length > 100 || candidateIds.some((id) => !safeId(id))) throw new Error('invalid recall candidate ids');
-    return { ok: true, ...(await recallCandidates.batchPromoteRecallCandidates(ctx.userId, candidateIds)) };
-  },
-
-  'recall.candidates.promote': async ({ candidateId, riskAcknowledged, profileTarget, forceCreateSimilar, confirmBaselineVersion, organizationOutputs } = {}, ctx) => {
+  'recall.candidates.promote': async ({ candidateId, riskAcknowledged, profileTarget, forceCreateSimilar, confirmBaselineVersion } = {}, ctx) => {
     if (!safeId(candidateId)) throw new Error('invalid recall candidate id');
     const organization = await recallCandidates.readRecallCandidate(ctx.userId, candidateId);
     assertProductionCandidateTarget(ctx.userId, organization.proposalTarget);
-    if (organization.contentOrganization) {
-      if (profileTarget || forceCreateSimilar || confirmBaselineVersion) throw new Error(t('cognition.organization.permission_overrides'));
-      if (!Array.isArray(organizationOutputs)) throw new Error(t('cognition.organization.review_all'));
-      return { ok: true, ...(await (await import('../features/recall/content-organization')).confirmContentOrganization(ctx.userId, candidateId, 'user', organizationOutputs)) };
-    }
     if (riskAcknowledged !== undefined && typeof riskAcknowledged !== 'boolean') throw new Error('invalid risk acknowledgment');
     if (forceCreateSimilar !== undefined && typeof forceCreateSimilar !== 'boolean') throw new Error('invalid force-create flag');
-    // 版本冲突后的显式重锚：形状与 `recall.candidates.save` 的 targetVersionUsed
-    // 同一口径（/^[0-9]{1,9}$/）。这里只校验形状与长度——"这个版本是不是当前
-    // 在用版"由主进程在 updateAbilityAsset **锁内**判，IPC 层不重判版本。
+    // 旧客户端可能继续传显式重锚参数；只校验形状，不再参与资产写入。
     if (confirmBaselineVersion !== undefined
       && (typeof confirmBaselineVersion !== 'string' || !/^[0-9]{1,9}$/.test(confirmBaselineVersion))) {
       throw new Error('invalid confirm baseline version');
@@ -2982,347 +2791,24 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         throw new Error('invalid personal profile target');
       }
     }
-    // 版本重检不一致：候选确认时
-    // 资产已被改动 → 返回结构化冲突，**候选不落终态、资产零改动**（比对发生在
-    // `updateAbilityAsset` 锁内，这里只转形状，不做任何版本判定）。
-    // 用户看过"对当前版差异"后带 `confirmBaselineVersion` 再确认 = 显式重锚：
-    // 成不成同样由锁内那次比对说了算，成功时结果体带 `rebasedFrom`（原锚）。
-    // 成功路径的 `versionCheckSkipped`（存量候选没有 targetVersionUsed 可核对）
-    // 由 candidate-service 放在结果体里，随下面的展开一起回传。
-    try {
-      const promoted = await recallCaptures.promoteRecallCaptureCandidate(ctx.userId, candidateId, {
-        riskAcknowledged: riskAcknowledged === true,
-        ...(forceCreateSimilar === true ? { forceCreateSimilar: true } : {}),
-        ...(profileTarget ? { profileTarget: { fieldRef: profileTarget.fieldRef } } : {}),
-        ...(confirmBaselineVersion ? { confirmBaselineVersion } : {}),
-      });
-      return {
-        ok: true,
-        ...promoted,
-        ...(promoted.candidate ? { candidate: withRecallCandidateCapabilities(promoted.candidate) } : {}),
-      };
-    } catch (error) {
-      // `?.` 是为测试替身留的：vi.mock 的假模块可能没有这个 helper，
-      // 那时按原样抛（错误面与改动前一致），绝不把真错误吞成成功。
-      const versionConflict = recallCandidates.recallCandidateVersionConflictOf?.(error);
-      if (!versionConflict) throw error;
-      return {
-        ok: false,
-        // 与审批卡同一状态名（待处理），不是候选内部状态名。
-        state: 'pending',
-        code: recallCandidates.RECALL_CANDIDATE_VERSION_CONFLICT_CODE,
-        versionConflict,
-        message: `这条资产在你确认之前被改过（候选基于 v${versionConflict.baselineVersion}，现在是用 v${versionConflict.currentVersion}），所以这次没有生效。请按最新在用版重新看一眼差异再确认。`,
-      };
-    }
+    const promoted = await recallCaptures.promoteRecallCaptureCandidate(ctx.userId, candidateId, {
+      riskAcknowledged: riskAcknowledged === true,
+      ...(forceCreateSimilar === true ? { forceCreateSimilar: true } : {}),
+      ...(profileTarget ? { profileTarget: { fieldRef: profileTarget.fieldRef } } : {}),
+      ...(confirmBaselineVersion ? { confirmBaselineVersion } : {}),
+    });
+    return {
+      ok: true,
+      ...promoted,
+      ...(promoted.candidate ? { candidate: withRecallCandidateCapabilities(promoted.candidate) } : {}),
+    };
   },
 
   // 资产读口统一走 canonical layer：出去的每一条必然是四类正式资产，
   // 渲染层不需要再自己辨真假。返回底层记录形状以保持读兼容。
-  'recall.assets.list': async (_args, ctx) => ({
-    ok: true,
-    capabilities: { versionedUpdate: true },
-    assets: (await formalAssets.listFormalAssets(ctx.userId)).map((asset) => asset.record),
-  }),
-  'recall.assets.listForSpace': async ({ spaceId } = {}, ctx) => {
-    if (!safeId(spaceId)) throw new Error('invalid space id');
-    return {
-      ok: true,
-      assets: (await formalAssets.listFormalAssets(ctx.userId, { spaceId })).map((asset) => asset.record),
-    };
-  },
-  'recall.assets.read': async ({ assetId } = {}, ctx) => {
-    if (!safeId(assetId)) throw new Error('invalid recall asset id');
-    const asset = await formalAssets.getFormalAsset(ctx.userId, assetId);
-    if (!asset) throw new Error('recall ability asset not found');
-    return { ok: true, asset: asset.record, payload: asset.payload };
-  },
-  'recall.assets.update': async ({ assetId, title, statement, value, scope, scopePolicy, type, contentCategory, evidenceRefs, ontologyRefs, relations, derivedFrom, applicableWhen, forbiddenWhen, reason, acknowledgeRecommendation, tags, expectedVersion, expectedActiveVersion, reviewedDetails } = {}, ctx) => {
-    if (!safeId(assetId)) throw new Error('invalid recall asset id');
-    const note = boundedText(reason, 'recall asset update reason', 1_000);
-    for (const version of [expectedVersion, expectedActiveVersion]) {
-      if (version !== undefined && (typeof version !== 'string' || !/^[0-9]{1,9}$/.test(version))) throw new Error('invalid recall asset expected version');
-    }
-    if (contentCategory !== undefined) requireContentCategory(contentCategory);
-    if (title !== undefined && (typeof title !== 'string' || title.length > 120)) throw new Error('invalid recall asset title');
-    if (statement !== undefined && (typeof statement !== 'string' || statement.length > 4_000)) throw new Error('invalid recall asset statement');
-    if (value !== undefined && (typeof value !== 'string' || value.length > 4_000)) throw new Error('invalid recall asset value');
-    if (scope !== undefined && (typeof scope !== 'string' || scope.length > 500)) throw new Error('invalid recall asset scope');
-    if (scopePolicy !== undefined && (!scopePolicy || typeof scopePolicy !== 'object' || Array.isArray(scopePolicy))) throw new Error('invalid recall asset scope policy');
-    if (type !== undefined && !['cognition', 'personal', 'rule', 'template', 'skill_method', 'fact'].includes(type)) throw new Error('invalid recall asset type');
-    if (evidenceRefs !== undefined && !Array.isArray(evidenceRefs)) throw new Error('invalid recall asset evidence');
-    if (ontologyRefs !== undefined && !Array.isArray(ontologyRefs)) throw new Error('invalid recall asset ontology refs');
-    if (relations !== undefined && !Array.isArray(relations)) throw new Error('invalid recall asset relations');
-    if (derivedFrom !== undefined && !Array.isArray(derivedFrom)) throw new Error('invalid recall asset provenance');
-    if (applicableWhen !== undefined && (!Array.isArray(applicableWhen) || applicableWhen.length > 32)) throw new Error('invalid recall asset applicable range');
-    if (forbiddenWhen !== undefined && (!Array.isArray(forbiddenWhen) || forbiddenWhen.length > 32)) throw new Error('invalid recall asset forbidden range');
-    if (acknowledgeRecommendation !== undefined && typeof acknowledgeRecommendation !== 'boolean') throw new Error('invalid recall asset recommendation acknowledgment');
-    if (reviewedDetails !== undefined && typeof reviewedDetails !== 'boolean') throw new Error('invalid recall asset details review');
-    if (reviewedDetails === true && (typeof statement !== 'string' || !Array.isArray(applicableWhen) || !Array.isArray(forbiddenWhen) || expectedVersion === undefined || expectedActiveVersion === undefined)) {
-      throw new Error('reviewed recall asset details require complete content, conditions and both expected versions');
-    }
-    // 标签：只做形状闸（数组 + 每条
-    // 字符串 + ≤12 条），逐条 trim/长度/去重由 ability-tag-service 的规范化
-    // 唯一处判定；不传 = 不改标签（省略不是清空）。
-    if (tags !== undefined && (!Array.isArray(tags) || tags.some((entry) => typeof entry !== 'string') || tags.length > abilityTags.ABILITY_ASSET_TAGS_MAX)) throw new Error('invalid recall asset tags');
-    const update: recallAssets.UpdateAbilityAssetInput = { ...(contentCategory !== undefined ? { contentCategory } : {}), ...(title !== undefined ? { title } : {}), ...(statement !== undefined ? { statement } : {}), ...(value !== undefined ? { value } : {}), ...(scope !== undefined ? { scope } : {}), ...(scopePolicy !== undefined ? { scopePolicy } : {}), ...(type !== undefined ? { type } : {}), ...(evidenceRefs !== undefined ? { evidenceRefs } : {}), ...(ontologyRefs !== undefined ? { ontologyRefs } : {}), ...(relations !== undefined ? { relations } : {}), ...(derivedFrom !== undefined ? { derivedFrom } : {}), ...(applicableWhen !== undefined ? { applicableWhen } : {}), ...(forbiddenWhen !== undefined ? { forbiddenWhen } : {}), ...(tags !== undefined ? { tags } : {}), reason: note, actor: 'user', ...(expectedVersion !== undefined ? { expectedVersion } : {}), ...(expectedActiveVersion !== undefined ? { expectedActiveVersion } : {}), ...(acknowledgeRecommendation !== undefined ? { acknowledgeRecommendation } : {}) };
-    // Only the complete details-save entry point can attest to a newly reviewed
-    // body. The feature still checks the real locked baseline and semantic diff;
-    // a renderer flag or a generic actor/reason cannot create that authority.
-    const asset = reviewedDetails === true
-      ? await recallAssets.saveUserStandingPreferenceDetails(ctx.userId, assetId, { ...update, statement, applicableWhen, forbiddenWhen, expectedVersion, expectedActiveVersion, reason: note })
-      : await recallAssets.updateAbilityAsset(ctx.userId, assetId, update);
-    return { ok: true, asset };
-  },
-  'recall.assets.pause': async ({ assetId, note } = {}, ctx) => { if (!safeId(assetId) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset pause'); return { ok: true, asset: await recallAssets.pauseAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: note ?? 'user pause' }) }; },
-  'recall.assets.resume': async ({ assetId, note } = {}, ctx) => { if (!safeId(assetId) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset resume'); return { ok: true, asset: await recallAssets.resumeAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: note ?? 'user resume' }) }; },
-  'recall.assets.revoke': async ({ assetId, note } = {}, ctx) => { if (!safeId(assetId) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset revoke'); return { ok: true, asset: await recallAssets.revokeAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: note ?? 'user revoke' }) }; },
-  'recall.assets.recommend': async ({ assetId, action, reason } = {}, ctx) => { if (!safeId(assetId) || (action !== 'pause' && action !== 'rework')) throw new Error('invalid recall asset recommendation'); return { ok: true, asset: await recallAssets.recommendAbilityAssetAction(ctx.userId, assetId, { actor: 'system', action, reason: boundedText(reason, 'recall asset recommendation reason', 1_000) }) }; },
-  'recall.assets.versions': async ({ assetId } = {}, ctx) => { if (!safeId(assetId)) throw new Error('invalid recall asset id'); return { ok: true, versions: await recallAssets.listAbilityAssetVersions(ctx.userId, assetId), audit: await recallAssets.listAbilityAssetAudit(ctx.userId, assetId) }; },
-  // 彻底清除不可逆，恢复受保留期约束，两者的判断都在
-  // feature 层——这里只做参数校验。
-  'recall.assets.archive': async ({ assetId, note } = {}, ctx) => { if (!safeId(assetId) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset archive'); return { ok: true, asset: await recallAssets.archiveAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: note ?? 'user archive' }) }; },
-  'recall.assets.delete': async ({ assetId, note } = {}, ctx) => { if (!safeId(assetId) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset delete'); return { ok: true, asset: await recallAssets.deleteAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: note ?? 'user delete' }) }; },
-  'recall.assets.purge': async ({ assetId, note } = {}, ctx) => { if (!safeId(assetId) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset purge'); return { ok: true, asset: await recallAssets.purgeAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: note ?? 'user purge' }) }; },
-  'recall.assets.restore': async ({ assetId, note } = {}, ctx) => { if (!safeId(assetId) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset restore'); return { ok: true, asset: await recallAssets.restoreAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: note ?? 'user restore' }) }; },
-  'recall.assets.rollback': async ({ assetId, version, note } = {}, ctx) => { if (!safeId(assetId) || typeof version !== 'string' || !/^[0-9]{1,9}$/.test(version) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset rollback'); return { ok: true, asset: await recallAssets.rollbackAbilityAsset(ctx.userId, assetId, version, { actor: 'user', reason: note ?? `user rollback to v${version}` }) }; },
-
-  // ── 标签系统────────────────────────────────────
-  // IPC 只校验形状并转调 ability-tag-service（唯一业务判定处）；返回体只含
-  // 标签名/id/计数/时间与逐项报告（标题），不含资产正文。批量上限在服务层
-  // 收口（≤200/次），这里先挡形状。
-  'recall.tags.list': async ({ includeRetired } = {}, ctx) => {
-    if (includeRetired !== undefined && typeof includeRetired !== 'boolean') throw new Error('invalid recall tags includeRetired');
-    return { ok: true, tags: await abilityTags.listTags(ctx.userId, { includeRetired: includeRetired === true }) };
-  },
-  'recall.tags.create': async ({ name } = {}, ctx) => {
-    if (typeof name !== 'string') throw new Error('invalid recall tag name');
-    return { ok: true, ...(await abilityTags.createTag(ctx.userId, name)) };
-  },
-  'recall.tags.rename': async ({ tagId, name } = {}, ctx) => {
-    if (!safeId(tagId) || typeof name !== 'string') throw new Error('invalid recall tag rename');
-    return { ok: true, ...(await abilityTags.renameTag(ctx.userId, tagId, name)) };
-  },
-  'recall.tags.merge': async ({ sourceTagId, targetTagId } = {}, ctx) => {
-    if (!safeId(sourceTagId) || !safeId(targetTagId) || sourceTagId === targetTagId) throw new Error('invalid recall tag merge');
-    return { ok: true, ...(await abilityTags.mergeTag(ctx.userId, sourceTagId, targetTagId)) };
-  },
-  'recall.tags.delete': async ({ tagId } = {}, ctx) => {
-    if (!safeId(tagId)) throw new Error('invalid recall tag delete');
-    return { ok: true, ...(await abilityTags.deleteTag(ctx.userId, tagId)) };
-  },
-  // 同义合并建议（只读；只建议不合并）。
-  'recall.tags.suggestions': async (_args, ctx) => ({ ok: true, suggestions: await abilityTags.suggestMerges(ctx.userId) }),
-  // 单条打标/清空（整组替换语义；[] = 清空回到「未分类」）。走服务层的
-  // setAssetTags → updateAbilityAsset（唯一写路径，不 bump 内容版本）。
-  'recall.assets.tags.set': async ({ assetId, tags } = {}, ctx) => {
-    if (!safeId(assetId)) throw new Error('invalid recall asset id');
-    if (!Array.isArray(tags)) throw new Error('invalid recall asset tags');
-    return { ok: true, asset: await abilityTags.setAssetTags(ctx.userId, assetId, tags) };
-  },
-  // 列表批量 / 「未分类」批量补标。三选一语义（replace 与 add/remove 互斥）
-  // 在 IPC 层先挡，服务层再全量校验（≤200 条、每条标签名规则）。
-  'recall.assets.tags.batch': async ({ assetIds, op } = {}, ctx) => {
-    if (!Array.isArray(assetIds) || !assetIds.length || assetIds.some((id) => !safeId(id))) throw new Error('invalid recall asset tag batch asset ids');
-    if (assetIds.length > abilityTags.ABILITY_TAG_BATCH_MAX_ASSETS) {
-      throw new Error(`invalid recall asset tag batch: exceeds ${abilityTags.ABILITY_TAG_BATCH_MAX_ASSETS} assets, split into smaller batches`);
-    }
-    if (!op || typeof op !== 'object' || Array.isArray(op)) throw new Error('invalid recall asset tag batch op');
-    const hasReplace = op.replace !== undefined;
-    const hasAddRemove = op.add !== undefined || op.remove !== undefined;
-    if (hasReplace && hasAddRemove) throw new Error('invalid recall asset tag batch op: replace cannot combine with add/remove');
-    if (!hasReplace && !hasAddRemove) throw new Error('invalid recall asset tag batch op requires at least one action');
-    for (const key of ['replace', 'add', 'remove'] as const) {
-      if (op[key] !== undefined && !Array.isArray(op[key])) throw new Error(`invalid recall asset tag batch ${key}`);
-    }
-    return { ok: true, report: await abilityTags.batchAssetTags(ctx.userId, assetIds, op) };
-  },
-  // 「为什么排前」只读口：读注入回执
-  // 的 ranking 字段；旧回执没有该字段 → explainable:false（如实说，不编造）。
-  'recall.catalog.ranking': async ({ taskRunId, assetId, limit } = {}, ctx) => {
-    if (!safeId(taskRunId)) throw new Error('invalid catalog ranking task run id');
-    if (assetId !== undefined && !safeId(assetId)) throw new Error('invalid catalog ranking asset id');
-    const size = limit === undefined ? 20 : (Number.isInteger(limit) && Number(limit) >= 1 && Number(limit) <= 50 ? Number(limit) : null);
-    if (size === null) throw new Error('invalid catalog ranking limit');
-    const receipts = await listInjectionReceipts(ctx.userId, taskRunId);
-    const scoped = receipts.filter((receipt) => (assetId ? receipt.assetId === assetId : true)).slice(0, size);
-    return {
-      ok: true,
-      items: scoped.map((receipt) => ({
-        taskRunId: receipt.taskRunId,
-        assetId: receipt.assetId,
-        assetVersion: receipt.assetVersion,
-        channel: receipt.channel || 'projection',
-        explainable: Boolean(receipt.ranking),
-        ...(receipt.ranking ? {
-          score: receipt.ranking.score,
-          factors: receipt.ranking.factors,
-          excluded: receipt.ranking.excluded,
-          ...(receipt.ranking.sceneExcludedReason ? { sceneExcludedReason: receipt.ranking.sceneExcludedReason } : {}),
-          weightsSource: receipt.ranking.weightsSource || 'default',
-        } : {}),
-      })),
-    };
-  },
-
-  // 排序权重：读侧带 source/invalidReason/defaults（盘上非法时
-  // 如实告知"你的配置没生效"），写侧校验全部在服务层（非法抛错、原值保持）。
-  'recall.catalog.weights.get': async (_payload, ctx) => {
-    return { ok: true, ...(await rankingWeights.getRankingWeights(ctx.userId)) };
-  },
-  'recall.catalog.weights.set': async ({ weights } = {}, ctx) => {
-    await rankingWeights.setRankingWeights(ctx.userId, weights || {});
-    return { ok: true, ...(await rankingWeights.getRankingWeights(ctx.userId)) };
-  },
-
-  // 版本组：versions.list 供资产详情版本链；versions.select 切
-  // 「在用」指针（内容同步、不 bump——与 rollback 的生成新版语义互补）。
-  'recall.assets.versions.list': async ({ assetId } = {}, ctx) => {
-    if (!safeId(assetId)) throw new Error('invalid recall asset id');
-    // audit 提供资产详情的生命周期记录。
-    // chain 里的 frozen（按版本的冻结引用计数）同时透传：它是「已有更新的版本」
-    // 标记的唯一判据（`...chain` 展开，勿在此重命名）。
-    const [chain, audit] = await Promise.all([
-      recallAssets.listAbilityAssetVersionsWithUsage(ctx.userId, assetId),
-      recallAssets.listAbilityAssetAudit(ctx.userId, assetId),
-    ]);
-    return { ok: true, ...chain, audit };
-  },
-  'recall.assets.versions.select': async ({ assetId, version, note } = {}, ctx) => {
-    if (!safeId(assetId) || typeof version !== 'string' || !/^[0-9]{1,9}$/.test(version) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset version selection');
-    return { ok: true, asset: await recallAssets.selectAbilityAssetVersion(ctx.userId, assetId, version, { actor: 'user', reason: note ?? `user selected v${version}` }) };
-  },
-  // 版本真删：物理移除该版本记录；删除前把快照冻结进引用它的
-  // 已确认投影（注入按副本继续）。在用版本不可删。
-  'recall.assets.versions.delete': async ({ assetId, version, note } = {}, ctx) => {
-    if (!safeId(assetId) || typeof version !== 'string' || !/^[0-9]{1,9}$/.test(version) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset version deletion');
-    await recallAssets.deleteAbilityAssetVersion(ctx.userId, assetId, version, { actor: 'user', reason: note ?? `user deleted v${version}` });
-    return { ok: true };
-  },
-
-  // 存量治理：同义资产归并为一个版本组（source 版本链并入
-  // target，source 归档并记录去向）。
-  'recall.assets.merge': async ({ sourceAssetId, targetAssetId, note } = {}, ctx) => {
-    if (!safeId(sourceAssetId) || !safeId(targetAssetId) || (note !== undefined && (typeof note !== 'string' || !note.trim() || note.length > 1_000))) throw new Error('invalid recall asset merge');
-    return { ok: true, asset: await recallAssets.mergeAbilityAssets(ctx.userId, sourceAssetId, targetAssetId, { actor: 'user', reason: note ?? 'user merge' }) };
-  },
-
-  // 「已删除」列表。保留期剩余天数
-  // 与"能不能恢复/能不能立即彻底删除"三个判断全在 feature 层现算，IPC 只分页。
-  'recall.assets.deleted.list': async ({ offset, limit } = {}, ctx) => {
-    if (offset !== undefined && (!Number.isInteger(offset) || offset < 0)) throw new Error('invalid recall deleted offset');
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 200)) throw new Error('invalid recall deleted limit');
-    const deleted = (await recallAssets.listAbilityAssets(ctx.userId)).filter((asset) => asset.status === 'deleted');
-    const start = offset ?? 0;
-    const page = deleted.slice(start, start + (limit ?? 50));
-    return { ok: true, items: page.map((asset) => recallAssets.describeDeletedAbilityAsset(asset)), total: deleted.length };
-  },
-  // 保留期内的「立即彻底删除」（入口只在「已删除」列表）。这里只认 status=deleted：
-  // 通道名字就是它的边界，用它在别处清一条 active 资产会是个意外——那条路走
-  // `recall.assets.purge`（既有，界面「更多操作」里的彻底清除）。
-  'recall.assets.deleted.purgeNow': async ({ assetId } = {}, ctx) => {
-    if (!safeId(assetId)) throw new Error('invalid recall asset id');
-    const asset = await recallAssets.readAbilityAsset(ctx.userId, assetId);
-    if (asset.status === 'purged') throw new Error('ability asset has already been purged');
-    if (asset.status !== 'deleted') throw new Error('only a deleted ability asset can be purged from the deleted list');
-    return { ok: true, asset: await recallAssets.purgeAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: 'user purged from the deleted list' }) };
-  },
-
-  // 审批提议：读状态 + 三态处置。
-  // 读状态是必须的——卡片消息在历史里是静态载荷，不查一次的话重载后
-  // 已处置的卡片会又变回"待处理"，让用户以为自己没点过。
-  'recall.assets.approval.read': async ({ proposalId } = {}, ctx) => {
-    if (!safeId(proposalId)) throw new Error('invalid asset change proposal id');
-    const proposal = await recallAssetApproval.readAssetChangeProposal(ctx.userId, proposalId);
-    if (!proposal) throw new Error('asset change proposal not found');
-    return { ok: true, proposal };
-  },
-  'recall.assets.approval.decide': async ({ proposalId, decision, payload } = {}, ctx) => {
-    if (!safeId(proposalId)) throw new Error('invalid asset change proposal id');
-    if (!['confirm', 'defer', 'reject'].includes(String(decision))) throw new Error('invalid asset approval decision');
-    if (payload !== undefined && (!payload || typeof payload !== 'object' || Array.isArray(payload))) throw new Error('invalid asset approval payload');
-    // ok 由 decideAssetChangeProposal 的返回自带
-    // （versionConflict/已处置时为 false），此前写死 { ok:true, ...spread } 纯靠
-    // spread 顺序把 false 覆盖回来——服务层改形状即把失败伪装成成功且零护栏。
-    // 现在直接透传 AssetApprovalDecisionResult，回执键集由
-    // test/main/ipc/asset-approval-channels.test.ts 钉住。
-    return await recallAssetApproval.decideAssetChangeProposal(ctx.userId, proposalId, decision, {
-      ...(payload !== undefined ? { payload: payload as Record<string, unknown> } : {}),
-    });
-  },
-
-  // 大扫除与整理报告。run 是用户发起的批量整理；
-  // report/list 是读口——报告要能被逐项核对，所以读口与实体同批落地。
-  'recall.cleanup.run': async ({ trigger, scope, round } = {}, ctx) => {
-    if (trigger !== undefined && trigger !== 'user' && trigger !== 'inspection') throw new Error('invalid cleanup trigger');
-    // 完整整理：round 省略＝完整整理（规则轮→标题重起→
-    // 正文改写，round:'full' 一份合并报告；分轮照常落盘，列表按 supersededBy
-    // 隐藏）。显式 round 仍可单跑专项轮；'candidate_statement_regen'＝候选池
-    // 正文改写轮（存量统一处理批，内部链路，渲染层不触达）。
-    if (round !== undefined && round !== 'title_regen' && round !== 'statement_regen' && round !== 'candidate_statement_regen') throw new Error('invalid cleanup round');
-    if (scope !== undefined) {
-      if (!scope || typeof scope !== 'object' || Array.isArray(scope)) throw new Error('invalid cleanup scope');
-      if (scope.spaceId !== undefined && !safeId(scope.spaceId)) throw new Error('invalid cleanup scope space');
-      if (scope.assetType !== undefined && typeof scope.assetType !== 'string') throw new Error('invalid cleanup scope type');
-    }
-    if (round === 'title_regen') {
-      return { ok: true, report: await recallCleanup.runAssetTitleRegenCleanup(ctx.userId, {
-        ...(trigger !== undefined ? { trigger } : {}),
-        ...(scope !== undefined ? { scope: scope as { spaceId?: string; assetType?: string } } : {}),
-      }) };
-    }
-    if (round === 'statement_regen') {
-      return { ok: true, report: await recallCleanup.runAssetStatementRegenCleanup(ctx.userId, {
-        ...(trigger !== undefined ? { trigger } : {}),
-        ...(scope !== undefined ? { scope: scope as { spaceId?: string; assetType?: string } } : {}),
-      }) };
-    }
-    if (round === 'candidate_statement_regen') {
-      return { ok: true, report: await recallCleanup.runCandidateStatementRegenCleanup(ctx.userId, {
-        ...(trigger !== undefined ? { trigger } : {}),
-      }) };
-    }
-    return { ok: true, report: await recallCleanup.runAssetFullCleanup(ctx.userId, {
-      ...(trigger !== undefined ? { trigger } : {}),
-      ...(scope !== undefined ? { scope: scope as { spaceId?: string; assetType?: string } } : {}),
-    }) };
-  },
-  'recall.cleanup.list': async ({ limit } = {}, ctx) => {
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) throw new Error('invalid cleanup limit');
-    return { ok: true, reports: await recallCleanup.listCleanupReports(ctx.userId, limit ?? 20) };
-  },
-  'recall.cleanup.report': async ({ batchId } = {}, ctx) => {
-    if (!safeId(batchId)) throw new Error('invalid cleanup report id');
-    const report = await recallCleanup.readCleanupReport(ctx.userId, batchId);
-    if (!report) throw new Error('cleanup report not found');
-    return { ok: true, report };
-  },
-
-  // 后台巡检：只报不改。run 是手动触发（用户自己要的，
-  // 与开关无关）；settings 承载开关，关掉之后只是不再自动运行。
-  'recall.inspection.run': async (_args, ctx) => ({
-    ok: true,
-    run: await recallInspection.runAssetInspection(ctx.userId, { trigger: 'manual' }),
-  }),
-
-  // 用户手动触发检查与完整整理，分别返回 inspection runs 和 cleanup-reports。
-  // 夜间仅执行对话整理、检查与机械规则；LLM 正文改写保留在手动入口。
-  'recall.maintenance.run': async (_args, ctx) => {
-    const inspection = await recallInspection.runAssetInspection(ctx.userId, { trigger: 'manual' });
-    const cleanup = await recallCleanup.runAssetFullCleanup(ctx.userId, { trigger: 'user' });
-    return { ok: true, inspection, cleanup };
-  },
-  'recall.inspection.list': async ({ limit } = {}, ctx) => {
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) throw new Error('invalid inspection limit');
-    return { ok: true, runs: await recallInspection.listInspectionRuns(ctx.userId, limit ?? 20) };
-  },
-  'recall.inspection.settings': async (_args, ctx) => ({
-    ok: true,
-    settings: await recallInspection.readInspectionSettings(ctx.userId),
-  }),
-  'recall.inspection.settings.set': async ({ enabled } = {}, ctx) => {
-    if (typeof enabled !== 'boolean') throw new Error('invalid inspection enabled flag');
-    return { ok: true, settings: await recallInspection.setInspectionEnabled(ctx.userId, enabled) };
+  'recall.inspection.run': async (_args, ctx) => {
+    const { runTwoHomesInspection } = await import('../features/cognition/two-homes-inspection');
+    return { ok: true, run: await runTwoHomesInspection(ctx.userId, { trigger: 'manual' }) };
   },
 
   // 资产侧 KSTAR 溯源：证据区 kse 引用的批量摘要与单条复盘
@@ -3537,13 +3023,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       return { ok: false, error: (error as Error).message };
     }
   },
-  'kstar.runEvidence.read': async ({ taskId, taskRunId } = {}, ctx) => {
-    if (!safeId(taskId) || !safeId(taskRunId)) throw new Error('invalid kstar run evidence input');
-    return {
-      ok: true,
-      evidence: await kstarRunEvidence.readKstarRunEvidence(ctx.userId, { taskId, taskRunId }),
-    };
-  },
   'recall.projections.card': async ({ projectionId } = {}, ctx) => { if (!safeId(projectionId)) throw new Error('invalid projection id'); return { ok: true, card: await recallProjectionCard.buildProjectionCard(ctx.userId, projectionId) }; },
   'recall.projections.postCard': async ({ cid, projectionId } = {}, ctx) => { if (!safeId(cid) || !safeId(projectionId)) throw new Error('invalid projection message'); return { ok: true, ...(await recallProjectionMessage.postProjectionCardMessage(ctx.userId, { cid, projectionId }, { send: async (payload) => ({ id: (await groupChat.sendCommanderMessage({ userId: ctx.userId, cid, text: String(payload.text || ''), ...(payload.card ? { recall_projection_card: { projectionId: payload.card.projectionId, authorization: payload.card.authorization, presentation: 'sidecar' } } : {}) })).msg?.id || '' }) })) }; },
   'recall.projections.previewAndPostCard': async ({ cid, taskRunId, workspaceId, purpose, taskText, authorization, expiresAt } = {}, ctx) => { if (!safeId(cid) || !safeId(taskRunId) || (workspaceId !== undefined && !safeId(workspaceId)) || typeof purpose !== 'string' || (taskText !== undefined && (typeof taskText !== 'string' || taskText.length > 2_000)) || (authorization !== undefined && authorization !== 'user_confirmed' && authorization !== 'workspace_policy' && authorization !== 'not_required') || (expiresAt !== undefined && typeof expiresAt !== 'string')) throw new Error('invalid projection message'); return { ok: true, ...(await recallProjectionMessage.previewAndPostProjectionCard(ctx.userId, { cid, taskRunId, ...(workspaceId !== undefined ? { workspaceId } : {}), purpose, ...(taskText !== undefined ? { taskText } : {}), ...(authorization !== undefined ? { authorization } : {}), ...(expiresAt !== undefined ? { expiresAt } : {}) }, { send: async (payload) => ({ id: (await groupChat.sendCommanderMessage({ userId: ctx.userId, cid, text: String(payload.text || ''), recall_projection_card: { projectionId: payload.card.projectionId, authorization: payload.card.authorization, presentation: 'sidecar' } })).msg?.id || '' }) })) }; },
@@ -3578,40 +3057,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
   'recall.projections.read': async ({ projectionId } = {}, ctx) => { if (!safeId(projectionId)) throw new Error('invalid projection id'); return { ok: true, projection: await recallProjection.readContextProjection(ctx.userId, projectionId) }; },
 
-  'recall.proofs.transfer.prepare': async ({ projectionId, executionId, expectedResultSnapshot } = {}, ctx) => { if (!safeId(projectionId) || !safeId(executionId) || typeof expectedResultSnapshot !== 'string' || expectedResultSnapshot.length > 4_000) throw new Error('invalid transfer proof'); return { ok: true, proof: await recallProofs.prepareTransferProof(ctx.userId, { projectionId, executionId, expectedResultSnapshot }) }; },
-  'recall.proofs.transfer.complete': async ({ proofId, status, receiptId, observedTransfer } = {}, ctx) => { if (!safeId(proofId) || (status !== 'succeeded' && status !== 'degraded' && status !== 'rejected') || receiptId !== undefined || typeof observedTransfer !== 'string' || observedTransfer.length > 4_000) throw new Error('invalid transfer completion'); return { ok: true, proof: await recallProofs.completeTransferProof(ctx.userId, proofId, { status, observedTransfer }) }; },
-  'recall.proofs.effectiveness.evaluate': async ({ transferProofId, outcome, observedResult, evidenceRefs } = {}, ctx) => { if (!safeId(transferProofId) || !['better','no_improvement','worse','insufficient_evidence','invalid','rework'].includes(outcome) || typeof observedResult !== 'string' || observedResult.length > 4_000 || !Array.isArray(evidenceRefs) || evidenceRefs.length > 100) throw new Error('invalid effectiveness proof'); return { ok: true, proof: await recallProofs.evaluateEffectivenessProof(ctx.userId, { transferProofId, outcome, observedResult, evidenceRefs }) }; },
-
-  'recall.proofs.effectiveness.feedback': async ({ transferProofId, feedback, note, evidenceRefs } = {}, ctx) => { if (!safeId(transferProofId) || !['positive', 'neutral', 'negative', 'invalid', 'rework'].includes(feedback) || (note !== undefined && typeof note !== 'string') || (evidenceRefs !== undefined && !Array.isArray(evidenceRefs))) throw new Error('invalid effectiveness feedback'); return { ok: true, proof: await effectivenessFeedback.recordEffectivenessFeedback(ctx.userId, { transferProofId, feedback, ...(note !== undefined ? { note } : {}), ...(evidenceRefs !== undefined ? { evidenceRefs } : {}) }) }; },
-  'recall.proofs.effectiveness.feedbackForTask': async ({ taskRunId, feedback, note, evidenceRefs } = {}, ctx) => { if (!safeId(taskRunId) || !['positive', 'neutral', 'negative', 'invalid', 'rework'].includes(feedback) || (note !== undefined && typeof note !== 'string') || (evidenceRefs !== undefined && !Array.isArray(evidenceRefs))) throw new Error('invalid effectiveness feedback'); return { ok: true, ...(await effectivenessFeedback.recordTaskEffectivenessFeedback(ctx.userId, { taskRunId, feedback, ...(note !== undefined ? { note } : {}), ...(evidenceRefs !== undefined ? { evidenceRefs } : {}) })) }; },
-  // 跨作用域使用的确认与撤回；撤回后立刻回到需要确认的状态。
-  'recall.assets.crossScope': async ({ assetId, confirmed, reason } = {}, ctx) => {
-    if (!safeId(assetId) || typeof confirmed !== 'boolean') throw new Error('invalid cross-scope confirmation');
-    return {
-      ok: true,
-      asset: await recallAssets.setAbilityAssetCrossScopeConfirmation(ctx.userId, assetId, confirmed, {
-        actor: 'user',
-        reason: typeof reason === 'string' && reason.trim() ? reason : 'cross-scope use decision',
-      }),
-    };
-  },
-
-  // 按资产反查证明。迁移证明说「被带过去用了」，效果证明说「用了有没有帮上忙」
-  // ——两者不合并成一个「已验证」布尔值，outcome=worse 也是一条证明。
-  'recall.proofs.list': async ({ assetId } = {}, ctx) => {
-    if (!safeId(assetId)) throw new Error('invalid recall asset id');
-    return { ok: true, proofs: await recallProofs.listAssetProofs(ctx.userId, assetId) };
-  },
-
-  // 一条认知的履历：从哪来、进过哪些智能体、真用过几次、哪几次没带上。
-  // 这是履历不是进度条——渲染层不得把 `not_yet` 画成红色或警告。
   'recall.cognitionChain.read': async ({ assetId } = {}, ctx) => {
     if (!safeId(assetId)) throw new Error('invalid recall asset id');
     const { traceCognitionChainByAsset } = await import('../features/recall/cognition-chain');
     return { ok: true, chain: await traceCognitionChainByAsset(ctx.userId, assetId) };
   },
-  'recall.tree.read': async (_args, ctx) => ({ ok: true, tree: await recallTree.readCognitionTree(ctx.userId) }),
-  'recall.tree.rebuild': async (_args, ctx) => ({ ok: true, tree: await recallTree.rebuildCognitionTree(ctx.userId) }),
   'recall.usage.list': async ({ assetId } = {}, ctx) => { if (assetId !== undefined && !safeId(assetId)) throw new Error('invalid recall asset id'); return { ok: true, usage: await recallUsage.listRecallUsage(ctx.userId, assetId) }; },
 
   // 接续快照把任务状态带到新会话，但不作为资产或认知树叶片。
@@ -3634,43 +3084,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     };
   },
 
-  // 「使用与证明」视图：timeline-service 已按资产把使用、迁移证明、效果证明和
-  // 治理事件聚合成一条事实链，但此前没有 IPC 暴露，渲染层拿不到。
-  'recall.timeline.forAsset': async ({ assetId } = {}, ctx) => {
-    if (!safeId(assetId)) throw new Error('invalid recall asset id');
-    return {
-      ok: true,
-      items: await formalAssets.listFormalAssetTimeline(ctx.userId, assetId),
-      // 单一白名单随载荷下发：列表与详情共用
-      // 同一份定义，下游也引用它——不在渲染层再写一份（那正是缺陷本体）。
-      realUsageKinds: [...REAL_USAGE_KINDS],
-    };
-  },
-  'recall.timeline.list': async ({ limit } = {}, ctx) => {
-    const bounded = limit === undefined ? undefined : Number(limit);
-    if (bounded !== undefined && (!Number.isFinite(bounded) || bounded <= 0 || bounded > 2_000)) {
-      throw new Error('invalid recall timeline limit');
-    }
-    return {
-      ok: true,
-      items: await formalAssets.listFormalAssetTimeline(ctx.userId, undefined, bounded),
-      realUsageKinds: [...REAL_USAGE_KINDS],
-    };
-  },
-
-  // 采用回执明细：「实际采用」的唯一权威来源。
-  // 只返回版本 / 同次任务 / 证据类型 / 证据 ref（kind·id·title）——不含正文，
-  // 可读名由渲染层唯一解析器负责。
-  'recall.assets.adoptionReceipts': async ({ assetId, limit } = {}, ctx) => {
-    if (!safeId(assetId)) throw new Error('invalid recall asset id');
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 200)) {
-      throw new Error('invalid adoption receipt limit');
-    }
-    return {
-      ok: true,
-      receipts: await listAssetUsageReceiptViews(ctx.userId, assetId, limit === undefined ? 50 : limit),
-    };
-  },
+  // 使用反馈写入统一使用记录；治理事件不再聚合成旧资产事实链。
   'recall.usage.feedback': async ({ cid, messageId, feedback, assetId } = {}, ctx) => {
     if (!safeId(cid) || !safeId(messageId) || (feedback !== 'positive' && feedback !== 'negative')) {
       throw new Error('invalid Recall usage feedback');
@@ -3686,21 +3100,57 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   // Cognition asset APIs below expose the canonical formal-asset types.
   'cognition.assets.list': async ({ type, limit } = {}, ctx) => {
-    // 类型枚举必须与 `CognitionAssetType`（= 四类正式资产）一致。
-    // 此前这里收的是上一代分类 skill/knowledge/ontology/evaluation，与适配器
-    // 过滤用的 personal/rule/template/skill_method **完全不相交**——传合法类型
-    // 抛错、传能通过校验的类型恒返回空列表。渲染层当时不传该参数，所以一直潜伏。
-    // 判据走 `formal-assets` 的 canonical 边界，不在这里再抄一份四类字面量。
-    if (type !== undefined && !formalAssets.isFormalAssetType(type)) throw new Error('invalid cognition asset type');
+    const allowed = new Set(['cognition', 'personal', 'rule', 'template', 'skill_method', 'fact']);
+    if (type !== undefined && !allowed.has(String(type))) throw new Error('invalid cognition asset type');
+    const { listKnowledgeRecords } = await import('../features/cognition/knowledge-service');
+    const all = (await listKnowledgeRecords(ctx.userId, { includeOwnerOnly: true })).filter(row => type === undefined || row.type === type);
     const n = limit === undefined ? undefined : Number(limit);
-    // 不传 limit 拿全量再自己截：适配器本来就是先建完整数组、最后一步才 slice
-    // （assets-adapter.ts 末尾），所以 total 不额外付读盘代价。此前渲染层按
-    // `limit:500` 取回后拿 `.length` 当资产总数，超过 500 就静默错。
-    const all = await cognition.listCognitionAssets(ctx.userId, {
-      ...(type !== undefined ? { type } : {}),
-    });
     const bounded = Number.isFinite(n) && (n as number) > 0 ? Math.min(n as number, 500) : undefined;
     return { ok: true, assets: bounded ? all.slice(0, bounded) : all, total: all.length };
+  },
+
+  'cognition.assets.read': async ({ assetId } = {}, ctx) => {
+    if (!safeId(assetId)) throw new Error('invalid cognition asset id');
+    const { readKnowledgeRecord } = await import('../features/cognition/knowledge-service');
+    return { ok: true, asset: await readKnowledgeRecord(ctx.userId, assetId) };
+  },
+
+  'cognition.assets.versions.list': async ({ assetId } = {}, ctx) => {
+    if (!safeId(assetId)) throw new Error('invalid cognition asset id');
+    const [{ listKnowledgeVersions }, { listAssetUsageReceipts }] = await Promise.all([
+      import('../features/cognition/knowledge-service'),
+      import('../features/recall/asset-usage-receipt'),
+    ]);
+    const versions = await listKnowledgeVersions(ctx.userId, assetId);
+    const counts = new Map<string, { version: string; applied: number; contradicted: number; total: number }>();
+    for (const receipt of await listAssetUsageReceipts(ctx.userId)) {
+      if (String(receipt.assetId || '') !== assetId) continue;
+      const version = String(receipt.assetVersion || '');
+      if (!version) continue;
+      const entry = counts.get(version) || { version, applied: 0, contradicted: 0, total: 0 };
+      entry.total += 1;
+      if (receipt.status === 'applied') entry.applied += 1;
+      if (receipt.status === 'contradicted') entry.contradicted += 1;
+      counts.set(version, entry);
+    }
+    return {
+      ok: true,
+      versions: versions.map(row => ({
+        schemaVersion: 1, ownerId: ctx.userId, id: `${assetId}-v${row.version}`, assetId,
+        version: row.version, at: row.at, snapshot: row.snapshot,
+        ...(row.revisionId ? { revisionId: row.revisionId } : {}),
+      })),
+      usage: [...counts.values()],
+      audit: [],
+    };
+  },
+
+  'cognition.assets.usage.list': async ({ assetId, limit } = {}, ctx) => {
+    if (!safeId(assetId)) throw new Error('invalid cognition asset id');
+    const { listAssetUsageReceiptViews } = await import('../features/recall/asset-usage-receipt');
+    const bounded = Number(limit);
+    return { ok: true, items: await listAssetUsageReceiptViews(ctx.userId, assetId,
+      Number.isFinite(bounded) && bounded > 0 ? Math.min(bounded, 200) : 50) };
   },
 
   'cognition.twoHomes.read': async ({ home, query, limit } = {}, ctx) => {
@@ -3744,22 +3194,16 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       resolved: report?.issues.filter(row => row.status === 'resolved') ?? [] };
   },
 
-  // 「待我处理」的唯一读口。判断规则在 formal-assets/inbox.ts，与晋升 gate、
+  // 「待我处理」的唯一读口。判断规则在 cognition/inbox-adapter.ts，与晋升 gate、
   // Runtime gate 复用同一批函数——渲染层不再自己判断什么算待办。
   'cognition.inbox.list': async (_args, ctx) => {
     // 待办读口本身不截断，所以 total 恒等于 items.length；仍显式返回，
     // 让「items + total」在认知资产各读口上是同一个契约，渲染层不必按页
     // 记住哪个口有 total、哪个没有。
-    const [items, resolvedInspectionFindings] = await Promise.all([
-      cognition.listCognitionInbox(ctx.userId),
-      cognition.listResolvedInspectionFindings(ctx.userId).catch((error) => {
-        log.warn('resolved inspection inbox read degraded', { userId: ctx.userId, error: (error as Error).message });
-        return [];
-      }),
-    ]);
+    const items = await cognition.listCognitionInbox(ctx.userId);
     // 治理分组：加法返回。旧渲染层/读失败侧拿不到 groups
     // 时按 items 平铺——降级路径在渲染层有测试钉着。
-    return { ok: true, items, total: items.length, groups: cognition.groupCognitionInbox(items), resolvedInspectionFindings };
+    return { ok: true, items, total: items.length, groups: cognition.groupCognitionInbox(items) };
   },
 
   // 待办处置通道：入参 id 就是
@@ -7647,12 +7091,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   // P3394 TaskContinuationSnapshot and ContextReuseReceipt handlers for
 };
-
-// 旧资产生产契约已全局下线：无论账号是否迁移，所有写入通道一律只读。
-for (const channel of RETIRED_ASSET_WRITE_CHANNELS) {
-  if (!(channel in invokeHandlers)) throw new Error(`missing retired asset channel: ${channel}`);
-  invokeHandlers[channel] = async () => retiredLegacyAssetWrite();
-}
 
 // ── Stream handlers ──────────────────────────────────────────────────────
 // Contract: `async function*(payload, ctx) yielding SSE-shape events`.

@@ -46,6 +46,10 @@ describe('IPC 通道登记一致性', () => {
       // 两家（本体 / SKILL）统一呈现与一致性巡检结果读口。
       'cognition.twoHomes.read',
       'cognition.twoHomes.inspection',
+      // 认知资产统一读口：正文、版本链与采用记录都只读本体/SKILL。
+      'cognition.assets.read',
+      'cognition.assets.versions.list',
+      'cognition.assets.usage.list',
       // 认知技能归属：纳入/移出只写标记与本体指针，不新建技能存储。
       'cognition.skills.mark',
       'cognition.skills.unmark',
@@ -127,35 +131,12 @@ describe('IPC 通道登记一致性', () => {
       // 与 installAgent 共用同一份依赖规划，不写本机。
       'marketplace.agentInstallPlan',
       // Nightly formation undo and the explicit manual sweep share canonical handlers.
-      'recall.candidates.undoAutomatic',
-      'recall.candidates.undoAutomaticPreview',
-      // 候选内容组织结果的可撤销预览、撤销与更新入口。
-      'recall.candidates.organization.undoPreview',
-      'recall.candidates.organization.undo',
-      'recall.candidates.organization.update',
       // 用户标记稍后，候选保留在需要关注中。
       // 独立 candidate-defer 服务保留生命周期与来源，不恢复旧 deferred 静音语义。
       'recall.candidates.defer',
       // 候选历史与审核依据的只读查询。
       'recall.candidates.history',
       'recall.reviewEvidence.read',
-      // 多条关联内容的一次性处置：合并旧内容后由所属整理任务重判，或保留全部。
-      'recall.candidates.resolveRelated',
-      // 用户确认已校验的旧内容整理方案，资产与候选回执同一次提交。
-      'recall.candidates.oldContent.confirm',
-      // 独立旧内容方案：列表、读取、按资产查询、逐项修订、执行、放弃。
-      'recall.oldContent.plan.list',
-      'recall.oldContent.plan.review',
-      'recall.oldContent.plan.undoPreview',
-      'recall.oldContent.plan.undo',
-      'recall.oldContent.plan.read',
-      'recall.oldContent.plan.forAssets',
-      'recall.oldContent.plan.resolve',
-      'recall.oldContent.plan.update',
-      'recall.oldContent.plan.execute',
-      'recall.oldContent.plan.dismiss',
-      // 候选收尾：先提交旧内容，再保存新内容，失败可重试。
-      'recall.candidates.finalize',
       // 编辑夜间候选后重核关联本体，更新预览，保存需确认。
       'recall.candidates.recheckOntologyFormation',
       // 推理强度按模型声明的能力提供，用户的选择持久化到
@@ -206,7 +187,78 @@ describe('IPC 通道登记一致性', () => {
     ];
     expect(sneaked.sort(), '出现未登记的新通道').toEqual([...registeredPost014].sort());
     // 排除已退役的形成入口；其他基线通道禁止无登记删除。
-    const retiredFormationChannels = ["cognition.skills.summary", "cognition.skills.diff", "cognition.skills.rollback.preview", "cognition.skills.rollback", "recall.captures.retry", "recall.captures.pause", "recall.captures.resume", "recall.captures.cancel", "recall.captures.runNow", "recall.captures.batchRetry", "recall.captures.batchRunNow", "recall.captures.manualCreate", "recall.captures.historicalAutoStart", "recall.candidates.save", "recall.memory.migrate", "recall.scopedMemoryMigration.preview", "recall.scopedMemoryMigration.run", "cognition.capture.draft", "recall.candidates.importPersonalOntology", "personalOntology.candidates.transferToRecall", "cognition.ontology.import.submit", "transcript.correct.proposeCandidate", "recall.captures.settings.get", "recall.captures.settings.update"];
+    const retiredFormationChannels = [
+      'cognition.skills.summary',
+      'cognition.skills.diff',
+      'cognition.skills.rollback.preview',
+      'cognition.skills.rollback',
+      'recall.captures.retry',
+      'recall.captures.pause',
+      'recall.captures.resume',
+      'recall.captures.cancel',
+      'recall.captures.runNow',
+      'recall.captures.batchRetry',
+      'recall.captures.batchRunNow',
+      'recall.captures.manualCreate',
+      'recall.captures.historicalAutoStart',
+      'recall.candidates.save',
+      'recall.memory.migrate',
+      'recall.scopedMemoryMigration.preview',
+      'recall.scopedMemoryMigration.run',
+      'cognition.capture.draft',
+      'recall.candidates.importPersonalOntology',
+      'personalOntology.candidates.transferToRecall',
+      'cognition.ontology.import.submit',
+      'transcript.correct.proposeCandidate',
+      'recall.captures.settings.get',
+      'recall.captures.settings.update',
+      'kstar.runEvidence.read',
+      'recall.assets.adoptionReceipts',
+      'recall.assets.archive',
+      'recall.assets.crossScope',
+      'recall.assets.delete',
+      'recall.assets.deleted.list',
+      'recall.assets.deleted.purgeNow',
+      'recall.assets.list',
+      'recall.assets.listForSpace',
+      'recall.assets.merge',
+      'recall.assets.pause',
+      'recall.assets.purge',
+      'recall.assets.read',
+      'recall.assets.recommend',
+      'recall.assets.restore',
+      'recall.assets.resume',
+      'recall.assets.revoke',
+      'recall.assets.rollback',
+      'recall.assets.tags.batch',
+      'recall.assets.tags.set',
+      'recall.assets.update',
+      'recall.assets.versions',
+      'recall.assets.versions.delete',
+      'recall.assets.versions.list',
+      'recall.assets.versions.select',
+      'recall.candidates.promoteBatch',
+      'recall.catalog.ranking',
+      'recall.catalog.weights.get',
+      'recall.catalog.weights.set',
+      'recall.families.rename',
+      'recall.proofs.effectiveness.evaluate',
+      'recall.proofs.effectiveness.feedback',
+      'recall.proofs.effectiveness.feedbackForTask',
+      'recall.proofs.list',
+      'recall.proofs.transfer.complete',
+      'recall.proofs.transfer.prepare',
+      'recall.tags.create',
+      'recall.tags.delete',
+      'recall.tags.list',
+      'recall.tags.merge',
+      'recall.tags.rename',
+      'recall.tags.suggestions',
+      'recall.timeline.forAsset',
+      'recall.timeline.list',
+      'recall.tree.read',
+      'recall.tree.rebuild',
+    ];
     expect(removed.sort()).toEqual(baseline.filter(name => retiredFormationChannels.includes(name)).sort());
   });
 

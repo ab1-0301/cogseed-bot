@@ -74,13 +74,12 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
     name: 'cognition_ontology_query',
     executionMode: 'parallel',
     description:
-      '查询用户的本体认知：按人物、项目或关系查当前与历史事实，并查看适用于本任务的规则。'
-      + 'moduleId只能填查询结果中的正式ID；只有名称时先填query，不猜ID。'
-      + '只读；临时任务安排不会保存。每条结果带来源和版本，unknown 表示开始时间或规则条件未确认。'
-      + 'rule 的 matched 只表示条件匹配，不表示规则已经检查、采用或执行；default、required、suggestion 要按原等级说明。若 truncated 计数非零，结果不完整，不能据此断言所有要求均已覆盖。'
-      + '带query按主题查；带recordId读该条完整内容（大条目用contentCursor分批）；都不带则分页列出全部本体内容（默认25、最多50，含仅自己可见、暂停与归档，来源不可读给占位）；此时可按moduleId读一个模块连同其下全部记录（模块子树），或按kind只看某一类记录。'
-      + '主题查询不返回仅自己可见和其他项目/工作区内容；scopeExcluded只报排除数量，modules为空但scopeExcluded非零=内容存在但未提供给任务，不能断言本体为空。失败按错误指引处理，不等于不存在。'
-      + '空结果不是“没有知识”的证明：主体不明时先问或换准确名称重试；确实为空时，在预测里记 checked_empty 并带上查询词和 returned=0，不要记 not_applicable。',
+      '查询本体：按主题查当前/历史事实与任务规则。moduleId只能填查询结果中的正式ID；只有名称时先填query，不猜ID。'
+      + '只读；结果带来源和版本，unknown=开始时间或条件未确认。'
+      + 'rule的matched只表示条件匹配，不代表已检查/采用/执行；default/required/suggestion按原等级说明。truncated非零=结果不完整，不能断言已全覆盖。'
+      + '带query按主题查；带recordId读完整内容（大条目用contentCursor分批）；都不带则分页列出全部内容（默认25最多50，含私有/暂停/归档，来源不可读给占位）；也可按moduleId读模块子树或按kind筛选。'
+      + '主题查询不返回仅自己可见和其他项目/工作区内容；scopeExcluded只报排除数，modules空但scopeExcluded非零=存在但未提供，不能断言本体为空。失败按指引处理，不等于不存在。'
+      + '空结果不等于没有知识：主体不明先问或换名重试；确实为空时预测记checked_empty（查询词、returned=0），不要记not_applicable。',
     inputSchema: {
       type: 'object',
       properties: {

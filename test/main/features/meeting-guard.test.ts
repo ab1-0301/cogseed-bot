@@ -243,15 +243,12 @@ function detectHookCodeInMeetingLine(files: Map<string, string>): string[] {
  *  源码投影，git 提交级证据在实现日志）。 */
 const BOUNDARY_FILES: readonly string[] = [
   'src/main/features/recall/asset-service.ts',            // 008
-  'src/main/features/recall/asset-approval-card.ts',      // 008
-  'src/main/features/recall/asset-approval-service.ts',   // 008
-  'src/main/features/recall/asset-retention-service.ts',  // 008
-  'src/main/features/recall/formal-assets/promotion.ts',  // 008
+  'src/main/features/cognition/candidate-rules.ts',  // 008
   'src/main/features/recall/context-projection.ts',       // 015 投影记录
   'src/main/features/recall/prompt-injection.ts',         // 008/015
   'src/main/features/recall/projection-card.ts',          // 008/015
   'src/main/features/personal_ontology_groups.ts',        // 009
-  'src/main/features/recall/formal-assets/inbox.ts',      // 010
+  'src/main/features/cognition/candidate-inbox.ts',      // 010
 ];
 
 function detectMeetingReferencesInBoundaryFiles(files: Map<string, string>): string[] {
@@ -350,10 +347,6 @@ describe('T059③ 候选写口唯一（saveRecallCandidate）', () => {
     expect(callSites).toEqual([
       'src/main/features/cognition/candidate-submission.ts',
       'src/main/features/recall/candidate-service.ts',
-      // 夜间形成入口：内容整理（permit 门内）与存量整理（withStockOrganizationWrite
-      // 门内）都由受治理的夜间管线调用统一候选入口，不是新的旁路写口。
-      'src/main/features/recall/content-organization.ts',
-      'src/main/features/recall/stock-organization.ts',
     ]);
   });
 
@@ -386,8 +379,8 @@ describe('T059④ recall 组工具数（不新增会议模型工具）', () => {
     //   read_task_experience 两条旧读工具；剩余条目全部保留给认知本体与 SKILL。
     // 会议引用线（013）全程未改 tool-catalog.ts，自身新增 0。
     const recallTools = TOOL_CATALOG.filter((entry) => entry.group === 'recall');
-    expect(recallTools).toHaveLength(21);
-    expect(new Set(recallTools.map((tool) => tool.name)).size).toBe(21);
+    expect(recallTools).toHaveLength(13);
+    expect(new Set(recallTools.map((tool) => tool.name)).size).toBe(13);
     expect(recallTools.map(tool => tool.name)).not.toContain('propose_ability_asset');
   });
 
@@ -539,7 +532,7 @@ describe('T059 反向自证（检测器判别力，src/ 零改动）', () => {
       ...TOOL_CATALOG,
       { name: 'list_meeting_refs', group: 'recall' as const, summary: 'injected' },
     ];
-    expect(injected.filter((entry) => entry.group === 'recall')).toHaveLength(22); // 21 current tools + one injected tool
+    expect(injected.filter((entry) => entry.group === 'recall')).toHaveLength(14); // 15 current tools + one injected tool
     expect(injected.filter((entry) => /meeting/i.test(entry.name)).map((entry) => entry.name))
       .toEqual(['list_meeting_refs']);
   });

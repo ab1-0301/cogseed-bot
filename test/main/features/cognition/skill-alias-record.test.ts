@@ -39,7 +39,7 @@ function seedSkillReference(): void {
     },
     [`skill-ref-${SKILL_ID}`]: {
       id: `skill-ref-${SKILL_ID}`, kind: 'reference', moduleId: 'skills-module',
-      targetModuleId: 'skills-module', targetRecordId: SKILL_ID, versionPolicy: 'current',
+      targetModuleId: 'skills-module', targetRecordId: SKILL_ID, versionPolicy: 'current', targetVersion: 7,
       version: 1, status: 'active', access: 'task',
       createdAt: AT, updatedAt: AT,
       source: { kind: 'legacy', label: 'skill-home', refs: [{ kind: 'asset', id: 'aa-demo-skill' }] },
@@ -61,6 +61,13 @@ function seedSkillReference(): void {
 }
 
 describe('SKILL 指针合成资产', () => {
+  it('旧资产 id 直接解析为技能指针身份，不依赖旧资产文件', async () => {
+    seedSkillReference();
+    const { readKnowledgeRecord } = await import('../../../../src/main/features/cognition/knowledge-service');
+    const record = await readKnowledgeRecord(uid, 'aa-demo-skill');
+    expect(record).toMatchObject({ id: 'aa-demo-skill', home: 'skill', skillId: SKILL_ID, version: '7', activeVersion: '7' });
+  });
+
   it('时间戳取本体指针记录，不随读取时刻漂移', async () => {
     seedSkillReference();
     const compat = await import('../../../../src/main/features/cognition/object-compat');

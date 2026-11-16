@@ -16,8 +16,8 @@ afterEach(() => { vi.unstubAllEnvs(); fs.rmSync(root, { recursive: true, force: 
 
 it('does not turn existing nightly or automatic confirmation grants into a draft-source grant', async () => {
   expect(await settings.readRecallCaptureSettings(uid)).toMatchObject({ kstarDraftsEnabled: false, kstarDraftDailyLimit: 20 });
-  await settings.updateRecallCaptureSettings(uid, { autoApproval: true });
-  expect(await settings.readRecallCaptureSettings(uid)).toMatchObject({ autoApproval: true, kstarDraftsEnabled: false });
+  await expect(settings.updateRecallCaptureSettings(uid, { autoApproval: true })).rejects.toThrow(/retired/);
+  expect(await settings.readRecallCaptureSettings(uid)).toMatchObject({ autoApproval: false, kstarDraftsEnabled: false });
 });
 
 it('issues a separate draft epoch only on explicit enable and rotates it after disable', async () => {

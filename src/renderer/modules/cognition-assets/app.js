@@ -50,23 +50,13 @@
   /** 写操作集合：点击后按钮进入 pending（禁用+变淡），完成或重画后还原。 */
   const WRITE_ACTIONS = new Set([
     'refresh', 'cand-adopt-with-form', 'cand-decide', 'formation-recheck',
-    // 多条关联内容的一次性处置：合并旧内容后重判 / 保留全部 / 失败重试。
-    'related-resolve-merge', 'related-resolve-keep', 'related-resolve-retry',
-    'old-content-item-keep', 'old-content-keep-unresolved',
-    'old-content-unresolved-keep', 'old-content-unresolved-archive', 'old-content-unresolved-merge',
-    'old-content-plan-keep-unresolved', 'old-content-plan-execute', 'old-content-plan-undo',
-    'old-content-edit-merge-save',
-    'old-content-finalize-old', 'old-content-finalize-retry',
 
-    'asset-action', 'asset-recommend-ack', 'select-asset-version', 'delete-asset-version',
-    'rollback-cleanup-item', 'cleanup-uncertain-dismiss', 'cleanup-uncertain-defer',
-    'asset-edit-save', 'edit-from-version', 'merge-asset-version', 'merge-asset', 'source-action',
-    // 治理待办就地处断：冲突选边、巡检选边/合并、补边界。
-    // 全部经 cognition.inbox.resolve，由 core.actions 转发，不在渲染层写数据。
+    'source-action',
+    // 治理待办就地处断：全部经 cognition.inbox.resolve，由 core.actions 转发，
+    // 不在渲染层写数据。
 
 
 
-    'proof-rate',
     'nightly-toggle', 'nightly-run-now', 'nightly-run-stop', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset', 'nightly-window-save', 'nightly-window-reset',
     // 认知技能归属：只改标记与本体指针，不新建技能存储。
     'skill-cognition-mark', 'skill-cognition-unmark', 'skill-evolution-rollback', 'skill-evolution-confirm', 'skill-evolution-promote',
@@ -86,15 +76,13 @@
     // 只读候选（无任何表单控件）时返回 null：调用方按「未携带编辑」处理，
     // 防止一次「保存并使用」用空串覆盖已有内容。
     if (!card.querySelector('[data-f]')) return null;
-    const candidate = S.candidates.find(item => item.id === card.dataset.candId);
-    if (candidate?.contentOrganization) return { outputs: NS.candidate.readOrganizationOutputs(candidate, card) };
     const value = (name) => {
       const el = card.querySelector(`[data-f="${name}"]`);
       return el ? String(el.value || '') : '';
     };
     return {
       suggestedType: String(card.dataset.candType || ''),
-      suggestedScope: card.querySelector('[data-f="scope"]')?.dataset.savedScope ?? value('scope'),
+      suggestedScope: value('scope'),
       summary: value('summary'),
       judgment: value('judgment'),
       ...(card.querySelector('[data-f="contentCategory"]') ? { contentCategory: value('contentCategory') } : {}),
@@ -103,12 +91,6 @@
       ...(card.querySelector('[data-f="applicable"]') ? { applicableWhen: value('applicable').split(/\r?\n/).map(v => v.trim()).filter(Boolean) } : {}),
       ...(card.querySelector('[data-f="forbidden"]') ? { forbiddenWhen: value('forbidden').split(/\r?\n/).map(v => v.trim()).filter(Boolean) } : {}),
     };
-  }
-
-  function readRelatedTarget(anchorEl) {
-    const card = anchorEl && anchorEl.closest ? anchorEl.closest('.ca-candidate-detail') : null;
-    const select = card && card.querySelector('[data-related-target]');
-    return select ? String(select.value || '') : '';
   }
 
   // 侧栏页签（specs/008-shell-rail-layout）：页签导航迁出 #ca-root，root 上的
@@ -198,7 +180,6 @@
       }
       const assetRow = event.target.closest('[data-go-asset]');
       if (assetRow) {
-        if (S.route.name === 'overview' && NS.library && !(await NS.library.guardNavigation())) return;
         if (S.route.name === 'activity' && NS.activityController && !(await NS.activityController.guardNavigation())) return;
         router.go({ name: 'ontology', objectId: assetRow.dataset.goAsset });
         return;
@@ -208,8 +189,6 @@
       const act = el.dataset.act;
       if (act === 'activity-history') event.preventDefault();
       const id = el.dataset.id || '';
-      if (NS.library && NS.library.shouldGuard(act) && !(await NS.library.guardNavigation())) return;
-      if (NS.library && await NS.library.handleClick(el)) return;
       if (NS.activityController && await NS.activityController.handleClick(el)) return;
       if (S.route.name === 'activity' && NS.activityController
         && ['tab', 'go-back', 'go-review', 'go-organize-settings', 'open-asset', 'go-inbox-asset', 'open-conversation', 'open-review-source', 'open-cleanup', 'open-cleanup-report', 'open-candidate', 'cand-decide'].includes(act)
@@ -250,9 +229,6 @@
           }
           case 'refresh':
             await NS.reload();
-            if (['activity', 'settings', 'cleanup'].includes(S.route.name)) await Promise.all([
-              NS.loadInspection(true), NS.loadCleanupReports(true),
-            ]);
             break;
           // 旧个人本体候选先转入 Recall 共同审核；不再直写 USER.md / MEMORY.md。
           case 'tab': router.go({ name: id }); break;
@@ -347,9 +323,6 @@
             break;
           }
           case 'filter-cat': router.go({ name: 'overview', category: id }); break;
-          // 目录视图切换：同一个列表页换一种行形态（模型视角），
-          // 不新增 tab。assetView 必须进 router.go 的归一化白名单，否则被丢弃。
-          case 'asset-view': router.go(id === 'tree' ? { name: 'tree' } : { name: 'overview', assetView: id === 'catalog' ? 'catalog' : '' }); break;
           case 'go-review': router.go({ name: 'activity' }); break;
           case 'go-processed': router.go({ name: 'activity', activityView: 'done', activityDone: '1' }); break;
           case 'go-run-review': {
@@ -424,7 +397,6 @@
             break;
           }
           case 'nightly-run-stop': await A.stopNightlyRun(); break;
-          case 'deleted-retry': await A.loadDeletedAssets(true); break;
           case 'nightly-run-now': {
             await A.runNightlyNow();
             break;
@@ -444,14 +416,12 @@
             if (target.attachmentName) {
               const file = await window.cogseed.invoke('attachments.absPath', { cid: target.conversationId, name: target.attachmentName });
               if (!file?.ok || typeof openChatFileViewer !== 'function') throw new Error(T('cognition.source_unavailable_label', '来源记录不可用'));
-              (activity ? NS.activityController : NS.library)?.closeForSourcePreview();
+              NS.activityController?.closeForSourcePreview();
               await openChatFileViewer(file.path, target.attachmentName, { cid: target.conversationId });
             } else NS.openConversation(target.conversationId);
             break;
           }
           case 'open-conversation': NS.openConversation(id); break;
-          case 'asset-timeline-retry': await NS.loadAssetTimeline(id, true); break;
-          case 'asset-adoption-retry': await NS.loadAdoptionReceipts(id, true); break;
           case 'asset-versions-retry': await NS.loadAssetVersions(id, true); break;
           case 'activity-row': { const row = (S.activityRows || []).find(item => item.key === id); if (row) router.go(Object.assign({ name: 'activity', activityView: S.route.activityView || 'attention' }, currentRun(), row.route)); break; }
           case 'activity-page': router.go({ name: 'activity', ...currentRun(), activityView: S.route.activityView, activityQuery: S.route.activityQuery, activityPage: id }, { replace: true }); break;
@@ -461,113 +431,7 @@
           case 'open-overview': router.go({ name: 'overview' }); break;
           case 'cand-adopt-with-form': await A.adoptCandidate(id, readCandidateForm(el) || undefined); break;
           case 'cand-decide': await A.decideCandidate(id, el.dataset.action); break;
-          case 'related-resolve-merge': await A.resolveRelatedFormation(id, 'merge', readRelatedTarget(el)); break;
-          case 'related-resolve-retry': await A.resolveRelatedFormation(id, 'merge'); break;
-          case 'related-resolve-keep': await A.resolveRelatedFormation(id, 'keep'); break;
-          case 'open-old-content-plan': router.go({ name: 'activity', planId: id }); break;
-          case 'old-content-plan-reload': await NS.loadOldContentPlan(id, true); break;
-          case 'old-content-plan-review-reload': await NS.loadOldContentPlanReview(id, true); break;
-          case 'old-content-item-keep': await A.keepOldContentItem(id, el.dataset.itemId); break;
-          case 'old-content-keep-unresolved': await A.keepOldContentUnresolved(id); break;
-          case 'old-content-unresolved-keep': await A.resolveOldContentUnresolved(id, el.dataset.itemId, 'keep'); break;
-          case 'old-content-unresolved-archive': await A.resolveOldContentUnresolved(id, el.dataset.itemId, { kind: 'archive' }); break;
-          case 'old-content-unresolved-merge': await A.resolveOldContentUnresolved(id, el.dataset.itemId,
-            { kind: 'merge', targetAssetId: el.dataset.target }); break;
-          case 'old-content-plan-keep-unresolved': await A.keepOldContentUnresolvedByPlan(id); break;
-          case 'old-content-edit-merge-save': {
-            const draft = el.closest('details')?.querySelector('[data-old-content-merge-body]');
-            await A.editOldContentMergeBody(id, el.dataset.itemId, draft?.value ?? '');
-            break;
-          }
-          case 'old-content-finalize-old': await A.finalizeOldContentOnly(id); break;
-          case 'old-content-finalize-retry': await A.retryOldContentNew(id); break;
-          case 'old-content-plan-undo': await A.undoOldContentPlan(id); break;
-          case 'old-content-plan-execute': {
-            const unitIds = Array.from(document.querySelectorAll?.('[data-old-content-unit]:checked') || [])
-              .map(el => el.value).filter(Boolean);
-            if (!unitIds.length) {
-              await NS.alertUser(T('cognition.old_content_plan_execute_none', '先勾选要执行的方案项。'));
-              break;
-            }
-            await A.executeOldContentPlan(id, unitIds);
-            break;
-          }
-          case 'asset-action': await A.assetAction(id, el.dataset.action); break;
-          case 'asset-recommend-ack': await A.acknowledgeAssetRecommendation(id); break;
-          case 'select-asset-version': await A.selectAssetVersion(id, el.dataset.version || ''); break;
           case 'go-inbox-asset': router.go({ name: 'ontology', objectId: id }); break;
-          // 进入整理报告页是页面级导航，必须入栈：
-          // 此前两处带 replace:true，来源页（系统活动/资产设置）没进栈，返回
-          // 时弹到更早逛过的历史页。就地状态翻转才用 replace，页面切换不用。
-          case 'open-cleanup': router.go({ name: 'cleanup', cleanupReportId: '' }); break;
-          case 'open-cleanup-report': router.go({ name: 'cleanup', cleanupReportId: String(el.dataset.report || '') }); break;
-          case 'rollback-cleanup-item': await A.rollbackCleanupItem(id, el.dataset.version || ''); break;
-          case 'cleanup-uncertain-dismiss': await A.decideCleanupItem(String(el.dataset.report || ''), id, 'reject'); break;
-          case 'cleanup-uncertain-defer': await A.decideCleanupItem(String(el.dataset.report || ''), id, 'defer'); break;
-          case 'delete-asset-version': await A.deleteAssetVersion(id, el.dataset.version || ''); break;
-          case 'edit-asset': {
-            // 进入/退出编辑态（纯路由切换，不压返回栈）。
-            if (S.route.assetEdit) {
-              const drafts = Object.assign({}, S.assetEditDrafts || {});
-              delete drafts[id];
-              S.assetEditDrafts = drafts;
-            }
-            router.go({ name: 'overview', assetId: String(S.route.assetId || ''), assetEdit: S.route.assetEdit ? '' : '1' }, { replace: true });
-            break;
-          }
-          case 'asset-edit-save': await A.editAsset(id); break;
-          case 'asset-edit-cancel': {
-            const drafts = Object.assign({}, S.assetEditDrafts || {});
-            delete drafts[id];
-            S.assetEditDrafts = drafts;
-            router.go({ name: 'overview', assetId: String(S.route.assetId || ''), assetEdit: '' }, { replace: true });
-            break;
-          }
-          case 'asset-scope-options-retry':
-            await A.loadAssetScopeOptions();
-            break;
-          case 'asset-scope-unrestrict': {
-            const form = el.closest('.ca-asset-edit');
-            const kind = String(el.dataset.kind || '');
-            const field = kind === 'agent' ? 'agentIds' : kind === 'space' ? 'workspaceIds' : '';
-            if (!form || !field || String(form.dataset.assetEditId || '') !== id) break;
-            const drafts = S.assetEditDrafts || {};
-            const current = drafts[id] || {};
-            const scopeSelection = Object.assign({}, current.scopeSelection || {}, { [field]: [] });
-            const scopeUnrestrict = Array.from(new Set([...(current.scopeUnrestrict || []), kind]));
-            S.assetEditDrafts = Object.assign({}, drafts, {
-              [id]: Object.assign({}, current, { scopeSelection, scopeUnrestrict }),
-            });
-            if (NS.library && S.route.name === 'overview') NS.library.state.dirty = true;
-            NS.notify();
-            break;
-          }
-          case 'edit-from-version':
-            await A.editFromVersion(id, el.dataset.version || '');
-            if (NS.library && S.route.assetEdit) NS.library.state.dirty = true;
-            break;
-          case 'merge-asset-version': await A.mergeAssetVersion(id, el.dataset.version || ''); break;
-          case 'open-asset-version': {
-            // 点版本行就地展开/收起（模式同 open-kstar-episode）：再点同一行
-            // 收起；展开态只存路由键，数据已在 store.assetVersions 里。
-            const prev = String(S.route.assetVersionId || '');
-            const next = String(el.dataset.version || '');
-            const open = next && next !== prev ? next : '';
-            router.go({ name: 'overview', assetId: String(S.route.assetId || ''), assetVersionId: open }, { replace: true });
-            break;
-          }
-          case 'diff-asset-version': {
-            // 展开块内「与在用版对比」：就地开/收（数据已在渲染层，前端自算）。
-            // 必须带全 route 上下文（含 assetVersionId）——否则展开块被默认值清掉。
-            const cur = String(S.route.assetVersionDiff || '');
-            const next = String(el.dataset.version || '');
-            router.go({ name: 'overview', assetId: String(S.route.assetId || ''), assetVersionId: String(S.route.assetVersionId || ''), assetVersionDiff: next && next !== cur ? next : '' }, { replace: true });
-            break;
-          }
-          case 'toggle-asset-versions-noise': {
-            router.go({ name: 'overview', assetId: String(S.route.assetId || ''), assetVersionId: String(S.route.assetVersionId || ''), assetVersionsExpanded: S.route.assetVersionsExpanded ? '' : '1' }, { replace: true });
-            break;
-          }
           case 'open-kstar-episode': {
             // 再点同一 chip 或点「收起」（id 空）即收起；展开时拉详情。
             // 就地展开不动宿主页：保持当前 name 与全部详情上下文（候选/资产/采集/
@@ -581,37 +445,12 @@
               assetId: String(S.route.assetId || ''),
               candidateId: String(S.route.candidateId || ''),
               captureId: String(S.route.captureId || ''),
-              assetVersionId: String(S.route.assetVersionId || ''),
-              assetVersionDiff: String(S.route.assetVersionDiff || ''),
               kstarEpisodeId: open,
             }, { replace: true });
             if (open) void NS.loadKstarEpisode(open);
             break;
           }
-          case 'merge-asset': await A.mergeAssets(id, el.dataset.target || ''); break;
           case 'source-action': await A.sourceAction(el.dataset.kind || '', id, el.dataset.action); break;
-          case 'proof-toggle':
-            // 使用记录已并入资产详情：事件展开/收起保持在
-            // 当前资产详情页内切换。
-            router.go({
-              name: 'overview',
-              assetId: String(S.route.assetId || ''),
-              // 带全上下文：使用记录与版本区同页，丢了
-              // assetVersionId/kstarEpisodeId 会把就地展开的版本/复盘收起。
-              assetVersionId: String(S.route.assetVersionId || ''),
-              assetVersionDiff: String(S.route.assetVersionDiff || ''),
-              kstarEpisodeId: String(S.route.kstarEpisodeId || ''),
-              proofEventId: String(S.route.proofEventId) === id ? '' : id,
-            });
-            break;
-          case 'proof-rate': {
-            // 说明是可选的：先写再点评，说明随评价一起附上。
-            const zone = el.closest('.ca-rating');
-            const noteEl = zone ? zone.querySelector('textarea[data-f="note"]') : null;
-            const note = noteEl ? String(noteEl.value || '').trim() : '';
-            await A.rateProof(id, el.dataset.feedback, note ? { note } : undefined);
-            break;
-          }
           default: break;
         }
       } catch (error) {
@@ -622,14 +461,12 @@
           : (NS.captureErrorText ? NS.captureErrorText(error) : String((error && error.message) || error));
         await NS.alertUser(message);
       } finally {
-        NS.library?.actionFinished();
         // reload 重画后原元素已脱离文档，清理无害；未重画时恢复可点。
         if (isWrite) { el.classList.remove('is-pending'); el.removeAttribute('disabled'); el.removeAttribute('aria-busy'); }
       }
     });
     document.addEventListener('keydown', async (event) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (NS.library && await NS.library.handleKeydown(event)) return;
       if (event.key === 'Escape') {
         const more = root.querySelector && root.querySelector('.ca-more-wrap [data-asset-more]');
         if (more && !more.hidden) {
@@ -642,62 +479,14 @@
       }
       const overlay = document.querySelector?.('.ui-modal:not([hidden]), .ca-modal:not([hidden]), .chat-file-viewer.is-open');
       const overlayOpen = !!overlay && (typeof overlay.getClientRects !== 'function' || (!overlay.closest?.('[hidden]') && overlay.getClientRects().length > 0));
-      if (event.key === 'Escape' && !event.defaultPrevented && !overlayOpen && (S.route.assetId)) router.back();
-    });
-    // 树光斑悬停提示（原型 #tip 行为）：.spot 自带 data-title/data-sub，
-    // 详情异步补数会触发整页重画；短期保存编辑中的控件值，views.js 会从
-    // store 草稿恢复，避免用户输入被版本/回执/排序依据响应覆盖。
-    root.addEventListener('input', (event) => {
-      if (NS.library) void NS.library.handleInput(event);
-      const field = event.target.closest && event.target.closest('.ca-asset-edit [data-f]');
-      const form = field && field.closest('.ca-asset-edit');
-      const assetId = form ? String(form.dataset.assetEditId || '') : '';
-      const name = field ? String(field.dataset.f || '') : '';
-      if (!assetId || !name) return;
-      const drafts = S.assetEditDrafts || {};
-      S.assetEditDrafts = Object.assign({}, drafts, {
-        [assetId]: Object.assign({}, drafts[assetId] || {}, { [name]: String(field.value || '') }),
-      });
+      if (event.key === 'Escape' && !event.defaultPrevented && !overlayOpen && S.route.assetId
+        && S.route.name === 'overview') router.back();
     });
     root.addEventListener('change', (event) => {
       const overflowTarget = event.target.closest?.('[data-overflow-target-field]');
       if (overflowTarget) {
         NS.assetSettings.selectOverflowTarget(String(overflowTarget.dataset.overflowKey || ''), String(overflowTarget.value || ''));
       }
-      const categoryField = event.target.closest?.('.ca-asset-edit select[data-f="contentCategory"]');
-      const categoryAssetId = categoryField?.closest('.ca-asset-edit')?.dataset.assetEditId;
-      if (categoryAssetId) {
-        S.assetEditDrafts = { ...S.assetEditDrafts, [categoryAssetId]: { ...S.assetEditDrafts?.[categoryAssetId], contentCategory: categoryField.value } };
-      }
-      if (NS.library) void NS.library.handleInput(event);
-      const field = event.target.closest && event.target.closest('.ca-asset-edit input[data-scope-kind]');
-      const form = field && field.closest('.ca-asset-edit');
-      const assetId = form ? String(form.dataset.assetEditId || '') : '';
-      const kind = field ? String(field.dataset.scopeKind || '') : '';
-      if (!assetId || !['agent', 'space'].includes(kind)) return;
-      const policyField = kind === 'agent' ? 'agentIds' : 'workspaceIds';
-      const scopedInputs = Array.from(form.querySelectorAll(`input[data-scope-kind="${kind}"]`));
-      const selected = scopedInputs.filter((input) => input.checked)
-        .map((input) => String(input.dataset.scopeId || '')).filter(Boolean);
-      const drafts = S.assetEditDrafts || {};
-      const current = drafts[assetId] || {};
-      const asset = (S.assets || []).find((item) => String(item.id) === assetId);
-      const policy = asset && asset.scopePolicy && typeof asset.scopePolicy === 'object' ? asset.scopePolicy : {};
-      const scopeUnrestrict = Array.isArray(current.scopeUnrestrict) ? current.scopeUnrestrict : [];
-      const existingIds = Array.isArray(policy[policyField]) ? policy[policyField] : [];
-      if (!selected.length && existingIds.length > 0 && !scopeUnrestrict.includes(kind)) {
-        const priorSelection = current.scopeSelection && Object.prototype.hasOwnProperty.call(current.scopeSelection, policyField)
-          ? current.scopeSelection[policyField] : existingIds;
-        const priorIds = new Set(Array.isArray(priorSelection) ? priorSelection.map((value) => String(value)) : existingIds.map((value) => String(value)));
-        scopedInputs.forEach((input) => { input.checked = priorIds.has(String(input.dataset.scopeId || '')); });
-        NS.toast(T('cognition.asset_scope_edit_limit_note', '当前有限定范围：仅勾选对象可以使用。至少保留一个；要取消整项限制，请点“取消此项限制”。'), 'warning');
-        return;
-      }
-      const scopeSelection = Object.assign({}, current.scopeSelection || {}, { [policyField]: selected });
-      const nextScopeUnrestrict = scopeUnrestrict.filter((entry) => entry !== kind);
-      S.assetEditDrafts = Object.assign({}, drafts, {
-        [assetId]: Object.assign({}, current, { scopeSelection, scopeUnrestrict: nextScopeUnrestrict }),
-      });
     });
     // 鼠标进出示一条跟随光标的黑底提示——树上节点密度高，常显标签会糊。
     const treeTip = () => document.getElementById('ca-tree-tip');
@@ -916,17 +705,14 @@
   let scopeOptionsRouteKey = '';
   NS.onChange(() => {
     if (!panelVisible()) return;
-    const activeAssetId = S.route.name === 'overview' && S.route.assetEdit === '1'
-      ? String(S.route.assetId || '') : '';
     const candidateRoute = S.route.name === 'activity';
     const needsCandidateDirectory = candidateRoute && (Array.isArray(S.candidates) ? S.candidates : []).some((candidate) => {
       const policy = candidate && candidate.scopePolicy && typeof candidate.scopePolicy === 'object' ? candidate.scopePolicy : {};
       return (Array.isArray(policy.agentIds) && policy.agentIds.length > 0)
         || (Array.isArray(policy.workspaceIds) && policy.workspaceIds.length > 0);
     });
-    const nextKey = activeAssetId
-      ? `asset:${activeAssetId}`
-      : needsCandidateDirectory ? `candidate:${S.route.name}:${String(S.route.candidateId || S.route.captureId || '')}` : '';
+    const nextKey = needsCandidateDirectory
+      ? `candidate:${S.route.name}:${String(S.route.candidateId || S.route.captureId || '')}` : '';
     if (nextKey === scopeOptionsRouteKey) return;
     scopeOptionsRouteKey = nextKey;
     if (nextKey) void A.loadAssetScopeOptions();
@@ -954,13 +740,6 @@
     if (captureId && (!S.captureContext || S.captureContext.captureId !== captureId)) {
       void NS.loadCaptureContext(captureId);
     }
-    // Compact details need only content/boundaries. Editing may need snapshots;
-    // versions/usage/ranking otherwise belong to their explicit dialog entry.
-    const assetId = String(S.route.assetId || '');
-    if (assetId && S.route.assetEdit === '1' && (!S.assetVersions || S.assetVersions.assetId !== assetId)) {
-      void NS.loadAssetVersions(assetId);
-    }
-    if (assetId) void NS.loadAssetEvidence(assetId);
     const candidate = S.candidates.find(item => item.id === (S.route.candidateId || S.activityDetailTarget?.candidateId));
     if (S.route.name === 'activity' && candidate?.ontologyFormation) void NS.loadActivityOntology();
     const candidateAssetId = candidate?.promotedAssetId || candidate?.targetAssetId;
@@ -972,25 +751,6 @@
     if (S.route.name === 'activity' && approval && (!S.assetVersions || S.assetVersions.assetId !== approval.assetId)) {
       void NS.loadAssetVersions(approval.assetId);
       void NS.loadAssetEvidence(approval.assetId);
-    }
-    // 整理报告：进整理相关页签就补拉一次（内部有缓存判重）。沉淀设置页的
-    // 大扫除 section也要最近报告摘要，一并补拉。
-    // 「已删除」页签：保留期剩余天数由服务端现算，进这个页签时补拉一次。
-    if (String(S.route.category || '') === 'deleted') void A.loadDeletedAssets();
-    if (['cleanup', 'settings', 'activity'].includes(String(S.route.name || ''))) {
-      void NS.loadCleanupReports();
-    }
-    // 自动维护合并卡：settings 页内嵌「最近检查」行，巡检数据
-    // 门控补 'settings'——直接落资产设置时不再漏拉（此前开关恒显假「关」）。
-    if (['cleanup', 'settings', 'activity'].includes(String(S.route.name || ''))) {
-      void NS.loadInspection();
-    }
-    // 会话标题同理：证据来源与使用记录里的 cid 要翻成
-    // 会话名，五处展示同名；来源目录 100 条窗口外的会话靠这个批量口补齐。
-    if (assetId) void NS.loadConversationTitles(assetId);
-    if (String(S.route.name || '') === 'overview') {
-      if (!S.assetScopeOptions || S.assetScopeOptions.status === 'idle') void A.loadAssetScopeOptions();
-      if (S.libraryView?.status === 'deleted' || S.libraryView?.status === 'all') void A.loadDeletedAssets();
     }
     if (S.route.name === 'skill'
       && (!S.skillHome?.loaded || !S.skillEvolution?.loaded || !S.skillUsage?.loaded)
@@ -1010,8 +770,6 @@
         void NS.loadConversationTitlesByIds(candRefs);
       }
     }
-    // Only the legacy catalog exposes model-selected attachments.
-    if (S.route.assetView === 'catalog') void NS.loadModelSelectedAssets();
   });
 
   /** 静默刷新指示：同页 reload（操作后/轮询）期间顶部走一条细进度条。
@@ -1022,56 +780,6 @@
     app.classList.toggle('is-refreshing', Boolean(S.loading && S.loaded));
   }
   NS.onChange(() => { requestAnimationFrame(syncRefreshIndicator); });
-
-  /* 排序依据装载器：视图通过 NS.rankingWhy 读取结果，与 NS.api 的跨层发布方式一致。 */
-
-  /** 该资产最近一次真实使用的回合 id：使用记录时间线（refs.taskRunId）优先，
-   *  采用回执兜底；都没有 = ''（视图按「这一轮没有进入目录」如实呈现）。 */
-  function latestTurnForAsset(assetId) {
-    const id = String(assetId || '');
-    const detail = S.assetTimeline;
-    const proofs = detail?.assetId === id && !detail.loading && !detail.failed && Array.isArray(detail.items)
-      ? detail.items : S.proofs;
-    const fromProofs = (Array.isArray(proofs) ? proofs : [])
-      .filter((p) => String(((p && p.refs) || {}).assetId || '') === id && String(((p && p.refs) || {}).taskRunId || ''))
-      .sort((a, b) => String(b.occurredAt || '').localeCompare(String(a.occurredAt || '')));
-    if (fromProofs.length) return String(fromProofs[0].refs.taskRunId || '');
-    const adoptions = (S.adoptionReceipts && String(S.adoptionReceipts.assetId || '') === id
-      && Array.isArray(S.adoptionReceipts.items)) ? S.adoptionReceipts.items : [];
-    const newest = [...adoptions].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))[0];
-    return newest ? String(newest.taskRunId || '') : '';
-  }
-
-  let rankingWhyLast = { assetId: '', turnId: null };
-  /** 详情「为什么这一轮排在前面」：先定位回合，再查该回合该资产的回执拆解。
-   *  同资产同回合只拉一次；换回合（新一轮使用记录落进时间线）会自动重拉。 */
-  async function loadRankingWhy(assetId, force) {
-    const id = String(assetId || '');
-    if (!id) return;
-    const turnId = latestTurnForAsset(id);
-    if (!force && NS.rankingWhy && rankingWhyLast.assetId === id && rankingWhyLast.turnId === turnId) return;
-    rankingWhyLast = { assetId: id, turnId };
-    const state = NS.rankingWhy = { assetId: id, loading: true };
-    NS.render();
-    let next;
-    try {
-      let item = null;
-      if (turnId) {
-        const result = await NS.api.call('recall.catalog.ranking', { taskRunId: turnId, assetId: id, limit: 1 });
-        item = (Array.isArray(result.items) ? result.items : [])[0] || null;
-      }
-      next = { assetId: id, ...(turnId ? { turnId } : {}), ...(item ? { item } : {}) };
-    } catch (error) {
-      next = { assetId: id, ...(turnId ? { turnId } : {}), failed: true, error: String((error && error.message) || error) };
-    }
-    // 回执到达前用户已切走/换资产/换回合：这帧作废（不把 A 资产的拆解画给
-    // B 资产，也不把旧回合的拆解盖到新回合上——与发起判重双键对称）。
-    if (NS.rankingWhy !== state) return;
-    NS.rankingWhy = next;
-    NS.notify();
-  }
-
-  NS.loadRankingWhy = loadRankingWhy;
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', scheduleBoot, { once: true });

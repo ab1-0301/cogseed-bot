@@ -284,6 +284,7 @@ describe('Phase 9 派生为自定义 Skill（FR-054–FR-060）', () => {
         .map((f) => path.relative(SRC, f).split(path.sep).join('/'));
       expect(readers.sort()).toEqual([
         'main/features/contribution/declarations.ts',
+        'main/features/skills.ts',
         'main/ipc/contribution.ts',
       ]);
     });

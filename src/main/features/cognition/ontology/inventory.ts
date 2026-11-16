@@ -2,7 +2,7 @@
  * receipts, migration, persistent directory or authorization cache is created. */
 import { t } from '../../../i18n';
 import { esticogseedToolResultTokens } from '../../../util/tool-result-cap';
-import { readAbilityAsset } from '../../recall/asset-service';
+import { readKnowledgeRecord } from '../knowledge-service';
 import { readRecallCandidate } from '../../recall/candidate-service';
 import { cognitionSourceControlSnapshot, isCognitionSourceEnabled } from '../../recall/source-control';
 import type { CognitionSourceRef } from '../../recall/source-service';
@@ -25,8 +25,8 @@ function sourcesForManagement(userId: string, doc: OntologyDocument) {
   };
   const asset = (id: string): Promise<SourceState> => {
     if (!assets.has(id)) assets.set(id, (async (): Promise<SourceState> => {
-      const row = await readAbilityAsset(userId, id);
-      sourceRows.set(`asset:${id}`, { version: managementReadVersion(row), read: () => readAbilityAsset(userId, id) });
+      const row = await readKnowledgeRecord(userId, id);
+      sourceRows.set(`asset:${id}`, { version: managementReadVersion(row), read: () => readKnowledgeRecord(userId, id) });
       if (row.ownerId !== userId || ['deleted', 'purged', 'revoked'].includes(row.status)) return 'withheld';
       for (const ref of row.evidenceRefs) if (!await enabled(ref)) return 'withheld';
       await assertAssetManagementSources(userId, row);

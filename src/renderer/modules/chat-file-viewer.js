@@ -247,7 +247,7 @@ function _ensureViewer() {
             ${_viewerAddLibraryButtonHtml(addLibraryLabel)}
           </button>
           <button type="button" class="chat-file-viewer-reveal" aria-label="${revealLabel}" title="${revealLabel}" data-tooltip="${revealLabel}">${folderIcon}</button>
-          <button type="button" class="modal-close-btn chat-file-viewer-close" aria-label="${closeLabel}" title="${closeLabel}" data-tooltip="${closeLabel}">${_viewerUiIconHtml('x', 'modal-close-icon')}</button>
+          ${window.uiIconButton({ label: closeLabel, icon: 'x', className: 'modal-close-btn chat-file-viewer-close', attrs: { 'data-tooltip': closeLabel } })}
         </div>
       </div>
       <div class="chat-file-viewer-body"></div>

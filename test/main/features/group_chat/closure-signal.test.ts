@@ -73,7 +73,7 @@ describe('kstar_task supersede (user moved to a new request)', () => {
     const tool = buildKstarTaskTool({ uid: 'closure-user', cid: 'cid-fresh', actorId: 'commander', turnId: 'closure-turn', sourceMessageId: 'm1' });
 
     const finish = await tool.execute({ action: 'finish', reason: '完成' });
-    expect((finish as { isError?: boolean }).isError).toBe(false);
+expect((finish as { isError?: boolean }).isError).toBe(false);
     expect(JSON.parse(finish.content)).toMatchObject({ already_closed: true });
     expect(String((finish as { content: string }).content)).toContain('No open tracked task');
 

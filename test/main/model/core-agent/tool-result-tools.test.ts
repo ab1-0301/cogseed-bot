@@ -69,7 +69,7 @@ describe('persisted tool-result retrieval', () => {
     const original = toolResultRefForPath(persistToolResult(dir, 'cognition_ontology_query', 'WITHDRAWN_PRIVATE_BODY'));
     const descendant = toolResultRefForPath(persistToolResult(dir, 'tool_result_read_chunk', `<tool-result-chunk ref="${original}" total_chars="22" covered="0-22" next_cursor="done">\nWITHDRAWN_PRIVATE_BODY\n</tool-result-chunk>`));
     const nested = toolResultRefForPath(persistToolResult(dir, 'tool_result_search', `<tool-result-search ref="${descendant}" query="body">\nWITHDRAWN_PRIVATE_BODY\n</tool-result-search>`));
-    for (const blocked of [original, descendant, nested, 'read_ability_asset.1111111111111111']) {
+    for (const blocked of [original, descendant, nested]) {
       for (const name of ['tool_result_search', 'tool_result_read_chunk']) {
         const result = await getTool(tools, name).execute({ ref: blocked, query: 'PRIVATE', cursor: 0 }, ctx);
         expect(result.isError).toBe(true); expect(result.content).toContain('E_RESULT_SOURCE_RECHECK_REQUIRED');

@@ -83,22 +83,24 @@ describe('长期偏好本体 guidance', () => {
     });
   });
 
-  it('规则缺条件时逐项回落到兼容资产，记录 ID 仍保留', () => {
+  it('本体规则缺条件时不回退兼容资产条件', () => {
     const guidance = resolveStandingPreferenceGuidance(doc({ 'rule-preference': rule() }), asset);
 
     expect(guidance).toMatchObject({
       recordId: 'rule-preference', source: 'ontology', body: '本体规则正文',
-      applicableWhen: ['兼容适用条件'], forbiddenWhen: ['兼容禁用条件'],
     });
+    expect(guidance.applicableWhen || []).toEqual([]);
+    expect(guidance.forbiddenWhen || []).toEqual([]);
   });
 
-  it('未归位时回落到兼容资产正文与条件', () => {
+  it('未归位时不回退兼容资产正文与条件', () => {
     const guidance = resolveStandingPreferenceGuidance(undefined, asset);
 
     expect(guidance).toMatchObject({
-      recordId: 'rule-preference', status: 'missing', source: 'compatibility',
-      body: '兼容资产正文', applicableWhen: ['兼容适用条件'], forbiddenWhen: ['兼容禁用条件'],
+      recordId: 'rule-preference', status: 'missing', source: 'missing', body: '',
     });
+    expect(guidance.applicableWhen || []).toEqual([]);
+    expect(guidance.forbiddenWhen || []).toEqual([]);
   });
 
   it('共享正文规则优先于同对象的其他规则', () => {

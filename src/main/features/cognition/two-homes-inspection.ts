@@ -29,6 +29,67 @@ export interface TwoHomesInspectionResult {
   errors: string[];
 }
 
+/** 手动/夜间入口沿用旧巡检轮次的读法：界面只消费 findings 与 scanned。 */
+export interface TwoHomesInspectionRunFinding {
+  key: string;
+  category: 'duplicate' | 'outdated' | 'conflict';
+  assetIds: string[];
+  title: string;
+  detail: string;
+  at: string;
+}
+
+export interface TwoHomesInspectionRun {
+  id: string;
+  trigger: 'manual' | 'nightly';
+  scope: { statuses: string[] };
+  findings: TwoHomesInspectionRunFinding[];
+  scanned: number;
+  startedAt: string;
+  finishedAt: string;
+  errors: string[];
+}
+
+function runCategory(kind: TwoHomesInspectionIssue['kind']): TwoHomesInspectionRunFinding['category'] {
+  if (kind === 'skill_body_duplicate') return 'duplicate';
+  if (kind === 'retired_home_object' || kind === 'asset_store_leftover') return 'outdated';
+  return 'conflict';
+}
+
+function issueAssetIds(key: string): string[] {
+  const index = key.indexOf(':');
+  if (index < 0) return [];
+  const prefix = key.slice(0, index);
+  if (prefix === 'home-registry' || prefix === 'asset-store-leftover') return [];
+  const id = key.slice(index + 1).split(':')[0];
+  return id ? [id] : [];
+}
+
+function issueToRunFinding(row: TwoHomesInspectionIssue, at: string): TwoHomesInspectionRunFinding {
+  return {
+    key: row.key,
+    category: runCategory(row.kind),
+    assetIds: issueAssetIds(row.key),
+    title: row.summary,
+    detail: row.detail,
+    at,
+  };
+}
+
+function toRun(report: InspectionReport): TwoHomesInspectionRun {
+  return {
+    id: `two-homes:${report.generatedAt}`,
+    trigger: report.trigger ?? 'manual',
+    scope: { statuses: [] },
+    findings: report.issues.filter((row) => row.status === 'open')
+      .map((row) => issueToRunFinding(row, row.updatedAt ?? row.createdAt)),
+    scanned: report.scanned ?? 0,
+    startedAt: report.generatedAt,
+    finishedAt: report.generatedAt,
+    errors: report.errors ?? [],
+  };
+}
+
 function candidateKey(issue: TwoHomesInspectionIssue): string {
   return 'inspect-' + createHash('sha256').update(issue.key).digest('hex').slice(0, 20);
 }
@@ -45,6 +106,9 @@ interface InspectionReport {
   schemaVersion: 1;
   ownerId: string;
   generatedAt: string;
+  trigger?: 'manual' | 'nightly';
+  scanned?: number;
+  errors?: string[];
   issues: InspectionReportIssue[];
 }
 
@@ -58,10 +122,34 @@ export function readTwoHomesInspectionReport(userId: string): InspectionReport |
   try {
     const parsed = JSON.parse(fs.readFileSync(inspectionReportPath(userId), 'utf8')) as Partial<InspectionReport>;
     if (!Array.isArray(parsed.issues)) return undefined;
+    const scanned = Number(parsed.scanned);
     return { schemaVersion: 1, ownerId: userId, generatedAt: String(parsed.generatedAt ?? ''),
+      ...(parsed.trigger === 'manual' || parsed.trigger === 'nightly' ? { trigger: parsed.trigger } : {}),
+      ...(Number.isFinite(scanned) && scanned >= 0 ? { scanned } : {}),
+      ...(Array.isArray(parsed.errors) ? { errors: parsed.errors.filter((row): row is string => typeof row === 'string') } : {}),
       issues: parsed.issues.filter((row): row is InspectionReportIssue => !!row && typeof row === 'object'
         && typeof row.id === 'string' && typeof row.key === 'string' && typeof row.summary === 'string') };
   } catch { return undefined; }
+}
+
+export function readTwoHomesInspectionRun(userId: string): TwoHomesInspectionRun | undefined {
+  const report = readTwoHomesInspectionReport(userId);
+  return report ? toRun(report) : undefined;
+}
+
+/** 夜间总控台的巡检明细读法：id 前缀与 sweep findingKeys 对齐。 */
+export function twoHomesInboxEntries(userId: string): Array<{
+  id: string; kind: 'inspection_finding'; title: string;
+  findingCategory: TwoHomesInspectionRunFinding['category']; assetIds: string[];
+}> {
+  const report = readTwoHomesInspectionReport(userId);
+  return (report?.issues ?? []).filter((row) => row.status === 'open').map((row) => ({
+    id: `inspection:two-homes:${row.key}`,
+    kind: 'inspection_finding' as const,
+    title: row.summary,
+    findingCategory: runCategory(row.kind),
+    assetIds: issueAssetIds(row.key),
+  }));
 }
 
 function skillExists(uid: string, skillId: string): boolean {
@@ -70,7 +158,7 @@ function skillExists(uid: string, skillId: string): boolean {
 
 export async function inspectTwoHomes(
   userId: string,
-  options: { signal?: AbortSignal; createCandidates?: boolean } = {},
+  options: { signal?: AbortSignal; createCandidates?: boolean; trigger?: 'manual' | 'nightly' } = {},
 ): Promise<TwoHomesInspectionResult> {
   const result: TwoHomesInspectionResult = {
     scanned: { skills: 0, objects: 0, candidates: 0 },
@@ -194,7 +282,11 @@ export async function inspectTwoHomes(
   try {
     fs.mkdirSync(path.dirname(inspectionReportPath(userId)), { recursive: true });
     writeTextAtomicSync(inspectionReportPath(userId), JSON.stringify({
-      schemaVersion: 1, ownerId: userId, generatedAt: at, issues: rows,
+      schemaVersion: 1, ownerId: userId, generatedAt: at,
+      trigger: options.trigger ?? 'manual',
+      scanned: result.scanned.skills + result.scanned.objects,
+      ...(result.errors.length ? { errors: result.errors } : {}),
+      issues: rows,
     }, null, 2) + '\n');
   } catch (error) {
     result.errors.push(`inspection report write failed: ${(error as Error).message}`);
@@ -202,4 +294,25 @@ export async function inspectTwoHomes(
 
   // 旧资产生产契约已下线：巡检只报告，不再生成 cognition/joint 修正候选。
   return result;
+}
+
+/** 手动/夜间入口的轮次结果：把两家问题映射成界面原有 findings 读法。 */
+export async function runTwoHomesInspection(
+  userId: string,
+  options: { signal?: AbortSignal; trigger?: 'manual' | 'nightly' } = {},
+): Promise<TwoHomesInspectionRun> {
+  const trigger = options.trigger ?? 'manual';
+  const startedAt = nowIso();
+  const result = await inspectTwoHomes(userId, { ...(options.signal ? { signal: options.signal } : {}), trigger });
+  const finishedAt = nowIso();
+  return {
+    id: `two-homes:${startedAt}`,
+    trigger,
+    scope: { statuses: [] },
+    findings: result.issues.map((issue) => issueToRunFinding(issue, finishedAt)),
+    scanned: result.scanned.skills + result.scanned.objects,
+    startedAt,
+    finishedAt,
+    errors: result.errors,
+  };
 }

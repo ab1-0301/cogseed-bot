@@ -193,8 +193,8 @@ describe('KSTAR nightly evolution chain', () => {
         receipt: { runId: 'sweep-progress', captureIds: ['capture-progress'], candidateIds: ['cand-progress'], findingKeys: [],
           items: [{ captureId: 'capture-progress', conversationId: 'conv-progress', title: 'Reviewed conversation',
             status: 'completed', candidateIds: ['cand-progress'] }] },
-        stock: { phase: 'checking', total: 2, checked: 1, proposed: 1, saved: 1, remaining: 1,
-          noChange: 0, insufficient: 0, failed: 0, candidateIds: ['cand-progress'] },
+        inspection: { coverage: { total: 2, evaluated: 1, remaining: 1 }, scanned: 1, findings: 0,
+          duplicate: 0, outdated: 0, conflict: 0, skippedClaimed: 0 },
       });
       entered();
       await gate;
@@ -207,7 +207,6 @@ describe('KSTAR nightly evolution chain', () => {
         const run = await nightly.readNightlyRun(UID, started.runId!);
         expect(run?.items).toMatchObject([
           { stage: 'conversation', outcome: 'awaiting_confirmation', captureId: 'capture-progress' },
-          { stage: 'inspection', outcome: 'awaiting_confirmation', candidateIds: ['cand-progress'] },
         ]);
         expect((await nightly.readNightlyStatus(UID)).runtime).toMatchObject({
           running: true, runId: started.runId, phase: 'inspection', total: 2, done: 1,

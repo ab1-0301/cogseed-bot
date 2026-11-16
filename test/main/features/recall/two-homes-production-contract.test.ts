@@ -104,10 +104,7 @@ describe('两家生产契约', () => {
         code: 'two_homes_target_retired',
       });
     }
-    const { retiredLegacyAssetWrite } = await import('../../../../src/main/features/recall/legacy-asset-contract');
-    expect(() => retiredLegacyAssetWrite()).toThrowError(expect.objectContaining({
-      code: 'ABILITY_ASSETS_RETIRED_READ_ONLY',
-    }));
+    // 旧资产写入契约已随模块删除；生产兜底由 candidate-service 的旧 target 拒绝覆盖。
   });
 
   it('旧资产没有本体记录时不再回退正文，有本体记录时使用本体正文与条件', async () => {

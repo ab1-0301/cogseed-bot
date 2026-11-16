@@ -73,14 +73,14 @@ describe('independent ontology proposals use the canonical formation chain', () 
     expect(aliases).toHaveLength(1);
     const assets = await import('../../../../src/main/features/recall/asset-service');
     await expect(assets.readAbilityAsset(user, aliases[0])).resolves.toMatchObject({
-      statement: rule.requirement, legacyAlias: true, ontologyRefs: [expect.objectContaining({ recordId: 'source-rule' })],
+      statement: rule.requirement, ontologyRefs: [expect.objectContaining({ recordId: 'source-rule' })],
     });
     await f.candidates.confirmRecallOntologyCandidate(user, f.candidate.id);
     expect(f.ontology.readOntologyDocument(user).revision).toBe(document.revision);
   });
   it('cannot be saved as a cognition or mixed into the batch asset path', async () => {
     const f = await fixture();
-    await expect(f.candidates.promoteRecallCandidate(user, f.candidate.id, { actor: 'user' })).rejects.toThrow('ontology-only');
+    await expect(f.candidates.promoteRecallCandidate(user, f.candidate.id, { actor: 'user' })).rejects.toThrow(/资产库已退役/);
     const caps = await import('../../../../src/main/features/recall/candidate-capabilities');
     expect(caps.getRecallCandidateCapabilities(f.candidate)).toMatchObject({ canPromote: true, canBatchSelect: false });
     expect(f.ontology.readOntologyDocument(user).records['source-rule']).toBeUndefined();
@@ -207,28 +207,5 @@ describe('independent ontology proposals use the canonical formation chain', () 
       receipt => receipt.commandId === f.candidate.ontologyFormation!.commandId,
     );
     expect(receipts).toHaveLength(1);
-  });
-  it('rejects an ontology-only candidate that also carries an old-content plan', async () => {
-    const f = await fixture();
-    await expect(createNightlyCandidateFixture(user, {
-      proposalTarget: 'ontology',
-      formationProposalId: 'ontology-with-old-content',
-      judgment: '新增项目记录来源规则，后续核对记录时使用。',
-      summary: '本体来源规则',
-      value: '后续项目记录使用可核对的来源，减少错误事实。',
-      suggestedType: 'cognition',
-      suggestedScope: 'general',
-      suggestedAction: 'create',
-      sourceRefs: [],
-      ontologyFormation: f.candidate.ontologyFormation,
-      oldContentPlan: {
-        schemaVersion: 1,
-        status: 'ready',
-        assetIds: ['aa-old-content'],
-        baselineVersions: { 'aa-old-content': '1' },
-        items: [],
-        unresolved: [],
-      },
-    })).rejects.toThrow('ontology-only suggestion cannot carry an old-content plan');
   });
 });

@@ -1,8 +1,9 @@
 import { nowIso, safeId } from '../../storage';
 import {
-  listAbilityAssetVersions, assertUnambiguousAssetVersions,
-  type AbilityAssetVersionRecord,
-} from '../recall/asset-service';
+  assertUnambiguousCognitionAssetVersions,
+  listCognitionAssetVersionSnapshots,
+  type CognitionAssetVersionSnapshot,
+} from '../cognition/cognition-asset-read';
 import { listRecallJsonlRecords } from '../recall/store';
 import {
   listAssetUsageReceipts,
@@ -61,7 +62,7 @@ export type KstarRunEvidenceGap =
 export interface KstarRunEvidenceAsset {
   assetId: string;
   assetVersion: string;
-  snapshot: AbilityAssetVersionRecord['snapshot'] | null;
+  snapshot: CognitionAssetVersionSnapshot['snapshot'] | null;
   matches: Array<{
     projectionId: string;
     matchScore: number;
@@ -294,11 +295,11 @@ export async function readKstarRunEvidence(
   const requestedAssetVersions = [...assetVersions.values()].sort(compareAssetVersions);
   const snapshotsByAssetId = new Map<
     string,
-    Map<string, AbilityAssetVersionRecord['snapshot']>
+    Map<string, CognitionAssetVersionSnapshot['snapshot']>
   >();
   await Promise.all([...new Set(requestedAssetVersions.map(({ assetId }) => assetId))]
     .map(async (assetId) => {
-      const versions = assertUnambiguousAssetVersions(await listAbilityAssetVersions(userId, assetId));
+      const versions = assertUnambiguousCognitionAssetVersions(await listCognitionAssetVersionSnapshots(userId, assetId));
       // 版本链展示读口允许逐行降级；KSTAR 证据必须 fail-closed，因此在
       // 同一份版本流上再做一次严格读取：坏行向上传播，不能降级成
       // 「快照缺失」的 gap。

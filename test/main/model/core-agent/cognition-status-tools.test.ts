@@ -65,28 +65,6 @@ describe('read_cognition_status', () => {
     expect(result.sections.nightly).toBeUndefined();
   });
 
-  it('reads the same pending queue as 待我处理', async () => {
-    const store = await import('../../../../src/main/features/recall/store');
-    await store.writeRecallJsonRecord(uid, 'ability-assets', 'aa-status', {
-      schemaVersion: 2, ownerId: uid, id: 'aa-status', candidateId: 'synthetic', reviewDecisionId: 'synthetic',
-      type: 'cognition', title: '合成交付规则', statement: '交付前核对证据', evidenceRefs: [], origin: 'manual',
-      status: 'active', maturity: 'seed', scope: 'general', version: '1', applicableWhen: [], forbiddenWhen: [],
-      createdAt: at, updatedAt: at,
-    });
-    const { createAssetChangeProposal } = await import('../../../../src/main/features/recall/asset-approval-service');
-    await createAssetChangeProposal(uid, {
-      assetId: 'aa-status', baselineVersion: '1', fields: ['statement'],
-      payload: { statement: '交付前核对证据与回执' }, before: '旧表述', after: '新表述', reason: '巡检发现表述不清',
-    });
-    const tool = await buildTool();
-    const result = JSON.parse((await tool.execute({ sections: ['inbox'] })).content);
-    const inbox = result.sections.inbox;
-    expect(inbox.total).toBeGreaterThanOrEqual(1);
-    expect(inbox.counts.confirm).toBeGreaterThanOrEqual(1);
-    expect(inbox.items).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: 'asset_change_pending', assetId: 'aa-status' }),
-    ]));
-  });
 
   it('reads KSTAR requirements with closing calibration and the nightly evolution subline', async () => {
     const requirements = await import('../../../../src/main/features/kstar/requirement-store');
