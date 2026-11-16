@@ -80,13 +80,6 @@ describe('反漂移源码级断言', () => {
     }
     // 解禁后的真实形状：tags/category 进 EDIT_ACCEPTED_FIELDS（工具面白名单），
     // category 收编为标签而不是被拒。
-    const steward = read('model/core-agent/asset-steward-tools.ts');
-    const accepted = steward.slice(
-      steward.indexOf('EDIT_ACCEPTED_FIELDS'),
-      steward.indexOf(']', steward.indexOf('EDIT_ACCEPTED_FIELDS')),
-    );
-    expect(accepted).toContain("'tags'");
-    expect(accepted).toContain("'category'");
   });
 
   it('③ 资产记录字段表里没有 category（入参别名收编归一只有一处）', () => {
@@ -102,8 +95,6 @@ describe('反漂移源码级断言', () => {
     expect(recordIface).not.toMatch(retiredCategoryField);
     expect(read('features/recall/asset-service.ts')).not.toMatch(retiredCategoryField);
     expect(read('features/recall/formal-assets/types.ts')).not.toMatch(retiredCategoryField);
-    // 收编（category → 并入 tags 后从字段名上消失）只在 asset-steward-tools 一处。
-    expect(count(read('model/core-agent/asset-steward-tools.ts'), 'delete fields.category')).toBe(1);
   });
 
   it('④ 排序的 sort/因子计算只出现在 asset-ranking.ts（两个消费方都调它）', () => {
@@ -178,21 +169,20 @@ describe('反漂移源码级断言', () => {
     // 2026-10-27 develop 合并：会议转写纠错词表 4 件与本体图/投影/列表 3 件已登记。
     // 私下请示入口登记于目录；实际暴露仍受接待会话的宿主授权约束。
     const frozen = [
-      'add_custom_connector', 'archive_ability_asset', 'ask_materials', 'background_list', 'background_output', 'background_stop',
-      'bash', 'briefing_get', 'briefing_schedule', 'call_connector_tool', 'chat_read', 'chat_search',
-      'cognition_ontology_query', 'create_artifact', 'create_cognition', 'create_docx', 'create_pptx', 'create_xlsx',
-      'cross_session_memory', 'delete_ability_asset', 'delete_file', 'edit_ability_asset', 'edit_cognition', 'edit_cognition_skill',
-      'edit_file', 'edit_office', 'expense_case_status', 'expense_configuration_status', 'expense_precheck_case', 'feishu_dashboard',
-      'generate_image', 'grep_files', 'html_to_pdf', 'interactive_cli_close', 'interactive_cli_read', 'interactive_cli_send',
-      'interactive_cli_start', 'kb_list', 'kb_read', 'kb_search', 'list_ability_assets', 'list_asset_change_proposals',
-      'list_connector_tools', 'list_files', 'list_ontology_graph', 'manage_execution_plan', 'markdown_to_pdf', 'material_list',
-      'material_search', 'merge_ability_assets', 'messaging_list_targets', 'messaging_send', 'messaging_send_file', 'metacognition',
+      'add_custom_connector', 'ask_materials', 'background_list', 'background_output', 'background_stop', 'bash',
+      'briefing_get', 'briefing_schedule', 'call_connector_tool', 'chat_read', 'chat_search', 'cognition_ontology_query',
+      'create_artifact', 'create_cognition', 'create_docx', 'create_pptx', 'create_xlsx', 'cross_session_memory',
+      'delete_file', 'edit_cognition', 'edit_cognition_skill', 'edit_file', 'edit_office', 'expense_case_status',
+      'expense_configuration_status', 'expense_precheck_case', 'feishu_dashboard', 'generate_image', 'grep_files', 'html_to_pdf',
+      'interactive_cli_close', 'interactive_cli_read', 'interactive_cli_send', 'interactive_cli_start', 'kb_list', 'kb_read',
+      'kb_search', 'list_connector_tools', 'list_files', 'list_ontology_graph', 'manage_execution_plan', 'markdown_to_pdf',
+      'material_list', 'material_search', 'messaging_list_targets', 'messaging_send', 'messaging_send_file', 'metacognition',
       'ocr_file', 'office_read', 'office_render', 'ontology_graph_read', 'ontology_projection_apply', 'ontology_query',
       'p3394_peers', 'p3394_send', 'p3394_sessions', 'personal_fields_check', 'personal_ontology_fields', 'project_instructions',
-      'propose_skill_tree_update', 'publish_outputs', 'read_ability_asset', 'read_cognition_status', 'read_file', 'report_ability_asset_usage',
-      'request_a2a_consultation', 'research_rerank', 'restore_ability_asset', 'rollback_ability_asset', 'search_ability_assets', 'search_files',
-      'stat_file', 'tool_result_read_chunk', 'tool_result_search', 'touchpoint_list', 'transcript_corrections_query', 'transcript_glossary_apply',
-      'transcript_glossary_list', 'transcript_glossary_scan', 'transcript_glossary_upsert', 'web_fetch', 'web_search', 'write_file',
+      'propose_skill_tree_update', 'publish_outputs', 'read_cognition_status', 'read_file', 'report_ability_asset_usage', 'request_a2a_consultation',
+      'research_rerank', 'search_ability_assets', 'search_files', 'stat_file', 'tool_result_read_chunk', 'tool_result_search',
+      'touchpoint_list', 'transcript_corrections_query', 'transcript_glossary_apply', 'transcript_glossary_list', 'transcript_glossary_scan', 'transcript_glossary_upsert',
+      'web_fetch', 'web_search', 'write_file',
     ];
     expect(TOOL_CATALOG.map((entry) => entry.name).sort()).toEqual(frozen);
   });

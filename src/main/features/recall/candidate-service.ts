@@ -586,7 +586,7 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
 
 /** 版本重检不一致的结构化冲突。
  *
- *  字段名与 `asset-approval-service.ts` 的 `versionConflict`
+ *  字段名与资产写入的 `versionConflict`
  *  逐字一致（`baselineVersion` / `currentVersion`），只多一个本链路的
  *  `targetVersionUsed`（= 候选锚定的版本，渲染层要能说清"拿哪一版比"）。
  *
@@ -662,7 +662,7 @@ function candidateVersionRecheckPlan(
 
 /** 把 `updateAbilityAsset` 抛出的版本冲突转成结构化冲突；其它错误返回 undefined。
  *  冲突文案由 `asset-service` 单点产生，这里只读同一个事实（解析方式与
- *  `asset-approval-service.ts` 相同），不另算一遍。
+ *  资产写入路径相同），不另算一遍。
  *
  *  `expectedVersion` = 本次实际送去比对的版本（没有比对面就不可能产生结构化
  *  冲突）；`baselineVersion` = 报告给渲染层的"候选基于的版本"（= 候选原锚）。
@@ -1909,7 +1909,7 @@ async function saveRecallCandidateUnlocked(userId: string, input: SaveRecallCand
     return true;
   });
   if (existing) {
-    // 相同内容命中既有候选（追加依据而非新增近义资产）：夜间统计记账。
+    //资产写入路径相同内容命中既有候选（追加依据而非新增近义资产）：夜间统计记账。
     void bumpRecallCaptureStats(userId, { duplicatesSuppressed: 1 }).catch(() => {
       // 统计失败不影响候选合并主流程。
     });

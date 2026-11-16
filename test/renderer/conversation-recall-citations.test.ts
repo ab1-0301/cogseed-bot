@@ -221,7 +221,7 @@ describe('conversation Recall citations', () => {
 });
 describe('conversation asset approval card (specs/008 US-406)', () => {
   // 卡片本体（渲染/编辑/三态）已抽到 `modules/chat-asset-approval.js`，由
-  // `test/renderer/chat-asset-approval-card.test.ts` 真实调用测试。这里只钉
+  // 旧资产审批卡片测试已随审批链路删除；这里只钉
   // conversation.js 这一侧：载荷透传、两个挂载点、已挂守卫，以及那个模块真的被加载。
   const cardSource = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/chat-asset-approval.js'), 'utf8');
   const indexHtml = fs.readFileSync(path.join(__dirname, '../../src/renderer/index.html'), 'utf8');

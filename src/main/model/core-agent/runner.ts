@@ -495,7 +495,7 @@ export const _splitCommanderOrchestrationBlock = splitCommanderOrchestrationBloc
  *     （见 recall-tools 的 agent_read 留痕），根本不是无副作用的。
  *     从属 actor 需要资产时走「任务装配时注入允许切片」，不开全库工具。
  *
- * 导出是为了让不变量可被测试钉住（`asset-steward-tools.test.ts`），不是给
+ * 导出是为了让不变量可被测试钉住，不是给
  * 调用方拼装——要加工具请改这里并同步那条测试的判据。
  */
 export const READ_ONLY_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
@@ -1321,8 +1321,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     // managed-container writes / renderers with their own path scope
     'create_artifact', 'generate_image',
     'create_docx', 'create_xlsx', 'create_pptx', 'edit_office', 'office_render', 'office_read',
-    'edit_ability_asset', 'delete_ability_asset', 'merge_ability_assets', 'rollback_ability_asset',
-    'archive_ability_asset', 'restore_ability_asset', 'attach_assets_to_task',
+    'attach_assets_to_task',
     'create_cognition', 'edit_cognition', 'edit_cognition_skill',
     // cross-session / private stores outside the root
     'chat_search', 'chat_read', 'cross_session_memory', 'metacognition', 'project_instructions',

@@ -29,7 +29,6 @@ const MUTATORS = [
 const MUTATOR_ALLOWLIST = new Set([
   'src/main/ipc/index.ts',
   'src/main/features/recall/asset-service.ts',
-  'src/main/features/recall/asset-approval-service.ts',
   'src/main/features/recall/cross-session-memory-assets.ts',
   'src/main/features/recall/automatic-formation-undo.ts',
   'src/main/features/recall/ability-tag-service.ts',
@@ -43,7 +42,6 @@ const MUTATOR_ALLOWLIST = new Set([
   'src/main/features/recall/stock-organization.ts',
   'src/main/features/cognition/edit-service.ts',
   'src/main/features/cognition/inbox-adapter.ts',
-  'src/main/model/core-agent/asset-steward-tools.ts',
 ]);
 
 describe('旧资产生产契约离线守卫', () => {

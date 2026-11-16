@@ -7,7 +7,6 @@ import { withCognitionCommitLifetime } from '../cognition_kernel/store';
 import { assertCognitionManagementActive, confirmCognitionManagement } from './management-confirmation';
 import { withCognitionSourceDependency, withCognitionTransition } from '../cognition_bridge';
 import { updateAbilityAsset, readAbilityAsset, listAbilityAssets, abilityAssetActiveVersion, diffAbilityAssetsForAudit, summarizeAuditChange, type UpdateAbilityAssetInput } from '../recall/asset-service';
-import { createAssetChangeProposal } from '../recall/asset-approval-service';
 import type { RecallAbilityAssetRecord } from '../recall/candidate-service';
 import { readRecallCandidate } from '../recall/candidate-service';
 import { isCognitionSourceEnabled } from '../recall/source-control';
@@ -187,20 +186,6 @@ export async function commitPreparedCognitionAssetEdit(userId: string, baseline:
       expectedActiveVersion: input.expectedActiveVersion ?? abilityAssetActiveVersion(current) });
     const commit = () => decision ? withHumanInstructionEdit(userId, current, decision, write) : write();
     return aroundCommit ? aroundCommit(commit, current) : commit();
-  });
-}
-export async function proposePreparedCognitionAssetEdit(userId: string, baseline: RecallAbilityAssetRecord,
-  input: { payload: Record<string, unknown>; fields: readonly string[]; reason: string }) {
-  return withPreparedCognitionAssetEdit(userId, baseline, current => {
-    const summary = summarizeAuditChange(diffAbilityAssetsForAudit(current, { ...current, ...input.payload }));
-    const beforeValues = Object.fromEntries(input.fields.map(key => {
-      const value = (current as unknown as Record<string, unknown>)[key];
-      // 标签缺省与空数组同义：落成 [] 才能让审批的标签 CAS 和补偿回滚
-      // 区分"原本无标签"与"字段未记录"（JSON.stringify 会丢掉 undefined 键）。
-      return [key, key === 'tags' ? (Array.isArray(value) ? value : []) : value];
-    }));
-    return createAssetChangeProposal(userId, { assetId: current.id, baselineVersion: current.version, baselineActiveVersion: abilityAssetActiveVersion(current),
-      fields: [...input.fields], payload: input.payload, beforeValues, before: summary?.before || '', after: summary?.after || '', reason: input.reason });
   });
 }
 /** An ontology record can only cite an asset, never own its lifecycle. The

@@ -20,7 +20,6 @@ import { createMetacognitionTool } from '../../../../src/core-agent/src/tools/me
 import { createLocalTools, createFileTools } from '../../../../src/main/model/core-agent/local-tools';
 import { createKbTools } from '../../../../src/main/model/core-agent/kb-tools';
 import { createRecallToolSuite } from '../../../../src/main/model/core-agent/recall-tools';
-import { createAssetStewardTools } from '../../../../src/main/model/core-agent/asset-steward-tools';
 import { createCognitionCreateTools } from '../../../../src/main/model/core-agent/cognition-create-tools';
 import { createCognitionEditTools } from '../../../../src/main/model/core-agent/cognition-edit-tools';
 import { createPersonalOntologyTools } from '../../../../src/main/model/core-agent/personal-ontology-tools';
@@ -116,7 +115,6 @@ function enumerateAllInjectedTools(): AgentTool[] {
     if (previousSemantica === undefined) delete process.env.COGSEED_SEMANTICA_ENABLED;
     else process.env.COGSEED_SEMANTICA_ENABLED = previousSemantica;
   }
-  tools.push(...createAssetStewardTools({ userId: 'testuid' }));
   tools.push(...createCognitionCreateTools({ userId: 'testuid' }));
   tools.push(...createCognitionEditTools({ userId: 'testuid' }));
   tools.push(...createPersonalOntologyTools({ userId: 'testuid' }));
@@ -210,7 +208,6 @@ describe('tool-catalog', () => {
     // 枚举本身也要覆盖到 recall 组，避免遗漏整个工厂后反漂移断言失效。
     for (const name of [
       'search_ability_assets', 'ontology_query', 'personal_ontology_fields',
-      'list_ability_assets', 'read_ability_asset',
       'create_cognition', 'edit_cognition',
     ]) {
       expect(injected.has(name), `enumerateAllInjectedTools 漏了 ${name}`).toBe(true);
@@ -234,25 +231,6 @@ describe('tool-catalog', () => {
     expect(names.length).toBe(new Set(names).size);
   });
 
-  it('declares the ability-asset steward surface in the recall group with no extra gate', () => {
-    // 资产管家的读写工具（含待审批提议清单）处理的是
-    // 是 <uid> 数据域里的资产记录，不碰 shell / 文件系统，所以**不该**挂
-    // localExec；也不按 agent 限定——主会话与 group_chat 各 actor 共用同一面。
-    // 少了 / 多了一层权限门，会直接改变"模型能不能动手"的产品口径。
-    const stewardTools = [
-      'list_ability_assets', 'read_ability_asset', 'list_asset_change_proposals',
-      'create_cognition', 'edit_cognition',
-      'edit_ability_asset', 'merge_ability_assets', 'archive_ability_asset',
-      'delete_ability_asset', 'restore_ability_asset', 'rollback_ability_asset',
-    ];
-    for (const name of stewardTools) {
-      const entry = TOOL_CATALOG.find((e) => e.name === name);
-      expect(entry, `missing catalog row: ${name}`).toBeTruthy();
-      expect(entry!.group, name).toBe('recall');
-      expect(entry!.permission, `${name} must not require localExec`).toBeUndefined();
-      expect(entry!.ownerAgent, `${name} must not be owner-scoped`).toBeUndefined();
-    }
-  });
 
   it('provider tool definitions preserve descriptions without a hard length cap', () => {
     const lost: string[] = [];
@@ -309,9 +287,6 @@ describe('tool-catalog', () => {
       create_pptx: ['slides', 'shapes', 'images', 'path'],
       cross_session_memory: ['read-only', 'agent', 'shared', 'user', 'language', 'proper nouns', 'list'],
       metacognition: ['competence', 'strategies', 'content limits', 'rejected', 'condense', 'read', 'write'],
-      list_ability_assets: ['全量', 'offset', '总数', '已删除'],
-      read_ability_asset: ['chunk', '2000', '不可用'],
-      list_asset_change_proposals: ['待审批', '处置权在用户', 'state'],
     };
 
     const missing: string[] = [];
@@ -327,7 +302,7 @@ describe('tool-catalog', () => {
   it('does not advertise removed read modes in provider guidance', async () => {
     const { createOntologyTools } = await import('../../../../src/main/model/core-agent/ontology-tools');
     const query = createOntologyTools({ userId: 'testuid' })[0];
-    for (const tool of [toolByName('edit_cognition'), toolByName('read_ability_asset'), query]) {
+    for (const tool of [toolByName('edit_cognition'), query]) {
       const guidance = providerGuidanceText(tool);
       expect(guidance, tool.name).not.toContain('mode=manage');
       expect(guidance, tool.name).not.toContain('mode=inventory');
@@ -447,7 +422,6 @@ describe('isToolVisibleToAgent (ownerAgent gate)', () => {
       material_search: '与 kb_search 的范围差异需说明',
       search_ability_assets: '资产检索的范围与分页说明',
       messaging_send: '渠道与投递语义说明',
-      edit_ability_asset: '资产编辑的确认语义说明',
     };
     // 已收敛到预算内的条目不得重新超出预算。
     const SHRUNK_TO_BUDGET = ['research_rerank', 'markdown_to_pdf', 'cross_session_memory'];

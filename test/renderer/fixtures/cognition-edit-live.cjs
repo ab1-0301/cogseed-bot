@@ -138,7 +138,7 @@ const chats = load('features/chats.ts');
 const interactions = load('features/chat_events/interaction-hub.ts'), timeline = load('features/recall/timeline-service.ts');
 const { appendJsonlAtomic } = load('storage.ts'), { conversationMessageFile } = load('util/project-layout.ts');
 const { createCognitionEditTools } = load('model/core-agent/cognition-edit-tools.ts');
-const { createAssetStewardTools } = load('model/core-agent/asset-steward-tools.ts');
+const { readCognitionAssetRecord } = load('features/cognition/cognition-asset-read.ts');
 load('i18n.ts').setCurrentLang('zh'); load('i18n.ts').setCurrentUiLang('zh');
 const table = JSON.parse(fs.readFileSync(path.join(repo, 'src/renderer/locales/zh.json'), 'utf8'));
 const skill = fs.readFileSync(path.join(repo, 'resources/builtin/marketplace/skills/c09e11d17a01/SKILL.md'), 'utf8');
@@ -188,9 +188,7 @@ ipcMain.on('cogseed.streamStart', async (event, { requestId, channel, payload })
     if (!previous) await appendJsonlAtomic(conversationMessageFile(uid, cid), { id: messageId, ts: new Date().toISOString(), from: 'user', to: ['commander'], text });
     send({ type: 'chat', event: { type: 'chat.turn.started', cid, turnId, actorId: 'commander', startedAt: new Date().toISOString() } });
     const host = { userId: uid, cid, turnId, sourceMessageId: messageId, sourceMessageFromUser: true, taskText: text };
-    const read = createAssetStewardTools(host).find(tool => tool.name === 'read_ability_asset');
-    const baseline = await read.execute({ assetId: 'aa-preference' });
-    if (baseline.isError) throw new Error('Actual host management read failed: ' + baseline.content);
+    const baseline = await readCognitionAssetRecord(uid, 'aa-preference');
     const edit = createCognitionEditTools(host)[0];
     let editCount = 0, actual;
     const relay = { ...edit, execute: async input => {
