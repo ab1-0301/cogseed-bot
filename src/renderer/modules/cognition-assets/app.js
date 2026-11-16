@@ -50,13 +50,6 @@
   /** 写操作集合：点击后按钮进入 pending（禁用+变淡），完成或重画后还原。 */
   const WRITE_ACTIONS = new Set([
     'refresh', 'cand-adopt-with-form', 'cand-decide', 'formation-recheck',
-    // 多条关联内容的一次性处置：合并旧内容后重判 / 保留全部 / 失败重试。
-    'related-resolve-merge', 'related-resolve-keep', 'related-resolve-retry',
-    'old-content-item-keep', 'old-content-keep-unresolved',
-    'old-content-unresolved-keep', 'old-content-unresolved-archive', 'old-content-unresolved-merge',
-    'old-content-plan-keep-unresolved', 'old-content-plan-execute', 'old-content-plan-undo',
-    'old-content-edit-merge-save',
-    'old-content-finalize-old', 'old-content-finalize-retry',
 
     'asset-action', 'asset-recommend-ack', 'select-asset-version', 'delete-asset-version',
     'asset-edit-save', 'edit-from-version', 'merge-asset-version', 'merge-asset', 'source-action',
@@ -85,15 +78,13 @@
     // 只读候选（无任何表单控件）时返回 null：调用方按「未携带编辑」处理，
     // 防止一次「保存并使用」用空串覆盖已有内容。
     if (!card.querySelector('[data-f]')) return null;
-    const candidate = S.candidates.find(item => item.id === card.dataset.candId);
-    if (candidate?.contentOrganization) return { outputs: NS.candidate.readOrganizationOutputs(candidate, card) };
     const value = (name) => {
       const el = card.querySelector(`[data-f="${name}"]`);
       return el ? String(el.value || '') : '';
     };
     return {
       suggestedType: String(card.dataset.candType || ''),
-      suggestedScope: card.querySelector('[data-f="scope"]')?.dataset.savedScope ?? value('scope'),
+      suggestedScope: value('scope'),
       summary: value('summary'),
       judgment: value('judgment'),
       ...(card.querySelector('[data-f="contentCategory"]') ? { contentCategory: value('contentCategory') } : {}),
@@ -102,12 +93,6 @@
       ...(card.querySelector('[data-f="applicable"]') ? { applicableWhen: value('applicable').split(/\r?\n/).map(v => v.trim()).filter(Boolean) } : {}),
       ...(card.querySelector('[data-f="forbidden"]') ? { forbiddenWhen: value('forbidden').split(/\r?\n/).map(v => v.trim()).filter(Boolean) } : {}),
     };
-  }
-
-  function readRelatedTarget(anchorEl) {
-    const card = anchorEl && anchorEl.closest ? anchorEl.closest('.ca-candidate-detail') : null;
-    const select = card && card.querySelector('[data-related-target]');
-    return select ? String(select.value || '') : '';
   }
 
   // 侧栏页签（specs/008-shell-rail-layout）：页签导航迁出 #ca-root，root 上的
@@ -453,37 +438,6 @@
           case 'open-overview': router.go({ name: 'overview' }); break;
           case 'cand-adopt-with-form': await A.adoptCandidate(id, readCandidateForm(el) || undefined); break;
           case 'cand-decide': await A.decideCandidate(id, el.dataset.action); break;
-          case 'related-resolve-merge': await A.resolveRelatedFormation(id, 'merge', readRelatedTarget(el)); break;
-          case 'related-resolve-retry': await A.resolveRelatedFormation(id, 'merge'); break;
-          case 'related-resolve-keep': await A.resolveRelatedFormation(id, 'keep'); break;
-          case 'open-old-content-plan': router.go({ name: 'activity', planId: id }); break;
-          case 'old-content-plan-reload': await NS.loadOldContentPlan(id, true); break;
-          case 'old-content-plan-review-reload': await NS.loadOldContentPlanReview(id, true); break;
-          case 'old-content-item-keep': await A.keepOldContentItem(id, el.dataset.itemId); break;
-          case 'old-content-keep-unresolved': await A.keepOldContentUnresolved(id); break;
-          case 'old-content-unresolved-keep': await A.resolveOldContentUnresolved(id, el.dataset.itemId, 'keep'); break;
-          case 'old-content-unresolved-archive': await A.resolveOldContentUnresolved(id, el.dataset.itemId, { kind: 'archive' }); break;
-          case 'old-content-unresolved-merge': await A.resolveOldContentUnresolved(id, el.dataset.itemId,
-            { kind: 'merge', targetAssetId: el.dataset.target }); break;
-          case 'old-content-plan-keep-unresolved': await A.keepOldContentUnresolvedByPlan(id); break;
-          case 'old-content-edit-merge-save': {
-            const draft = el.closest('details')?.querySelector('[data-old-content-merge-body]');
-            await A.editOldContentMergeBody(id, el.dataset.itemId, draft?.value ?? '');
-            break;
-          }
-          case 'old-content-finalize-old': await A.finalizeOldContentOnly(id); break;
-          case 'old-content-finalize-retry': await A.retryOldContentNew(id); break;
-          case 'old-content-plan-undo': await A.undoOldContentPlan(id); break;
-          case 'old-content-plan-execute': {
-            const unitIds = Array.from(document.querySelectorAll?.('[data-old-content-unit]:checked') || [])
-              .map(el => el.value).filter(Boolean);
-            if (!unitIds.length) {
-              await NS.alertUser(T('cognition.old_content_plan_execute_none', '先勾选要执行的方案项。'));
-              break;
-            }
-            await A.executeOldContentPlan(id, unitIds);
-            break;
-          }
           case 'asset-action': await A.assetAction(id, el.dataset.action); break;
           case 'asset-recommend-ack': await A.acknowledgeAssetRecommendation(id); break;
           case 'select-asset-version': await A.selectAssetVersion(id, el.dataset.version || ''); break;

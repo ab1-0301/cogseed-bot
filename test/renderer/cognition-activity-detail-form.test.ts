@@ -177,14 +177,3 @@ it('显式编辑保留候选修改并返回阅读，取消不覆盖正文', asyn
   await loaded.ns.activityController.handleClick(action('activity-edit-cancel'));
   expect(loaded.ns.api.call).toHaveBeenCalledOnce(); expect(loaded.render()).toContain(control.value);
 });
-
-
-it('合并拆分的旧详情入口保留原编辑及确认操作', () => {
-  const loaded = loadCognitionAssets({}, { name: 'candidate' });
-  const candidate = { id: 'legacy-organization', status: 'pending_review', capabilities: { canEdit: true, canPromote: true, canReject: true },
-    contentOrganization: { operationId: 'legacy-group', resultIds: ['result-a'], sources: [{ head: { id: 'source-a', scope: 'general' }, content: { title: '检查要求', statement: '记录编号。', version: '1' } }],
-      ontologyAfter: { records: {} }, ontologyBaseline: {}, ontologyChanges: [], draft: { operation: 'merge', reason: '合成旧入口方案', outputs: [{ title: '检查要求', statement: '记录编号。', sourceAssetIds: ['source-a'], excerpts: [], ontologyRecordIds: [] }] } } };
-  const html = loaded.ns.candidate.formCard(candidate);
-  expect(html).toContain('data-org-field="statement"'); expect(html).toContain('data-act="cand-adopt-with-form"');
-  expect(html).toContain('data-act="activity-save-draft"'); expect(html).not.toContain('data-act="activity-edit-cancel"');
-});

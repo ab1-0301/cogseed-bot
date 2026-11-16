@@ -26,7 +26,6 @@ const storeDefaults = {
   assets: [],
   assetCapabilities: { versionedUpdate: true },
   candidates: [],
-  oldContentPlans: [],
   captures: [],
   captureCounts: {},
   captureBuckets: null,
@@ -85,7 +84,7 @@ function loadModule(
   }
 
   Object.assign(context.window.CogAssets.store, storeDefaults, state, {
-    blockStatus: state.blockStatus || Object.fromEntries(['assets', 'ontology', 'candidates', 'captures', 'nightly', 'timeline', 'inbox', 'oldContentPlans']
+    blockStatus: state.blockStatus || Object.fromEntries(['assets', 'ontology', 'candidates', 'captures', 'nightly', 'timeline', 'inbox']
       .map(name => [name, { loaded: state.loaded !== false, loading: Boolean(state.loading) }])),
     route: { ...routeDefaults, ...route },
   });

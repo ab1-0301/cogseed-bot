@@ -37,41 +37,6 @@
       "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
     },
     {
-      "file": "test/main/features/recall/content-organization.test.ts",
-      "title": "finds one merge group without conversations and suppresses overlap and rejected repeats",
-      "reason": "旧资产 merge/split 内容整理链路已下线（扫描跳过 legacy_asset_retired）；本体整理由 ontology 测试覆盖。",
-      "since": "2026-11-13",
-      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
-    },
-    {
-      "file": "test/main/features/recall/content-organization.test.ts",
-      "title": "resumes a split after cancellation before grounding without repeating formation",
-      "reason": "旧资产 merge/split 内容整理链路已下线（扫描跳过 legacy_asset_retired）；本体整理由 ontology 测试覆盖。",
-      "since": "2026-11-13",
-      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
-    },
-    {
-      "file": "test/main/features/recall/content-organization.test.ts",
-      "title": "holds a group after model failures and resumes grounding; concurrent confirms share the result",
-      "reason": "旧资产 merge/split 内容整理链路已下线（扫描跳过 legacy_asset_retired）；本体整理由 ontology 测试覆盖。",
-      "since": "2026-11-13",
-      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
-    },
-    {
-      "file": "test/main/features/recall/content-organization.test.ts",
-      "title": "rejects a peer changed while the model was forming a group instead of adopting its new baseline",
-      "reason": "旧资产 merge/split 内容整理链路已下线（扫描跳过 legacy_asset_retired）；本体整理由 ontology 测试覆盖。",
-      "since": "2026-11-13",
-      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
-    },
-    {
-      "file": "test/main/features/recall/content-organization.test.ts",
-      "title": "refuses a model result arriving after purge without rewriting a failed checkpoint",
-      "reason": "旧资产 merge/split 内容整理链路已下线（扫描跳过 legacy_asset_retired）；本体整理由 ontology 测试覆盖。",
-      "since": "2026-11-13",
-      "restore_when": "旧资产链路恢复或等价本体链路测试补齐后（当前无恢复计划）"
-    },
-    {
       "file": "test/main/features/recall/teaching-service.test.ts",
       "title": "pauses and downgrades an already promoted asset when its historical evidence is revoked",
       "reason": "旧资产历史教学信号撤销后的 pause/downgrade 链路已下线；同文件仍覆盖历史读取与撤销本身。",

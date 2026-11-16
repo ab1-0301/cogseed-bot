@@ -146,14 +146,6 @@ export interface RecallCaptureModelUsage {
   totalTokens?: number;
 }
 
-export interface CaptureRelatedResolution {
-  action: 'merged' | 'kept';
-  targetAssetId?: string;
-  targetVersion?: string;
-  at: string;
-  receipts?: Array<{ sourceAssetId: string; status: 'merged' | 'skipped' | 'failed'; reason?: string; targetVersion?: string }>;
-}
-
 export interface RecallCaptureRecord extends RecallJsonRecord {
   id: string;
   taxonomyVersion: 2;
@@ -208,8 +200,7 @@ export interface RecallCaptureRecord extends RecallJsonRecord {
   uncertaintyAssessments?: Array<CaptureUncertaintyAssessment & { candidateIndex: number }>;
   /** Evaluation availability is separate from an explicit unsupported verdict.
    * These observations carry no source text or publication authority. */
-  candidateSupportUnavailable?: Array<{ candidateIndex: number; stage: 'grounding' | 'uncertainty'; reason: string; candidateHash: string; relatedAssetIds?: string[];
-    relatedResolution?: CaptureRelatedResolution }>;
+  candidateSupportUnavailable?: Array<{ candidateIndex: number; stage: 'grounding' | 'uncertainty'; reason: string; candidateHash: string; relatedAssetIds?: string[] }>;
   candidateSupportUnavailableCount?: number;
   valueJudgment?: CaptureValueJudgment;
   contextSummary?: CaptureContextSummary;
@@ -3134,7 +3125,6 @@ export async function runRecallCapture(
           ...(ontologyFormation ? { ontologyFormation } : {}),
           ...(candidate.uncertainty ? { uncertainty: candidate.uncertainty } : {}),
           ...(candidate.comparison ? { formationComparison: candidate.comparison } : {}),
-          ...(assessment?.oldContentPlan ? { oldContentPlan: assessment.oldContentPlan } : {}),
           suggestedType: candidate.suggestedType,
           ...(candidate.contentCategory !== undefined ? { contentCategory: candidate.contentCategory } : {}),
           suggestedScope: candidate.suggestedScope,
@@ -3461,22 +3451,6 @@ async function executeCaptureReformation(userId: string, captureId: string,
     } : current);
   }
   return result;
-}
-
-/** Record how an overflow group was resolved without creating a fake candidate. */
-export async function markRelatedOverflowResolution(
-  userId: string,
-  captureId: string,
-  candidateIndex: number,
-  resolution: CaptureRelatedResolution,
-): Promise<void> {
-  if (!Number.isInteger(candidateIndex) || candidateIndex < 0) throw new Error('invalid candidate index');
-  await updateCapture(userId, captureId, current => ({
-    ...current,
-    candidateSupportUnavailable: (current.candidateSupportUnavailable || []).map(row =>
-      row.candidateIndex === candidateIndex ? { ...row, relatedResolution: structuredClone(resolution) } : row),
-    updatedAt: new Date().toISOString(),
-  }));
 }
 
 async function nightlyCaptureCanStart(userId: string, allowOutsideWindow = false): Promise<boolean> {
@@ -3998,7 +3972,6 @@ function claimForCandidate(
   const assets = [
     candidate.targetAssetId,
     candidate.mergedIntoAssetId,
-    ...(candidate.contentOrganization?.draft.sourceAssetIds || []),
     ...(options.includeRelated ? candidate.formationComparison?.relatedAssets || [] : []).map(item => item.assetId),
   ].filter((id): id is string => typeof id === 'string' && id.length > 0);
   const ontology = [
@@ -4112,7 +4085,7 @@ async function reconcileNightlySuggestions(
     // this run just formed owns the newest conclusion.
     if (claim.origin === 'pending') continue;
     const candidate = candidates.find(item => item.id === claim.candidateId);
-    if (!candidate || candidate.contentOrganization || candidate.targetAssetId !== assetId) continue;
+    if (!candidate || candidate.targetAssetId !== assetId) continue;
     if (!['update', 'limit_scope'].includes(candidate.suggestedAction || '')) continue;
     replacements.set(assetId, candidate);
   }
@@ -4133,7 +4106,6 @@ async function reconcileNightlySuggestions(
     for (const old of candidates) {
       if (old.id === replacement.id || old.targetAssetId !== assetId) continue;
       if (!['pending_review', 'deferred'].includes(old.status)) continue;
-      if (old.contentOrganization) continue;
       if (!['update', 'limit_scope'].includes(old.suggestedAction || '')) continue;
       await supersede(old, replacement, '被本轮更新建议取代');
     }
@@ -4146,14 +4118,14 @@ async function reconcileNightlySuggestions(
     || new Set(Object.values(claims?.assets || {})
       .filter(claim => claim.origin !== 'pending').map(claim => claim.candidateId));
   for (const replacement of candidates.filter(candidate => runCandidateIds.has(candidate.id))) {
-    if ((replacement.suggestedAction || 'create') !== 'create' || replacement.targetAssetId || replacement.contentOrganization) continue;
+    if ((replacement.suggestedAction || 'create') !== 'create' || replacement.targetAssetId) continue;
     const replacementBody = String(replacement.statement || replacement.judgment || '');
     if (!replacementBody) continue;
     for (const old of candidates) {
       if (old.id === replacement.id) continue;
       if (!['pending_review', 'deferred'].includes(old.status)) continue;
       if (old.userModifiedAt || old.humanInstructionProvenance) continue;
-      if (old.contentOrganization || old.targetAssetId) continue;
+      if (old.targetAssetId) continue;
       if ((old.suggestedAction || 'create') !== 'create') continue;
       if ((old.proposalTarget || 'ontology') !== (replacement.proposalTarget || 'ontology')) continue;
       if (String(old.suggestedType) !== String(replacement.suggestedType)) continue;
@@ -4167,7 +4139,7 @@ async function reconcileNightlySuggestions(
   const after = await listRecallCandidates(userId).catch(() => candidates);
   const related = after.filter(candidate =>
     ['pending_review', 'deferred'].includes(candidate.status)
-    && (candidate.contentOrganization?.draft.sourceAssetIds || []).some(id => claimedAssetIds.has(id))).length;
+    && (candidate.formationComparison?.relatedAssets || []).some(row => claimedAssetIds.has(row.assetId))).length;
   return {
     superseded,
     related,

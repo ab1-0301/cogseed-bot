@@ -25,27 +25,20 @@ it('collapses library relations and sources, retaining links and leaving other e
   expect(fold(loaded.ui.cognitionRelated(asset), 'related')).toBeUndefined();
 });
 
-it('opens source disclosures for cognition, ontology and organization details', () => {
+it('opens source disclosures for cognition and ontology details', () => {
   const ontology = { ...candidate, proposalTarget: 'ontology', ontologyFormation: { schemaVersion: 1, reason: '合成修改依据',
     evidence: ['stored-version'], refs: [], actions: [], blockedReasons: [],
     previewChanges: [{ intent: 'update', box: 'A', before: { id: 'synthetic-record', kind: 'entity', name: '检查项', version: 1 },
       after: { id: 'synthetic-record', kind: 'entity', name: '检查项', description: '保留编号。', version: 2 } }] } };
-  const organization = { ...candidate, contentOrganization: { operationId: 'synthetic-group', resultIds: ['synthetic-result'],
-    sources: [{ head: { id: asset.id, scope: 'general' }, content: asset }], ontologyAfter: { records: {} }, ontologyBaseline: {}, ontologyChanges: [],
-    draft: { operation: 'merge', reason: '合成整理依据', outputs: [{ title: asset.title, statement: asset.statement,
-      sourceAssetIds: [asset.id], excerpts: [{ assetId: asset.id, quote: '合成原文摘录' }], ontologyRecordIds: [] }] } } };
   const loaded = loadCognitionAssets({ assets: [asset] }, { name: 'activity', candidateId: candidate.id });
-  for (const item of [candidate, organization]) {
-    const html = loaded.ns.candidate.formCard(item, { compact: true });
-    expect(html).toContain('<section class="ca-review-evidence ca-detail-section">');
-    expect(fold(html, 'sources')).toBeUndefined();
-    expect(html).toContain('data-act="open-review-source"');
-  }
+  const html = loaded.ns.candidate.formCard(candidate, { compact: true });
+  expect(html).toContain('<section class="ca-review-evidence ca-detail-section">');
+  expect(fold(html, 'sources')).toBeUndefined();
+  expect(html).toContain('data-act="open-review-source"');
   const ontologyHtml = loaded.ns.candidate.formCard(ontology, { compact: true });
   expect(fold(ontologyHtml, 'sources')).toContain(' open');
   expect(ontologyHtml).toContain('data-act="open-review-source"');
   expect(ontologyHtml.match(/data-detail-fold-key="sources"/g)).toHaveLength(1);
-  expect(fold(loaded.ns.candidate.formCard(organization), 'sources')).toBeUndefined();
 });
 
 it.each(['unavailable', 'read_failed', 'changed', 'ambiguous', 'unmatched'])('keeps %s source messages above the fold, preserving usable sources and their actions', state => {

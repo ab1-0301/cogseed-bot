@@ -129,22 +129,12 @@ describe('IPC 通道登记一致性', () => {
       // Nightly formation undo and the explicit manual sweep share canonical handlers.
       'recall.candidates.undoAutomatic',
       'recall.candidates.undoAutomaticPreview',
-      // 候选内容组织结果的可撤销预览、撤销与更新入口。
-      'recall.candidates.organization.undoPreview',
-      'recall.candidates.organization.undo',
-      'recall.candidates.organization.update',
       // 用户标记稍后，候选保留在需要关注中。
       // 独立 candidate-defer 服务保留生命周期与来源，不恢复旧 deferred 静音语义。
       'recall.candidates.defer',
       // 候选历史与审核依据的只读查询。
       'recall.candidates.history',
       'recall.reviewEvidence.read',
-      // 多条关联内容的一次性处置：合并旧内容后由所属整理任务重判，或保留全部。
-      'recall.candidates.resolveRelated',
-      // 用户确认已校验的旧内容整理方案，资产与候选回执同一次提交。
-      // 独立旧内容方案：列表、读取、按资产查询、逐项修订、执行、放弃。
-      // 候选收尾：先提交旧内容，再保存新内容，失败可重试。
-      'recall.candidates.finalize',
       // 编辑夜间候选后重核关联本体，更新预览，保存需确认。
       'recall.candidates.recheckOntologyFormation',
       // 推理强度按模型声明的能力提供，用户的选择持久化到

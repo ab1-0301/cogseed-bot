@@ -87,7 +87,7 @@ function renderAssets(route: Record<string, unknown>, patch: (store: any) => voi
   NS.store.candidates = [];
   NS.store.loaded = true;
   NS.store.loading = false;
-  NS.store.blockStatus = Object.fromEntries(['assets', 'inbox', 'candidates', 'captures', 'nightly', 'timeline', 'ontology', 'oldContentPlans'].map((name) => [name, { loaded: true, loading: false }]));
+  NS.store.blockStatus = Object.fromEntries(['assets', 'inbox', 'candidates', 'captures', 'nightly', 'timeline', 'ontology'].map((name) => [name, { loaded: true, loading: false }]));
   NS.store.errors = [];
   NS.store.route = route;
   patch(NS.store);
@@ -194,9 +194,14 @@ describe('认知资产 · 候选行的就地处理', () => {
   it('候选详情里就地提供「稍后处理 / 拒绝」，动作带候选 id（不跳页、走 IPC）', () => {
     const html = renderAssets({ name: 'review', candidateId: 'c-1' }, (store) => {
       const item = candidate('c-1', 'pending_review', CAPS);
-      item.origin = 'stock_organization';
+      const ref = { kind: 'conversation', subtype: 'message', id: 'message-c-1', title: '合成任务记录' };
+      item.sourceRefs = [ref];
+      item.evidenceRefs = [ref];
+      item.captureProvenance = { pipeline: 'nightly_conversation', captureId: 'capture-c-1', messageIds: ['message-c-1'],
+        extractionCompletedAt: '2026-09-20T10:00:00.000Z',
+        valueJudgment: { eligible: true, reason: '合成任务要求保留可验收的小步。', judgedAt: '2026-09-20T10:00:00.000Z',
+          evidence: [{ messageId: 'message-c-1', sourceId: 'message-c-1', quote: '把长任务拆成可验收的小步。' }] } };
       item.value = '用于把长任务拆成可验收的小步';
-      item.stockOrganizationProvenance = { jobId: 'job-1', checkedAt: '2026-09-20T10:00:00.000Z' };
       store.candidates = [item];
     });
     expect(html).toContain(zh['cognition.candidate_defer_action']);

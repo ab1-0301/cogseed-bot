@@ -169,10 +169,10 @@ describe('系统活动列表与逐项审核', () => {
     expect(linked).toContain('当前筛选下无其他条目');
     expect(linked).not.toContain('前往整理');
     expect(linked).not.toContain('data-act="go-organize-settings"');
-    const unrecorded = loadCognitionAssets({ candidates: [candidate('src', { evidenceRefs: [], sourceRefs: [], stockOrganizationProvenance: { originalSourceUnrecorded: true, activeVersion: '1' } })] }, { name: 'activity', candidateId: 'src' }).render();
+    const unrecorded = loadCognitionAssets({ candidates: [candidate('src', { evidenceRefs: [], sourceRefs: [] })] }, { name: 'activity', candidateId: 'src' }).render();
     const evidenceAt = unrecorded.indexOf('ca-review-evidence');
     expect(evidenceAt).toBeGreaterThanOrEqual(0);
-    expect(unrecorded.slice(evidenceAt, evidenceAt + 500)).toContain('原始来源未记录');
+    expect(unrecorded.slice(evidenceAt, evidenceAt + 500)).toContain('未记录');
   });
   it('关闭小详情保留搜索、处理视角和页码，点击原行重开该条目', async () => {
     const rows = Array.from({ length: 52 }, (_, i) => candidate(String(i).padStart(2, '0'), { summary: `筛选条目 ${i}`, status: 'rejected' }));

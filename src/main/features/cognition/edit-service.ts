@@ -461,7 +461,7 @@ async function undoCognitionOrganization(host: CognitionEditHost, input: Cogniti
 /** Existing targets are edited or organized through their host-owned workflow.
  * prepare/commit stay internal so a model-provided
  * preview or authorization flag can never mint a host permit. */
-export async function editCognition(userId: string, context: Omit<CognitionEditHost, 'userId'>, input: CognitionEditInput | CognitionOrganizeInput | CognitionUndoInput | (import('../recall/content-organization-contract').OrganizationDraft & { mode?: 'propose' | 'apply_if_authorized'; expectedVersions: Array<{ assetId: string; version: string; activeVersion: string }> })): Promise<CognitionEditResult> {
+export async function editCognition(userId: string, context: Omit<CognitionEditHost, 'userId'>, input: CognitionEditInput | CognitionOrganizeInput | CognitionUndoInput): Promise<CognitionEditResult> {
   const host: CognitionEditHost = { ...context, userId };
   if ('operation' in input) {
     if (input.operation === 'organize') return organizeCognition(host, input);

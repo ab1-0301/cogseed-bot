@@ -1816,7 +1816,7 @@
       const organizationId = asset.organizationArchivedBy || asset.contentOrganizationId;
       const lineageIds = asset.organizationResultIds || (asset.contentOrganizationId ? asset.derivedFrom || [] : []);
       const lineage = organizationId ? `<section class="ca-library-related ca-detail-section"><h3 class="ca-detail-section-title">${esc(T('cognition.organization_lineage', '整理来源与去向'))}</h3>${lineageIds.map(id => btn(S.assets.find(item => item.id === id)?.title || id, 'open-asset', { id, small: true })).join('')}${btn(T('cognition.organization_record', '查看整组处理记录与撤销'), 'open-candidate', { id: organizationId, small: true })}</section>` : '';
-      const referencesAsset = item => String(item.id) === String(organizationId || '') || item.contentOrganization?.draft.sourceAssetIds.includes(asset.id) || String(item.promotedAssetId || '') === String(asset.id)
+      const referencesAsset = item => String(item.id) === String(organizationId || '') || String(item.promotedAssetId || '') === String(asset.id)
         || String(item.id || '') === String(asset.candidateId || '')
         || (Array.isArray(asset.sourceCandidateIds) && asset.sourceCandidateIds.some(id => String(id) === String(item.id)))
         || String(item.targetAssetId || '') === String(asset.id)

@@ -1,6 +1,5 @@
 /** Source-grounded ontology proposals; materialization shares the cognition commit. */
 import { createHash } from 'node:crypto';
-import { checkedStockOrganizationRevision } from './stock-organization-provenance';
 import { z } from 'zod';
 import { withCognitionSourceDependency } from '../cognition_bridge';
 import { applyOntologyCommand, intervalsOverlap, moduleCanUse, sameValue, validateOntologyCommand, type OntologyAction } from '../cognition/ontology/commands';
@@ -369,7 +368,7 @@ export function normalizeOntologyFormationPlan(userId: string, candidateId: stri
 function confirmationRevision(userId: string, plan: OntologyFormationPlan, current: OntologyDocument): number {
   const receipt = current.receipts[plan.commandId];
   if (receipt) return receipt.revision - 1;
-  const expected = checkedStockOrganizationRevision(userId, plan, current.revision) ?? plan.baselineRevision;
+  const expected = plan.baselineRevision;
   if (current.revision !== expected) throw new OntologyError('baseline_changed', 'ontology changed; compare the proposal again');
   return expected;
 }

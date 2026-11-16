@@ -38,8 +38,6 @@ const MUTATOR_ALLOWLIST = new Set([
   'src/main/features/recall/effectiveness-feedback.ts',
   'src/main/features/recall/usage-feedback-service.ts',
   'src/main/features/recall/candidate-service.ts',
-  'src/main/features/recall/content-organization.ts',
-  'src/main/features/recall/stock-organization.ts',
   'src/main/features/cognition/edit-service.ts',
   'src/main/features/cognition/inbox-adapter.ts',
 ]);

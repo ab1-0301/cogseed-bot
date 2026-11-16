@@ -347,10 +347,6 @@ describe('T059③ 候选写口唯一（saveRecallCandidate）', () => {
     expect(callSites).toEqual([
       'src/main/features/cognition/candidate-submission.ts',
       'src/main/features/recall/candidate-service.ts',
-      // 夜间形成入口：内容整理（permit 门内）与存量整理（withStockOrganizationWrite
-      // 门内）都由受治理的夜间管线调用统一候选入口，不是新的旁路写口。
-      'src/main/features/recall/content-organization.ts',
-      'src/main/features/recall/stock-organization.ts',
     ]);
   });
 

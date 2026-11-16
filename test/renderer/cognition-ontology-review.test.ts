@@ -7,10 +7,16 @@ const before = { id: 'definition-synthetic', kind: 'definition', name: '检查�
 const after = { ...before, version: 2, description: '记录设备检查的周期，按维护计划填写。' };
 const plan = { schemaVersion: 1, reason: '为 definition-synthetic 补充说明。', evidence: ['stored-version'], refs: [], blockedReasons: [],
   previewChanges: [{ before, after, intent: 'update', box: 'T' }], actions: [] };
-const candidate = { id: 'ontology-review-synthetic', origin: 'stock_organization', proposalTarget: 'ontology', status: 'pending_review',
-  summary: before.name, judgment: '补充检查周期的说明，不改变取值和权限。', suggestedType: 'cognition', suggestedAction: 'create', suggestedScope: 'general',
-  stockOrganizationProvenance: { jobId: 'synthetic-job', checkedAt: '2026-01-01T00:00:00Z' }, ontologyFormation: plan,
-  sourceRefs: [], evidenceRefs: [], capabilities: { countsAsPending: true, canPromote: true, canEdit: true, canReject: true } };
+const sourceRef = { kind: 'conversation', subtype: 'message', id: 'synthetic-message', title: '合成检查规范' };
+const candidate = { id: 'ontology-review-synthetic', origin: 'capture', proposalTarget: 'ontology', status: 'pending_review',
+  summary: before.name, judgment: '补充检查周期的说明，不改变取值和权限。', value: '后续核对设备检查周期时使用这条说明。', suggestedType: 'cognition', suggestedAction: 'create', suggestedScope: 'general',
+  ontologyFormation: plan,
+  sourceRefs: [sourceRef], evidenceRefs: [sourceRef],
+  captureProvenance: { pipeline: 'nightly_conversation', captureId: 'synthetic-capture', messageIds: ['synthetic-message'],
+    extractionCompletedAt: '2026-01-01T00:00:00Z',
+    valueJudgment: { eligible: true, reason: '合成检查规范要求补充周期说明。', judgedAt: '2026-01-01T00:00:00Z',
+      evidence: [{ messageId: 'synthetic-message', sourceId: 'synthetic-message', quote: '补充检查周期说明。' }] } },
+  capabilities: { countsAsPending: true, canPromote: true, canEdit: true, canReject: true } };
 function setup(patch = {}) {
   return loadCognitionAssets({ candidates: [{ ...candidate, ...patch }], ontologySnapshot: { records: { [before.id]: before, 'type-synthetic': { name: '设备' } } } }, { name: 'activity', candidateId: candidate.id });
 }
@@ -154,7 +160,8 @@ it('来源集中展示一次，长原文、行号和附件入口来自证据读�
 });
 
 
-it.each(['baseline_changed', 'stock_organization_baseline_changed'])('refreshes %s without losing drafts or invoking model recheck', async code => {
+it('refreshes baseline_changed without losing drafts or invoking model recheck', async () => {
+  const code = 'baseline_changed';
   const loaded = setup(); loaded.render();
   await loaded.ns.activityController.handleClick(action('activity-edit'));
   const card = { dataset: { candId: candidate.id, candType: 'cognition' } };
@@ -201,7 +208,7 @@ it.each(['zh', 'en', 'ja', 'pt'])('maps confirmation conflicts in %s without int
   const path = await import('node:path');
   const table = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../src/renderer/locales', locale + '.json'), 'utf8'));
   const loaded = loadCognitionAssets({}, {}, { t: (key: string) => table[key] || key });
-  for (const [code, key] of [['baseline_changed', 'cognition.ontology_baseline_changed'], ['stock_organization_baseline_changed', 'cognition.stock_baseline_changed']]) {
+  for (const [code, key] of [['baseline_changed', 'cognition.ontology_baseline_changed']]) {
     expect(table[key]).toBeTruthy();
     expect(loaded.ns.recallErrorText(Object.assign(new Error('internal synthetic-id'), { code }))).toBe(table[key]);
     expect(loaded.ns.recallErrorText({ code, error: 'internal synthetic-id' })).toBe(table[key]);
