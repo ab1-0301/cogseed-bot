@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { evaluateAssetRuntimeEligibility } from '../../../../src/main/features/recall/formal-assets/runtime';
+import { evaluateAssetRuntimeEligibility } from '../../../../src/main/features/cognition/runtime-eligibility';
 import type { RecallAbilityAssetRecord } from '../../../../src/main/features/recall/candidate-service';
 
 let root: string;

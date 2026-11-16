@@ -38,14 +38,14 @@ import {
   assetRuntimeBlockRule,
   type AssetRuntimeBlockReason,
   type AssetRuntimeContext,
-} from './formal-assets/runtime';
+} from '../cognition/runtime-eligibility';
 
 /** Runtime 阻断原因 → 投影里对用户可见的省略原因。 */
 const RUNTIME_OMISSION_REASON: Partial<Record<AssetRuntimeBlockReason, OmittedAssetRef['reason']>> = {
   status_not_active: 'asset_paused',
   maturity_below_default_use: 'maturity_requires_user_selection',
   // not_applicable_context 不在此映射：runtime 闸门已不再产出该原因
-  // （适用性条件是自由文本，字面不匹配不能证伪——见 formal-assets/runtime），
+  // （适用性条件是自由文本，字面不匹配不能证伪——见 cognition/runtime-eligibility），
   // 语义适用性评估的 not_applicable_context 省略走各自直写路径。
   forbidden_context: 'forbidden_context',
   target_agent_not_allowed: 'target_agent_not_allowed',
@@ -1182,7 +1182,7 @@ function explicitAttachError(
 
 /** 具体规则标识：`code` 只够分类（inactive / ineligible / source_unavailable），
  *  用户要的是"到底哪条规则拦的我"。映射收敛在
- *  `formal-assets/runtime.ts::assetRuntimeBlockRule`，与每轮注入的 omitted 留痕
+ *  `cognition/runtime-eligibility.ts::assetRuntimeBlockRule`，与每轮注入的 omitted 留痕
  *  共用同一份——两处说法才不会打架。 */
 function explicitBlockError(
   reasons: readonly AssetRuntimeBlockReason[],

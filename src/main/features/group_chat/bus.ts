@@ -338,7 +338,7 @@ import {
   type PersistedChatEntry,
   type ProcessCollector,
 } from "../chat_events/process-persist";
-import type { AssetRuntimeContext } from "../recall/formal-assets/runtime";
+import type { AssetRuntimeContext } from "../cognition/runtime-eligibility";
 import { recordRecallUsage } from "../recall/usage-service";
 
 const log = createLogger("group_chat.bus");

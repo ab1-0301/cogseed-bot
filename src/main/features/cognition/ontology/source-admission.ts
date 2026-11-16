@@ -9,7 +9,7 @@ import { verifyCandidateFormationForCommittedRead } from '../human-instruction-p
 import { isCognitionSourceEnabled, cognitionSourceControlSnapshot } from '../../recall/source-control';
 import type { CognitionSourceRef } from '../../recall/source-service';
 import { isAssetScopeAllowed } from '../../recall/scope-policy';
-import { evaluateAssetRuntimeEligibility, type AssetRuntimeContext } from '../../recall/formal-assets/runtime';
+import { evaluateAssetRuntimeEligibility, type AssetRuntimeContext } from '../../cognition/runtime-eligibility';
 import { readReviewDecision } from '../review-decision';
 import { cognitionCompatibility } from '../../cognition_bridge';
 import { loadCognitionStoreSync } from '../../cognition_kernel/store';

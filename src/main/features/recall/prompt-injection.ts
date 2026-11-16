@@ -28,7 +28,7 @@ import {
   assetRuntimeBlockRule,
   type AssetRuntimeContext,
   type AssetRuntimeEligibility,
-} from './formal-assets/runtime';
+} from '../cognition/runtime-eligibility';
 import { isSemanticaEnabled } from './semantica-settings';
 import { hasUserAuthorizedStandingPreference } from './standing-preference';
 import { citationHomeForAsset } from '../cognition/citation-homes';

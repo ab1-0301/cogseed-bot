@@ -5,7 +5,7 @@ import { recallJsonRecordPath } from './paths';
 import { genId12 } from '../../storage';
 import { safeId } from '../../storage';
 import { readAbilityAsset, setAbilityAssetMaturity } from './asset-service';
-import { maturityForEffectivenessOutcome, maturityForTransferOutcome } from './formal-assets/policy';
+import { maturityForEffectivenessOutcome, maturityForTransferOutcome } from '../cognition/runtime-policy';
 import { readContextProjection } from './context-projection';
 import { recordRecallUsage } from './usage-service';
 import { readRecallJsonRecord, updateRecallJsonRecord, writeRecallJsonRecord } from './store';

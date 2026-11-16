@@ -11,7 +11,7 @@
  *      （`recall/context-projection.ts` buildExplicitAssetView 的 assetVersions 构造，
  *      2026-09-25 实测 :767）。
  *   2. **准入判据复用既有函数，不新写一套**：`readAbilityAsset`（存在性）+
- *      `evaluateAssetRuntimeEligibility`（`formal-assets/runtime` 的统一准入闸，
+ *      `evaluateAssetRuntimeEligibility`（`cognition/runtime-eligibility` 的统一准入闸，
  *      用户主动挑选语义 = `silentDefaultInjection:false`，与 buildExplicitAssetView
  *      的无 agentId 分支同一套；阻断原因用既有 `assetRuntimeBlockRule` 收敛成
  *      规则标识）。失败一律**码化**，渲染层按码翻四语规则名。
@@ -36,7 +36,7 @@ import { readAbilityAsset } from './recall/asset-service';
 import {
   assetRuntimeBlockRule,
   evaluateAssetRuntimeEligibility,
-} from './recall/formal-assets/runtime';
+} from './cognition/runtime-eligibility';
 import type { RecallAbilityAssetRecord } from './recall/candidate-service';
 
 const log = createLogger('meeting-refs');
