@@ -25,7 +25,7 @@ it('collapses library relations and sources, retaining links and leaving other e
   expect(fold(loaded.ui.cognitionRelated(asset), 'related')).toBeUndefined();
 });
 
-it('opens source disclosures for cognition, ontology, organization and asset-approval details', () => {
+it('opens source disclosures for cognition, ontology and organization details', () => {
   const ontology = { ...candidate, proposalTarget: 'ontology', ontologyFormation: { schemaVersion: 1, reason: '合成修改依据',
     evidence: ['stored-version'], refs: [], actions: [], blockedReasons: [],
     previewChanges: [{ intent: 'update', box: 'A', before: { id: 'synthetic-record', kind: 'entity', name: '检查项', version: 1 },
@@ -46,12 +46,6 @@ it('opens source disclosures for cognition, ontology, organization and asset-app
   expect(ontologyHtml).toContain('data-act="open-review-source"');
   expect(ontologyHtml.match(/data-detail-fold-key="sources"/g)).toHaveLength(1);
   expect(fold(loaded.ns.candidate.formCard(organization), 'sources')).toBeUndefined();
-  loaded.store.assetApprovals = [{ id: 'synthetic-approval', assetId: asset.id, baselineVersion: '1', state: 'pending',
-    fields: ['statement'], payload: { statement: '检查前核对编号。' }, reason: '合成审批依据' }];
-  loaded.store.route = { name: 'activity', approvalId: 'synthetic-approval' };
-  const approval = loaded.render();
-  expect(approval).toContain('<section class="ca-review-evidence ca-detail-section">');
-  expect(fold(approval, 'sources')).toBeUndefined();
 });
 
 it.each(['unavailable', 'read_failed', 'changed', 'ambiguous', 'unmatched'])('keeps %s source messages above the fold, preserving usable sources and their actions', state => {
@@ -135,13 +129,4 @@ it('keeps legacy sources in standalone details on their existing navigation path
  const loaded=loadCognitionAssets({}, {name:'overview'});
  expect(loaded.ui.cognitionSources([source],'asset:'+asset.id)).toContain('data-act="open-conversation"');
  expect(loaded.ui.cognitionSources([source],'asset:'+asset.id,{fold:true})).toContain('data-act="open-review-source"');
-});
-it('shows cleared approvals as history without exposing old version caches or actions',()=>{
- const proposal={id:'synthetic-cleared-approval',assetId:asset.id,baselineVersion:'1',state:'pending',contentPurgedAt:'2026-10-20T04:00:00Z',fields:[],payload:{},reason:''};
- const loaded=loadCognitionAssets({assets:[asset],assetApprovals:[proposal]}, {name:'activity',activityView:'done',approvalId:proposal.id});
- const model=loaded.ns.activityModel();
- expect(model.attention).toHaveLength(0); expect(model.done[0].result).toBe('内容已清除');
- const html=loaded.render();
- expect(html).toContain('不能编辑、确认或恢复内容'); expect(html).not.toContain(asset.statement);
- expect(html).not.toContain('data-act="activity-approval"');
 });

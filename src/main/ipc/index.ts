@@ -76,7 +76,6 @@ import { withRecallCandidateCapabilities, projectReviewQueueCandidates } from '.
 import * as recallAssets from '../features/recall/asset-service';
 import { RETIRED_ASSET_WRITE_CHANNELS, retiredLegacyAssetWrite } from '../features/recall/legacy-asset-contract';
 import { assertProductionCandidateTarget } from '../features/recall/production-target';
-import * as recallAssetApproval from '../features/recall/asset-approval-service';
 import * as recallProfileSync from '../features/recall/personal-profile-sync';
 import * as recallSkillDrafts from '../features/recall/skill-draft-service';
 import * as recallWorkspaceRefs from '../features/recall/workspace-refs';
@@ -2491,7 +2490,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // 细分（broken/weak/ready）仍由渲染层按 capabilities 做。
   'recall.candidates.list': async ({ view } = {}, ctx) => ({
     ok: true,
-    ...(view === 'activity-queue' ? { assetApprovals: await recallAssetApproval.listAssetChangeProposals(ctx.userId) } : {}),
     candidates: await (async () => {
       const all = await recallCandidates.listRecallCandidates(ctx.userId);
       // 冲突是跨候选判断，只有全量读口算得出来。不传的话列表会说"能确认"，
@@ -3222,29 +3220,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (asset.status === 'purged') throw new Error('ability asset has already been purged');
     if (asset.status !== 'deleted') throw new Error('only a deleted ability asset can be purged from the deleted list');
     return { ok: true, asset: await recallAssets.purgeAbilityAsset(ctx.userId, assetId, { actor: 'user', reason: 'user purged from the deleted list' }) };
-  },
-
-  // 审批提议：读状态 + 三态处置。
-  // 读状态是必须的——卡片消息在历史里是静态载荷，不查一次的话重载后
-  // 已处置的卡片会又变回"待处理"，让用户以为自己没点过。
-  'recall.assets.approval.read': async ({ proposalId } = {}, ctx) => {
-    if (!safeId(proposalId)) throw new Error('invalid asset change proposal id');
-    const proposal = await recallAssetApproval.readAssetChangeProposal(ctx.userId, proposalId);
-    if (!proposal) throw new Error('asset change proposal not found');
-    return { ok: true, proposal };
-  },
-  'recall.assets.approval.decide': async ({ proposalId, decision, payload } = {}, ctx) => {
-    if (!safeId(proposalId)) throw new Error('invalid asset change proposal id');
-    if (!['confirm', 'defer', 'reject'].includes(String(decision))) throw new Error('invalid asset approval decision');
-    if (payload !== undefined && (!payload || typeof payload !== 'object' || Array.isArray(payload))) throw new Error('invalid asset approval payload');
-    // ok 由 decideAssetChangeProposal 的返回自带
-    // （versionConflict/已处置时为 false），此前写死 { ok:true, ...spread } 纯靠
-    // spread 顺序把 false 覆盖回来——服务层改形状即把失败伪装成成功且零护栏。
-    // 现在直接透传 AssetApprovalDecisionResult，回执键集由
-    // test/main/ipc/asset-approval-channels.test.ts 钉住。
-    return await recallAssetApproval.decideAssetChangeProposal(ctx.userId, proposalId, decision, {
-      ...(payload !== undefined ? { payload: payload as Record<string, unknown> } : {}),
-    });
   },
 
   // 后台巡检：只报不改。手动触发跑两家一致性巡检，与开关无关。

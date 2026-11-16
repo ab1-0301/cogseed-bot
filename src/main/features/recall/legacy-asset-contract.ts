@@ -25,7 +25,6 @@ export const RETIRED_ASSET_WRITE_CHANNELS = [
   'recall.assets.versions.delete',
   'recall.assets.merge',
   'recall.assets.deleted.purgeNow',
-  'recall.assets.approval.decide',
   'recall.assets.crossScope',
   'recall.tags.create',
   'recall.tags.rename',

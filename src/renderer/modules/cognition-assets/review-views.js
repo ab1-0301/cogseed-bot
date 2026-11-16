@@ -135,26 +135,6 @@
         assetIds: [...(plan.assetIds || [])],
       });
     }
-    // Asset update approvals already have their own version-checked decision service.
-    // Project them directly; never manufacture nightly extraction provenance.
-    for (const proposal of S.assetApprovals || []) {
-      if (runFilter) continue;
-      if (!proposal?.id || !proposal.assetId || !proposal.payload || !Array.isArray(proposal.fields)
-        || !['pending', 'deferred', 'confirmed', 'rejected', 'superseded'].includes(proposal.state)) continue;
-      const asset = (S.assets || []).find(item => String(item.id) === String(proposal.assetId));
-      const waiting = !proposal.contentPurgedAt && ['pending', 'deferred'].includes(proposal.state);
-      const label = proposal.contentPurgedAt ? T('cognition.content_purged', '内容已清除') : proposal.state === 'confirmed' ? T('cognition.activity_outcome_update', '已更新')
-        : proposal.state === 'rejected' ? T('cognition.inbox_action_reject', '拒绝')
-          : proposal.state === 'superseded' ? T('cognition.candidate_status_expired', '已失效')
-            : proposal.state === 'deferred' ? T('cognition.activity_deferred_result', '稍后 · 待处理')
-              : T('cognition.candidate_status_pending', '待确认');
-      const at = waiting ? proposal.createdAt : proposal.decidedAt || proposal.createdAt;
-      (waiting ? attention : done).push({ key: 'approval:' + proposal.id,
-        title: proposal.contentPurgedAt ? T('cognition.content_purged', '内容已清除') : asset?.title || proposal.assetId, detail: proposal.reason, scope: activityScope(asset?.scope),
-        result: label, rawAt: at, at: fmtDate(at), route: { approvalId: proposal.id }, candidateIds: [],
-        kind: 'update', source: 'approval', assetIds: [String(proposal.assetId)],
-      });
-    }
     // 本体逐次保存历史只在对应对象的详情查看；共同确认结果由候选的 integrated 记录承载。
     // Terminal rows never advertise possible further work. Pending rows only
     // relate through content that is still readable, so an unavailable asset

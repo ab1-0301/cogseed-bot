@@ -213,7 +213,6 @@
     skillCandidates: null,
     ontologyError: '',
     candidates: [],
-    assetApprovals: [],
     /** Unified suggestion read model: candidates and approvals. */
     inbox: [],
     inboxGroups: [],
@@ -508,9 +507,7 @@
         const candidates = await api.call('recall.candidates.list', { view: 'activity-queue' }, {});
         if (isStaleBlockRead('candidates', gen)) return;
         if (!Array.isArray(candidates) && !Array.isArray(candidates?.candidates) && !Array.isArray(candidates?.items)) throw new Error('invalid candidate list response');
-        if (candidates?.assetApprovals !== undefined && !Array.isArray(candidates.assetApprovals)) throw new Error('invalid asset approval list response');
         store.candidates = toArr(candidates, ['candidates', 'items']);
-        store.assetApprovals = candidates?.assetApprovals || [];
         store.candidatesError = '';
       } catch (error) {
         if (isStaleBlockRead('candidates', gen)) return;

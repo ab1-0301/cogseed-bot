@@ -368,8 +368,6 @@ produced.officePreviewPdf
 produced.readText
 produced.writeText
 recall.assets.adoptionReceipts
-recall.assets.approval.decide
-recall.assets.approval.read
 recall.assets.archive
 recall.assets.crossScope
 recall.assets.delete

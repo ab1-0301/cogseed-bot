@@ -25,26 +25,16 @@ import {
   recallCandidateConflictingTypes,
   rejectRecallCandidate,
 } from '../recall/candidate-service';
-import { listAssetChangeProposals } from '../recall/asset-approval-service';
-import { decideAssetChangeProposal } from '../recall/asset-approval-service';
 import { RECALL_CANDIDATE_TERMINAL_ERROR_CODE } from '../recall/candidate-capabilities';
 import { assertProductionCandidateTarget } from '../recall/production-target';
-import { listFormalAssets } from '../recall/formal-assets';
 import { buildCognitionInbox, groupCognitionInbox, type CognitionInboxItem } from '../recall/formal-assets/inbox';
 import { validatePromotionByAssetType } from '../recall/formal-assets/promotion';
-import { latestAssetVersionDiff, type AssetVersionDiff } from '../recall/formal-assets/version-diff';
-import { readInstalledSkillForAsset } from '../recall/skill-draft-service';
-import { bindingHasDecision, bindingIsStale, readSkillBinding } from '../recall/skill-binding-service';
-import { listCognitionSources } from '../recall/source-catalog';
 
 // 治理分组从本桶透出：IPC 层经 cognition.* 统一取件，
 // 不再开第二条 import 路径。
 export { groupCognitionInbox };
 
 const log = createLogger('cognition.inbox');
-
-/** 来源目录里"已经用不了"的两档。pending/processing 只是还没好，不是坏了。 */
-const UNAVAILABLE_SOURCE_STATUSES = new Set(['failed', 'paused']);
 
 /** 待办条目的 id 前缀 → 它背后真正的对象。前缀由 formal-assets/inbox.ts 的
  *  `item()` 调用点决定，是**稳定契约**（同样的事实必须算出同样的 id，否则前端
@@ -347,96 +337,16 @@ export async function resolveCognitionInboxItem(
 }
 
 export async function listCognitionInbox(userId: string): Promise<CognitionInboxItem[]> {
-  // AI 提议的实质变化：待处理与"稍后处理"都进清单（"稍后不丢"就靠这条）。
-  const pendingAssetChanges = await listAssetChangeProposals(userId)
-    .then((proposals) => proposals
-      .filter((proposal) => !proposal.contentPurgedAt && (proposal.state === 'pending' || proposal.state === 'deferred'))
-      .map((proposal) => ({
-        proposalId: proposal.id,
-        assetId: proposal.assetId,
-        ...(proposal.reason ? { reason: proposal.reason } : {}),
-      })))
-    .catch((error) => {
-      log.warn('inbox asset change read degraded', { userId, error: (error as Error).message });
-      return [];
-    });
-
-  const [assets, candidates, sourceGroups] = await Promise.all([
-    listFormalAssets(userId),
-    listRecallCandidates(userId).catch((error) => {
-      log.warn('inbox candidate read degraded', { userId, error: (error as Error).message });
-      return [];
-    }),
-    listCognitionSources(userId).catch((error) => {
-      log.warn('inbox source read degraded', { userId, error: (error as Error).message });
-      return [];
-    }),
-  ]);
-
-  // skill_method 的 generatedSkillId 不在资产记录上，得问一次已安装 Skill。
-  // 读失败时不能当成"还没生成"，否则会给用户一个可能重复创建 Skill 的假建议。
-  // 资产本身仍保留给来源失效、敏感级等其他治理检查。
-  const skillStateUnknownAssetIds = new Set<string>();
-  const skillUpgradeCurrentAssetIds = new Set<string>();
-  const skillUpgradeRejectedAssetIds = new Set<string>();
-  // 绑定读取失败时，升级与拒绝状态均未知；不能由缺少状态推断存在升级待办。
-  const skillUpgradeUnknownAssetIds = new Set<string>();
-  const withSkillState = await Promise.all(assets.map(async (asset) => {
-    if (asset.assetType !== 'skill_method' || asset.payload.kind !== 'skill_method') return asset;
-    let generatedSkillId: string | undefined;
-    try { generatedSkillId = await readInstalledSkillForAsset(userId, asset.assetId); }
-    catch (error) {
-      log.warn('inbox installed skill read degraded', {
-        userId, assetId: asset.assetId, error: (error as Error).message,
-      });
-      skillStateUnknownAssetIds.add(asset.assetId);
-      return asset;
-    }
-    try {
-      const binding = await readSkillBinding(userId, asset.assetId);
-      if (binding && !bindingIsStale(binding, asset.version)) {
-        skillUpgradeCurrentAssetIds.add(asset.assetId);
-      }
-      if (binding && bindingHasDecision(binding, asset.version, ['rejected'])) {
-        skillUpgradeRejectedAssetIds.add(asset.assetId);
-      }
-    } catch (error) {
-      log.warn('inbox skill binding read degraded', {
-        userId, assetId: asset.assetId, error: (error as Error).message,
-      });
-      // binding 读取失败归入 unknown 集，不把已追平或已拒绝的升级列为待办。
-      skillUpgradeUnknownAssetIds.add(asset.assetId);
-    }
-    return generatedSkillId
-      ? { ...asset, payload: { ...asset.payload, generatedSkillId } }
-      : asset;
-  }));
-
-  // 变更类待办要知道"最近一次改了什么"。版本快照本来就存着全量内容，这里
-  // 只是把相邻两版比一遍；读失败按"没有版本历史"处理——宁可少报一条变更，
-  // 也不要凭空断言资产没变过。
-  const latestDiffs = new Map<string, AssetVersionDiff>();
-  await Promise.all(withSkillState.map(async (asset) => {
-    try {
-      const diff = latestAssetVersionDiff(asset.assetId, await listAbilityAssetVersions(userId, asset.assetId));
-      if (diff) latestDiffs.set(asset.assetId, diff);
-    } catch (error) {
-      log.warn('inbox version history read degraded', {
-        userId, assetId: asset.assetId, error: (error as Error).message,
-      });
-    }
-  }));
-
-  const unavailableSourceIds = new Set(sourceGroups
-    .flatMap((group) => group.items)
-    .filter((item) => UNAVAILABLE_SOURCE_STATUSES.has(item.status))
-    .map((item) => item.id));
+  const candidates = await listRecallCandidates(userId).catch((error) => {
+    log.warn('inbox candidate read degraded', { userId, error: (error as Error).message });
+    return [];
+  });
 
   // 同文本被分成两类的冲突表。跨候选判断，单条算不出来，能力判据要靠它才能
   // 得出与晋升闸门一致的 eligibility——`promoteRecallCandidate` 也是这么算的。
   const conflictingTypes = recallCandidateConflictingTypes(candidates);
   return buildCognitionInbox({
-    assets: withSkillState,
+    assets: [],
     candidates: candidates.map((candidate) => ({
       id: candidate.id,
       status: candidate.status,
@@ -461,12 +371,6 @@ export async function listCognitionInbox(userId: string): Promise<CognitionInbox
       ...(candidate.sourceRefs ? { sourceRefs: candidate.sourceRefs } : {}),
       ...(candidate.evidenceRefs ? { evidenceRefs: candidate.evidenceRefs } : {}),
     })),
-    unavailableSourceIds,
-    latestDiffs,
-    pendingAssetChanges,
-    skillStateUnknownAssetIds,
-    skillUpgradeCurrentAssetIds,
-    skillUpgradeRejectedAssetIds,
-    skillUpgradeUnknownAssetIds,
+    unavailableSourceIds: new Set(),
   });
 }
