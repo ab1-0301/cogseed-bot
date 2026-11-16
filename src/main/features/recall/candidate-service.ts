@@ -2192,27 +2192,29 @@ export async function updateRecallCandidate(userId: string, candidateId: string,
     && fingerprint(candidate) === nextFingerprint)) {
     throw recallCandidateError('recall_candidate_duplicate', 'duplicate recall candidate');
   }
-  // 编辑后的**新内容**够不够格成为正式资产。跑的是晋升时那一个闸门，
-  // actor 取 'user'——与 candidate-capabilities 和真实确认路径同源。
-  // 冲突类型按编辑后的文本重算：改了 judgment 可能制造新冲突，也可能解掉旧的。
-  const editedForConflicts: RecallCandidateRecord = {
-    ...currentCandidate, judgment, suggestedType, status: currentCandidate.status,
-  };
-  const conflictScan = recallCandidateConflictingTypes([
-    editedForConflicts,
-    ...duplicates.filter((candidate) => candidate.id !== candidateId),
-  ]);
-  const promotionEligible = validatePromotionByAssetType({
-    judgment,
-    value: resolvedValue,
-    ...(summary ? { summary } : {}),
-    suggestedType,
-    suggestedScope,
-    suggestedAction,
-    ...(candidateBoundaries.applicableWhen ? { applicableWhen: candidateBoundaries.applicableWhen } : {}),
-    ...(candidateBoundaries.forbiddenWhen ? { forbiddenWhen: candidateBoundaries.forbiddenWhen } : {}),
-    ...(conflictScan.get(candidateId)?.length ? { conflictingTypes: conflictScan.get(candidateId)! } : {}),
-  }, { actor: 'user' }).ok;
+  // 两家目标的本体/SKILL 提案由各自形成计划校验，不再套旧资产分类闸门。
+  // 旧资产候选仍保留原判据，直到旧确认路径整体删除。
+  let promotionEligible = true;
+  if (currentCandidate.proposalTarget !== 'ontology' && currentCandidate.proposalTarget !== 'skill') {
+    const editedForConflicts: RecallCandidateRecord = {
+      ...currentCandidate, judgment, suggestedType, status: currentCandidate.status,
+    };
+    const conflictScan = recallCandidateConflictingTypes([
+      editedForConflicts,
+      ...duplicates.filter((candidate) => candidate.id !== candidateId),
+    ]);
+    promotionEligible = validatePromotionByAssetType({
+      judgment,
+      value: resolvedValue,
+      ...(summary ? { summary } : {}),
+      suggestedType,
+      suggestedScope,
+      suggestedAction,
+      ...(candidateBoundaries.applicableWhen ? { applicableWhen: candidateBoundaries.applicableWhen } : {}),
+      ...(candidateBoundaries.forbiddenWhen ? { forbiddenWhen: candidateBoundaries.forbiddenWhen } : {}),
+      ...(conflictScan.get(candidateId)?.length ? { conflictingTypes: conflictScan.get(candidateId)! } : {}),
+    }, { actor: 'user' }).ok;
+  }
   const updated = await updateRecallJsonRecord(userId, 'candidates', candidateId, async (raw) => {
     if (!raw) throw new Error('recall candidate not found');
     const current = asCandidate(raw);

@@ -370,6 +370,16 @@ describe('projectReviewQueueCandidates — review-queue 视图', () => {
     expect(row.failureMessage).toBeUndefined();
     expect(row.failedAt).toBeUndefined();
   });
+
+  it('本体与 SKILL 目标不再套旧资产分类门槛', async () => {
+    const { getRecallCandidateCapabilities } = await caps();
+    const base = {
+      status: 'pending_review', judgment: 'A method needs a missing boundary.',
+      suggestedType: 'skill_method', suggestedScope: 'general',
+    };
+    expect(getRecallCandidateCapabilities({ ...base, proposalTarget: 'ontology' }).eligibility).toBe('eligible');
+    expect(getRecallCandidateCapabilities({ ...base, proposalTarget: 'skill' }).eligibility).toBe('eligible');
+  });
 });
 
 function findCandidateFile(root: string, candidateId: string): string {

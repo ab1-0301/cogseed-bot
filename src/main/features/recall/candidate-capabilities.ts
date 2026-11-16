@@ -238,7 +238,7 @@ function assessEligibility(candidate: RecallCandidateCapabilityInput): {
   ineligibleReasons: PromotionBlockReason[];
   advisories: RecallCandidateClassificationReason[];
 } {
-  if (candidate.contentOrganization || candidate.proposalTarget === 'ontology') {
+  if (candidate.contentOrganization || candidate.proposalTarget === 'ontology' || candidate.proposalTarget === 'skill') {
     // Eligibility here describes the explanation, not formal cognition. The
     // actual plan/source/version gates repeat at the atomic ontology commit.
     return { eligibility: 'eligible', ineligibleReasons: [], advisories: [] };
