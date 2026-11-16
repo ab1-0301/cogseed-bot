@@ -52,6 +52,10 @@ vi.mock('../../../../src/main/features/recall/asset-service', async (importOrigi
   readAbilityAsset: mocks.readAbilityAsset,
   listAbilityAssets: mocks.listAbilityAssets,
 }));
+vi.mock('../../../../src/main/features/cognition/knowledge-service', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/main/features/cognition/knowledge-service')>(),
+  readKnowledgeRecord: mocks.readAbilityAsset,
+}));
 vi.mock('../../../../src/main/features/recall/skill-draft-service', () => ({
   prepareRecallSkillDraft: mocks.prepareSkillDraft,
 }));

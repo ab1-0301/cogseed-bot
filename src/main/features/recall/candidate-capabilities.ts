@@ -34,6 +34,8 @@ export type RecallCandidateDisplayState =
   | 'expired'
   | 'failed'
   | 'superseded'
+  /** 旧资产 target 已退役；候选只读展示，不能确认。 */
+  | 'retired'
   /** 认不出的状态（旧数据 / 上游异常）。只读展示，不猜它能做什么。 */
   | 'unknown';
 
@@ -58,6 +60,7 @@ export type RecallCandidateBlockedReason =
   | 'candidate_expired'
   | 'candidate_superseded'
   | 'candidate_evidence_insufficient'
+  | 'candidate_retired_target'
   | 'candidate_state_unknown'
   | 'candidate_ontology_needs_single_review'
   | 'candidate_high_risk_needs_single_review';
@@ -281,6 +284,20 @@ export function getRecallCandidateCapabilities(
   };
   let base = BY_STATUS[candidate.status];
   if (!base) throw new Error('unknown recall candidate status');
+  // 旧资产 target 已停止确认；skill_method/template 仍可走 SKILL 家。
+  const retiredTarget = !base.isTerminal
+    && candidate.proposalTarget !== 'ontology'
+    && candidate.proposalTarget !== 'skill'
+    && ['cognition', 'personal', 'rule', 'fact'].includes(String(candidate.suggestedType || ''));
+  if (retiredTarget) {
+    return {
+      ...terminal('retired', 'candidate_retired_target'),
+      canBatchSelect: false,
+      eligibility: 'ineligible',
+      ineligibleReasons: [],
+      eligibilityAdvisories: [],
+    };
+  }
   const evidenceBound = candidate.status === 'observed' || candidate.status === 'weak_observation';
   if (evidenceBound && candidate.origin === 'manual') {
     // Older detail edits downgraded manual candidates. Their user provenance

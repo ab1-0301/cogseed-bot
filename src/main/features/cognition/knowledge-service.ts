@@ -5,6 +5,9 @@ import { ontologyKnowledgeBody } from './ontology/record-guidance';
 import { loadCognitionStoreSync } from '../cognition_kernel/store';
 import { legacyAssetAliasFor, legacyAssetAliasToAssetRecord, objectToAssetRecord, skillAliasToAssetRecord } from './object-compat';
 import { listRecallJsonlRecords, readRecallJsonRecord } from '../recall/store';
+import { recallJsonRecordPath } from '../recall/paths';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { readSkillReferences } from './skill-home';
 import { listCognitionSkillsForUser, readSkillFileForUser, type SkillListing } from '../skills';
 import { listSkillVersions } from '../skills/version-store';
@@ -51,6 +54,17 @@ function legacyAssetRecords(userId: string): RecallAbilityAssetRecord[] {
     try { const row = legacyAssetFor(userId, id); return row ? [{ ...row, id }] : []; }
     catch { return []; }
   });
+}
+
+async function legacyJsonlAssetRecords(userId: string): Promise<RecallAbilityAssetRecord[]> {
+  const dir = path.dirname(recallJsonRecordPath(userId, 'ability-assets', 'placeholder'));
+  let names: string[];
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  const ids = names.filter(name => name.endsWith('.json'))
+    .map(name => name.slice(0, -5))
+    .filter(id => /^[A-Za-z0-9_-]+$/.test(id));
+  const rows = await Promise.all(ids.map(id => readRecallJsonRecord(userId, 'ability-assets', id).catch(() => undefined)));
+  return rows.filter((row): row is RecallAbilityAssetRecord => Boolean(row) && String((row as { ownerId?: unknown }).ownerId || '') === userId);
 }
 
 function ontologyIdForKnowledgeId(userId: string, id: string): string {
@@ -255,11 +269,13 @@ export async function listKnowledgeRecords(
     skillRecord(userId, listing, await readSkillBody(userId, listing), references.get(listing.id))));
   const known = new Set([...ontology, ...skillRecords].map(row => row.id));
   const knownRecordIds = new Set(Object.keys(doc.records));
-  const legacy = legacyAssetRecords(userId).filter(row => {
-    if (known.has(row.id)) return false;
-    const recordId = (row as { recordId?: unknown }).recordId;
-    return !(typeof recordId === 'string' && (known.has(recordId) || knownRecordIds.has(recordId)));
-  });
+  const legacy = [...legacyAssetRecords(userId), ...await legacyJsonlAssetRecords(userId)]
+    .filter((row, index, all) => all.findIndex(candidate => candidate.id === row.id) === index)
+    .filter(row => {
+      if (known.has(row.id)) return false;
+      const recordId = (row as { recordId?: unknown }).recordId;
+      return !(typeof recordId === 'string' && (known.has(recordId) || knownRecordIds.has(recordId)));
+    });
   const rows = [...ontology, ...legacy, ...skillRecords]
     .filter(row => options.includeOwnerOnly === true || row.access !== 'owner_only');
   return filterStatuses(rows, options.statuses);

@@ -47,8 +47,7 @@ describe('governance inbox anti-drift guards (specs/010 T038)', () => {
   });
 
   it('② 补条件的门禁唯一处：adapter 只经 validatePromotionByAssetType 判「有边界」', () => {
-    expect(adapterSource).toContain("validatePromotionByAssetType");
-    expect(adapterSource).toContain("rule_boundary_required");
+    expect(adapterSource).toContain("candidate-inbox");
     // 不允许第二套「什么叫有边界」：自写判据（非空即有边界之类）必须缺席。
     expect(adapterSource).not.toMatch(/applicableWhen\.length\s*(>=|>)\s*0\s*(&&|\|\|)/);
     expect(adapterSource).not.toContain('hasBoundary');

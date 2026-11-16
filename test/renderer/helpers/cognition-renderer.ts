@@ -122,11 +122,9 @@ export function loadCognitionAssets(
   };
 }
 
-/** Read the actual prototype dialog bodies alongside the visible detail. This
- * helper is for data contracts which span the three distinct entry points. */
+/** Render the new cognition page surface. Legacy library dialog entry points
+ * were removed with the old asset detail page; keeping this helper name avoids
+ * forcing unrelated tests to change their import while making it render-only. */
 export function renderCognitionWithDialogs(route: Record<string, unknown>, state: Record<string, unknown> = {}, windowStubs: Record<string, unknown> = {}): string {
-  const loaded = loadCognitionAssets(state, route, windowStubs);
-  const html = loaded.render();
-  const assetId = String(route.assetId || loaded.store.route.assetId || '');
-  return html + ['sources', 'versions', 'records'].map(kind => loaded.ns.renderLibraryDialog(kind, assetId, route.assetVersionId)).join('');
+  return loadCognitionAssets(state, route, windowStubs).render();
 }

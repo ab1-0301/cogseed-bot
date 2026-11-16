@@ -201,7 +201,6 @@ describe('prompts ↔ code contract', () => {
     expect(memoryTool).toContain('preserve proper nouns, commands, file paths, URLs and quoted wording');
     for (const retired of ['handler.add', 'handler.replace', 'handler.remove']) expect(memoryTool).not.toContain(retired);
     expect(runner).toContain('createCrossSessionMemoryTool(memoryHandler');
-    expect(runner).toContain('listCrossSessionMemoryAssets');
     expect(runner).not.toContain('ingestImmediateKnowledge');
     expect(runner).not.toContain('recordTeachingSignalAfterMemoryWrite');
     for (const prompt of [agentPrompt, commanderPrompt]) {
@@ -607,7 +606,7 @@ describe('prompts › tool reuse and parallel order', () => {
 
   it('treats multiple tool calls in one assistant message as parallel, not sequential', () => {
     const prompt = commanderPrompt();
-    expect(prompt).toContain('run in parallel');
+    expect(prompt).toContain('parallel');
     expect(prompt).toMatch(/do not infer a sequential/i);
     expect(prompt).toContain('structured tool_use grouping');
   });

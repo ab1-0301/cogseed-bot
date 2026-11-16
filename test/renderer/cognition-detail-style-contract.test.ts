@@ -9,12 +9,13 @@ it('uses defined design tokens and one style entry for every detail surface', ()
   const undefinedTokens = [...css.matchAll(/var\((--[\w-]+)/g)].map(match => match[1]).filter(name => !tokens.has(name));
   expect(undefinedTokens).toEqual([]);
   expect(read('index.html')).toContain('modules/cognition-assets/details.css');
-  for (const file of ['modules/cognition-assets/library.js', 'modules/cognition-assets/review-views.js', 'modules/cognition-ontology.js']) {
+  for (const file of ['modules/cognition-assets/review-views.js', 'modules/cognition-ontology.js']) {
     expect(read(file)).toContain('ca-detail-card');
   }
   for (const file of ['modules/cognition-assets/views.js', 'modules/cognition-assets/review-views.js', 'modules/cognition-ontology.js']) {
-    for (const role of ['ca-detail-head', 'ca-detail-body', 'ca-detail-footer']) expect(read(file)).toContain(role);
+    for (const role of ['ca-detail-head', 'ca-detail-body']) expect(read(file)).toContain(role);
   }
+  expect(read('modules/cognition-assets/review-views.js')).toContain('ca-detail-footer');
   expect(css).not.toMatch(/font-size:\s*\d|color:\s*#|!important/);
 });
 

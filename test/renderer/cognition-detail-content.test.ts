@@ -37,7 +37,7 @@ describe('shared complete cognition content', () => {
 
 it('keeps both drawer controllers and scrims on the width-or-height breakpoint', () => {
   const root = path.resolve(__dirname, '../../src/renderer/modules');
-  for (const file of ['cognition-assets/library.js', 'cognition-assets/review-views.js']) {
+  for (const file of ['cognition-assets/review-views.js']) {
     expect(fs.readFileSync(path.join(root, file), 'utf8')).toContain("(max-width: 1100px), (max-height: 500px)");
   }
   for (const file of ['cognition-assets/library.css', 'cognition-activity.css']) {
@@ -47,4 +47,3 @@ it('keeps both drawer controllers and scrims on the width-or-height breakpoint',
     expect(constrained).toContain('width:min(480px,94vw)');
   }
 });
-
