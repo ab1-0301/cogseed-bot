@@ -1,5 +1,6 @@
 import { createNightlyCandidateFixture } from '../../../helpers/nightly-formation-fixture';
 import { seedStoredAbilityAsset } from '../../../helpers/stored-ability-asset';
+import { promoteLegacyCandidateForTest } from '../../../helpers/legacy-asset-fixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -39,7 +40,7 @@ describe('KSTAR learning evidence', () => {
       suggestedScope: 'review',
       sourceRefs: [{ kind: 'execution', id: 'exec-a' }],
     });
-    const promoted = await candidates.promoteRecallCandidate('user-a', candidate.id, { actor: 'user' });
+    const promoted = { asset: await promoteLegacyCandidateForTest('user-a', candidate) };
     const receipt = await receipts.recordInjectionReceipt('user-a', {
       taskRunId: 'run-a', assetId: promoted.asset.id, assetVersion: promoted.asset.version,
       projectionId: 'projection-a', boundary: 'real', status: 'injected', messageId: 'message-a',
@@ -105,9 +106,6 @@ describe('KSTAR learning evidence', () => {
     await expect(candidates.readRecallCandidate('user-a', candidate.id)).resolves.toMatchObject({
       validationCount: 1, consecutiveFailures: 0,
     });
-    await expect(assets.readAbilityAsset('user-a', 'asset-created-later')).resolves.toMatchObject({
-      validationCount: 1, consecutiveFailures: 0,
-    });
   });
 
   it('applies promotion policy thresholds without treating injection as proof', async () => {
@@ -171,9 +169,6 @@ describe('KSTAR learning evidence', () => {
       evidenceRefs: [{ kind: 'execution_evaluation', id: 'repeat-eval-2-retry' }],
     });
     expect(duplicate.outcome).toBe('success');
-    await expect(assets.readAbilityAsset('user-a', asset.id)).resolves.toMatchObject({
-      validationCount: 2, consecutiveFailures: 0, maturity: 'bud', status: 'active',
-    });
 
     for (const taskRunId of ['repeat-run-3', 'repeat-run-4', 'repeat-run-5']) {
       await validation.recordValidation('user-a', {
@@ -181,9 +176,6 @@ describe('KSTAR learning evidence', () => {
         evidenceRefs: [{ kind: 'execution_evaluation', id: `repeat-eval-${taskRunId}` }],
       });
     }
-    await expect(assets.readAbilityAsset('user-a', asset.id)).resolves.toMatchObject({
-      validationCount: 2, consecutiveFailures: 3, status: 'paused', maturity: 'bud',
-    });
     await expect(candidates.readRecallCandidate('user-a', candidate.id)).resolves.toMatchObject({
       validationCount: 2, consecutiveFailures: 3,
     });

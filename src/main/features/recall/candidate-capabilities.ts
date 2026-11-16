@@ -284,20 +284,6 @@ export function getRecallCandidateCapabilities(
   };
   let base = BY_STATUS[candidate.status];
   if (!base) throw new Error('unknown recall candidate status');
-  // 旧资产 target 已停止确认；skill_method/template 仍可走 SKILL 家。
-  const retiredTarget = !base.isTerminal
-    && candidate.proposalTarget !== 'ontology'
-    && candidate.proposalTarget !== 'skill'
-    && ['cognition', 'personal', 'rule', 'fact'].includes(String(candidate.suggestedType || ''));
-  if (retiredTarget) {
-    return {
-      ...terminal('retired', 'candidate_retired_target'),
-      canBatchSelect: false,
-      eligibility: 'ineligible',
-      ineligibleReasons: [],
-      eligibilityAdvisories: [],
-    };
-  }
   const evidenceBound = candidate.status === 'observed' || candidate.status === 'weak_observation';
   if (evidenceBound && candidate.origin === 'manual') {
     // Older detail edits downgraded manual candidates. Their user provenance
