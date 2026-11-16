@@ -1095,6 +1095,22 @@
     const content = row && versionContent(assetId, row.version);
     return content ? { content, version: row.version, assetId } : null;
   }
+  /** 适用范围白话化。 */
+  function scopeLabelText(raw) {
+    const value = String(raw || '');
+    if (!value) return T('cognition.asset_scope_unset', '还没设置');
+    const known = {
+      general: T('cognition.capture.scope_general', '跨任务通用'),
+      report: T('cognition.capture.scope_report', '报告'),
+      code: T('cognition.capture.scope_code', '编程'),
+      review: T('cognition.capture.scope_review', '审查与评审'),
+      product: T('cognition.capture.scope_product', '产品工作'),
+    };
+    if (known[value]) return known[value];
+    if (value === 'personal') return T('cognition.asset_scope_personal', '个人对话');
+    return value;
+  }
+
   function assetLibraryScopeSection(asset) {
     const policy = asset.scopePolicy && typeof asset.scopePolicy === 'object' ? asset.scopePolicy : {};
     const options = S.assetScopeOptions || {};
