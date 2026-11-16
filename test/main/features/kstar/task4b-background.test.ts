@@ -27,7 +27,7 @@ it('configured model and factual draft quota do not authorize native default rev
  expect(card?.evaluatedFingerprint).toBeUndefined(); expect(provider.build).not.toHaveBeenCalled();
 });
 
-it('disabled prevents supplied dispatch; catchUpMissed survives the settings owner', async () => {
+it('disabled prevents supplied dispatch; retired catch-up stays off', async () => {
  const f = await seedKstarFormation(); const settings = await import('../../../../src/main/features/recall/capture-settings');
  await settings.updateRecallCaptureSettings(UID, { enabled: false });
  const model = vi.fn(async () => '{"skip":true}');
@@ -36,8 +36,8 @@ it('disabled prevents supplied dispatch; catchUpMissed survives the settings own
  expect(model).not.toHaveBeenCalled(); expect(card?.evaluatedFingerprint).toBeUndefined();
  const r = await (await import('../../../../src/main/features/kstar/review-inference')).inferKstarReview(UID, f.episode, { runModel: model });
  expect(r.review.reason).toContain('background_learning_disabled'); expect(model).not.toHaveBeenCalled();
- await settings.updateRecallCaptureSettings(UID, { enabled: true, catchUpMissed: true } as any);
- expect((await settings.readRecallCaptureSettings(UID)).catchUpMissed).toBe(true);
+ await settings.updateRecallCaptureSettings(UID, { enabled: true });
+ expect((await settings.readRecallCaptureSettings(UID)).catchUpMissed).toBe(false);
 });
 
 it('durable backlog older than 24h skips completed items before limit1 and advances consecutive runs', async () => {

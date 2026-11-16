@@ -77,7 +77,7 @@ it('canonical run stays held when disabled or without fee authorization and catc
  expect(disabled.receipt).toMatchObject({ run: { status: 'held', reason: 'background_learning_disabled', processed: 0 } });
  expect(await call('kstar.nightly.status')).toMatchObject({ runtime: { running: false }, lastRun: { runId: disabled.started.runId,
   status: 'held', reason: 'background_learning_disabled', processed: 0, counts: { evaluated: 0 } } });
- await settings.updateRecallCaptureSettings(UID, { enabled: true, catchUpMissed: false });
+ await settings.updateRecallCaptureSettings(UID, { enabled: true });
  expect(await owner.runNightlyEvolution(UID, 'catchup')).toMatchObject({ status: 'held', reason: 'catchup_disabled', processed: 0 });
  expect(await call('kstar.nightly.status')).toMatchObject({ lastRun: { status: 'held', reason: 'catchup_disabled', counts: { evaluated: 0 } } });
  const held = await finishRun();
