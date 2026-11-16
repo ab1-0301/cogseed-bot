@@ -2,7 +2,8 @@ import { readJsonl } from '../../storage';
 import { conversationMessageReadFile } from '../../util/project-layout';
 import { createLogger } from '../../logger';
 import { logErrorRef, maskId } from '../../util/log-redact';
-import { abilityAssetActiveVersion, listAbilityAssets, readAbilityAsset, readAbilityAssetVersionSnapshot } from './asset-service';
+import { abilityAssetActiveVersion, readAbilityAssetVersionSnapshot } from './asset-service';
+import { listCognitionAssetRecords, readCognitionAssetRecord } from '../cognition/cognition-asset-read';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 import {
   createAutomaticContextProjection,
@@ -260,7 +261,7 @@ async function hasUserAuthorizedPersonalDefaultUse(userId: string, asset: Recall
  * from drifting into three subtly different governance policies. */
 export async function evaluateRecallAssetRuntimeEligibility(
   userId: string,
-  asset: Awaited<ReturnType<typeof readAbilityAsset>>,
+  asset: RecallAbilityAssetRecord,
   context: AssetRuntimeContext = {},
   sourcesAvailable: AssetSourceAvailability = createAssetSourceAvailability(userId),
 ): Promise<AssetRuntimeEligibility> {
@@ -298,7 +299,7 @@ export type RecallAgentReadContext = Pick<
  * 自动消费必须经 filterRecallAssetsForDefaultInjection。 */
 export async function evaluateRecallAssetAgentReadEligibility(
   userId: string,
-  asset: Awaited<ReturnType<typeof readAbilityAsset>>,
+  asset: RecallAbilityAssetRecord,
   context: RecallAgentReadContext = {},
   sourcesAvailable: AssetSourceAvailability = createAssetSourceAvailability(userId),
 ): Promise<AssetRuntimeEligibility> {
@@ -477,10 +478,10 @@ async function buildPromptContextForProjections(
         const confirmedVersion = projection.assetVersions?.[assetId];
         const cached = projection.assetVersionSnapshots?.[assetId];
         // 资产已不存在时，允许继续核对已确认版本的冻结副本。
-        let liveAsset: Awaited<ReturnType<typeof readAbilityAsset>> | null = null;
+        let liveAsset: RecallAbilityAssetRecord | null = null;
         let liveError: unknown = null;
         try {
-          liveAsset = await readAbilityAsset(userId, assetId);
+          liveAsset = await readCognitionAssetRecord(userId, assetId);
         } catch (error) {
           liveError = error;
         }
@@ -676,7 +677,7 @@ async function buildPromptContextForCommittedProjection(
 ): Promise<RecallTurnPromptContext> {
   const projectionId = input.committedProjectionId!;
   const { ontologyRecordIdForAsset } = await import('./standing-preference-guidance');
-  const personalAssets = (await listAbilityAssets(userId, { includeLegacyAliases: true })).filter((asset) => asset.type === 'personal');
+  const personalAssets = listCognitionAssetRecords(userId).filter((asset) => asset.type === 'personal');
   const readablePersonalAssets = await filterRecallAssetsForDefaultInjection(userId, personalAssets, {
     ...(input.agentId ? { agentId: input.agentId } : {}),
     ...(input.roleId ? { roleId: input.roleId } : {}),
@@ -706,7 +707,7 @@ async function buildPromptContextForCommittedProjection(
   }
   const matches = new Map((projection.assetMatches || []).map((match) => [match.assetId, match]));
   const carriesRelations = carriesSemanticaRelations(userId, projection);
-  const liveAssets = new Map<string, Awaited<ReturnType<typeof readAbilityAsset>>>();
+  const liveAssets = new Map<string, RecallAbilityAssetRecord>();
   for (const frozenAsset of knowledge.abilityAssets) {
     // 单次快照：knowledge 加载刚读过这批资产，这里直接复用本轮快照，
     // 不再对同一资产各读一遍全库；快照缺席（罕见）才回退直读。
@@ -716,7 +717,7 @@ async function buildPromptContextForCommittedProjection(
       continue;
     }
     try {
-      liveAssets.set(frozenAsset.id, await readAbilityAsset(userId, frozenAsset.id));
+      liveAssets.set(frozenAsset.id, await readCognitionAssetRecord(userId, frozenAsset.id));
     } catch (error) {
       log.warn('read committed projection asset for runtime admission failed', {
         projectionId: projection.id,
@@ -1071,9 +1072,9 @@ export async function buildDispatchedAssetsPromptBlock(
   const grantedAssets: Array<{ id: string; version: string }> = [];
   for (const assetId of assetIds) {
     if (!assetId) continue;
-    let asset: Awaited<ReturnType<typeof readAbilityAsset>> | null = null;
+    let asset: RecallAbilityAssetRecord | null = null;
     try {
-      asset = await readAbilityAsset(userId, assetId);
+      asset = await readCognitionAssetRecord(userId, assetId);
     } catch {
       continue; // defensive: caller already validated, skip if gone
     }
