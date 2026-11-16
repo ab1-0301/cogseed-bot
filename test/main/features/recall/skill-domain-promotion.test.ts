@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+vi.mock('../../../../src/main/features/cognition/human-instruction-provenance', async (importOriginal) => ({ ...await importOriginal<typeof import('../../../../src/main/features/cognition/human-instruction-provenance')>(), verifyCandidateFormationForPromotion: vi.fn(async () => undefined) }));
 vi.mock('../../../../src/main/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
 
 let root: string;
