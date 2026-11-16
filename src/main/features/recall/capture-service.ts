@@ -4752,7 +4752,7 @@ export async function runNightlyCaptureSweep(
             userId: maskId(userId), errors: twoHomes.errors.slice(0, 3),
           });
         }
-        // 旧资产巡检与清理已退役：夜间只巡检本体与认知技能。
+        // 夜间只巡检本体与认知技能；手动巡检入口仍保留在 IPC。
       } catch (error) {
         inspectionFailed = true;
         inspectionProgress = { scanned: 0, findings: 0, duplicate: 0, outdated: 0, conflict: 0,
