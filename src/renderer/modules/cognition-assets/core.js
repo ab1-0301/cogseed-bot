@@ -214,9 +214,8 @@
     ontologyError: '',
     candidates: [],
     assetApprovals: [],
-    /** Unified suggestion read model: candidates, approvals and inspection findings. */
+    /** Unified suggestion read model: candidates and approvals. */
     inbox: [],
-    inboxResolved: [],
     inboxGroups: [],
     inboxError: '',
     /** 独立旧内容整理方案：候选被拒后仍保留，活动列表单独成行。 */
@@ -477,7 +476,6 @@
         const result = await api.call('cognition.inbox.list', {});
         if (isStaleBlockRead('inbox', gen)) return;
         store.inbox = toArr(result, ['items']);
-        store.inboxResolved = Array.isArray(result?.resolvedInspectionFindings) ? result.resolvedInspectionFindings : [];
         store.inboxGroups = Array.isArray(result?.groups) ? result.groups : [];
         store.inboxError = '';
       } catch (error) {
@@ -836,53 +834,6 @@
     }
     if (!store.captureContext || store.captureContext.captureId !== id) return;
     store.captureContext = { captureId: id, data };
-    NS.notify();
-  };
-
-  /** 后台巡检状态：开关 + 最近一轮的概要。
-   *  失败降级为空但不冻结——失败置 stale（巡检读不到不该让
-   *  整理页报"部分数据读取失败"，视图照旧；stale 让下次触发自愈重拉，
-   *  「没读到」不再永久伪装「没有」）。 */
-  NS.loadInspection = async function loadInspection(force) {
-    if (store.inspection?.loading || (!force && store.inspection && (!store.inspection.stale || store.inspection.failed))) return;
-    store.inspection = { loading: true, settings: (store.inspection && store.inspection.settings) || null, latestRun: (store.inspection && store.inspection.latestRun) || null };
-    NS.notify();
-    let settings = null;
-    let latestRun = null;
-    let stale = false;
-    try {
-      const [settingsResult, runsResult] = await Promise.all([
-        api.call('recall.inspection.settings', {}),
-        api.call('recall.inspection.list', { limit: 1 }),
-      ]);
-      settings = (settingsResult && settingsResult.settings) || null;
-      latestRun = ((runsResult && runsResult.runs) || [])[0] || null;
-    } catch (error) {
-      settings = null;
-      latestRun = null;
-      stale = true;
-    }
-    store.inspection = { loading: false, settings, latestRun, stale, failed: stale };
-    NS.notify();
-  };
-
-  /** 整理报告按需拉取。按次缓存；失败降级为空列表——
-   *  报告读不到不该让整页报"部分数据读取失败"，它只是整理页的一块。
-   *  失败置 stale（同 loadInspection，自愈重拉不冻结）。 */
-  NS.loadCleanupReports = async function loadCleanupReports(force) {
-    if (store.cleanupReports?.loading || (!force && store.cleanupReports && (!store.cleanupReports.stale || store.cleanupReports.failed))) return;
-    store.cleanupReports = { loading: true, reports: (store.cleanupReports && store.cleanupReports.reports) || [] };
-    NS.notify();
-    let reports = [];
-    let stale = false;
-    try {
-      const result = await api.call('recall.cleanup.list', { limit: 20 });
-      reports = (result && result.reports) || [];
-    } catch (error) {
-      reports = [];
-      stale = true;
-    }
-    store.cleanupReports = { loading: false, reports, stale, failed: stale };
     NS.notify();
   };
 
@@ -2190,26 +2141,6 @@
       store.assetVersions = null;
       await NS.reload();
     },
-    /** 维护只检查并生成建议；不改资产、候选或历史。 */
-    async runMaintenance() {
-      store.cleanupReports = { loading: true, reports: (store.cleanupReports && store.cleanupReports.reports) || [] };
-      NS.notify();
-      try {
-        const result = await api.call('recall.maintenance.run', {});
-        const run = (result && result.inspection) || null;
-        const report = (result && result.cleanup) || null;
-        toast(T('cognition.maint_run_done', '检查完成：发现 {findings} 条 · 整理建议 {uncertain} 项；没有修改内容', {
-          findings: String(((run && run.findings) || []).length),
-          applied: String(((report && report.items) || []).filter((item) => item.status === 'applied').length),
-          uncertain: String(((report && report.uncertain) || []).length),
-        }));
-        store.cleanupReports = { loading: false, stale: true, reports: [] };
-      } catch (error) {
-        store.cleanupReports = { loading: false, stale: true, reports: [] };
-        throw error;
-      }
-      await NS.reload();
-    },
     /** 「已删除」列表按需拉：保留期剩余天数由服务端现算。 */
     async loadDeletedAssets(force = false) {
       if (!force && store.deletedAssets && !store.deletedAssets.stale) return;
@@ -2239,42 +2170,12 @@
       store.deletedAssets = { loading: false, stale: true, items: (store.deletedAssets && store.deletedAssets.items) || [], total: (store.deletedAssets && store.deletedAssets.total) || 0 };
       await NS.reload();
     },
-    /** 巡检开关：关掉之后不再自动运行；
-     *  手动触发不受影响（那是用户自己要的）。
-     *  opts.silent：自动维护总开关联动时用——不弹自己的 toast（总开关已有
-     *  统一反馈），数据照常置 stale 供「最近检查」行刷新。 */
-    async setInspectionEnabled(enabled, opts = {}) {
-      await api.call('recall.inspection.settings.set', { enabled: Boolean(enabled) });
-      if (!opts.silent) {
-        toast(enabled
-          ? T('cognition.inspection_switch_on_toast', '已开启定期检查')
-          : T('cognition.inspection_switch_off_toast', '已关闭定期检查'));
-      }
-      store.inspection = { loading: false, stale: true, settings: (store.inspection && store.inspection.settings) || null, latestRun: (store.inspection && store.inspection.latestRun) || null };
-      await NS.reload();
-    },
     /** 手动跑一轮巡检（与开关无关）。 */
     async runInspection() {
       const result = await api.call('recall.inspection.run', {});
       const run = (result && result.run) || null;
       toast(T('cognition.inspection_done', '巡检完成：发现 {n} 条待处理', { n: String(((run && run.findings) || []).length) }));
       store.inspection = { loading: false, stale: true, settings: (store.inspection && store.inspection.settings) || null, latestRun: run };
-      await NS.reload();
-    },
-    /** 逐项回滚：报告项自带的锚点就是回滚入口。 */
-    async rollbackCleanupItem(assetId, version) {
-      await api.call('recall.assets.rollback', { assetId, version });
-      toast(T('cognition.cleanup_rolled_back', '已回滚到整理前的内容（生成新版本）'));
-      store.cleanupReports = { loading: false, stale: true, reports: (store.cleanupReports && store.cleanupReports.reports) || [] };
-      await NS.reload();
-    },
-    /** 拿不准项的处置：只给意见，不执行动作（当初就是因为拿不准才没动手）。 */
-    async decideCleanupItem(reportId, assetId, decision) {
-      await api.call('cognition.inbox.resolve', { id: `cleanup:${reportId}:${assetId}`, action: decision });
-      toast(decision === 'reject'
-        ? T('cognition.cleanup_decided_dismissed', '已标记不管，从清单移走')
-        : T('cognition.cleanup_decided_deferred', '已放到回头再看'));
-      store.cleanupReports = { loading: false, stale: true, reports: (store.cleanupReports && store.cleanupReports.reports) || [] };
       await NS.reload();
     },
     /** 真删单个版本：物理移除该版本记录；引用它的已确认注入

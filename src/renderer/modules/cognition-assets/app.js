@@ -59,10 +59,9 @@
     'old-content-finalize-old', 'old-content-finalize-retry',
 
     'asset-action', 'asset-recommend-ack', 'select-asset-version', 'delete-asset-version',
-    'rollback-cleanup-item', 'cleanup-uncertain-dismiss', 'cleanup-uncertain-defer',
     'asset-edit-save', 'edit-from-version', 'merge-asset-version', 'merge-asset', 'source-action',
-    // 治理待办就地处断：冲突选边、巡检选边/合并、补边界。
-    // 全部经 cognition.inbox.resolve，由 core.actions 转发，不在渲染层写数据。
+    // 治理待办就地处断：全部经 cognition.inbox.resolve，由 core.actions 转发，
+    // 不在渲染层写数据。
 
 
 
@@ -250,9 +249,6 @@
           }
           case 'refresh':
             await NS.reload();
-            if (['activity', 'settings', 'cleanup'].includes(S.route.name)) await Promise.all([
-              NS.loadInspection(true), NS.loadCleanupReports(true),
-            ]);
             break;
           // 旧个人本体候选先转入 Recall 共同审核；不再直写 USER.md / MEMORY.md。
           case 'tab': router.go({ name: id }); break;
@@ -492,14 +488,6 @@
           case 'asset-recommend-ack': await A.acknowledgeAssetRecommendation(id); break;
           case 'select-asset-version': await A.selectAssetVersion(id, el.dataset.version || ''); break;
           case 'go-inbox-asset': router.go({ name: 'ontology', objectId: id }); break;
-          // 进入整理报告页是页面级导航，必须入栈：
-          // 此前两处带 replace:true，来源页（系统活动/资产设置）没进栈，返回
-          // 时弹到更早逛过的历史页。就地状态翻转才用 replace，页面切换不用。
-          case 'open-cleanup': router.go({ name: 'cleanup', cleanupReportId: '' }); break;
-          case 'open-cleanup-report': router.go({ name: 'cleanup', cleanupReportId: String(el.dataset.report || '') }); break;
-          case 'rollback-cleanup-item': await A.rollbackCleanupItem(id, el.dataset.version || ''); break;
-          case 'cleanup-uncertain-dismiss': await A.decideCleanupItem(String(el.dataset.report || ''), id, 'reject'); break;
-          case 'cleanup-uncertain-defer': await A.decideCleanupItem(String(el.dataset.report || ''), id, 'defer'); break;
           case 'delete-asset-version': await A.deleteAssetVersion(id, el.dataset.version || ''); break;
           case 'edit-asset': {
             // 进入/退出编辑态（纯路由切换，不压返回栈）。
@@ -968,18 +956,8 @@
       void NS.loadAssetVersions(approval.assetId);
       void NS.loadAssetEvidence(approval.assetId);
     }
-    // 整理报告：进整理相关页签就补拉一次（内部有缓存判重）。沉淀设置页的
-    // 大扫除 section也要最近报告摘要，一并补拉。
     // 「已删除」页签：保留期剩余天数由服务端现算，进这个页签时补拉一次。
     if (String(S.route.category || '') === 'deleted') void A.loadDeletedAssets();
-    if (['cleanup', 'settings', 'activity'].includes(String(S.route.name || ''))) {
-      void NS.loadCleanupReports();
-    }
-    // 自动维护合并卡：settings 页内嵌「最近检查」行，巡检数据
-    // 门控补 'settings'——直接落资产设置时不再漏拉（此前开关恒显假「关」）。
-    if (['cleanup', 'settings', 'activity'].includes(String(S.route.name || ''))) {
-      void NS.loadInspection();
-    }
     // 会话标题同理：证据来源与使用记录里的 cid 要翻成
     // 会话名，五处展示同名；来源目录 100 条窗口外的会话靠这个批量口补齐。
     if (assetId) void NS.loadConversationTitles(assetId);

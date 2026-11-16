@@ -135,51 +135,6 @@
         assetIds: [...(plan.assetIds || [])],
       });
     }
-    const inspectionAt = '';
-    for (const item of S.inbox || []) {
-      if (item.kind !== 'inspection_finding') continue;
-      if (runFilter && !runFilter.findings.has(String(item.id))) continue;
-      const category = item.findingCategory;
-      const title = (item.assetIds || []).map(assetTitle).filter(Boolean).join(' / ')
-        || item.title || T('cognition.activity_inbox_untitled', '巡检发现');
-      const kind = category === 'conflict' ? 'conflict' : category === 'outdated' ? 'outdated' : 'organize';
-      attention.push({
-        key: `inbox:${item.id}`,
-        title,
-        detail: item.detail || '',
-        scope: T('cognition.activity_scope_assets', '已有内容'),
-        rawAt: inspectionAt,
-        at: inspectionAt ? fmtDate(inspectionAt) : '',
-        result: item.deferred ? T('cognition.activity_deferred_result', '稍后 · 待处理') : T('cognition.activity_inbox_pending', '巡检发现 · 待处理'),
-        route: { inboxId: item.id },
-        candidateIds: [],
-        kind,
-        source: 'inspection',
-        assetIds: [...(item.assetIds || [])],
-      });
-    }
-    for (const item of S.inboxResolved || []) {
-      if (item.kind !== 'inspection_finding') continue;
-      if (runFilter && !runFilter.findings.has(String(item.id))) continue;
-      const category = item.findingCategory;
-      const title = (item.assetIds || []).map(assetTitle).filter(Boolean).join(' / ')
-        || item.title || T('cognition.activity_inbox_untitled', '巡检发现');
-      const kind = category === 'conflict' ? 'conflict' : category === 'outdated' ? 'outdated' : 'organize';
-      done.push({
-        key: `inbox:${item.id}`,
-        title,
-        detail: item.detail || '',
-        scope: T('cognition.activity_scope_assets', '已有内容'),
-        rawAt: item.at || '',
-        at: item.at ? fmtDate(item.at) : '',
-        result: T('cognition.activity_inbox_dismissed', '不再提醒'),
-        route: { inboxId: item.id },
-        candidateIds: [],
-        kind,
-        source: 'inspection',
-        assetIds: [...(item.assetIds || [])],
-      });
-    }
     // Asset update approvals already have their own version-checked decision service.
     // Project them directly; never manufacture nightly extraction provenance.
     for (const proposal of S.assetApprovals || []) {
@@ -345,7 +300,7 @@
       ${processed ? '' : `<div class="actions actions-right" data-activity-primary-actions>${btn(T('cognition.activity_save_update', '保存更新'), 'activity-approval', { id: proposal.id, data: { decision: 'confirm' }, primary: true, disabled: !canConfirm })}${btn(T('cognition.activity_defer', '稍后处理'), 'activity-approval', { id: proposal.id, data: { decision: 'defer' }, disabled: !!S.candidatesError })}${btn(T('cognition.inbox_action_reject', '拒绝'), 'activity-approval', { id: proposal.id, data: { decision: 'reject' }, danger: true, disabled: !!S.candidatesError })}</div>`}`;
   }
   function activityInbox(row, processed) {
-    const item = [...(S.inbox || []), ...(S.inboxResolved || [])]
+    const item = (S.inbox || [])
       .find(entry => String(entry.id) === String(row.route.inboxId));
     if (!item) return `<p role="status">${esc(T('cognition.activity_inbox_missing', '这条建议已处理或已刷新。'))}</p>${btn(T('common.refresh', '刷新'), 'refresh', { small: true })}`;
     const assets = (item.assetIds || [])
@@ -560,7 +515,7 @@
     const ontologyOnly = candidate?.proposalTarget === 'ontology';
     const ontologyChanges = candidate?.ontologyFormation?.previewChanges || [];
     const proposal = row.route.approvalId && (S.assetApprovals || []).find(item => item.id === row.route.approvalId);
-    const inboxItem = row.route.inboxId && [...(S.inbox || []), ...(S.inboxResolved || [])]
+    const inboxItem = row.route.inboxId && (S.inbox || [])
       .find(item => String(item.id) === String(row.route.inboxId));
     const baseline = proposal && !proposal.contentPurgedAt && NS.ui.versionContent(proposal.assetId, proposal.baselineActiveVersion || proposal.baselineVersion);
     const saved = processed && !candidate?.contentPurgedAt && !proposal?.contentPurgedAt ? (candidate?.status === 'confirmed' && !candidate.contentOrganization ? NS.ui.savedDecisionContent('candidate', candidate) : proposal?.state === 'confirmed' ? NS.ui.savedDecisionContent('approval', proposal) : null) : null;

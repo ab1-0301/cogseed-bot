@@ -37,19 +37,6 @@ describe('KSTAR nightly extraction receipts', () => {
     })]);
   });
 
-  it('rolls stock organization candidates into one inspection item', () => {
-    const result = mapExtractionResult({
-      pipelineVersion: 3, reviewDay: '2026-11-12', ranForWindow: at, finishedAt: at,
-      scanned: 0, queued: 0, deferred: 0, retried: 0, skipped: 0, failed: 0,
-      stock: { total: 154, checked: 154, proposed: 2, saved: 0, remaining: 0, noChange: 0,
-        insufficient: 0, failed: 0, candidateIds: ['c1', 'c2'] },
-      receipt: { runId: 'run-a', captureIds: [], candidateIds: ['c1', 'c2'], findingKeys: [], items: [] },
-    } as never, []);
-    expect(result.items).toEqual([expect.objectContaining({
-      stage: 'inspection', title: '整理已有内容（2 条建议）', outcome: 'awaiting_confirmation', candidateIds: ['c1', 'c2'],
-    })]);
-    expect(result.counts).toMatchObject({ candidates: 2, inspected: 154 });
-  });
 
   it('aggregates counts and keeps receipt ids for the run review', () => {
     const result = mapExtractionResult({

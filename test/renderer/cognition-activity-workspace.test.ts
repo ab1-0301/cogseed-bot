@@ -415,42 +415,4 @@ describe('活动详情的真实处理记录', () => {
     expect(loaded.store.candidates[0].capabilities.ineligibleReasons).toEqual(['evidence_missing']);
     expect(loaded.render()).not.toContain('data-act="cand-adopt-with-form"');
   });
-  it('巡检发现进入需要关注，按类型筛选后可打开详情并保留、合并或稍后处理', async () => {
-    const item = {
-      id: 'inspection:duplicate:a+b', kind: 'inspection_finding', findingCategory: 'duplicate',
-      assetIds: ['a', 'b'], title: 'a+b', detail: '这两条看字面很像，要不要合并？',
-      actions: ['keep', 'merge', 'reject', 'defer'], urgency: 'low_disturbance',
-    };
-    const loaded = loadCognitionAssets({
-      candidates: [],
-      inbox: [item],
-      assets: [{ id: 'a', title: '资产甲', statement: '甲正文', version: '1' }, { id: 'b', title: '资产乙', statement: '乙正文', version: '2' }],
-    }, { name: 'activity' });
-    const html = loaded.render();
-    expect(html).toContain('资产甲 / 资产乙');
-    expect(html).toContain('id="ca-activity-kind-filter"');
-    expect(html).toContain('巡检发现 · 待处理');
-    await loaded.ns.activityController.handleClick(button('activity-select', 'inbox:inspection:duplicate:a+b'));
-    const detail = loaded.render();
-    expect(detail).toContain('保留这条');
-    expect(detail).toContain('合并到这条');
-    expect(detail).toContain('data-action="keep"');
-    expect(detail).toContain('data-target="a"');
-
-    loaded.ns.router.go = vi.fn();
-    await loaded.ns.activityController.handleClick(button('activity-filter', 'organize'));
-    expect(loaded.ns.router.go).toHaveBeenCalledWith(expect.objectContaining({ name: 'activity', activityFilter: 'organize' }), { replace: true });
-
-    const resolved = loadCognitionAssets({
-      candidates: [], inbox: [],
-      inboxResolved: [{
-        id: 'inspection:outdated:c', kind: 'inspection_finding', findingCategory: 'outdated',
-        assetIds: ['c'], title: 'c', detail: '超过 180 天没有更新', at: '2026-10-20T02:00:00Z', status: 'dismissed',
-      }],
-      assets: [{ id: 'c', title: '资产丙', statement: '丙正文', version: '1' }],
-    }, { name: 'activity', activityView: 'done', activityDone: '1' });
-    const doneHtml = resolved.render();
-    expect(doneHtml).toContain('资产丙');
-    expect(doneHtml).toContain('不再提醒');
-  });
 });

@@ -77,8 +77,6 @@ import * as recallAssets from '../features/recall/asset-service';
 import { RETIRED_ASSET_WRITE_CHANNELS, retiredLegacyAssetWrite } from '../features/recall/legacy-asset-contract';
 import { assertProductionCandidateTarget } from '../features/recall/production-target';
 import * as recallAssetApproval from '../features/recall/asset-approval-service';
-import * as recallCleanup from '../features/recall/cleanup-report-service';
-import * as recallInspection from '../features/recall/asset-inspection-service';
 import * as recallProfileSync from '../features/recall/personal-profile-sync';
 import * as recallSkillDrafts from '../features/recall/skill-draft-service';
 import * as recallWorkspaceRefs from '../features/recall/workspace-refs';
@@ -3249,80 +3247,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     });
   },
 
-  // 大扫除与整理报告。run 是用户发起的批量整理；
-  // report/list 是读口——报告要能被逐项核对，所以读口与实体同批落地。
-  'recall.cleanup.run': async ({ trigger, scope, round } = {}, ctx) => {
-    if (trigger !== undefined && trigger !== 'user' && trigger !== 'inspection') throw new Error('invalid cleanup trigger');
-    // 完整整理：round 省略＝完整整理（规则轮→标题重起→
-    // 正文改写，round:'full' 一份合并报告；分轮照常落盘，列表按 supersededBy
-    // 隐藏）。显式 round 仍可单跑专项轮；'candidate_statement_regen'＝候选池
-    // 正文改写轮（存量统一处理批，内部链路，渲染层不触达）。
-    if (round !== undefined && round !== 'title_regen' && round !== 'statement_regen' && round !== 'candidate_statement_regen') throw new Error('invalid cleanup round');
-    if (scope !== undefined) {
-      if (!scope || typeof scope !== 'object' || Array.isArray(scope)) throw new Error('invalid cleanup scope');
-      if (scope.spaceId !== undefined && !safeId(scope.spaceId)) throw new Error('invalid cleanup scope space');
-      if (scope.assetType !== undefined && typeof scope.assetType !== 'string') throw new Error('invalid cleanup scope type');
-    }
-    if (round === 'title_regen') {
-      return { ok: true, report: await recallCleanup.runAssetTitleRegenCleanup(ctx.userId, {
-        ...(trigger !== undefined ? { trigger } : {}),
-        ...(scope !== undefined ? { scope: scope as { spaceId?: string; assetType?: string } } : {}),
-      }) };
-    }
-    if (round === 'statement_regen') {
-      return { ok: true, report: await recallCleanup.runAssetStatementRegenCleanup(ctx.userId, {
-        ...(trigger !== undefined ? { trigger } : {}),
-        ...(scope !== undefined ? { scope: scope as { spaceId?: string; assetType?: string } } : {}),
-      }) };
-    }
-    if (round === 'candidate_statement_regen') {
-      return { ok: true, report: await recallCleanup.runCandidateStatementRegenCleanup(ctx.userId, {
-        ...(trigger !== undefined ? { trigger } : {}),
-      }) };
-    }
-    return { ok: true, report: await recallCleanup.runAssetFullCleanup(ctx.userId, {
-      ...(trigger !== undefined ? { trigger } : {}),
-      ...(scope !== undefined ? { scope: scope as { spaceId?: string; assetType?: string } } : {}),
-    }) };
-  },
-  'recall.cleanup.list': async ({ limit } = {}, ctx) => {
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) throw new Error('invalid cleanup limit');
-    return { ok: true, reports: await recallCleanup.listCleanupReports(ctx.userId, limit ?? 20) };
-  },
-  'recall.cleanup.report': async ({ batchId } = {}, ctx) => {
-    if (!safeId(batchId)) throw new Error('invalid cleanup report id');
-    const report = await recallCleanup.readCleanupReport(ctx.userId, batchId);
-    if (!report) throw new Error('cleanup report not found');
-    return { ok: true, report };
-  },
-
   // 后台巡检：只报不改。手动触发跑两家一致性巡检，与开关无关。
   'recall.inspection.run': async (_args, ctx) => {
     const { runTwoHomesInspection } = await import('../features/cognition/two-homes-inspection');
     return { ok: true, run: await runTwoHomesInspection(ctx.userId, { trigger: 'manual' }) };
-  },
-
-  // 用户手动触发检查与完整整理，分别返回 inspection run 和 cleanup-report。
-  // 检查走两家巡检；整理仍是资产库的机械整理链路。
-  'recall.maintenance.run': async (_args, ctx) => {
-    const { runTwoHomesInspection } = await import('../features/cognition/two-homes-inspection');
-    const inspection = await runTwoHomesInspection(ctx.userId, { trigger: 'manual' });
-    const cleanup = await recallCleanup.runAssetFullCleanup(ctx.userId, { trigger: 'user' });
-    return { ok: true, inspection, cleanup };
-  },
-  'recall.inspection.list': async ({ limit } = {}, ctx) => {
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) throw new Error('invalid inspection limit');
-    const { readTwoHomesInspectionRun } = await import('../features/cognition/two-homes-inspection');
-    const run = readTwoHomesInspectionRun(ctx.userId);
-    return { ok: true, runs: run ? [run] : [] };
-  },
-  'recall.inspection.settings': async (_args, ctx) => ({
-    ok: true,
-    settings: await recallInspection.readInspectionSettings(ctx.userId),
-  }),
-  'recall.inspection.settings.set': async ({ enabled } = {}, ctx) => {
-    if (typeof enabled !== 'boolean') throw new Error('invalid inspection enabled flag');
-    return { ok: true, settings: await recallInspection.setInspectionEnabled(ctx.userId, enabled) };
   },
 
   // 资产侧 KSTAR 溯源：证据区 kse 引用的批量摘要与单条复盘
@@ -3750,16 +3678,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     // 待办读口本身不截断，所以 total 恒等于 items.length；仍显式返回，
     // 让「items + total」在认知资产各读口上是同一个契约，渲染层不必按页
     // 记住哪个口有 total、哪个没有。
-    const [items, resolvedInspectionFindings] = await Promise.all([
-      cognition.listCognitionInbox(ctx.userId),
-      cognition.listResolvedInspectionFindings(ctx.userId).catch((error) => {
-        log.warn('resolved inspection inbox read degraded', { userId: ctx.userId, error: (error as Error).message });
-        return [];
-      }),
-    ]);
+    const items = await cognition.listCognitionInbox(ctx.userId);
     // 治理分组：加法返回。旧渲染层/读失败侧拿不到 groups
     // 时按 items 平铺——降级路径在渲染层有测试钉着。
-    return { ok: true, items, total: items.length, groups: cognition.groupCognitionInbox(items), resolvedInspectionFindings };
+    return { ok: true, items, total: items.length, groups: cognition.groupCognitionInbox(items) };
   },
 
   // 待办处置通道：入参 id 就是

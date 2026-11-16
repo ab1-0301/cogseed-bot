@@ -26,18 +26,13 @@ describe('本轮处理结果', () => {
     expect(html).not.toContain('其他对话要求');
     expect(html).toContain('查看全部建议');
   });
-  it('本轮同时按会话候选和巡检发现过滤', () => {
+  it('本轮按会话候选过滤，不回退到其他建议', () => {
     const loaded = loadCognitionAssets({
       candidates: [candidate('in-run', '本轮会议要求'), candidate('conv-cand', '会话形成的建议'), candidate('other', '其他对话要求')],
-      inbox: [
-        { id: 'inspection:duplicate:a+b', kind: 'inspection_finding', findingCategory: 'duplicate', title: '本轮重复', assetIds: ['a', 'b'], urgency: 'normal' },
-        { id: 'inspection:conflict:c+d', kind: 'inspection_finding', findingCategory: 'conflict', title: '其他冲突', assetIds: ['c', 'd'], urgency: 'normal' },
-      ],
       nightly: {
         lastRun: nightlyRun([
           ontologyItem('r1', '本轮任务', 'in-run'),
           { stage: 'conversation', conversationId: 'conv-a', title: '会议讨论', outcome: 'awaiting_confirmation', reasons: [], candidateIds: ['conv-cand'], at: '2026-11-13T02:01:30.000Z' },
-          { stage: 'inspection', findingKey: 'duplicate:a+b', title: '两份规则重复', outcome: 'awaiting_confirmation', reasons: [], assetIds: ['a', 'b'], at: '2026-11-13T02:02:30.000Z' },
         ]),
         recentRuns: [],
       },
@@ -45,9 +40,7 @@ describe('本轮处理结果', () => {
     const html = loaded.render();
     expect(html).toContain('本轮会议要求');
     expect(html).toContain('会话形成的建议');
-    expect(html).toContain('本轮重复');
     expect(html).not.toContain('其他对话要求');
-    expect(html).not.toContain('其他冲突');
   });
   it('空收据和旧轮次失配都不回退到全部建议', () => {
     for (const runId of ['run-1', 'older']) {

@@ -615,16 +615,6 @@ export async function runStockOrganization(userId: string, settings: RecallCaptu
             }
           }
         } catch { throw new StockJobError('stock_output_invalid', 'stock output incomplete, invalid, or beyond output limits', true, true); }
-        if (job.unit.asset && draft.reviewIssues) {
-          const inputs = [job.unit, ...related].filter(unit => unit.asset);
-          const observations = draft.reviewIssues.map(issue => ({
-            assetVersions: Object.fromEntries(issue.assetIds.map(id => [id, String(inputs.find(unit => unit.asset!.id === id)!.activeVersion)])),
-          }));
-          const { recordSemanticInspectionFindings } = await import('./asset-inspection-service');
-          await recordSemanticInspectionFindings(userId, job.unit.asset.id, inputs.map(unit => unit.asset!.id), observations, async () => {
-            for (const unit of inputs) await assertStockOrganizationBaseline(userId, unit);
-          });
-        }
         // The review report stores only IDs and versions. Model-supplied
         // quotations and reasoning must not become a second content copy in a job.
         const { reviewIssues: _reviewIssues, ...safeDraft } = draft;

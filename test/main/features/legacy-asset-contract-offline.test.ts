@@ -35,7 +35,6 @@ const MUTATOR_ALLOWLIST = new Set([
   'src/main/features/recall/automatic-formation-undo.ts',
   'src/main/features/recall/ability-tag-service.ts',
   'src/main/features/recall/family.ts',
-  'src/main/features/recall/cleanup-report-service.ts',
   'src/main/features/recall/proof-service.ts',
   'src/main/features/recall/related-overflow-service.ts',
   'src/main/features/recall/effectiveness-feedback.ts',

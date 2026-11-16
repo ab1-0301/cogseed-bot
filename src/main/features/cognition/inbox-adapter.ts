@@ -29,18 +29,6 @@ import { listAssetChangeProposals } from '../recall/asset-approval-service';
 import { decideAssetChangeProposal } from '../recall/asset-approval-service';
 import { RECALL_CANDIDATE_TERMINAL_ERROR_CODE } from '../recall/candidate-capabilities';
 import { assertProductionCandidateTarget } from '../recall/production-target';
-import {
-  decideCleanupUncertainItem,
-  listCleanupReports,
-  pendingCleanupUncertainItems,
-} from '../recall/cleanup-report-service';
-import {
-  decideInspectionFinding,
-  dismissedInspectionFindings,
-  listInspectionRuns,
-  pendingInspectionFindings,
-  readInspectionSettings,
-} from '../recall/asset-inspection-service';
 import { listFormalAssets } from '../recall/formal-assets';
 import { buildCognitionInbox, groupCognitionInbox, type CognitionInboxItem } from '../recall/formal-assets/inbox';
 import { validatePromotionByAssetType } from '../recall/formal-assets/promotion';
@@ -303,89 +291,8 @@ export async function resolveCognitionInboxItem(
     throw inboxResolveError('unsupported_item_kind', '旧资产清理报告已下线；请使用本体或 SKILL。');
   }
 
-  // 后台巡检的发现：默认处置的是
-  // "要不要继续提醒"；冲突/重复类多一条"这两条资产怎么办"——选边归档或合并，
-  // 处置完把 finding.key 记入 dismissedFindingKeys（**当轮即从清单消失**，不等
-  // 下一轮巡检）。名单由主进程从自己的巡检记录重算，不信任客户端。
   if (id.startsWith('inspection:')) {
-    if (action === 'keep' || action === 'merge') {
-      throw inboxResolveError('unsupported_item_kind', '旧资产巡检选边/合并已下线；请使用本体或 SKILL。');
-    }
-    const key = id.slice('inspection:'.length);
-    if (!key) throw inboxResolveError('invalid_item_id', `待办 id 不合法：${id}`);
-    if (action === 'keep' || action === 'merge') {
-      const targetAssetId = typeof input.targetAssetId === 'string' ? input.targetAssetId : '';
-      if (!safeId(targetAssetId)) throw inboxResolveError('invalid_item_id', `选边/合并需要合法的目标资产编号，收到：${targetAssetId || '(空)'}`);
-      const [runs, settings] = await Promise.all([listInspectionRuns(userId, 10), readInspectionSettings(userId)]);
-      const finding = pendingInspectionFindings(runs, settings.dismissedFindingKeys, settings.deferredFindingKeys)
-        .find((entry) => entry.key === key);
-      if (!finding) throw inboxResolveError('unsupported_item_kind', '这条巡检发现已经不在待处理列表里了（可能刚被处置或刷新）。');
-      if (!finding.assetIds.includes(targetAssetId)) {
-        throw inboxResolveError('invalid_item_id', `目标资产不在本条发现的名单里：${targetAssetId}`);
-      }
-      const others = finding.assetIds.filter((assetId) => assetId !== targetAssetId);
-      // 终态预检：处置开始前拒掉名单里的终态资产，英文
-      // 终态守卫错误不上屏、循环不半途而废。
-      await rejectInspectionTerminalAssets(userId, [targetAssetId, ...others]);
-      if (action === 'merge') {
-        // 合并循环可能部分完成。跳过已有归属的成员；预检后发生并发合并时，
-        // 写路径的 already been merged 也视为该成员完成。
-        const pendingMergeIds: string[] = [];
-        for (const other of others) {
-          // 读不到（含 not found）时不在预检吞掉——继续进 merge，让既有
-          // 口径（settle 翻译 not found）如实透出。
-          const asset = await readAbilityAsset(userId, other).catch(() => undefined);
-          if (asset?.mergedIntoAssetId) {
-            log.info('inbox inspection merge: skip already-merged member', {
-              userId, findingKey: key, assetId: other, mergedInto: asset.mergedIntoAssetId,
-            });
-            continue;
-          }
-          pendingMergeIds.push(other);
-        }
-        for (const other of pendingMergeIds) {
-          await settle(() => mergeAbilityAssets(userId, other, targetAssetId, {
-            actor: 'user',
-            reason: note || `治理待办：合并疑似重复（保留 ${targetAssetId}）`,
-          })).catch((error) => {
-            // 不同类型合并被既有闸门拒——如实转成 unsupported_action，不偷偷改类型。
-            const message = String((error as Error)?.message || error);
-            if (/same type/i.test(message)) {
-              throw inboxResolveError('unsupported_action', '两条资产的类型不同，不能合并——请先到资产详情对齐类型，或改用「保留这一条」。');
-            }
-            // 已并视为达成（幂等化第②层）：预检窗口内被并发合并，这一条已收口。
-            if (/already been merged/i.test(message)) {
-              log.info('inbox inspection merge: concurrent merge detected, treated as done', {
-                userId, findingKey: key, assetId: other,
-              });
-              return;
-            }
-            throw error;
-          });
-        }
-        await decideInspectionFinding(userId, key, 'dismissed');
-        return { ok: true, target: 'inspection_finding', status: 'merged' };
-      }
-      for (const other of others) {
-        await settle(() => archiveAbilityAsset(userId, other, {
-          actor: 'user',
-          reason: note || `与 ${targetAssetId} 冲突，选边保留`,
-        }));
-      }
-      await decideInspectionFinding(userId, key, 'dismissed');
-      return { ok: true, target: 'inspection_finding', status: 'kept' };
-    }
-    if (action === 'accept') {
-      throw inboxResolveError(
-        'unsupported_action',
-        '这条是巡检的建议，没有可执行的动作（巡检不改资产）。请到资产详情里处理，或选「不管它」让它不再提醒。',
-      );
-    }
-    if (action !== 'reject' && action !== 'defer') {
-      throw inboxResolveError('unsupported_action', `巡检发现支持 keep / merge / reject / defer，收到 ${action || '(空)'}`);
-    }
-    await decideInspectionFinding(userId, key, action === 'reject' ? 'dismissed' : 'deferred');
-    return { ok: true, target: 'inspection_finding', status: action === 'reject' ? 'dismissed' : 'deferred' };
+    throw inboxResolveError('unsupported_item_kind', '旧资产巡检已下线；请使用本体或 SKILL。');
   }
 
   // ── 缺边界：就地补条件─────────────────────────
@@ -451,23 +358,6 @@ export async function listCognitionInbox(userId: string): Promise<CognitionInbox
       })))
     .catch((error) => {
       log.warn('inbox asset change read degraded', { userId, error: (error as Error).message });
-      return [];
-    });
-
-  const pendingCleanupItems = await listCleanupReports(userId)
-    .then((reports) => pendingCleanupUncertainItems(reports))
-    .catch((error) => {
-      log.warn('inbox cleanup read degraded', { userId, error: (error as Error).message });
-      return [];
-    });
-
-  const pendingInspectionItems = await Promise.all([
-    listInspectionRuns(userId, 10),
-    readInspectionSettings(userId),
-  ])
-    .then(([runs, settings]) => pendingInspectionFindings(runs, settings.dismissedFindingKeys, settings.deferredFindingKeys))
-    .catch((error) => {
-      log.warn('inbox inspection read degraded', { userId, error: (error as Error).message });
       return [];
     });
 
@@ -574,41 +464,9 @@ export async function listCognitionInbox(userId: string): Promise<CognitionInbox
     unavailableSourceIds,
     latestDiffs,
     pendingAssetChanges,
-    pendingCleanupItems,
-    pendingInspectionFindings: pendingInspectionItems,
     skillStateUnknownAssetIds,
     skillUpgradeCurrentAssetIds,
     skillUpgradeRejectedAssetIds,
     skillUpgradeUnknownAssetIds,
   });
-}
-
-export interface ResolvedInspectionInboxItem {
-  id: string;
-  kind: 'inspection_finding';
-  findingCategory: 'duplicate' | 'outdated' | 'conflict';
-  assetIds: string[];
-  title: string;
-  detail: string;
-  at: string;
-  status: 'dismissed';
-}
-
-/** Already dismissed inspection findings for the processed view. The pending
- * read口 deliberately stays pending-only; this is a separate, read-only list. */
-export async function listResolvedInspectionFindings(userId: string): Promise<ResolvedInspectionInboxItem[]> {
-  const [runs, settings] = await Promise.all([
-    listInspectionRuns(userId, 10),
-    readInspectionSettings(userId),
-  ]);
-  return dismissedInspectionFindings(runs, settings.dismissedFindingKeys).map(finding => ({
-    id: `inspection:${finding.key}`,
-    kind: 'inspection_finding' as const,
-    findingCategory: finding.category,
-    assetIds: finding.assetIds,
-    title: finding.title,
-    detail: finding.detail,
-    at: finding.at,
-    status: 'dismissed' as const,
-  }));
 }

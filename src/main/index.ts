@@ -2156,12 +2156,6 @@ if (!gotLock) {
       await recoverValidationApplications(uid);
     }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
     // 只做一次：把已退役的独立巡检开关并入夜间发现。
-    registerDeferred('recall:unified-discovery-migration', async () => {
-      const uid = users.getActiveUserId();
-      if (!uid) return;
-      const { migrateUnifiedDiscoverySettings } = await import('./features/recall/capture-settings');
-      await migrateUnifiedDiscoverySettings(uid);
-    }, 'serial', BOOT_BACKGROUND_DEFER_MS, idleDisk);
     // 旧格式消息引用补坐标：只从记录自身声明的会话按内容标识找回消息，
     // 写回 locator 与内容版本；修好后不再命中，空跑只读。
     registerDeferred('recall:source-coordinate-repair', async () => {

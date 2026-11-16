@@ -32,7 +32,6 @@ export const RETIRED_ASSET_WRITE_CHANNELS = [
   'recall.tags.merge',
   'recall.tags.delete',
   'recall.families.rename',
-  'recall.cleanup.run',
   'recall.candidates.promoteBatch',
   'recall.candidates.finalize',
   'recall.candidates.oldContent.confirm',

@@ -12,7 +12,6 @@ const mocks = vi.hoisted(() => ({
   buildRunner: vi.fn(),
   runModel: vi.fn(), runSummary: vi.fn(),
   scheduleBootBackground: vi.fn(), prepareSkillDraft: vi.fn(),
-  runAssetInspection: vi.fn(), runAssetCleanup: vi.fn(),
 }));
 
 vi.mock('../../../../src/main/features/auth', () => ({
@@ -36,14 +35,6 @@ vi.mock('../../../../src/main/features/group_chat/bus', () => ({
 }));
 vi.mock('../../../../src/main/features/recall/skill-draft-service', () => ({
   prepareRecallSkillDraft: mocks.prepareSkillDraft,
-}));
-vi.mock('../../../../src/main/features/recall/asset-inspection-service', async importOriginal => ({
-  ...await importOriginal<typeof import('../../../../src/main/features/recall/asset-inspection-service')>(),
-  runAssetInspection: mocks.runAssetInspection,
-}));
-vi.mock('../../../../src/main/features/recall/cleanup-report-service', async importOriginal => ({
-  ...await importOriginal<typeof import('../../../../src/main/features/recall/cleanup-report-service')>(),
-  runAssetCleanup: mocks.runAssetCleanup,
 }));
 vi.mock('../../../../src/main/util/boot_init', () => ({
   scheduleBootBackground: mocks.scheduleBootBackground,
@@ -176,16 +167,6 @@ describe('Recall nightly extraction closed loop', () => {
     expect(mocks.prepareSkillDraft).not.toHaveBeenCalled();
   });
 
-  it('stops legacy asset inspection and cleanup in the nightly sweep', async () => {
-    mocks.getConversation.mockResolvedValue({ conversation_id: CONVERSATION_ID, title: 'Synthetic migration discussion' });
-    mocks.runModel.mockResolvedValueOnce({ text: JSON.stringify(positiveValue), meta: {} })
-      .mockResolvedValueOnce({ text: nightlyEnvelope('Always prepare and test a rollback plan before deploying a schema migration.'), meta: {} });
-    const { sweep } = await runNightlyProposal();
-    expect(mocks.runAssetInspection).not.toHaveBeenCalled();
-    expect(mocks.runAssetCleanup).not.toHaveBeenCalled();
-    expect(sweep.inspection).toBeDefined();
-    expect(sweep.receipt.inspectionRunId).toBeUndefined();
-  });
 
   it('never extracts when the value judgment declines', async () => {
     mocks.runModel.mockResolvedValueOnce({ text: JSON.stringify({ eligible: false, reason: 'ordinary operation receipt', evidence: [] }), meta: {} });

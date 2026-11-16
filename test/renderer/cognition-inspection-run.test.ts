@@ -21,21 +21,4 @@ describe('手动巡检入口', () => {
     expect(invoke.mock.calls.map(([channel]) => channel)).toEqual(['recall.inspection.run']);
     expect(NS.store.inspection.latestRun).toMatchObject({ id: 'two-homes:1', scanned: 2 });
   });
-
-  it('立即维护按两家巡检结果报告发现数', async () => {
-    const invoke = vi.fn(async (channel: string) => {
-      if (channel === 'recall.maintenance.run') {
-        return { ok: true, inspection: { findings: [{ key: 'a' }, { key: 'b' }] }, cleanup: { items: [], uncertain: [] } };
-      }
-      throw new Error('unexpected channel ' + channel);
-    });
-    const uiToast = vi.fn();
-    const window: any = { cogseed: { invoke }, uiToast };
-    runInNewContext(core, { window, setTimeout, clearTimeout });
-    const NS = window.CogAssets;
-    NS.reload = vi.fn(async () => {});
-    await NS.actions.runMaintenance();
-    expect(invoke.mock.calls.map(([channel]) => channel)).toEqual(['recall.maintenance.run']);
-    expect(uiToast.mock.calls[0][0]).toContain('2');
-  });
 });

@@ -2284,16 +2284,6 @@
     });
     return dialog;
   };
-  NS.showCleanupDialog = async function showCleanupDialog(run) {
-    const dialog = window.uiModal({ title: T('cognition.cleanup_title', '整理报告'), closeLabel: T('common.close', '关闭'), bodyHtml: `<p>${esc(T('common.loading', '加载中…'))}</p>`, size: 'lg', actions: [{ id: 'close', label: T('common.close', '关闭') }] });
-    dialog.overlay.classList.add('ca-prototype-modal'); document.getElementById('ca-root').appendChild(dialog.overlay);
-    try {
-      if (run) await NS.actions.runMaintenance();
-      await NS.loadCleanupReports(true);
-      dialog.dialog.querySelector('.ui-modal__body').innerHTML = viewCleanup({ name: 'cleanup' });
-    } catch (error) { dialog.dialog.querySelector('.ui-modal__body').textContent = NS.recallErrorText(error); }
-    return dialog;
-  };
   NS.renderLibraryAssetDetail = (asset, route = {}, options = {}) => assetDetail(asset, route, { compact: true, ...options });
 
   /** 存量治理：同义资产归并面板——同类型的其他条目可选为
@@ -3076,133 +3066,6 @@
   // 上方「自动维护」合并卡（开关同步 + 最近检查行 + 检查一次按钮），
   // 独立开关与「高级设置」折叠不再存在。
 
-  function viewCleanup(route) {
-    const state = S.cleanupReports;
-    const reports = state && Array.isArray(state.reports) ? state.reports : [];
-    const selectedId = String(route.cleanupReportId || '');
-    const report = reports.find((row) => String(row.id) === selectedId) || reports[0] || null;
-    const reportOnly = !!report && report.mode === 'report_only';
-    const loading = Boolean(state && state.loading);
-    // 页头与其余详情页同款：返回行 + 大标题 + 一行说明 +
-    // 右侧「立即维护」（此前用 uiPageHeader 紧凑组件，模块内三种详情页头
-    // 各不相同）；说明放页头 sub，正文 note 只讲本轮干了什么。
-    const header = `${btn(T('cognition.cleanup_back', '← 返回'), 'go-back', { className: 'backlink' })}
-    ${heroRow(
-      T('cognition.cleanup_title', '整理报告'),
-      T('cognition.cleanup_page_hint', '检查建议与历史整理记录；当前检查不会修改资产或候选。'),
-
-    )}`;
-    // 导语按轮次区分：完整整理轮（round:'full'，三轮合一后的常态）
-    // 用合并导语；旧规则轮/标题重起轮的历史报告沿用各自原文案。
-    const hint = `<p class="note">${esc(!report || report.mode === 'report_only'
-      ? T('cognition.cleanup_report_only_hint', '本次只检查并提出建议，没有修改资产或候选。需要修改时，打开对应内容逐项处理。')
-      : String(report && report.round || '') === 'full'
-      ? T('cognition.cleanup_full_hint', '本轮自动完成：规范标题、合并重复项、补标签，并由模型重写了不合格的标题与啰嗦的正文；写前有整库备份，逐项留档可回滚。')
-      : isTitleRegenReport(report)
-      ? T('cognition.cleanup_regen_hint', '由模型把不合格的标题重新拟一个简短的新标题，自动写入并逐条留档对照；写前有整库备份，不会合并内容或修改正文。')
-      : T('cognition.cleanup_run_hint_legacy', '只自动规范标题、合并正文完全相同的重复项；不确定的内容不会改动，会留给你判断。'))}</p>`;
-    if (!report) {
-      return `<div class="ca-page">${header}${hint}${empty(
-        T('cognition.cleanup_empty', '还没有整理报告'),
-        T('cognition.cleanup_empty_hint', '运行检查后，这里显示建议与依据；资产和候选内容保持原样。'),
-      )}</div>`;
-    }
-
-    const KIND_LABELS = {
-      title_normalized: T('cognition.cleanup_kind_title_normalized', '标题规范化'),
-      merged_duplicate: T('cognition.cleanup_kind_merged_duplicate', '重复归并'),
-      tag_added: T('cognition.cleanup_kind_tag_added', '补标签'),
-      title_regen: T('cognition.cleanup_kind_title_regen', '标题重起'),
-      statement_regen: T('cognition.cleanup_kind_statement_regen', '正文改写'),
-    };
-    const STATUS_LABELS = {
-      applied: T('cognition.cleanup_status_applied', '已执行'),
-      failed: T('cognition.cleanup_status_failed', '失败'),
-      uncertain: T('cognition.cleanup_status_uncertain', '拿不准'),
-      skipped: T('cognition.cleanup_status_skipped', '已跳过'),
-    };
-    const items = Array.isArray(report.items) ? report.items : [];
-    const uncertain = Array.isArray(report.uncertain) ? report.uncertain : [];
-    const appliedCount = items.filter((item) => item.status === 'applied').length;
-    // 认不出的枚举一律走人话兜底，**不裸出机器码**（本模块的既有约定，
-    // 有守护测试盯着）；资产名从快照解析，解析不到也给一句话，不裸出内部 id。
-    const unknownLabel = (table, key, fallback) => table[key] || fallback;
-    // 工程码翻译：报告 reason/note 里裸出的
-    // too_long/local_path 等正文问题码 → 人话（与候选警示同词条）。
-    const ISSUE_WORD_LABELS = {
-      too_long: T('cognition.statement_issue_too_long', '正文超长'),
-      session_debris: T('cognition.statement_issue_session_debris', '正文带会话一次性标识'),
-      local_path: T('cognition.statement_issue_local_path', '正文带本机路径或源码文件名'),
-      empty: T('cognition.statement_issue_empty', '正文为空'),
-    };
-    const issueText = (text) => String(text || '').replace(/too_long|session_debris|local_path|empty/g, (code) => ISSUE_WORD_LABELS[code] || code);
-    const assetTitle = (assetId) => {
-      const found = (Array.isArray(S.assets) ? S.assets : []).find((row) => String(row.id) === String(assetId));
-      return found && found.title ? String(found.title) : T('cognition.cleanup_item_asset', '这条资产');
-    };
-    const reportRows = reports.map((row) => `<div class="row is-flat is-clickable ${String(row.id) === String(report.id) ? 'is-selected' : ''}" data-act="open-cleanup-report" data-report="${esc(String(row.id))}" ${roleBtn()}>
-      <div class="tw"><div class="tt">${esc(fmtDate(row.createdAt))}</div><div class="mm">${esc(row.mode === 'report_only' ? T('cognition.cleanup_check_row', '建议 {uncertain} 项 · 内容未修改', { uncertain: String((row.uncertain || []).length) }) : T('cognition.cleanup_row_summary', '执行 {applied} 项 · 拿不准 {uncertain} 项', {
-        applied: String((row.items || []).filter((item) => item.status === 'applied').length),
-        uncertain: String((row.uncertain || []).length),
-      }))}</div></div>
-      <div class="sd">${row.interrupted ? window.uiTag({ label: T('cognition.cleanup_status_interrupted', '中断过'), variant: 'outline' }) : ''}</div>
-    </div>`).join('');
-    const itemRows = items.length ? items.map((item) => {
-      // 改前/改后分段呈现：原来 `${before} → ${after}`
-      // 拼一行，80 字两段糊在一起读不出哪段是改前；现在各带小标签分行，
-      // after 为空（失败/跳过）只显示改前。
-      const diffHtml = `${item.before ? `<div class="mm ca-diff"><span class="ca-diff-tag is-before">${esc(T('cognition.cleanup_diff_before', '改前'))}</span><span class="ca-diff-text">${esc(String(item.before))}</span></div>` : ''}${item.after ? `<div class="mm ca-diff"><span class="ca-diff-tag is-after">${esc(T('cognition.cleanup_diff_after', '改后'))}</span><span class="ca-diff-text">${esc(String(item.after))}</span></div>` : ''}`;
-      return `<div class="row is-flat ca-cleanup-item">
-      <div class="tw">
-        <div class="tt">${esc(unknownLabel(KIND_LABELS, item.kind, T('cognition.cleanup_kind_unknown', '整理动作')))} · <a class="ca-asset-link" data-go-asset="${esc(String(item.assetId))}">${esc(assetTitle(item.assetId))}</a></div>
-        ${diffHtml}
-        <div class="mm">${esc(issueText(item.reason || ''))}${item.note ? ` · ${esc(issueText(item.note))}` : ''}</div>
-      </div>
-      <div class="sd">
-        ${window.uiTag({ label: unknownLabel(STATUS_LABELS, item.status, T('cognition.cleanup_status_unknown', '状态未知')), variant: item.status === 'applied' ? 'success' : 'outline' })}
-        ${item.status === 'applied' && item.rollbackAnchor ? btn(T('cognition.cleanup_rollback', '回滚这一项'), 'rollback-cleanup-item', {
-          small: true,
-          data: { id: String(item.assetId), version: String(item.rollbackAnchor) },
-        }) : ''}
-      </div>
-    </div>`;
-    }).join('') : `<p class="note">${esc(T('cognition.cleanup_no_items', '这一轮没有需要改动的地方。'))}</p>`;
-    const uncertainRows = uncertain.map((entry) => `<div class="row is-flat ca-cleanup-item">
-      <div class="tw">
-        <div class="tt">${btn(String(entry.title || assetTitle(entry.assetId)), 'open-asset', { id: String(entry.assetId), small: true, className: 'o' })}</div>
-        <div class="mm">${esc(issueText(String(entry.question || '')))}</div>
-        <div class="mm">${esc(issueText(String(entry.reason || '')))}</div>
-      </div>
-      <div class="sd">${entry.decision
-        ? window.uiTag({
-          label: entry.decision === 'dismissed' ? T('cognition.cleanup_decided_dismissed', '已标记不管') : T('cognition.cleanup_decided_deferred', '已放到回头再看'),
-          variant: 'outline',
-        })
-        : `${btn(T('cognition.cleanup_dismiss', '不管它'), 'cleanup-uncertain-dismiss', { small: true, data: { id: String(entry.assetId), report: String(report.id) } })}${btn(T('cognition.cleanup_defer', '回头再看'), 'cleanup-uncertain-defer', { small: true, data: { id: String(entry.assetId), report: String(report.id) } })}`}
-      </div>
-    </div>`).join('');
-    return `<div class="ca-page">${header}${hint}
-      ${report.interrupted ? `<div class="sect-block"><p class="note">${esc(reportOnly ? T('cognition.cleanup_check_interrupted', '检查中断，报告保留已形成的建议；资产与候选内容没有修改。') : T('cognition.cleanup_interrupted', '这轮中断过：已执行项仍然有效、可逐项回滚；未执行的保持原状。'))}</p></div>` : ''}
-      <div class="sect-block"><div class="tt">${esc(reportOnly ? T('cognition.cleanup_check_summary', '扫描 {scanned} 条 · 建议 {uncertain} 项 · 内容未修改', { scanned: String(report.scanned || 0), uncertain: String(uncertain.length) }) : T('cognition.cleanup_summary', '扫描 {scanned} 条 · 执行 {applied} 项 · 拿不准 {uncertain} 项', {
-        scanned: String(report.scanned || 0), applied: String(appliedCount), uncertain: String(uncertain.length),
-      }))}</div>
-      ${Array.isArray(report.skippedSteps) && report.skippedSteps.length
-        ? `<p class="note">${esc(T('cognition.cleanup_skipped', '本轮跳过：{steps}', { steps: report.skippedSteps.join('；') }))}</p>`
-        : ''}</div>
-      ${reportOnly ? '' : `<div class="sect-block"><div class="tt">${esc(T('cognition.cleanup_items', '逐项改动'))}</div>${itemRows}</div>`}
-      ${uncertain.length ? `<div class="sect-block"><div class="tt">${esc(T('cognition.cleanup_uncertain_section', '拿不准的（未改动）'))}</div>${uncertainRows}</div>` : ''}
-      ${reports.length > 1 ? `<div class="sect-block"><div class="tt">${esc(T('cognition.cleanup_reports', '历史报告'))}</div>${reportRows}</div>` : ''}
-
-    </div>`;
-  }
-
-  const CAPTURE_CANDIDATE_STATUS = {
-    pending_review: ['cognition.capture_detail_candidate_pending', '待确认'],
-    deferred: ['cognition.capture_detail_candidate_pending', '待确认'],
-    confirmed: ['cognition.capture_detail_candidate_confirmed', '已保存'],
-    rejected: ['cognition.capture_detail_candidate_rejected', '未保存'],
-    ignored: ['cognition.capture_detail_candidate_ignored', '已忽略'],
-  };
   function captureCandidateStatus(status) {
     const hit = CAPTURE_CANDIDATE_STATUS[String(status || '')];
     const label = hit ? T(hit[0], hit[1]) : T('cognition.capture_detail_candidate_other', '已处理');
@@ -3513,17 +3376,17 @@
     lastRenderKey = key;
     // 五个顶级入口：认知树（灰）/ 审批 / 运行总控台 / 本体 / SKILL。
     // interactive-tour 靠 data-cognition-page-link="assets"/"captures" 定位 tab；
-    // activity 承接候选详情、captureId、cleanup 报告与旧 review 深链；
+    // activity 承接候选详情与 captureId 深链；
     // overview 详情深链保留，但不再作为顶级页签。
-    const activeTab = route.name === 'activity' || route.name === 'cleanup' || route.captureId || route.candidateId ? 'activity'
+    const activeTab = route.name === 'activity' || route.captureId || route.candidateId ? 'activity'
       : route.name === 'settings' ? 'settings'
         : route.name === 'ontology' ? 'ontology'
           : route.name === 'skill' ? 'skill'
             : route.name === 'tree' ? 'tree' : 'overview';
-    // 详情子界面（资产/整理详情、整理报告）也走整页版式；候选详情
+    // 详情子界面（资产/整理详情）也走整页版式；候选详情
     // 复用旧 review 工作台的全宽态（候选卡类名同一套，layout 类名仅为宽度）。
     const isDetailRoute = Boolean(route.assetId || route.candidateId
-      || (route.name === 'activity' && route.captureId) || route.name === 'cleanup');
+      || (route.name === 'activity' && route.captureId));
     const layoutView = activeTab === 'overview' ? 'overview' : activeTab === 'ontology' || activeTab === 'settings' || activeTab === 'skill' ? activeTab
       : activeTab === 'overview' && !route.assetId ? 'overview'
         : activeTab === 'activity' && route.name === 'activity' && !route.captureId ? 'activity'
@@ -3551,7 +3414,6 @@
     } else if (route.name === 'ontology') body = viewOntology(route);
     else if (route.name === 'skill') body = viewSkillHome(route);
     else if (route.name === 'activity') body = route.captureId ? viewCaptureDetail(route) : NS.viewActivity(route);
-    else if (route.name === 'cleanup') body = viewCleanup(route);
     else if (route.name === 'settings') body = viewOrganizeSettingsPage();
     else if (route.name === 'tree') body = viewTree(route);
     else body = viewOverview(route);

@@ -132,6 +132,21 @@ export function readTwoHomesInspectionRun(userId: string): TwoHomesInspectionRun
   return report ? toRun(report) : undefined;
 }
 
+/** 夜间总控台的巡检明细读法：id 前缀与 sweep findingKeys 对齐。 */
+export function twoHomesInboxEntries(userId: string): Array<{
+  id: string; kind: 'inspection_finding'; title: string;
+  findingCategory: TwoHomesInspectionRunFinding['category']; assetIds: string[];
+}> {
+  const report = readTwoHomesInspectionReport(userId);
+  return (report?.issues ?? []).filter((row) => row.status === 'open').map((row) => ({
+    id: `inspection:two-homes:${row.key}`,
+    kind: 'inspection_finding' as const,
+    title: row.summary,
+    findingCategory: runCategory(row.kind),
+    assetIds: issueAssetIds(row.key),
+  }));
+}
+
 function skillExists(uid: string, skillId: string): boolean {
   try { return fs.statSync(path.join(userSkillsDir(uid), skillId, 'SKILL.md')).isFile(); } catch { return false; }
 }

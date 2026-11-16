@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * 按需 loader 读取失败保留 stale，使显式重试可以再次请求。
- * loadDeletedAssets / loadInspection / loadCleanupReports 成功后恢复缓存；
- * 巡检与报告失败还须记 failed，避免通知循环自动重试，改由 force 重试。
+ * loadDeletedAssets 成功后恢复缓存；失败保留 stale，使显式重试可以再次请求。
  */
 
 const globalScope = globalThis as unknown as Record<string, unknown>;
@@ -26,8 +25,6 @@ const NS = (() => {
   require('../../src/renderer/modules/cognition-assets/core.js');
   return stub as unknown as {
     store: Record<string, unknown>;
-    loadInspection: (force?: boolean) => Promise<void>;
-    loadCleanupReports: (force?: boolean) => Promise<void>;
     actions: {
       loadDeletedAssets: () => Promise<void>;
     };
@@ -63,41 +60,4 @@ describe('按需 loader 失败置 stale', () => {
     expect(count('recall.assets.deleted.list')).toBe(settled); // 健康态缓存判重照旧
   });
 
-  it('loadInspection 失败保留未知标记，普通调用不循环，force 可恢复', async () => {
-    invokeImpl = async (channel) => ((channel === 'recall.inspection.settings' || channel === 'recall.inspection.list')
-      ? { ok: false, error: 'inspection unreadable', code: 'E_IO' }
-      : { ok: true });
-    NS.store.inspection = null;
-    ipcCounts.delete('recall.inspection.settings');
-    await NS.loadInspection();
-    await settle();
-    expect(NS.store.inspection).toMatchObject({ loading: false, stale: true });
-    await NS.loadInspection();
-    await settle();
-    expect(count('recall.inspection.settings')).toBe(1);
-    expect(NS.store.inspection).toMatchObject({ failed: true, stale: true });
-    invokeImpl = async () => ({ ok: true, settings: { enabled: true }, runs: [{ id: 'run-1' }] });
-    await NS.loadInspection(true);
-    expect(count('recall.inspection.settings')).toBe(2);
-    expect(NS.store.inspection).toMatchObject({ failed: false, stale: false, latestRun: { id: 'run-1' } });
-  });
-
-  it('loadCleanupReports 失败保留未知标记，普通调用不循环，force 可恢复', async () => {
-    invokeImpl = async (channel) => (channel === 'recall.cleanup.list'
-      ? { ok: false, error: 'cleanup reports unreadable', code: 'E_IO' }
-      : { ok: true });
-    NS.store.cleanupReports = null;
-    ipcCounts.delete('recall.cleanup.list');
-    await NS.loadCleanupReports();
-    await settle();
-    expect(NS.store.cleanupReports).toMatchObject({ loading: false, stale: true });
-    await NS.loadCleanupReports();
-    await settle();
-    expect(count('recall.cleanup.list')).toBe(1);
-    expect(NS.store.cleanupReports).toMatchObject({ failed: true, stale: true });
-    invokeImpl = async () => ({ ok: true, reports: [{ id: 'report-1' }] });
-    await NS.loadCleanupReports(true);
-    expect(count('recall.cleanup.list')).toBe(2);
-    expect(NS.store.cleanupReports).toMatchObject({ failed: false, stale: false, reports: [{ id: 'report-1' }] });
-  });
 });

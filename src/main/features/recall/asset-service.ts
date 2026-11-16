@@ -1609,15 +1609,10 @@ async function purgeAbilityAssetLocked(userId: string, assetId: string, input: A
   if (beforePurge?.status === 'purged') return resumePurgedAssetCascade(userId, assetId);
   if (!beforePurge) throw new Error('recall ability asset not found');
   const purgedStatement = String(beforePurge.statement || '').trim();
-  const purgedTitle = String(beforePurge.title || '').trim();
   const purgedOntologyRecordIds = ((beforePurge as RecallAbilityAssetRecord).ontologyRefs || [])
     .map(ref => ref.recordId).filter((id): id is string => typeof id === 'string' && id.length > 0);
   const { candidateTextHash } = await import('../personal_ontology_candidates');
   const purgedTextHash = purgedStatement ? candidateTextHash(purgedStatement) : undefined;
-  // Persist ownership while text is available; a failed write leaves the asset
-  // intact. Report writes share this transition lock through tombstoning.
-  const { linkCleanupReportsToAsset } = await import('./cleanup-report-service');
-  await linkCleanupReportsToAsset(userId, assetId, [purgedTitle, purgedStatement].filter(Boolean));
   const asset = await setStatus(userId, assetId, 'purged', input, () => ({
     title: '',
     statement: '',
@@ -1818,7 +1813,6 @@ async function sweepPurgedAssetRetainedCopies(userId: string, assetId: string): 
   if (scrubbedAudit > 0) {
     log.info(`purge cascade scrubbed legacy audit summaries assetId=${assetId} records=${scrubbedAudit}`);
   }
-  await sweepPurgedAssetReportCopies(userId, assetId);
 }
 
 /** Scrub ontology history, its sideline archives and the unified-store version
@@ -1945,23 +1939,6 @@ async function sweepPurgedAssetAudit(userId: string, assetId: string): Promise<n
   });
 }
 
-async function sweepPurgedAssetReportCopies(userId: string, assetId: string): Promise<void> {
-  // 报告/巡检台账不留正文——写入侧已改口径，存量残留（旧报告
-  // 引用了被清除资产的标题/正文）在此清成不可识别形式。失败上抛，由级联
-  // 的可重入通道（墓碑已落仍可重试）兜住，不吞错。
-  const { sweepPurgedAssetFromCleanupReports } = await import('./cleanup-report-service');
-  const sweptReports = await sweepPurgedAssetFromCleanupReports(
-    userId, assetId,
-  );
-  if (sweptReports > 0) {
-    log.info(`purge cascade redacted cleanup report entries assetId=${assetId} reports=${sweptReports}`);
-  }
-  const { sweepPurgedAssetFromInspectionRuns } = await import('./asset-inspection-service');
-  const sweptRuns = await sweepPurgedAssetFromInspectionRuns(userId, assetId);
-  if (sweptRuns > 0) {
-    log.info(`purge cascade redacted inspection findings assetId=${assetId} runs=${sweptRuns}`);
-  }
-}
 
 /** 启动期清扫已清除或已移出记录名下残留的版本流与投影冻结副本。
  * 版本流段：枚举版本流目录，只删除对应主记录为 purged 或已不存在的流。

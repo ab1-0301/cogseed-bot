@@ -718,19 +718,13 @@ async function runNightlyEvolutionPass(
           trigger: context.trigger,
           signal: context.controller.signal,
           onProgress: (progress) => {
-            const stock = progress.stock;
             const inspection = progress.inspection;
             const discovery = progress.discovery;
             let total = 0;
             let done = 0;
             let phase: NightlyRuntimeRecord['phase'] = 'conversations';
             let currentTitle = progress.phase === 'inventory' ? '正在清点会话' : '正在查看会话';
-            if (stock?.total) {
-              total = stock.total;
-              done = stock.checked;
-              phase = 'inspection';
-              currentTitle = `正在整理已有内容（${stock.checked}/${stock.total}）`;
-            } else if (inspection?.coverage) {
+            if (inspection?.coverage) {
               total = inspection.coverage.total;
               done = inspection.coverage.evaluated;
               phase = 'inspection';
@@ -746,26 +740,13 @@ async function runNightlyEvolutionPass(
             void writeRuntime(userId, runtimeRecord(userId, context, {
               running: true, total, done, phase, currentTitle,
             })).catch(() => undefined);
-            // Publish finished conversations and the live stock roll-up before
-            // the whole extraction stage settles, so the console never shows a
-            // long-running job with an empty result list.
+            // Publish finished conversations before the whole extraction stage
+            // settles, so the console never shows a long-running job with an
+            // empty result list.
             const at = new Date().toISOString();
             const liveItems = (progress.receipt?.items || [])
               .filter(item => item.conversationId || item.captureId)
               .map(item => extractionItemToRunItem(conversationItem(item, at)));
-            if (stock) {
-              const stockCandidates = [...new Set(stock.candidateIds || [])];
-              const stockDone = Number(stock.remaining) === 0;
-              if (stockCandidates.length || stockDone) liveItems.push({
-                stage: 'inspection',
-                title: stockCandidates.length ? `整理已有内容（${stockCandidates.length} 条建议）` : '整理已有内容',
-                outcome: stockCandidates.length ? 'awaiting_confirmation' : stockDone ? 'no_change' : 'deferred',
-                reasons: [],
-                targets: [],
-                at,
-                ...(stockCandidates.length ? { candidateIds: stockCandidates } : {}),
-              });
-            }
             const preserved = record.items.filter(item => stageOf(item) === 'evolution');
             record = {
               ...record,
@@ -975,9 +956,9 @@ export function nightlyWindowStatus(
 async function buildLastRunView(userId: string, record: NightlyLastRunRecord): Promise<NightlyLastRunView> {
   const run = typeof record.runId === 'string' ? await readNightlyRun(userId, record.runId).catch(() => null) : null;
   const rawItems = Array.isArray(run?.items) ? run.items : [];
-  // A historical stock item may reference suggestions that were ignored or
-  // replaced since. Only currently pending candidates belong to this run's
-  // review filter and suggestion count.
+  // Pending suggestions may have been ignored or replaced since. Only
+  // currently pending candidates belong to this run's review filter and
+  // suggestion count.
   const pendingIds = new Set((await listRecallCandidates(userId).catch(() => []))
     .filter(candidate => ['pending_review', 'deferred'].includes(candidate.status))
     .map(candidate => candidate.id));
@@ -985,15 +966,7 @@ async function buildLastRunView(userId: string, record: NightlyLastRunRecord): P
     if (!Array.isArray(item.candidateIds) || !item.candidateIds.length) return item;
     const candidateIds = [...new Set(item.candidateIds.map(String).filter(id => pendingIds.has(id)))];
     if (candidateIds.length === item.candidateIds.length) return item;
-    const stock = stageOf(item) === 'inspection' && String(item.title || '').startsWith('整理已有内容');
-    return {
-      ...item,
-      candidateIds,
-      ...(stock ? {
-        title: candidateIds.length ? `整理已有内容（${candidateIds.length} 条建议）` : '整理已有内容',
-        ...(candidateIds.length ? {} : { outcome: 'no_change' as const, reasons: ['stock_proposal_retired'] }),
-      } : {}),
-    };
+    return { ...item, candidateIds };
   });
   const counts: NightlyCounts = run?.counts ? { ...run.counts } : countsFromLastRun(record);
   if (items.length) {
