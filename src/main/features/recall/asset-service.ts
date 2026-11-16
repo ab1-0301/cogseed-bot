@@ -244,7 +244,7 @@ const ABILITY_ASSET_TYPES = new Set<RecallAbilityAssetRecord['type']>([
 
 /**
  * 删除保留期长度（天）：删除后 30 天内可恢复，也可立即彻底删除。
- * 到期由 asset-retention-service 自动删除内容和记录，之后不可恢复。
+ * 到期由旧资产保留期策略删除内容和记录，之后不可恢复。
  * 记录保存 deletedAt 而非计算后的到期时间，调整常量无需迁移数据。
  */
 export const ABILITY_ASSET_DELETION_RETENTION_DAYS = 30;
@@ -268,7 +268,7 @@ export function isWithinDeletionRetention(
 /** deletedAt 是否指向未来（时钟回拨/坏档迁移）：不可能的删除时刻
  *  不能作为「还能恢复」的依据——恢复侧按不在保留期内拒绝，等待真实时间
  *  追上或走人工处置。刻意不改 isWithinDeletionRetention 本身：清扫服务
- *  （asset-retention-service）以它为 false 判「已到期」，把未来时间戳折进
+ *  （旧资产保留期策略）以它为 false 判「已到期」，把未来时间戳折进
  *  去会让时间不明的记录被自动彻底清除——「时间不明 ≠ 已到期」。 */
 function hasFutureDeletedAt(
   asset: Pick<RecallAbilityAssetRecord, 'deletedAt'>,

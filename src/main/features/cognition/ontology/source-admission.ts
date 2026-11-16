@@ -3,6 +3,7 @@
  * share these checks; neither creates approval credentials while reading. */
 import { isDeepStrictEqual } from 'node:util';
 import { createAssetSourceAvailability } from '../../recall/asset-source-availability';
+import type { RecallAbilityAssetRecord } from '../../recall/candidate-service';
 import { readRecallCandidate } from '../../recall/candidate-service';
 import { verifyCandidateFormationForCommittedRead } from '../human-instruction-provenance';
 import { isCognitionSourceEnabled, cognitionSourceControlSnapshot } from '../../recall/source-control';
@@ -40,7 +41,9 @@ export async function assessOntologySources(userId: string, doc: OntologyDocumen
         const row = object ? objectToAssetRecord(userId, object)
           : alias ? legacyAssetAliasToAssetRecord(userId, alias, store) : undefined;
         if (!row) return 'disabled';
-        for (const ref of row.evidenceRefs) if (ref.taxonomyVersion === 2 && !await enabled(ref)) return 'disabled';
+        const raw = store.compatibility?.records?.['ability-assets']?.[id] as { evidenceRefs?: RecallAbilityAssetRecord['evidenceRefs'] } | undefined;
+        const evidenceRefs = raw?.evidenceRefs ?? row.evidenceRefs;
+        for (const ref of evidenceRefs) if (ref.taxonomyVersion === 2 && !await enabled(ref)) return 'disabled';
         return evaluateAssetRuntimeEligibility(row, { ...context, sourceAvailable: context.sourceAvailable !== false && await sourcesAvailable(row), operation: 'inspect' }).accessAllowed ? 'allowed' : 'disabled';
       } catch { return 'unavailable'; }
     })());

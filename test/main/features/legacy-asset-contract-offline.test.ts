@@ -30,7 +30,6 @@ const MUTATOR_ALLOWLIST = new Set([
   'src/main/ipc/index.ts',
   'src/main/features/recall/asset-service.ts',
   'src/main/features/recall/asset-approval-service.ts',
-  'src/main/features/recall/asset-retention-service.ts',
   'src/main/features/recall/cross-session-memory-assets.ts',
   'src/main/features/recall/automatic-formation-undo.ts',
   'src/main/features/recall/ability-tag-service.ts',

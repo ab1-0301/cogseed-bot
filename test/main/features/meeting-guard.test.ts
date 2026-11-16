@@ -245,7 +245,6 @@ const BOUNDARY_FILES: readonly string[] = [
   'src/main/features/recall/asset-service.ts',            // 008
   'src/main/features/recall/asset-approval-card.ts',      // 008
   'src/main/features/recall/asset-approval-service.ts',   // 008
-  'src/main/features/recall/asset-retention-service.ts',  // 008
   'src/main/features/recall/formal-assets/promotion.ts',  // 008
   'src/main/features/recall/context-projection.ts',       // 015 投影记录
   'src/main/features/recall/prompt-injection.ts',         // 008/015
