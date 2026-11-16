@@ -32,7 +32,7 @@ import type { RecallJsonRecord } from './types';
 import type { RecallAbilityAssetRecord } from './candidate-service';
 import type { AgentWakeRequest, WakeApproval } from '../p3394/types';
 import { approveWakeRequest, getWakeRequest } from '../p3394/wake-service';
-import { normalizeCognitionSourceRefs, type CognitionSourceRef } from './source-service';
+import { normalizeCognitionSourceRef, normalizeCognitionSourceRefs, type CognitionSourceRef } from './source-service';
 import { createAssetSourceAvailability } from './asset-source-availability';
 import {
   assetRuntimeBlockRule,
@@ -232,6 +232,13 @@ export interface ProjectionInput {
 
 
 export interface ProjectionSemanticOptions {
+  /**
+   * D02=A / D04=B: defer the AUTOMATIC Recall projection build for this turn.
+   * The in-loop knowledge query tools serve retrieval instead, so the first
+   * model dispatch is not blocked by a prefetch. User-confirmed/committed
+   * projections are explicit choices and are still assembled.
+   */
+  deferAutomaticRetrieval?: boolean;
   embedTexts?: (texts: string[]) => Promise<number[][]>;
   assessApplicability?: (message: string) => Promise<string>;
   /** Absolute hard floor (noise gate); default DEFAULT_MIN_MATCH_SCORE. */
@@ -781,7 +788,7 @@ function validateModelSelectionEvents(value: unknown): ModelSelectionEvent[] | u
   });
 }
 
-function asProjection(value: RecallJsonRecord): ContextProjectionRecord {
+function asProjection(value: RecallJsonRecord, preserveSourceBindings = false): ContextProjectionRecord {
   if (!Array.isArray(value.assetIds) || !Array.isArray(value.sourceRefs) || !Array.isArray(value.omittedRefs) || typeof value.taskRunId !== 'string' || typeof value.purpose !== 'string' || typeof value.authorization !== 'string' || typeof value.createdAt !== 'string') throw new Error('malformed context projection');
   if (value.projectId !== undefined && !safeId(value.projectId)) throw new Error('malformed context projection project id');
   if (value.workspaceId !== undefined && !safeId(value.workspaceId)) throw new Error('malformed context projection workspace id');
@@ -797,7 +804,11 @@ function asProjection(value: RecallJsonRecord): ContextProjectionRecord {
   const modelSelectedAssetIds = validateModelSelectedAssetIds(value.modelSelectedAssetIds);
   const modelSelectionEvents = validateModelSelectionEvents(value.modelSelectionEvents);
   const semanticaTrace = validateSemanticaTrace(value.semanticaTrace);
-  return { ...value, status: validateProjectionStatus(value.status), sourceRefs: normalizeCognitionSourceRefs(value.sourceRefs), ...(assetMatches ? { assetMatches } : {}), ...(assetVersions ? { assetVersions } : {}), ...(assetVersionSnapshots ? { assetVersionSnapshots } : {}),
+  return { ...value, status: validateProjectionStatus(value.status), sourceRefs: preserveSourceBindings ? value.sourceRefs.map(raw => {
+    const ref = normalizeCognitionSourceRef(raw);
+    if (!ref) throw new Error('malformed context projection source binding');
+    return ref;
+  }) : normalizeCognitionSourceRefs(value.sourceRefs), ...(assetMatches ? { assetMatches } : {}), ...(assetVersions ? { assetVersions } : {}), ...(assetVersionSnapshots ? { assetVersionSnapshots } : {}),
     ...(agentId ? { agentId } : {}), ...(roleId ? { roleId } : {}),
     ...(conversationKind ? { conversationKind } : {}), ...(fileKinds !== undefined ? { fileKinds } : {}),
     ...(modelSelectedAssetIds ? { modelSelectedAssetIds } : {}),
@@ -1900,10 +1911,12 @@ export async function reviseContextProjection(
   return asProjection(updated);
 }
 
-export async function readContextProjection(userId: string, projectionId: string): Promise<ContextProjectionRecord> {
+/** Formation admission must inspect every persisted binding before deduplication.
+ * Ordinary reads retain their historical normalization behavior. */
+export async function readContextProjection(userId: string, projectionId: string, options?: { preserveSourceBindings?: boolean }): Promise<ContextProjectionRecord> {
   const raw = await readRecallJsonRecord(userId, 'projections', projectionId);
   if (!raw) throw new Error('context projection not found');
-  return asProjection(raw);
+  return asProjection(raw, options?.preserveSourceBindings);
 }
 
 async function readContextProjections(userId: string): Promise<ContextProjectionRecord[]> {

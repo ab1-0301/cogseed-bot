@@ -8,6 +8,14 @@ import type { CogSeedAgentRuntimeFacade } from '../../../../src/main/features/co
 import type { RuntimeEventEnvelope } from '../../../../src/main/features/cogseed_runtime/protocol';
 import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
 
+// These controller fixtures exercise authority and routing, not retrieval quality.
+// Refuse embedding at the actual recall similarity choke point before imports.
+vi.mock('../../../../src/main/features/kb_embed', () => ({
+  embedQuery: vi.fn(async () => { throw new Error('embedding disabled in controller fixtures'); }),
+  embedTexts: vi.fn(async () => { throw new Error('embedding disabled in controller fixtures'); }),
+  closeEmbedder: vi.fn(),
+}));
+
 const USER = 'cogseed-controller-user';
 let tmpDir: string;
 let previousWorkspaceRoot: string | undefined;
@@ -64,6 +72,22 @@ async function settleWithin<T>(promise: Promise<T>, timeoutMs = 1_000): Promise<
   }
 }
 
+async function createCanonicalRuleRefs(recordId: string, title: string, body: string) {
+  const { commitOntologyCommand, readOntologyDocument } = await import('../../../../src/main/features/cognition/ontology/service');
+  const moduleId = `${recordId}-module`;
+  await commitOntologyCommand(USER, {
+    commandId: `${recordId}-seed`, expectedRevision: readOntologyDocument(USER).revision,
+    actions: [
+      { intent: 'create', recordId: moduleId, sourceLabel: 'Synthetic controller fixture confirmed by user',
+        record: { kind: 'module', name: title, description: '', scope: { kind: 'personal' } } },
+      { intent: 'create', recordId, sourceLabel: 'Synthetic controller fixture confirmed by user',
+        record: { kind: 'rule', moduleId, name: title, requirement: body,
+          strength: 'required', condition: null, effect: { kind: 'note' }, exception: '' } },
+    ],
+  });
+  return [{ groupId: moduleId, moduleId, recordId, versionPolicy: 'current' as const }];
+}
+
 async function createConversation(conversationId: string): Promise<void> {
   const chats = await import('../../../../src/main/features/chats');
   await chats.createConversation(USER, { conversationId, title: conversationId });
@@ -108,7 +132,7 @@ function runtimeFrom(events: RuntimeEventEnvelope[]): CogSeedAgentRuntimeFacade 
     async *run(_userId: string, input: unknown, opts?: { signal?: AbortSignal | null; allowedRoots?: readonly string[] }) {
       inputs.push(input);
       options.push(opts);
-      for (const event of events) yield event;
+      for (const event of events) yield { ...event, runtime_session_id: (input as any).runtime_session_id };
     },
     async shutdown() {},
   } as CogSeedAgentRuntimeFacade & { inputs: unknown[]; options: unknown[] };
@@ -1386,7 +1410,7 @@ describe('CogSeed Runtime controller', () => {
         this.inputs.push(input);
         runs += 1;
         if (runs === 1) throw new Error('worker crashed');
-        yield { type: 'result', request_id: 'req-retry', runtime_session_id: 'mruntime-retry', status: 'completed', text: 'retried' };
+        yield { type: 'result', request_id: input.request_id, runtime_session_id: input.runtime_session_id, status: 'completed', text: 'retried' };
       },
       async shutdown() {},
     };
@@ -1632,7 +1656,7 @@ describe('CogSeed Runtime controller', () => {
         this.inputs.push(input);
         runs += 1;
         if (runs === 1) throw new Error('worker crashed');
-        yield { type: 'result', request_id: 'req-resume', runtime_session_id: 'mruntime-resume', status: 'completed', text: 'continued' };
+        yield { type: 'result', request_id: input.request_id, runtime_session_id: input.runtime_session_id, status: 'completed', text: 'continued' };
       },
       async shutdown() {},
     };
@@ -2556,9 +2580,9 @@ describe('CogSeed Runtime controller', () => {
     expect(runs).toBe(2);
   });
 
-  it('injects confirmed recall assets into the runtime context when a conversation is bound (M-1 / Decision 2)', async () => {
-    // Seed a confirmed projection for the conversation, exactly like the
-    // recall prompt-injection tests do.
+  it.each([true, false])('injects confirmed recall assets into the runtime context when a conversation is bound (M-1 / Decision 2), canonical authority=%s', async (hasAuthority) => {
+    // Bind the compatibility citation to real canonical authority; absence must
+    // omit the asset rather than resurrect the legacy body.
     const [candidates, refs, projection, storage, layout] = await Promise.all([
       import('../../../../src/main/features/recall/candidate-service'),
       import('../../../../src/main/features/recall/workspace-refs'),
@@ -2574,19 +2598,10 @@ describe('CogSeed Runtime controller', () => {
       suggestedScope: 'review,project',
       sourceRefs: [{ kind: 'execution', id: 'exec-m1' }],
     });
-    const asset = await candidates.promoteRecallCandidate(USER, candidate.id, { actor: 'user' });
-    // 注入只认本体记录；给资产补一条同源本体规则，否则会在 guidance 层被跳过。
-    const ontology = await import('../../../../src/main/features/cognition/ontology/service');
-    const recallStore = await import('../../../../src/main/features/recall/store');
-    await ontology.commitOntologyCommand(USER, { commandId: 'm1-rule', expectedRevision: ontology.readOntologyDocument(USER).revision, actions: [
-      { intent: 'create', recordId: 'mod-m1', sourceLabel: 'seed',
-        record: { kind: 'module', name: 'Runtime 复用模块', description: '', scope: { kind: 'personal' } } },
-      { intent: 'create', recordId: 'rule-m1', sourceLabel: 'seed',
-        record: { kind: 'rule', moduleId: 'mod-m1', name: 'Runtime 复用规则', requirement: candidate.judgment, strength: 'required', condition: null, effect: { kind: 'note' }, exception: '' } },
-    ] });
-    await recallStore.updateRecallJsonRecord(USER, 'ability-assets', asset.asset.id, row => row ? {
-      ...row, ontologyRefs: [{ groupId: 'mod-m1', moduleId: 'mod-m1', recordId: 'rule-m1', versionPolicy: 'current' }],
-    } : row);
+const ontologyRefs = hasAuthority
+      ? await createCanonicalRuleRefs('m1-rule', 'Runtime boundary decision log', 'Canonical rule: keep runtime boundaries explicit before changing them.')
+      : undefined;
+    const asset = await candidates.promoteRecallCandidate(USER, candidate.id, { actor: 'user', ontologyRefs });
     await refs.addWorkspaceAssetReference(USER, { assetId: asset.asset.id, workspaceId: 'workspace-m1', scope: 'review' });
     const preview = await projection.previewContextProjection(USER, {
       taskRunId: 'task-m1', workspaceId: 'workspace-m1', purpose: 'review',
@@ -2615,8 +2630,15 @@ describe('CogSeed Runtime controller', () => {
       expect(runtime.inputs).toHaveLength(1);
       const context = (runtime.inputs[0] as { context?: Array<{ type: string; content: string }> }).context ?? [];
       const assetItem = context.find((item) => item.type === 'text' && item.content.includes('<confirmed-ability-assets>'));
-      expect(assetItem).toBeDefined();
-      expect(assetItem!.content).toContain('Runtime boundary decision log');
+      if (hasAuthority) {
+        expect(assetItem).toBeDefined();
+        expect(assetItem!.content).toContain('Runtime boundary decision log');
+        expect(assetItem!.content).toContain('Canonical rule: keep runtime boundaries explicit');
+        expect(assetItem!.content).toContain('m1-rule');
+      } else {
+        expect(assetItem).toBeUndefined();
+        expect(context.some(item => item.content.includes('Keep runtime boundaries explicit before changing them.'))).toBe(false);
+      }
     });
   });
 
@@ -2649,7 +2671,9 @@ describe('CogSeed Runtime controller', () => {
       suggestedScope: 'project,review',
       sourceRefs: [{ kind: 'execution', id: 'exec-dispatched-asset' }],
     });
-    const promoted = await candidates.promoteRecallCandidate(USER, candidate.id, { actor: 'user' });
+    const ontologyRefs = await createCanonicalRuleRefs('dispatched-rule', 'Implementation report acceptance criteria',
+      'Always include the acceptance criteria in the implementation report.');
+    const promoted = await candidates.promoteRecallCandidate(USER, candidate.id, { actor: 'user', ontologyRefs });
     const runtime = runtimeFrom([
       { type: 'result', request_id: 'req-dispatched-asset', runtime_session_id: 'mruntime-dispatched-asset', status: 'completed', text: 'done' },
     ]);
@@ -2763,4 +2787,223 @@ describe('CogSeed Runtime controller', () => {
       allowedRoots: expect.arrayContaining([workingDir, attachment]),
     });
   });
+});
+
+describe('milestone terminal root contracts', () => {
+  it.each(['preexisting', 'joined', 'changed', 'plain', 'written', 'failed-write', 'write-then-change'] as const)('terminal evidence: %s', async mode => {
+    const requestId = `req-milestone-${mode}`;
+    const workingDir = path.join(tmpDir, 'work'); fs.mkdirSync(workingDir);
+    fs.writeFileSync(path.join(workingDir, 'a.txt'), 'old');
+    const evidence = await import('../../../../src/main/features/cogseed_backend/milestone-evidence');
+    const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
+    const projected: any[] = [];
+    const runtime = {
+      async *run(_userId: string, input: any) {
+        const runtimeSessionId = input.runtime_session_id;
+        if (mode === 'written' || mode === 'failed-write' || mode === 'write-then-change') {
+          yield { type: 'event', request_id: requestId, runtime_session_id: runtimeSessionId, status: 'running',
+            metadata: { kernel_event: 'tool_call', id: 'write-1', name: 'write_file', arguments: { path: 'a.txt', content: 'old' } } };
+          if (mode !== 'failed-write') fs.writeFileSync(path.join(workingDir, 'a.txt'), 'old');
+          yield { type: 'event', request_id: requestId, runtime_session_id: runtimeSessionId, status: 'running',
+            metadata: { kernel_event: 'tool_result', id: 'write-1', name: 'write_file', isError: mode === 'failed-write' } };
+          if (mode === 'write-then-change') fs.writeFileSync(path.join(workingDir, 'a.txt'), 'new');
+        }
+        if (mode === 'joined') {
+          await evidence.applyMilestoneEvidence(USER, requestId, { joinedTasks: [{
+            taskId: 'cogseed-task-child', status: 'completed', updatedAt: '2026-11-11T00:00:00Z',
+            structured: { status: 'completed', summary: 'done', files: [], openQuestions: [] },
+          }] });
+        } else if (mode === 'changed') {
+          await evidence.applyMilestoneEvidence(USER, requestId, { files: ['a.txt'] });
+          fs.writeFileSync(path.join(workingDir, 'a.txt'), 'new');
+        }
+        yield { type: 'result', request_id: requestId, runtime_session_id: runtimeSessionId, status: 'completed', text: 'Finished.' };
+      },
+      async shutdown() {},
+    };
+    const controller = trackController(createCogSeedRuntimeController({ runtime, projectTaskEvent: vi.fn(async (input: any) => { projected.push(input); }) } as any));
+    const task = await controller.startCogSeedTask(USER, {
+      requestId, task: 'Check host evidence.', workingDir,
+      ...(mode === 'plain' ? {} : { milestones: [{ id: 'm', goal: 'complete', requiredEvidence: [mode === 'joined' ? 'join:cogseed-task-child' : 'a.txt'] }] }),
+    });
+    const expectedStatus = mode === 'joined' || mode === 'plain' || mode === 'written' ? 'completed' : 'failed';
+    await eventually(async () => {
+      await expect(tasks.readCogSeedTask(USER, task.taskId)).resolves.toMatchObject({ status: expectedStatus });
+      await expect(controller.runtimeStatus()).resolves.toMatchObject({ activeTaskCount: 0 });
+    });
+    const stored = await tasks.readCogSeedTask(USER, task.taskId);
+    if (expectedStatus === 'failed') {
+      expect(stored?.errorCode).toBe('milestone_evidence_missing');
+      expect(projected.some(item => item.event.type === 'task.completed')).toBe(false);
+    } else if (mode === 'joined') {
+      expect(stored?.milestones?.[0].receipts?.[0]).toMatchObject({ kind: 'join', evidenceId: 'join:cogseed-task-child' });
+      // An idempotent create compares the declaration, not mutable receipt state.
+      await expect(tasks.createCogSeedTask(USER, { requestId, task: 'Check host evidence.', workingDir,
+        milestones: [{ id: 'm', goal: 'complete', requiredEvidence: ['join:cogseed-task-child'] }] })).resolves.toBeTruthy();
+    }
+  });
+});
+
+describe('budget error reply terminal contract', () => {
+  it.each(['tool_call_limit', 'incomplete'])('retains the partial reply with failed status for %s', async code => {
+    const requestId = `req-budget-reply-${code}`;
+    const conversationId = `cid-budget-reply-${code}`;
+    await createConversation(conversationId);
+    const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
+    const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const { cogseedResultDeliveryStore } = await import('../../../../src/main/features/cogseed_backend/result-delivery-store');
+    const save = vi.spyOn(cogseedResultDeliveryStore, 'save');
+    const project = vi.fn(async () => 'projected');
+    const reply = 'Partial result: a.txt was written; b.txt remains unfinished.';
+    const runtime = runtimeFrom([{ type: 'error', request_id: requestId, runtime_session_id: 'mruntime-budget-reply',
+      status: 'failed', error: 'Tool budget exhausted.', metadata: { code, incomplete: true, reply } }]);
+    const controller = trackController(createCogSeedRuntimeController({ runtime, projectTaskEvent: project } as any));
+    try {
+      const task = await controller.startCogSeedTask(USER, { requestId, task: 'Preserve partial work.', conversationId, agentId: 'budget-agent' });
+      await eventually(async () => {
+        await expect(tasks.readCogSeedTask(USER, task.taskId)).resolves.toMatchObject({ status: 'failed', errorCode: code, resultDeliveryState: 'delivered' });
+        await expect(controller.runtimeStatus()).resolves.toMatchObject({ activeTaskCount: 0 });
+      });
+      const terminal = { type: 'task.failed', payload: expect.objectContaining({ code, incomplete: true, reply }) };
+      expect(save).toHaveBeenCalledWith(USER, expect.objectContaining({ event: expect.objectContaining(terminal) }));
+      expect(project.mock.calls.some(args => (args as any)[0].event.type === 'task.completed')).toBe(false);
+      expect(project).toHaveBeenCalledWith(expect.objectContaining({ event: expect.objectContaining(terminal) }));
+    } finally { save.mockRestore(); }
+  });
+});
+
+describe('milestone replay and failure recovery', () => {
+  it.each(['replay', 'pending-overwrite', 'normal-duplicates', 'new-call', 'foreign-request', 'foreign-session', 'failed-then-replay', 'orphan-result'] as const)(
+    'consumes write identity once while forwarding tool frames: %s', async mode => {
+      const requestId = `req-milestone-replay-${mode}`;
+      const conversationId = `cid-milestone-replay-${mode}`;
+      await createConversation(conversationId);
+      const workingDir = path.join(tmpDir, 'work');
+      fs.mkdirSync(workingDir);
+      const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+      const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
+      const projected: any[] = [];
+      let emittedCalls = 0;
+      let emittedResults = 0;
+      const runtime = {
+        async *run(_userId: string, input: any) {
+          const frame = (kind: 'tool_call' | 'tool_result', overrides: any = {}, metadata: any = {}) => {
+            if (kind === 'tool_call') emittedCalls++; else emittedResults++;
+            return { type: 'event', request_id: requestId, runtime_session_id: input.runtime_session_id, status: 'running',
+              ...overrides, metadata: { kernel_event: kind, id: 'write-1', name: 'write_file',
+                ...(kind === 'tool_call' ? { arguments: { path: 'a.txt' } } : { isError: false }), ...metadata } };
+          };
+          if (mode === 'orphan-result') yield frame('tool_result');
+          yield frame('tool_call');
+          if (mode === 'pending-overwrite') yield frame('tool_call', {}, { arguments: { path: 'b.txt' } });
+          if (mode === 'normal-duplicates') yield frame('tool_call');
+          if (mode === 'foreign-request' || mode === 'foreign-session') {
+            const foreign = mode === 'foreign-request' ? { request_id: 'req-foreign' } : { runtime_session_id: 'mruntime-foreign' };
+            yield frame('tool_call', foreign, { arguments: { path: 'b.txt' } });
+            yield frame('tool_result', foreign);
+          }
+          fs.writeFileSync(path.join(workingDir, 'a.txt'), 'written by this call');
+          yield frame('tool_result', {}, { isError: mode === 'failed-then-replay' });
+          if (mode === 'normal-duplicates') yield frame('tool_result');
+          if (mode === 'replay' || mode === 'failed-then-replay' || mode === 'new-call') {
+            fs.writeFileSync(path.join(workingDir, 'a.txt'), 'externally changed');
+            const metadata = mode === 'new-call' ? { id: 'write-2' } : {};
+            yield frame('tool_call', {}, metadata);
+            if (mode === 'new-call') fs.writeFileSync(path.join(workingDir, 'a.txt'), 'written again by a new call');
+            yield frame('tool_result', {}, metadata);
+          }
+          yield { type: 'result', request_id: requestId, runtime_session_id: input.runtime_session_id, status: 'completed', text: 'Finished.' };
+        },
+        async shutdown() {},
+      };
+      const controller = trackController(createCogSeedRuntimeController({ runtime,
+        projectTaskEvent: vi.fn(async (input: any) => { projected.push(input); return 'projected'; }) } as any));
+      const task = await controller.startCogSeedTask(USER, { requestId, task: 'Verify write identity.', workingDir, conversationId, agentId: 'milestone-agent',
+        milestones: [{ id: 'm', goal: 'deliver', requiredEvidence: ['a.txt'] }] });
+      await controller.waitForTaskTurn(USER, task.taskId);
+      const rejected = ['replay', 'failed-then-replay', 'orphan-result'].includes(mode);
+      await expect(tasks.readCogSeedTask(USER, task.taskId)).resolves.toMatchObject({ status: rejected ? 'failed' : 'completed' });
+      // Foreign frames are dropped before every consumer. They cannot add
+      // milestone evidence OR appear as this host execution's UI activity.
+      const foreignPairs = mode === 'foreign-request' || mode === 'foreign-session' ? 1 : 0;
+      expect(projected.filter(item => item.event.type === 'tool.started')).toHaveLength(emittedCalls - foreignPairs);
+      expect(projected.filter(item => item.event.type === 'tool.finished')).toHaveLength(emittedResults - foreignPairs);
+    },
+  );
+
+  it.each(['throw', 'dropped'] as const)('retains missing-evidence failure and retries delivery after %s', async mode => {
+    const requestId = `req-milestone-delivery-${mode}`;
+    const conversationId = `cid-milestone-delivery-${mode}`;
+    await createConversation(conversationId);
+    const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const { cogseedResultDeliveryStore } = await import('../../../../src/main/features/cogseed_backend/result-delivery-store');
+    const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
+    let available = false;
+    const projectTaskEvent = vi.fn(async (input: any) => {
+      if (input.event.type === 'task.failed' && !available) {
+        if (mode === 'throw') throw new Error('writeback unavailable');
+        return 'dropped';
+      }
+      return 'projected';
+    });
+    const runtime = runtimeFrom([{ type: 'result', request_id: requestId, runtime_session_id: 'mruntime-milestone-delivery', status: 'completed', text: 'Finished.' }]);
+    const controller = trackController(createCogSeedRuntimeController({ runtime, projectTaskEvent } as any));
+    const task = await controller.startCogSeedTask(USER, { requestId, task: 'Deliver verified files.', conversationId, agentId: 'milestone-agent', workingDir: tmpDir,
+      milestones: [{ id: 'm', goal: 'deliver', requiredEvidence: ['a.txt', `${'missing/'.repeat(300)}b.txt`] }] });
+    await controller.waitForTaskTurn(USER, task.taskId);
+    await expect(tasks.readCogSeedTask(USER, task.taskId)).resolves.toMatchObject({ status: 'failed', errorCode: 'milestone_evidence_missing', resultDeliveryState: 'pending-recovery' });
+    const pending = await cogseedResultDeliveryStore.read(USER, task.executionId!);
+    expect(pending?.event).toMatchObject({ eventId: `cogseed-event-terminal-${task.taskId}`, type: 'task.failed',
+      payload: { code: 'milestone_evidence_missing', error: expect.stringContaining('m: a.txt'), missing: [{ milestoneId: 'm', missing: expect.arrayContaining(['a.txt']) }] } });
+    expect(String(pending?.event.payload.error).length).toBeLessThanOrEqual(2000);
+    available = true;
+    await expect(controller.retryCogSeedResultDelivery(USER, task.taskId)).resolves.toMatchObject({ status: 'failed', resultDeliveryState: 'delivered' });
+    await expect(controller.retryCogSeedResultDelivery(USER, task.taskId)).resolves.toMatchObject({ status: 'failed', resultDeliveryState: 'delivered' });
+    await expect(cogseedResultDeliveryStore.read(USER, task.executionId!)).resolves.toBeNull();
+    expect(projectTaskEvent.mock.calls.filter(([input]) => input.event.type === 'task.failed')).toHaveLength(2);
+    expect(projectTaskEvent.mock.calls.some(([input]) => input.event.type === 'task.completed')).toBe(false);
+  });
+
+  it('keeps missing-evidence failure recoverable when terminal retention fails', async () => {
+    const requestId = 'req-milestone-retention-failure';
+    await createConversation('cid-milestone-retention-failure');
+    const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const { cogseedResultDeliveryStore } = await import('../../../../src/main/features/cogseed_backend/result-delivery-store');
+    const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
+    const save = vi.fn(async () => { throw new Error('disk unavailable'); });
+    const projectTaskEvent = vi.fn(async () => 'projected');
+    const controller = trackController(createCogSeedRuntimeController({
+      runtime: runtimeFrom([{ type: 'result', request_id: requestId, runtime_session_id: 'mruntime-retention', status: 'completed', text: 'Finished.' }]),
+      projectTaskEvent, resultDeliveryStore: { ...cogseedResultDeliveryStore, save },
+    } as any));
+    const task = await controller.startCogSeedTask(USER, { requestId, task: 'Retain before failing.', conversationId: 'cid-milestone-retention-failure', agentId: 'milestone-agent', workingDir: tmpDir,
+      milestones: [{ id: 'm', goal: 'deliver', requiredEvidence: ['a.txt'] }] });
+    await controller.waitForTaskTurn(USER, task.taskId);
+    await expect(tasks.readCogSeedTask(USER, task.taskId)).resolves.toMatchObject({ status: 'recoverable', errorCode: 'result_retention_failed' });
+    expect(save).toHaveBeenCalledOnce();
+    expect(projectTaskEvent.mock.calls.some(args => (args as any)[0].event.type === 'task.failed')).toBe(false);
+  });
+
+  it.each(['<commander-result status="waiting_input" />', '<plan-interaction status="open" />'])(
+    'preserves waiting before checking missing milestones: %s', async marker => {
+      const requestId = 'req-milestone-waiting';
+      const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+      const { cogseedResultDeliveryStore } = await import('../../../../src/main/features/cogseed_backend/result-delivery-store');
+      const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
+      const save = vi.fn(cogseedResultDeliveryStore.save);
+      const projectTaskEvent = vi.fn(async () => 'projected');
+      const controller = trackController(createCogSeedRuntimeController({
+        runtime: runtimeFrom([{ type: 'result', request_id: requestId, runtime_session_id: 'mruntime-waiting', status: 'completed', text: `Please confirm.\n${marker}` }]),
+        projectTaskEvent, resultDeliveryStore: { ...cogseedResultDeliveryStore, save },
+      } as any));
+      const task = await controller.startCogSeedTask(USER, { requestId, task: 'Ask before proceeding.', workingDir: tmpDir,
+        conversationId: 'cid-milestone-waiting', agentId: 'milestone-agent',
+        milestones: [{ id: 'm', goal: 'deliver', requiredEvidence: ['a.txt'] }] });
+      await controller.waitForTaskTurn(USER, task.taskId);
+      await expect(tasks.readCogSeedTask(USER, task.taskId)).resolves.toMatchObject({ status: 'waiting_user' });
+      expect(save).not.toHaveBeenCalled();
+      expect(projectTaskEvent.mock.calls.some(args => (args as any)[0].event.type === 'task.failed')).toBe(false);
+    },
+  );
 });

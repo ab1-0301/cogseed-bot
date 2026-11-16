@@ -1248,22 +1248,6 @@
     return entry ? T(entry[0], entry[1]) : '';
   };
 
-  /* 多条关联内容归并的逐条原因（主进程返回稳定码）。合并/重判都是可重试的
-   * 写动作，原因必须逐条说清，不能只报一句"失败"。 */
-  const RELATED_MERGE_REASON_TEXTS = {
-    not_found: ['cognition.formation_related_reason_not_found', '这条内容已经不在了'],
-    not_mutable: ['cognition.formation_related_reason_not_mutable', '这条内容当前不在生效状态'],
-    already_merged: ['cognition.formation_related_reason_already_merged', '这条内容已经并入其他条目'],
-    type_mismatch: ['cognition.formation_related_reason_type_mismatch', '内容类型不一致'],
-    boundary_mismatch: ['cognition.formation_related_reason_boundary_mismatch', '作用范围或使用授权不一致'],
-    version_conflict: ['cognition.formation_related_reason_version_conflict', '判断后内容已有新版本'],
-    merge_failed: ['cognition.formation_related_reason_merge_failed', '合并没有完成'],
-  };
-  NS.relatedMergeReasonText = function relatedMergeReasonText(reason) {
-    const entry = RELATED_MERGE_REASON_TEXTS[String(reason || '')];
-    return entry ? T(entry[0], entry[1]) : T('cognition.formation_related_reason_unknown', '当前无法合并');
-  };
-
   /** 把 IPC 失败体（{code, error, blockRule, promotionReasons}）翻成给用户看的话。 */
   NS.recallErrorText = function recallErrorText(result) {
     const code = String((result && result.code) || '');
@@ -2059,13 +2043,27 @@
       await loadBlocks(['inbox', 'assets', 'candidates'], true);
       return result;
     },
+    async reloadNightlySettings() { await loadBlocks(['nightly'], true); },
     async updateNightlySettings(patch, options = {}) {
       const result = await api.call('kstar.nightly.settings.update', patch);
+      const kstarFields = ['kstarDraftsEnabled', 'kstarDraftDailyLimit']
+        .filter(key => Object.prototype.hasOwnProperty.call(patch, key));
+      if (kstarFields.some(key => result?.settings?.[key] !== patch[key])) {
+        throw new Error(T('cognition.settings_kstar_save_failed', 'Save was not confirmed. Your input is kept; retry to confirm the saved setting.'));
+      }
       if (Array.isArray(patch.modelCandidates) && JSON.stringify(result?.settings?.modelCandidates) !== JSON.stringify(patch.modelCandidates)) {
         throw new Error(T('cognition.settings_nightly_model_save_error', '未能保存模型列表，请重试。'));
       }
-      if (store.nightly) store.nightly = { ...store.nightly, settings: result.settings, modelSelection: result.modelSelection };
+      // A confirmed draft save supersedes status reads already in flight, including late failures.
+      if (kstarFields.length) beginBlockRead('nightly');
+      if (store.nightly) store.nightly = {
+        ...store.nightly,
+        settings: { ...store.nightly.settings, ...result.settings },
+        ...(result.modelSelection === undefined ? {} : { modelSelection: result.modelSelection }),
+      };
       if (!options?.silent) toast(T('common.saved', '已保存'));
+      // Draft-only saves use their validated receipt without reloading unrelated state.
+      if (kstarFields.length && kstarFields.length === Object.keys(patch).length) { NS.notify(); return; }
       await loadBlocks(['nightly'], true);
     },
     async stopNightlyRun() {

@@ -28,6 +28,12 @@ export interface RuntimeRoundMetric {
   prompt_chars: number;
   tool_calls: number;
   model_ms: number;
+  /** Local diagnostic: stable prefix identity for this scope (D07/WP6). */
+  prompt_prefix_digest?: string;
+  /** Attempts used by this round (retries included, D10/WP10). */
+  model_attempts?: number;
+  attempt?: number;
+  phase?: 'execution' | 'wrapup';
   input_tokens?: number;
   cache_read_tokens?: number;
   cache_write_tokens?: number;
@@ -62,6 +68,46 @@ export async function appendRuntimeRoundMetric(uid: string, metric: RuntimeRound
   } catch (error) {
     log.warn('runtime metric append failed', { error: (error as Error)?.message });
   }
+}
+
+/**
+ * One compact line per finished runtime run: phase elapsed times, durations,
+ * counters and reported usage. Same rule as the round/tool metrics — ids,
+ * counts and durations only, never prompt or tool content.
+ */
+export interface RuntimeExecutionMetric {
+  kind: 'execution';
+  request_id: string;
+  runtime_session_id: string;
+  trace_id?: string;
+  execution_route: 'legacy' | 'joint-v1';
+  phase_elapsed_ms: Record<string, number>;
+  model_wait_ms: number;
+  sum_tool_span_ms: number;
+  tool_gap_ms: number;
+  total_ms: number;
+  foreground_model_requests: number;
+  background_model_requests: number;
+  model_retries: number;
+  /** Actual model invocations, including failed attempts and retries. */
+  model_attempts?: number;
+  tool_calls: number;
+  tool_errors: number;
+  tool_rejections: number;
+  /** null = no production collector recorded reuse (unknown, not zero). */
+  reuse_adoptions: number | null;
+  max_concurrent_tools: number;
+  usage_reported: boolean;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  created_at: string;
+}
+
+/** Best-effort, like every other metric: timing must never fail a run. */
+export async function appendRuntimeExecutionMetric(uid: string, metric: RuntimeExecutionMetric): Promise<void> {
+  await appendRuntimeRoundMetric(uid, metric as unknown as RuntimeRoundMetric);
 }
 
 /** One tool span per executed call, appended to the same metrics file. */

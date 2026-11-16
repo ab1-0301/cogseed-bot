@@ -378,6 +378,12 @@ describe('KSTAR review inference', () => {
     expect(result.review.knowledgeAudit).toMatchObject({ status: 'partial', ontologyMissing: [{ id: 'rule-a' }] });
     const message = JSON.parse(runModel.mock.calls[0][0].message);
     expect(message.knowledgeAudit).toMatchObject({ status: 'partial', ontologyMissing: [{ id: 'rule-a' }] });
+    const { auditKstarKnowledge } = await import('../../../../src/main/features/kstar/knowledge-audit');
+    expect(auditKstarKnowledge).toHaveBeenLastCalledWith('user-a', ['run-a'], forecast.knowledge,
+      expect.objectContaining({ episodeId: 'kse-run-a', conversationId: 'cid-a' }));
+    expect(runModel.mock.calls[0][0].systemPrompt).toContain('it is not proof the skill was never read');
+    expect(runModel.mock.calls[0][0].systemPrompt).toContain('Semantic version numbers do not automatically match source digests');
+    expect(runModel.mock.calls[0][0].systemPrompt).toContain('Known cognition-reuse turns are a subset of the aggregate');
   });
 
 });

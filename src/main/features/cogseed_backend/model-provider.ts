@@ -5,6 +5,7 @@ import type {
   RuntimeModelUsage,
 } from '../cogseed_runtime/kernel/model-adapter';
 import { resolveCogSeedApiKeyProfile, type CogSeedProviderProfile } from './provider-profiles';
+import { anthropicSystemWithCache } from '../../util/prompt-prefix';
 
 export type CogSeedFetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -152,7 +153,8 @@ export function createCogSeedOpenAICompatibleProvider(
         ...(input.systemPrompt ? [{ role: 'system', content: input.systemPrompt }] : []),
         { role: 'user', content: input.message },
       ],
-      ...(profile.maxOutputTokens ? { max_tokens: profile.maxOutputTokens } : {}),
+      ...(input.maxOutputTokens ?? profile.maxOutputTokens
+        ? { max_tokens: input.maxOutputTokens ?? profile.maxOutputTokens } : {}),
       ...(input.tools.length ? {
         tools: input.tools.map((tool) => ({
           type: 'function',
@@ -249,8 +251,8 @@ export function createCogSeedAnthropicProvider(
     const payload = {
       model: profile.model,
       stream: true,
-      max_tokens: profile.maxOutputTokens ?? 8192,
-      ...(input.systemPrompt ? { system: input.systemPrompt } : {}),
+      max_tokens: input.maxOutputTokens ?? profile.maxOutputTokens ?? 8192,
+      ...anthropicSystemWithCache(input.systemPrompt, profile.cacheMode),
       messages: [{ role: 'user', content: input.message }],
       ...(input.tools.length ? {
         tools: input.tools.map((tool) => ({
@@ -418,7 +420,8 @@ export function createCogSeedGeminiProvider(
           })),
         }],
       } : {}),
-      ...(profile.maxOutputTokens ? { generationConfig: { maxOutputTokens: profile.maxOutputTokens } } : {}),
+      ...(input.maxOutputTokens ?? profile.maxOutputTokens
+        ? { generationConfig: { maxOutputTokens: input.maxOutputTokens ?? profile.maxOutputTokens } } : {}),
     };
     const response = await fetchImpl(geminiStreamUrl(profile.baseUrl, profile.model), {
       method: 'POST',
@@ -518,7 +521,8 @@ export function createCogSeedOpenAIResponsesProvider(
       store: false,
       input: [{ role: 'user', content: input.message }],
       ...(input.systemPrompt ? { instructions: input.systemPrompt } : {}),
-      ...(profile.maxOutputTokens ? { max_output_tokens: profile.maxOutputTokens } : {}),
+      ...(input.maxOutputTokens ?? profile.maxOutputTokens
+        ? { max_output_tokens: input.maxOutputTokens ?? profile.maxOutputTokens } : {}),
       ...(input.tools.length ? {
         tools: input.tools.map((tool) => ({
           type: 'function',

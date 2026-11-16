@@ -150,6 +150,9 @@ export interface RecallTurnPromptContext {
   /** committed 基线装配失败、本轮已回退自动投影时的知识边界错误码。
    *  调用方可据此记账或提示用户「本轮未使用已确认投影」；未降级时不存在。 */
   committedFallbackReason?: RecallCommittedFallbackReason;
+  /** joint-v1：本轮按 D02=A 推迟了自动检索预取，改由环内查询工具取数。
+   *  调用方据此记账/追踪，不改变任何权限语义。 */
+  deferredAutomaticRetrieval?: true;
 }
 
 // <asset-context> 统一呈现授权资产、个人背景和目录，保留各通道的准入与回执语义。
@@ -682,7 +685,7 @@ async function buildPromptContextForCommittedProjection(
 ): Promise<RecallTurnPromptContext> {
   const projectionId = input.committedProjectionId!;
   const { ontologyRecordIdForAsset } = await import('./standing-preference-guidance');
-  const personalAssets = listCognitionAssetRecords(userId).filter((asset) => asset.type === 'personal');
+  const personalAssets = (await listCognitionAssetRecords(userId)).filter((asset) => asset.type === 'personal');
   const readablePersonalAssets = await filterRecallAssetsForDefaultInjection(userId, personalAssets, {
     ...(input.agentId ? { agentId: input.agentId } : {}),
     ...(input.roleId ? { roleId: input.roleId } : {}),
@@ -953,6 +956,20 @@ export async function buildConfirmedProjectionPromptBlock(userId: string, cid: s
   return (await buildPromptContextForProjections(userId, projections)).promptBlock;
 }
 
+/**
+ * Test seam for the automatic-projection builder. Production always uses the
+ * real builder; tests need to prove that a deferred turn never awaits a slow
+ * prefetch (FK-01) without a live model or embeddings.
+ */
+type AutomaticProjectionBuilder = typeof createAutomaticContextProjection;
+let _automaticProjectionBuilderForTest: AutomaticProjectionBuilder | null = null;
+
+export function _setAutomaticProjectionBuilderForTest(
+  builder: AutomaticProjectionBuilder | null,
+): void {
+  _automaticProjectionBuilderForTest = builder;
+}
+
 export async function buildRecallTurnPromptContext(
   userId: string,
   input: RecallTurnPromptInput,
@@ -1023,17 +1040,23 @@ export async function buildRecallTurnPromptContext(
   }
 
   try {
-    const automatic = await createAutomaticContextProjection(userId, {
-      taskRunId: input.taskRunId,
-      taskText: input.taskText,
-      ...(input.cid ? { conversationId: input.cid } : {}),
-      ...(input.agentId ? { agentId: input.agentId } : {}),
-      ...(input.roleId ? { roleId: input.roleId } : {}),
-      ...(input.projectId ? { projectId: input.projectId } : {}),
-      ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
-      ...(input.conversationKind ? { conversationKind: input.conversationKind } : {}),
-      ...(input.fileKinds ? { fileKinds: input.fileKinds } : {}),
-    }, options);
+    // joint-v1 defers the automatic prefetch (D02=A): the first dispatch goes
+    // out now and the model retrieves through the in-loop query tools. Only the
+    // automatic projection is skipped — committed/manual projections above are
+    // the user's explicit choice and still apply.
+    const automatic = options.deferAutomaticRetrieval
+      ? null
+      : await (_automaticProjectionBuilderForTest ?? createAutomaticContextProjection)(userId, {
+        taskRunId: input.taskRunId,
+        taskText: input.taskText,
+        ...(input.cid ? { conversationId: input.cid } : {}),
+        ...(input.agentId ? { agentId: input.agentId } : {}),
+        ...(input.roleId ? { roleId: input.roleId } : {}),
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+        ...(input.conversationKind ? { conversationKind: input.conversationKind } : {}),
+        ...(input.fileKinds ? { fileKinds: input.fileKinds } : {}),
+      }, options);
     if (automatic) projections.push({ projection: automatic, matchMethod: 'semantic' });
   } catch (error) {
     log.warn('automatic Recall projection failed; continuing without injection', {
@@ -1042,7 +1065,11 @@ export async function buildRecallTurnPromptContext(
     });
   }
   const context = await buildPromptContextForProjections(userId, projections, input);
-  return committedFallbackReason ? { ...context, committedFallbackReason } : context;
+  return {
+    ...context,
+    ...(committedFallbackReason ? { committedFallbackReason } : {}),
+    ...(options.deferAutomaticRetrieval ? { deferredAutomaticRetrieval: true as const } : {}),
+  };
 }
 
 export async function _buildConfirmedProjectionPromptBlockForTest(userId: string, cid: string): Promise<string> {

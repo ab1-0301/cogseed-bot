@@ -60,6 +60,7 @@ function walk(dir: string, out: string[] = []): string[] {
     const file = path.join(dir, entry.name);
     if (entry.isDirectory()) walk(file, out);
     else if (entry.isFile()) out.push(file);
+    else throw new Error(`unsupported archive entry: ${file}`);
   }
   return out;
 }
@@ -94,19 +95,43 @@ async function main(): Promise<void> {
 
   if (args.verify) {
     if (!fs.existsSync(manifestPath)) throw new Error('archive manifest missing');
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { entries: ManifestEntry[] };
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { schemaVersion: number; uid: string; archiveId: string; entries: ManifestEntry[] };
+    if (manifest.schemaVersion !== 1 || manifest.uid !== uid || manifest.archiveId !== args.archiveId || !Array.isArray(manifest.entries))
+      throw new Error('unsupported archive manifest');
+    const seen = new Set<string>();
+    for (const entry of manifest.entries) {
+      const prefix = `${uid}/cloud/recall/`;
+      if (!entry || typeof entry.source !== 'string' || typeof entry.target !== 'string'
+        || !entry.source.startsWith(prefix) || !entry.target.startsWith(`${prefix}archived-${args.archiveId}/`)
+        || entry.source.split('/').includes('..') || entry.target.split('/').includes('..')
+        || !COLLECTIONS.some(collection => entry.source.startsWith(`${prefix}${collection}/`))
+        || entry.target !== `${prefix}archived-${args.archiveId}/${entry.source.slice(prefix.length)}`
+        || !/^[a-f0-9]{64}$/.test(entry.sha256) || !Number.isSafeInteger(entry.bytes) || entry.bytes < 0
+        || seen.has(entry.source) || seen.has(entry.target)) throw new Error('malformed archive inventory');
+      seen.add(entry.source); seen.add(entry.target);
+    }
+    if (fs.lstatSync(archiveRoot).isSymbolicLink()) throw new Error('unsupported archive root symlink');
+    const archivedFiles = walk(archiveRoot).filter(file => file !== manifestPath).sort();
+    const expectedFiles = manifest.entries.map(entry => path.join(root, entry.target)).sort();
+    if (JSON.stringify(archivedFiles) !== JSON.stringify(expectedFiles)) throw new Error('archive manifest inventory incomplete');
     const errors: string[] = [];
     for (const entry of manifest.entries) {
       const source = path.join(root, entry.source);
       const target = path.join(root, entry.target);
       if (fs.existsSync(source)) errors.push(`source still exists: ${entry.source}`);
       if (!fs.existsSync(target)) { errors.push(`archive missing: ${entry.target}`); continue; }
-      if (sha256(target) !== entry.sha256) errors.push(`hash mismatch: ${entry.target}`);
+      if (fs.lstatSync(target).isSymbolicLink() || fs.statSync(target).size !== entry.bytes || sha256(target) !== entry.sha256) errors.push(`hash mismatch: ${entry.target}`);
     }
     console.log(JSON.stringify({ ok: errors.length === 0, checked: manifest.entries.length, errors }, null, 2));
     process.exit(errors.length ? 1 : 0);
   }
 
+  // Same ID is an immutable recovery inventory, including interrupted applies.
+  // Refuse rather than rescan/replace it with an empty or newer source set.
+  if (args.apply) {
+    try { fs.lstatSync(archiveRoot); throw new Error('archive id already exists; original manifest preserved; verify or recover it'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
   const entries: ManifestEntry[] = [];
   const collisions: string[] = [];
   for (const collection of COLLECTIONS) {
@@ -137,16 +162,24 @@ async function main(): Promise<void> {
     process.exit(collisions.length ? 1 : 0);
   }
   if (collisions.length) throw new Error(`archive target already exists: ${collisions[0]}`);
+  fs.mkdirSync(path.dirname(archiveRoot), { recursive: true });
+  fs.mkdirSync(archiveRoot); // exclusive archive-id claim; never replace its inventory
+  const manifestFd = fs.openSync(manifestPath, 'wx');
+  try {
+    fs.writeFileSync(manifestFd, JSON.stringify({
+      schemaVersion: 1, at: new Date().toISOString(), archiveId: args.archiveId, uid, entries,
+    }, null, 2) + '\n', 'utf8');
+    fs.fsyncSync(manifestFd);
+  } finally { fs.closeSync(manifestFd); }
+  // Manifest is durable before the first move, so partial failure is recoverable.
   for (const entry of entries) {
     const source = path.join(root, entry.source);
     const target = path.join(root, entry.target);
+    if (fs.statSync(source).size !== entry.bytes || sha256(source) !== entry.sha256) throw new Error(`source changed: ${entry.source}`);
     fs.mkdirSync(path.dirname(target), { recursive: true });
+    if (fs.existsSync(target)) throw new Error(`archive target appeared: ${entry.target}`);
     fs.renameSync(source, target);
   }
-  fs.mkdirSync(archiveRoot, { recursive: true });
-  fs.writeFileSync(manifestPath, JSON.stringify({
-    at: new Date().toISOString(), archiveId: args.archiveId, uid, entries,
-  }, null, 2) + '\n', 'utf8');
   for (const collection of COLLECTIONS) {
     const dir = path.join(recallRoot, collection);
     try { if (fs.existsSync(dir) && fs.readdirSync(dir).length === 0) fs.rmdirSync(dir); } catch { /* keep non-empty */ }

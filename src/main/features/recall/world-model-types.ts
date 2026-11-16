@@ -200,6 +200,9 @@ export interface WorldModelForecast {
     returned?: number;
     note?: string;
   };
+  /** Lossless snapshot declarations, including missing/legacy knowledge. The
+   * singular knowledge field remains the first-snapshot compatibility view. */
+  knowledgeDeclarations?: import('../kstar/snapshot-knowledge').KstarSnapshotDeclaration[];
   predictedRisks: PredictedRisk[];
   /** New Forecasts preserve all alternatives; legacy records may omit them. */
   candidates?: WorldModelCandidateForecast[];

@@ -1,5 +1,6 @@
 import { nowIso, safeId } from '../../storage';
 import {
+  assertUnambiguousCognitionAssetVersions,
   listCognitionAssetVersionSnapshots,
   type CognitionAssetVersionSnapshot,
 } from '../cognition/cognition-asset-read';
@@ -298,7 +299,7 @@ export async function readKstarRunEvidence(
   >();
   await Promise.all([...new Set(requestedAssetVersions.map(({ assetId }) => assetId))]
     .map(async (assetId) => {
-      const versions = await listCognitionAssetVersionSnapshots(userId, assetId);
+const versions = assertUnambiguousCognitionAssetVersions(await listCognitionAssetVersionSnapshots(userId, assetId));
       // 版本链展示读口允许逐行降级；KSTAR 证据必须 fail-closed，因此在
       // 同一份版本流上再做一次严格读取：坏行向上传播，不能降级成
       // 「快照缺失」的 gap。

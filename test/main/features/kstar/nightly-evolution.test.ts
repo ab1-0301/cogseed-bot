@@ -2,48 +2,100 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { seedKstarFormation, UID } from '../../../helpers/kstar-formation-fixture';
+import type { KstarEvolutionCardRecord } from '../../../../src/main/features/kstar/evolution-card';
+import type { NightlyEvolutionOptions } from '../../../../src/main/features/kstar/nightly-evolution';
+import type { NightlyExtractionResult } from '../../../../src/main/features/kstar/nightly-extraction';
+
+type Evaluate = typeof import('../../../../src/main/features/kstar/evolution-evaluate').evaluateKstarEvolution;
+type Extract = NonNullable<NightlyEvolutionOptions['runExtraction']>;
 
 vi.mock('../../../../src/main/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
 vi.mock('../../../../src/main/features/auth', () => ({ hasConfiguredModel: () => ({ configured: true }) }));
-vi.mock('../../../../src/main/features/kstar/evolution-evaluate', () => ({
-  runKstarEvolutionForRequirement: vi.fn(async () => ({ status: 'applied' })),
+// Keep fingerprint/retry/recovery helpers real; only the evaluator's result boundary
+// is mocked for orchestration tests. The boot scheduler and executor remain real.
+const evaluatorMock = vi.hoisted(() => ({ run: vi.fn<Evaluate>() }));
+vi.mock('../../../../src/main/features/kstar/evolution-evaluate', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/main/features/kstar/evolution-evaluate')>(),
+  evaluateKstarEvolution: evaluatorMock.run,
+  // Mock factories survive resetModules. Resolve the I/O helpers in the current
+  // module generation so their path/cache owners follow this test's workspace.
+  isEvolutionAwaitingReviewConfirmation: async (...args: Parameters<typeof import('../../../../src/main/features/kstar/evolution-evaluate').isEvolutionAwaitingReviewConfirmation>) =>
+    (await vi.importActual<typeof import('../../../../src/main/features/kstar/evolution-evaluate')>('../../../../src/main/features/kstar/evolution-evaluate')).isEvolutionAwaitingReviewConfirmation(...args),
+  reconcileEvolutionReceipts: async (...args: Parameters<typeof import('../../../../src/main/features/kstar/evolution-evaluate').reconcileEvolutionReceipts>) =>
+    (await vi.importActual<typeof import('../../../../src/main/features/kstar/evolution-evaluate')>('../../../../src/main/features/kstar/evolution-evaluate')).reconcileEvolutionReceipts(...args),
 }));
-const extractionMock = vi.hoisted(() => ({ run: vi.fn() }));
-vi.mock('../../../../src/main/features/kstar/nightly-extraction', () => ({
-  runNightlyExtractionStage: extractionMock.run,
+const extractionMock = vi.hoisted(() => ({ run: vi.fn<Extract>(), defaultRun: vi.fn(() => {
+  throw new Error('DEFAULT EXTRACTION DISPATCH FORBIDDEN');
+}) }));
+vi.mock('../../../../src/main/features/kstar/nightly-extraction', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/main/features/kstar/nightly-extraction')>(),
+  runNightlyExtractionStage: extractionMock.defaultRun,
 }));
-const bootCapture = vi.hoisted(() => ({ tick: null as null | (() => Promise<void>) }));
-vi.mock('../../../../src/main/util/boot_init', () => ({
-  registerDeferred: () => {},
-  scheduleBootBackground: (_name: string, fn: () => Promise<void>) => {
-    bootCapture.tick = fn;
-    return { promise: new Promise(() => {}), cancel: () => {} };
+const provider = vi.hoisted(() => ({ build: vi.fn(() => { throw new Error('REAL MODEL DISPATCH FORBIDDEN'); }) }));
+vi.mock('../../../../src/main/model/core-agent/runner', () => ({ buildRunner: provider.build }));
+vi.mock('../../../../src/main/features/kb_embed', () => ({
+  embedQuery: async (text: string) => {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i += 1) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return Array.from({ length: 512 }, (_, i) => Math.sin(h + i * 0.618) * 0.1);
   },
 }));
 
 let tmp: string;
 let previous: string | undefined;
-const UID = 'user-nightly-evolution';
+const model = vi.fn<NonNullable<NightlyEvolutionOptions['runModel']>>();
+const authorizedOptions = (): NightlyEvolutionOptions => ({ runExtraction: extractionMock.run, runModel: model });
 
-const emptyExtraction = () => ({
-  ran: false, reason: 'disabled', items: [],
+const emptyExtraction = (): NightlyExtractionResult => ({
+  ran: true, items: [],
   counts: { conversations: 0, candidates: 0, inspected: 0, findings: 0, pendingBefore: 0, superseded: 0 },
   candidateIds: [], findingKeys: [],
 });
+
+async function evaluationResult(userId: string, requirementId: string,
+  status: 'awaiting_confirmation' | 'no_change' = 'awaiting_confirmation', reasons = ['awaiting_confirmation']) {
+  const cards = await import('../../../../src/main/features/kstar/evolution-card');
+  const card = (await cards.readEvolutionCard(userId, cards.evolutionCardId(requirementId)))!;
+  const targets: KstarEvolutionCardRecord['targets'] = status === 'awaiting_confirmation' ? [{
+    kind: 'skill', mode: 'create', skillId: `skill-${requirementId}`, proposalId: `candidate-${requirementId}`,
+    status: 'awaiting_confirmation',
+  }] : [];
+  return cards.replaceEvolutionCard(userId, { ...card, status, targets, evaluatedFingerprint: card.fingerprint,
+    attempts: [...card.attempts, { attempt: card.attempts.length + 1, trigger: 'nightly_catchup',
+      at: new Date().toISOString(), fingerprint: card.fingerprint!, reviewIds: [], episodeIds: [],
+      outcome: status, reasons, targets }],
+  });
+}
 
 beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
   extractionMock.run.mockReset().mockImplementation(async () => emptyExtraction());
+  model.mockReset().mockResolvedValue('synthetic draft');
+  evaluatorMock.run.mockReset().mockImplementation(async (userId, requirementId, options = {}) => {
+    if (!options.runModel) throw new Error('test must explicitly inject model authorization');
+    const { runEvolutionModel } = await import('../../../../src/main/features/kstar/evolution-evaluate');
+    await runEvolutionModel(options.signal, () => options.runModel!({ systemPrompt: 'Synthetic evaluator', message: requirementId }));
+    return evaluationResult(userId, requirementId);
+  });
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-kstar-nightly-'));
   previous = process.env.COGSEED_WORKSPACE_ROOT;
   process.env.COGSEED_WORKSPACE_ROOT = tmp;
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await (await import('../../../../src/main/features/kstar/nightly-evolution')).stopKstarEvolution(UID);
+  (await import('../../../../src/main/util/boot_init'))._resetForTests();
+  const events = await import('../../../../src/main/features/recall/store-events');
+  events.setCognitionChangeBroadcaster(null);
+  events.resetCognitionChangeStateForTests();
+  vi.restoreAllMocks();
   if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
   else process.env.COGSEED_WORKSPACE_ROOT = previous;
   fs.rmSync(tmp, { recursive: true, force: true });
+  expect(provider.build).not.toHaveBeenCalled();
+  expect(extractionMock.defaultRun).not.toHaveBeenCalled();
 });
 
 async function seedRequirement(cid: string, closedAt: string) {
@@ -60,7 +112,7 @@ async function seedRequirement(cid: string, closedAt: string) {
 }
 
 describe('KSTAR nightly evolution chain', () => {
-  it('scans recent settled requirements, skips applied cards, and writes a run record', async () => {
+  it('drains durable settled backlog, skips evaluated cards, and writes reviewable drafts', async () => {
     const now = new Date().toISOString();
     const applied = await seedRequirement('gconv-nightly-applied', now);
     await seedRequirement('gconv-nightly-pending', now);
@@ -68,14 +120,19 @@ describe('KSTAR nightly evolution chain', () => {
 
     const cards = await import('../../../../src/main/features/kstar/evolution-card');
     const card = await cards.notifyRequirementSettled(UID, applied.id, 'manual');
-    await cards.replaceEvolutionCard(UID, { ...card!, status: 'applied', updatedAt: now });
+    await cards.replaceEvolutionCard(UID, { ...card!, status: 'applied', evaluatedFingerprint: card!.fingerprint, updatedAt: now });
 
     const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
     const episodes = await import('../../../../src/main/features/kstar/episode-store');
-    await nightly.runNightlyEvolution(UID, 'nightly');
+    await nightly.runNightlyEvolution(UID, 'nightly', authorizedOptions());
 
     const run = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-run');
-    expect(run).toMatchObject({ scanned: 2, evaluated: 1, skipped: 1, failed: 0, trigger: 'nightly', blocked: 0, declined: 0 });
+    expect(run).toMatchObject({ scanned: 3, evaluated: 2, awaiting: 2, skipped: 1, failed: 0, trigger: 'nightly', blocked: 0, declined: 0 });
+    expect(evaluatorMock.run).toHaveBeenCalledTimes(2);
+    const pendingCards = (await cards.listEvolutionCards(UID)).filter(row => row.requirementId !== applied.id);
+    expect(pendingCards).toHaveLength(2);
+    expect(pendingCards.every(row => row.status === 'awaiting_confirmation'
+      && row.targets.every(target => target.status === 'awaiting_confirmation'))).toBe(true);
   });
 
   it('merges conversation and inspection receipts into staged items and counts', async () => {
@@ -99,11 +156,11 @@ describe('KSTAR nightly evolution chain', () => {
 
     const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
     const episodes = await import('../../../../src/main/features/kstar/episode-store');
-    const summary = await nightly.runNightlyEvolution(UID, 'manual');
+    const summary = await nightly.runNightlyEvolution(UID, 'manual', authorizedOptions());
 
     const lastRun = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-run');
     expect(lastRun).toMatchObject({
-      scanned: 4, awaiting: 2, candidates: 2, conversations: 2,
+      scanned: 4, awaiting: 3, candidates: 3, conversations: 2, pending: 5,
       findings: 1, inspected: 5, pendingBefore: 3, superseded: 1,
       evaluated: 1, skipped: 0, failed: 0,
     });
@@ -112,6 +169,138 @@ describe('KSTAR nightly evolution chain', () => {
       'conversation', 'conversation', 'inspection', 'evolution',
     ]);
     expect(receipt.sweep).toMatchObject({ ran: true, reviewDay: '2026-11-12' });
+  });
+
+  it('persists live extraction progress and replaces it with final staged results', async () => {
+    const now = new Date().toISOString();
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    let entered!: () => void;
+    let release!: () => void;
+    const progressPublished = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const result: NightlyExtractionResult = {
+      ...emptyExtraction(),
+      items: [
+        { stage: 'conversation', title: 'Reviewed conversation', outcome: 'awaiting_confirmation', reasons: [], at: now,
+          conversationId: 'conv-progress', captureId: 'capture-progress', candidateIds: ['cand-progress'] },
+        { stage: 'inspection', title: 'Finished inspection', outcome: 'no_change', reasons: [], at: now },
+      ],
+      candidateIds: ['cand-progress'],
+      counts: { conversations: 1, candidates: 1, inspected: 2, findings: 0, pendingBefore: 3, superseded: 0 },
+    };
+    extractionMock.run.mockImplementationOnce(async (_userId, options) => {
+      options.onProgress!({ phase: 'inspection', remainingTasks: 1, pendingBefore: 3,
+        receipt: { runId: 'sweep-progress', captureIds: ['capture-progress'], candidateIds: ['cand-progress'], findingKeys: [],
+          items: [{ captureId: 'capture-progress', conversationId: 'conv-progress', title: 'Reviewed conversation',
+            status: 'completed', candidateIds: ['cand-progress'] }] },
+        inspection: { coverage: { total: 2, evaluated: 1, remaining: 1 }, scanned: 1, findings: 0,
+          duplicate: 0, outdated: 0, conflict: 0, skippedClaimed: 0 },
+      });
+      entered();
+      await gate;
+      return result;
+    });
+    const started = await nightly.startNightlyEvolution(UID, 'manual', authorizedOptions());
+    await Promise.race([progressPublished, started.pass!.then(() => { throw new Error('extraction did not start'); })]);
+    try {
+      await vi.waitFor(async () => {
+        const run = await nightly.readNightlyRun(UID, started.runId!);
+        expect(run?.items).toMatchObject([
+          { stage: 'conversation', outcome: 'awaiting_confirmation', captureId: 'capture-progress' },
+        ]);
+        expect((await nightly.readNightlyStatus(UID)).runtime).toMatchObject({
+          running: true, runId: started.runId, phase: 'inspection', total: 2, done: 1,
+        });
+      });
+      expect(extractionMock.run).toHaveBeenCalledWith(UID, expect.objectContaining({
+        trigger: 'manual', signal: expect.any(AbortSignal), onProgress: expect.any(Function),
+      }));
+    } finally { release(); await started.pass; }
+    const final = await nightly.readNightlyRun(UID, started.runId!);
+    expect(final).toMatchObject({ status: 'completed', counts: {
+      scanned: 2, conversations: 1, candidates: 1, inspected: 2, pending: 1, awaiting: 1,
+    } });
+    expect(final?.items).toHaveLength(2);
+    expect(final?.items[1]).toMatchObject({ title: 'Finished inspection', outcome: 'no_change' });
+    expect(evaluatorMock.run).not.toHaveBeenCalled();
+  });
+
+  it('draft quota and model configuration never authorize default extraction or evaluator fees', async () => {
+    const f = await seedKstarFormation();
+    const settings = await import('../../../../src/main/features/recall/capture-settings');
+    await settings.updateRecallCaptureSettings(UID, { enabled: true, kstarDraftsEnabled: true, kstarDraftDailyLimit: 20 });
+    // Exercise the real fee gate on persisted episode/review sources for this case.
+    const actual = await vi.importActual<typeof import('../../../../src/main/features/kstar/evolution-evaluate')>(
+      '../../../../src/main/features/kstar/evolution-evaluate');
+    evaluatorMock.run.mockImplementationOnce(actual.evaluateKstarEvolution);
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    const summary = await nightly.runNightlyEvolution(UID, 'manual');
+    expect(summary).toMatchObject({ status: 'held', reason: 'background_model_allowance_missing',
+      counts: { scanned: 1, evaluated: 0, blocked: 1 } });
+    expect(summary.lastRunAt).toBeUndefined();
+    expect(summary.windowKey).toBeUndefined();
+    expect(extractionMock.run).not.toHaveBeenCalled();
+    expect(model).not.toHaveBeenCalled();
+    expect((await (await import('../../../../src/main/features/kstar/evolution-card')).readEvolutionCard(UID, f.card.id))
+      ?.evaluatedFingerprint).toBeUndefined();
+    expect((await nightly.readNightlyStatus(UID)).window.state).toBe('paused');
+  });
+
+  it('keeps confirmation-only waiters durable without starving the actionable batch', async () => {
+    const f = await seedKstarFormation();
+    const reviews = await import('../../../../src/main/features/kstar/review-service');
+    await reviews.saveKstarReviewRecord(UID, { ...f.review, needsConfirmation: true,
+      reviewState: 'needs_confirmation', reviewStatus: 'pending' });
+    expect(await reviews.readKstarReview(UID, f.episode.id)).toMatchObject({ needsConfirmation: true, reviewState: 'needs_confirmation' });
+    const waitingCard = f.card;
+    expect(await (await import('../../../../src/main/features/kstar/evolution-evaluate')).isEvolutionAwaitingReviewConfirmation(UID, waitingCard), JSON.stringify({ waitingCard, review: await reviews.readKstarReview(UID, f.episode.id) })).toBe(true);
+    const ready = await seedRequirement('gconv-ready-after-waiter', new Date().toISOString());
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    for (let pass = 0; pass < 2; pass += 1) {
+      const summary = await nightly.runNightlyEvolution(UID, 'manual', { ...authorizedOptions(), limit: 1 });
+      const receipt = await nightly.readNightlyRun(UID, summary.runId);
+      expect(receipt?.items).toEqual(expect.arrayContaining([expect.objectContaining({
+        requirementId: f.requirement.id, outcome: 'deferred', reasons: ['review_confirmation_pending'],
+      })]));
+      expect(summary.status).toBe('held');
+      expect(summary.lastRunAt).toBeUndefined();
+      expect(summary.windowKey).toBeUndefined();
+    }
+    expect(evaluatorMock.run).toHaveBeenCalledTimes(1);
+    expect(evaluatorMock.run).toHaveBeenCalledWith(UID, ready.id, expect.any(Object));
+    const cards = await import('../../../../src/main/features/kstar/evolution-card');
+    expect((await cards.readEvolutionCard(UID, f.card.id))?.attempts).toEqual([]);
+  });
+
+  it.each(['not_run', 'missing_reason', 'throw'] as const)('holds an unsuccessful explicit extraction adapter (%s)', async mode => {
+    const now = new Date().toISOString();
+    const partial: NightlyExtractionResult = { ...emptyExtraction(), ran: false,
+      ...(mode === 'not_run' ? { reason: 'extraction_budget_held' } : {}),
+      items: [{ stage: 'conversation', conversationId: 'partial-conversation', captureId: 'partial-capture',
+        title: 'Partial draft', outcome: 'awaiting_confirmation', reasons: [], at: now, candidateIds: ['partial-candidate'] }],
+      counts: { ...emptyExtraction().counts, conversations: 1, candidates: 1 },
+    };
+    extractionMock.run.mockImplementationOnce(async (_userId, options) => {
+      if (mode !== 'throw') return partial;
+      options.onProgress!({ phase: 'inspection', remainingTasks: 1,
+        receipt: { runId: 'partial-sweep', captureIds: ['partial-capture'], candidateIds: ['partial-candidate'], findingKeys: [],
+          items: [{ conversationId: 'partial-conversation', captureId: 'partial-capture',
+            title: 'Partial draft', status: 'completed', candidateIds: ['partial-candidate'] }] },
+      });
+      throw new Error('synthetic adapter failure');
+    });
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    const summary = await nightly.runNightlyEvolution(UID, 'manual', authorizedOptions());
+    const reason = mode === 'throw' ? 'extraction_failed' : mode === 'missing_reason' ? 'extraction_not_run' : 'extraction_budget_held';
+    expect(summary).toMatchObject({ status: 'held', reason });
+    expect(summary.windowKey).toBeUndefined();
+    expect(summary.lastRunAt).toBeUndefined();
+    const receipt = await nightly.readNightlyRun(UID, summary.runId);
+    expect(receipt).toMatchObject({ status: 'held', reason, sweep: { ran: false },
+      counts: { scanned: 1, conversations: 1, candidates: 1, awaiting: 1, pending: 1 },
+      items: [{ conversationId: 'partial-conversation', candidateIds: ['partial-candidate'] }],
+    });
+    expect((await nightly.readNightlyStatus(UID)).window.state).toBe('paused');
   });
 
   it('stops retrying a blocked card after the attempt ceiling and reports it', async () => {
@@ -127,56 +316,55 @@ describe('KSTAR nightly evolution chain', () => {
     await cards.replaceEvolutionCard(UID, { ...card!, status: 'blocked', attempts, updatedAt: now });
 
     const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
-    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
-    const runEvaluate = vi.mocked(evaluate.runKstarEvolutionForRequirement);
+    const runEvaluate = evaluatorMock.run;
     runEvaluate.mockClear();
     const episodes = await import('../../../../src/main/features/kstar/episode-store');
-    await nightly.runNightlyEvolution(UID, 'nightly');
+    await nightly.runNightlyEvolution(UID, 'nightly', authorizedOptions());
 
     const run = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-run');
     expect(run).toMatchObject({ scanned: 1, evaluated: 0, skipped: 1, blocked: 1, declined: 0 });
     expect(runEvaluate).not.toHaveBeenCalled();
+    expect(run.status).toBe('held');
+    expect(run.lastRunAt).toBeUndefined();
+    expect(run.windowKey).toBeUndefined();
   });
 
   it('records declined model outcomes separately from skipped cards', async () => {
     const now = new Date().toISOString();
-    const requirement = await seedRequirement('gconv-nightly-declined', now);
-    const cards = await import('../../../../src/main/features/kstar/evolution-card');
-    const card = await cards.notifyRequirementSettled(UID, requirement.id, 'manual');
-    await cards.replaceEvolutionCard(UID, {
-      ...card!, status: 'no_change', updatedAt: now,
-      attempts: [{
-        attempt: 1, trigger: 'nightly_catchup', at: now, fingerprint: card!.fingerprint || '',
-        reviewIds: [], episodeIds: [], outcome: 'no_change', reasons: ['model_declined'], targets: [],
-      }],
-    });
+    await seedRequirement('gconv-nightly-declined', now);
+    evaluatorMock.run.mockImplementationOnce((userId, requirementId) =>
+      evaluationResult(userId, requirementId, 'no_change', ['model_declined']));
 
     const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
     const episodes = await import('../../../../src/main/features/kstar/episode-store');
-    await nightly.runNightlyEvolution(UID, 'nightly');
+    await nightly.runNightlyEvolution(UID, 'nightly', authorizedOptions());
     const run = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-run');
     expect(run).toMatchObject({ scanned: 1, evaluated: 0, skipped: 1, blocked: 0, declined: 1 });
   });
 
-  it('labels a manual run and stops after the current requirement', async () => {
+  it('labels a manual run and cancels the running evaluator before the next requirement', async () => {
     const now = new Date().toISOString();
     await seedRequirement('gconv-nightly-stop-1', now);
     await seedRequirement('gconv-nightly-stop-2', now);
 
     const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
-    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
-    const runEvaluate = vi.mocked(evaluate.runKstarEvolutionForRequirement);
-    runEvaluate.mockClear();
-    runEvaluate.mockImplementationOnce(async () => {
-      nightly.stopKstarNightlyEvolution();
-      return { status: 'applied' } as never;
-    });
-
-    const episodes = await import('../../../../src/main/features/kstar/episode-store');
-    await nightly.runNightlyEvolution(UID, 'manual');
-    const run = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-run');
-    expect(run).toMatchObject({ trigger: 'manual', scanned: 1, evaluated: 1, aborted: true });
-    expect(runEvaluate).toHaveBeenCalledTimes(1);
+    let entered!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    model.mockImplementationOnce(async () => { entered(); return new Promise<string>(() => {}); });
+    const runPromise = nightly.runNightlyEvolution(UID, 'manual', authorizedOptions());
+    await Promise.race([started, runPromise.then(() => { throw new Error('evaluator did not start'); })]);
+    const runId = nightly.activeNightlyRunId(UID);
+    expect((await nightly.readNightlyStatus(UID)).runtime).toMatchObject({ running: true, runId, total: 2, done: 0 });
+    expect(nightly.stopKstarNightlyEvolution(UID)).toBe(true);
+    const summary = await runPromise;
+    const run = await nightly.readNightlyRun(UID, summary.runId);
+    expect(run).toMatchObject({ trigger: 'manual', status: 'cancelled', aborted: true,
+      counts: { scanned: 1, evaluated: 0, failed: 1 }, items: [{ outcome: 'failed', reasons: ['cancelled'] }] });
+    expect(run?.lastRunAt).toBeUndefined();
+    expect(run?.windowKey).toBeUndefined();
+    expect(evaluatorMock.run).toHaveBeenCalledTimes(1);
+    expect(model).toHaveBeenCalledTimes(1);
+    expect((await nightly.readNightlyStatus(UID)).runtime.running).toBe(false);
   });
 
   it('writes a live runtime and a per-item receipt that the console can read', async () => {
@@ -184,12 +372,14 @@ describe('KSTAR nightly evolution chain', () => {
     await seedRequirement('gconv-nightly-receipt', now);
     const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
     const episodes = await import('../../../../src/main/features/kstar/episode-store');
-    const summary = await nightly.runNightlyEvolution(UID, 'manual');
+    const summary = await nightly.runNightlyEvolution(UID, 'manual', authorizedOptions());
     const runtime = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'runtime');
     expect(runtime).toMatchObject({ running: false, done: 1, total: 1 });
     const receipt = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', summary.runId);
     expect(receipt.items).toHaveLength(1);
-    expect(receipt.items[0]).toMatchObject({ outcome: 'applied' });
+    expect(receipt.items[0]).toMatchObject({ outcome: 'awaiting_confirmation',
+      targets: [{ kind: 'skill', status: 'awaiting_confirmation', proposalId: expect.any(String), candidateId: expect.any(String) }] });
+    expect(receipt).toMatchObject({ status: 'completed', processed: 1, lastRunAt: expect.any(String), windowKey: expect.any(String) });
     const status = await nightly.readNightlyStatus(UID);
     expect(status.lastRun?.items).toHaveLength(1);
     expect(status.recentRuns.length).toBeGreaterThan(0);
@@ -200,17 +390,21 @@ describe('KSTAR nightly evolution chain', () => {
     const now = new Date().toISOString();
     await seedRequirement('gconv-nightly-single', now);
     const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
-    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
-    vi.mocked(evaluate.runKstarEvolutionForRequirement).mockImplementationOnce(
-      () => new Promise((resolve) => setTimeout(() => resolve({ status: 'applied' }), 200)),
-    );
-    const first = await nightly.startNightlyEvolution(UID, 'manual');
+    let entered!: () => void;
+    let release!: () => void;
+    const enteredModel = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    model.mockImplementationOnce(async () => { entered(); await gate; return 'synthetic draft'; });
+    const first = await nightly.startNightlyEvolution(UID, 'manual', authorizedOptions());
     expect(first.accepted).toBe(true);
-    const second = await nightly.startNightlyEvolution(UID, 'manual');
-    expect(second.accepted).toBe(false);
-    expect(second.reason).toBe('already_running');
-    expect(second.runId).toBe(first.runId);
-    await first.pass;
+    await Promise.race([enteredModel, first.pass!.then(() => { throw new Error('evaluator did not start'); })]);
+    try {
+      const second = await nightly.startNightlyEvolution(UID, 'manual', authorizedOptions());
+      expect(second.accepted).toBe(false);
+      expect(second.reason).toBe('already_running');
+      expect(second.runId).toBe(first.runId);
+      expect(evaluatorMock.run).toHaveBeenCalledTimes(1);
+    } finally { release(); await first.pass; }
   });
 
   it('recovers an interrupted run left by a restart', async () => {
@@ -230,7 +424,9 @@ describe('KSTAR nightly evolution chain', () => {
     const recovered = await nightly.recoverInterruptedNightlyRun(UID);
     expect(recovered).toBe(true);
     const receipt = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', runId);
-    expect(receipt.interrupted).toBe(true);
+    expect(receipt).toMatchObject({ interrupted: true, status: 'failed' });
+    expect(receipt.windowKey).toBeUndefined();
+    expect(receipt.lastRunAt).toBeUndefined();
     const runtime = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'runtime');
     expect(runtime.running).toBe(false);
   });
@@ -271,9 +467,14 @@ describe('KSTAR nightly evolution chain', () => {
     const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
     const events = await import('../../../../src/main/features/recall/store-events');
     const seen: Array<{ collection: string }> = [];
-    events.setCognitionChangeBroadcaster((notice) => { seen.push(notice); });
-    await nightly.runNightlyEvolution(UID, 'manual');
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    let notified!: () => void;
+    const broadcast = new Promise<void>(resolve => { notified = resolve; });
+    events.setCognitionChangeBroadcaster((notice) => {
+      seen.push(notice);
+      if (notice.collection === 'evolution-nightly') notified();
+    });
+    await nightly.runNightlyEvolution(UID, 'manual', authorizedOptions());
+    await broadcast;
     events.setCognitionChangeBroadcaster(null);
     expect(seen.some((notice) => notice.collection === 'evolution-nightly')).toBe(true);
   });
@@ -297,14 +498,16 @@ describe('KSTAR nightly evolution chain', () => {
     const settingsModule = await import('../../../../src/main/features/recall/capture-settings');
     await settingsModule.updateRecallCaptureSettings(UID, { enabled: false });
     const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    const boot = await import('../../../../src/main/util/boot_init');
+    const scheduled = vi.spyOn(boot, 'scheduleBootBackground');
+    boot.noteBootUserActivity(0);
     const handle = nightly.startKstarNightlyEvolutionLoop(UID);
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    const tick = bootCapture.tick;
-    expect(tick).toBeTypeOf('function');
-    await tick!();
+    try { await scheduled.mock.results[0].value.promise; }
+    finally { handle.stop(); await nightly.stopKstarEvolution(UID); }
     const episodes = await import('../../../../src/main/features/kstar/episode-store');
     expect(await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'runtime')).toBeNull();
     expect(await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-run')).toBeNull();
-    handle.stop();
+    expect(evaluatorMock.run).not.toHaveBeenCalled();
+    expect(extractionMock.run).not.toHaveBeenCalled();
   });
 });

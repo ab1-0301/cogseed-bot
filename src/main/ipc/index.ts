@@ -2669,6 +2669,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       ok: true,
       now: new Date().toISOString(),
       ...status,
+      capabilities: { autoApproval: false, kstarDrafts: true },
       modelSelection: await readRecallCaptureModelSelection(ctx.userId, status.settings.modelCandidates),
       model: { ...model, configured: runtime.apiConfigured, ...runtime },
     };
@@ -2702,8 +2703,9 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'kstar.nightly.stop': async (_input, ctx) => {
     const { stopKstarNightlyEvolution, activeNightlyRunId } = await import('../features/kstar/nightly-evolution');
-    const stopping = stopKstarNightlyEvolution();
-    return { ok: true, stopping, runId: activeNightlyRunId() };
+    const runId = activeNightlyRunId(ctx.userId);
+    const stopping = stopKstarNightlyEvolution(ctx.userId);
+    return { ok: true, stopping, runId };
   },
 
   'recall.candidates.read': async ({ candidateId } = {}, ctx) => {

@@ -194,6 +194,9 @@ export interface KstarConversationTaskStateRecord extends KstarJsonRecord {
   schemaVersion: 1;
   conversationId: string;
   currentTaskId?: string;
+  /** Execution loop pinned for this conversation's runs (D10). Absent = legacy.
+   * Written by the host only; a run never changes route mid-flight. */
+  executionRoute?: 'legacy' | 'joint-v1';
   currentRequirementId?: string;
   requirementJustClosed?: string;
   taskComplete: boolean;

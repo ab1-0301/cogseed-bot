@@ -25,7 +25,19 @@ export const TOOL_CATALOG = Object.freeze<readonly RuntimeToolCatalogEntry[]>([
     name: 'read_file',
     summary: 'Read a visible file or character slice from an explicit runtime root.',
     kind: 'file',
-    parameters: { type: 'object', properties: { path: { type: 'string' }, charStart: { type: 'integer', minimum: 0 }, charEnd: { type: 'integer', minimum: 0 } }, required: ['path'], additionalProperties: false },
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        charStart: { type: 'integer', minimum: 0 },
+        charEnd: { type: 'integer', minimum: 0 },
+        // D08/WP7: `verify` forces a real read; the run-scoped cache stays
+        // closed until the host can prove an immutable content version.
+        freshness: { type: 'string', enum: ['allow_snapshot', 'verify'] },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
   },
   {
     name: 'search_files',

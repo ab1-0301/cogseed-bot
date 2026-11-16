@@ -94,10 +94,14 @@ export async function listOntologyQueryEmptyResults(
   taskRunId: string,
 ): Promise<OntologyQueryEmptyReceipt[]> {
   if (!safeId(userId) || !safeId(taskRunId)) throw new Error('invalid ontology query attempt reference');
+  return (await loadOntologyQueryEmptyResults(userId)).filter(row => row.taskRunId === taskRunId);
+}
+
+async function loadOntologyQueryEmptyResults(userId: string): Promise<OntologyQueryEmptyReceipt[]> {
   const values = await listRecallJsonlRecords(userId, 'ontology-query-attempts', 'events', 0);
   const output: OntologyQueryEmptyReceipt[] = [];
   for (const value of values) {
-    if (value.schemaVersion !== 1 || value.ownerId !== userId || value.taskRunId !== taskRunId
+    if (value.schemaVersion !== 1 || value.ownerId !== userId || !safeId(value.taskRunId)
       || value.status !== 'empty_result' || typeof value.id !== 'string' || !/^ontempty-[A-Za-z0-9_-]{8,40}$/.test(value.id)
       || typeof value.query !== 'string' || !value.query.trim() || value.query.length > 200
       || value.returned !== 0
@@ -114,10 +118,14 @@ export async function listOntologyQueryReadReceipts(
   taskRunId: string,
 ): Promise<OntologyQueryReadReceipt[]> {
   if (!safeId(userId) || !safeId(taskRunId)) throw new Error('invalid ontology query receipt reference');
+  return (await loadOntologyQueryReadReceipts(userId)).filter(row => row.taskRunId === taskRunId);
+}
+
+async function loadOntologyQueryReadReceipts(userId: string): Promise<OntologyQueryReadReceipt[]> {
   const values = await listRecallJsonlRecords(userId, 'ontology-query-receipts', 'events', 0);
   const output: OntologyQueryReadReceipt[] = [];
   for (const value of values) {
-    if (value.schemaVersion !== 1 || value.ownerId !== userId || value.taskRunId !== taskRunId
+    if (value.schemaVersion !== 1 || value.ownerId !== userId || !safeId(value.taskRunId)
       || value.status !== 'result_produced' || typeof value.id !== 'string' || !/^ontread-[A-Za-z0-9_-]{8,40}$/.test(value.id)
       || (value.executionId !== undefined && (typeof value.executionId !== 'string' || !safeId(value.executionId)))
       || typeof value.createdAt !== 'string' || !Array.isArray(value.recordRefs) || value.recordRefs.length > 150) continue;
@@ -127,4 +135,29 @@ export async function listOntologyQueryReadReceipts(
     } catch { /* malformed historic receipt is not evidence of a readable version */ }
   }
   return output;
+}
+
+/** Invocation-owned, lazy read-only collections. No module/persistent cache;
+ * callers must still apply each claim's execution/version/time constraints. */
+export interface OntologyQueryReceiptReader {
+  readReceipts(taskRunId: string): Promise<readonly OntologyQueryReadReceipt[]>;
+  emptyResults(taskRunId: string): Promise<readonly OntologyQueryEmptyReceipt[]>;
+}
+
+export function createOntologyQueryReceiptReader(userId: string): OntologyQueryReceiptReader {
+  if (!safeId(userId)) throw new Error('invalid ontology query receipt owner');
+  let reads: Promise<OntologyQueryReadReceipt[]> | undefined;
+  let attempts: Promise<OntologyQueryEmptyReceipt[]> | undefined;
+  return {
+    async readReceipts(taskRunId) {
+      if (!safeId(taskRunId)) throw new Error('invalid ontology query receipt reference');
+      reads ??= loadOntologyQueryReadReceipts(userId);
+      return (await reads).filter(row => row.taskRunId === taskRunId);
+    },
+    async emptyResults(taskRunId) {
+      if (!safeId(taskRunId)) throw new Error('invalid ontology query attempt reference');
+      attempts ??= loadOntologyQueryEmptyResults(userId);
+      return (await attempts).filter(row => row.taskRunId === taskRunId);
+    },
+  };
 }

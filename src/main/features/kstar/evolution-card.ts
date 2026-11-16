@@ -87,7 +87,7 @@ export interface KstarEvolutionAttempt {
   fingerprint: string;
   reviewIds: string[];
   episodeIds: string[];
-  outcome: 'applied' | 'awaiting_confirmation' | 'no_change' | 'blocked' | 'failed';
+  outcome: 'applied' | 'awaiting_confirmation' | 'no_change' | 'blocked' | 'failed' | 'cancelled';
   reasons: string[];
   targets: KstarEvolutionTarget[];
 }
@@ -109,6 +109,12 @@ export interface KstarEvolutionCardRecord extends KstarJsonRecord {
   targets: KstarEvolutionTarget[];
   attempts: KstarEvolutionAttempt[];
   fingerprint?: string;
+  evaluatedFingerprint?: string;
+  /** Exact dispatched prompt identity; separate from the current source invalidation key. */
+  currentInputFingerprint?: string;
+  evaluatedInputFingerprint?: string;
+  checkpoint?: { state: 'started' | 'retryable' | 'cancelled' | 'retry_exhausted' | 'complete';
+    fingerprint: string; attempt: number; at: string; reason?: string; inputFingerprint?: string };
   createdAt: string;
   updatedAt: string;
 }
@@ -202,14 +208,16 @@ export async function notifyRequirementSettled(
   if (!requirement) return null;
   const episodeIds = [...new Set(requirement.episodeIds || [])];
   const reviews: Array<{ id: string; updatedAt: string; episodeId: string }> = [];
+  const actualInputs: unknown[] = [];
   for (const episodeId of episodeIds) {
     const episode = await readKstarEpisode(userId, episodeId).catch(() => null);
     if (episode?.requirementId && episode.requirementId !== requirementId) continue;
     const review = await readKstarReview(userId, episodeId).catch(() => null);
+    actualInputs.push({ episode, review });
     if (review) reviews.push({ id: review.id, updatedAt: review.updatedAt, episodeId });
   }
   const reviewIds = [...new Set(reviews.map((review) => review.id))].sort();
-  const reviewStamp = reviews.map((review) => `${review.id}:${review.updatedAt}`).sort().join('|');
+  const reviewStamp = JSON.stringify({ requirement, actualInputs });
   const fingerprint = cardFingerprint({
     requirementId,
     status: requirement.status,
@@ -222,7 +230,7 @@ export async function notifyRequirementSettled(
   const lock = fileEditLock(`${cardPath(userId, cardId)}.evolution`);
   return lock.runExclusive(async () => {
     const existing = await readEvolutionCard(userId, cardId);
-    if (existing && existing.fingerprint === fingerprint && existing.status !== 'failed' && existing.status !== 'blocked') {
+    if (existing && existing.fingerprint === fingerprint) {
       return existing;
     }
     const now = nowIso();
@@ -233,18 +241,18 @@ export async function notifyRequirementSettled(
       requirementId,
       ...(requirement.taskId ? { taskId: requirement.taskId } : {}),
       ...(requirement.conversationId ? { conversationId: requirement.conversationId } : {}),
-      status: existing?.status === 'applied' || existing?.status === 'awaiting_confirmation'
-        ? existing.status
-        : 'collecting',
+      status: 'collecting',
+      ...(existing?.evaluatedFingerprint ? { evaluatedFingerprint: existing.evaluatedFingerprint } : {}),
+      ...(existing?.evaluatedInputFingerprint ? { evaluatedInputFingerprint: existing.evaluatedInputFingerprint } : {}),
       riskClass: existing?.riskClass || 'none',
-      reviewIds: [...new Set([...(existing?.reviewIds || []), ...reviewIds])].sort(),
+      reviewIds,
       evidence: {
-        episodeIds: [...new Set([...(existing?.evidence.episodeIds || []), ...episodeIds])],
+        episodeIds,
         ...(requirement.projectionId ? { projectionId: requirement.projectionId } : {}),
         ...(requirement.forecastId ? { forecastId: requirement.forecastId } : {}),
         ...(episodeIds[0] ? { anchorEpisodeId: episodeIds[0] } : {}),
       },
-      targets: existing?.targets || [],
+      targets: [],
       attempts: existing?.attempts || [],
       fingerprint,
       createdAt: existing?.createdAt || now,
@@ -252,6 +260,11 @@ export async function notifyRequirementSettled(
     };
     const saved = await writeCard(userId, next);
     log.info('kstar evolution card settled', { requirementId, trigger, status: saved.status });
+    return saved;
+  }).then(async saved => {
+    await import('./formation-consumer').then(m => m.reconcileAcceptedFormationReferences(userId, requirementId)).catch(() => {
+      log.warn('formation card consumer deferred', { requirementId });
+    });
     return saved;
   });
 }

@@ -2,180 +2,145 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-
-let tmp: string;
-let previous: string | undefined;
-const UID = 'user-evolution-ontology';
-const MODULE_ID = 'mod-evolution';
-
-beforeEach(() => {
-  vi.resetModules();
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-kstar-evolution-ontology-'));
-  previous = process.env.COGSEED_WORKSPACE_ROOT;
-  process.env.COGSEED_WORKSPACE_ROOT = tmp;
-});
-
-afterEach(() => {
-  if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
-  else process.env.COGSEED_WORKSPACE_ROOT = previous;
-  fs.rmSync(tmp, { recursive: true, force: true });
-});
-
-async function seedModule() {
-  const bridge = await import('../../../../src/main/features/cognition_bridge');
-  const ontology = await import('../../../../src/main/features/cognition/ontology/service');
-  await bridge.replaceCognitionSources(UID, {
-    mode: 'unified', revision: 1,
-    records: { 'ability-assets': {}, candidates: {} },
-    po: { groups: [], trash: [] },
-    pendingProjection: false,
-    migratedAt: new Date().toISOString(),
-  });
-  await ontology.commitOntologyCommand(UID, {
-    commandId: 'seed-evolution-module',
-    expectedRevision: 0,
-    actions: [{
-      intent: 'create',
-      recordId: MODULE_ID,
-      sourceLabel: 'evolution fixture',
-      record: { kind: 'module', name: 'Evolution', description: 'KSTAR evolution test module', scope: { kind: 'personal' }, access: 'task' },
-    }],
-  });
-  return ontology.readOntologyDocument(UID);
-}
-
-async function seedReview() {
-  const requirements = await import('../../../../src/main/features/kstar/requirement-store');
-  const episodes = await import('../../../../src/main/features/kstar/episode-store');
-  const reviews = await import('../../../../src/main/features/kstar/review-service');
-  const task = requirements.createKstarTaskRecord(UID, { conversationId: 'gconv-evolution', title: 'Evolution task' });
-  const requirement = requirements.createKstarRequirementRecord(UID, {
-    taskId: task.id, conversationId: 'gconv-evolution', userMessageIds: ['msg-evolution'],
-    title: 'Evolution requirement', goalText: 'Deliver a verified report.',
-  });
-  const episodeId = 'kse-evolution-1';
-  const episode = await episodes.writeKstarEpisode(UID, {
-    schemaVersion: 1, ownerId: UID, id: episodeId, sessionId: 'gconv-evolution',
-    taskId: task.id, requirementId: requirement.id, projectionId: 'proj-evolution', forecastId: 'fc-evolution',
-    k: { memoryRefs: [], contextRefs: [], abilityAssetRefs: [] }, s: {},
-    t: { userGoal: requirement.goalText, constraints: [] },
-    a: { toolCalls: [{ name: 'write_file', status: 'ok' }], agentActions: [] },
-    r: { status: 'completed', finalText: 'Report delivered.', producedFiles: ['report.md'] },
-    evidenceRefs: [{ kind: 'execution', id: 'run-evolution' }],
-    createdAt: '2026-11-12T00:00:00.000Z', updatedAt: '2026-11-12T00:01:00.000Z',
-  });
-  const initial = reviews.createInitialKstarReview(episode);
-  const review = await reviews.saveKstarReviewRecord(UID, {
-    ...initial,
-    outcome: 'worse_than_expected', attribution: 'rule_gap',
-    reason: 'The report missed the verification section.', confidence: 0.9,
-    reviewState: 'confirmed', reviewStatus: 'confirmed',
-    lesson: 'Always include the verification section before delivery.',
-  });
-  await requirements.replaceKstarRequirement(UID, {
-    ...requirement, status: 'closed', episodeIds: [episodeId],
-    projectionId: 'proj-evolution', forecastId: 'fc-evolution',
-    closedAt: '2026-11-12T00:02:00.000Z',
-  });
-  return { requirement, episode, review };
-}
-
-function ruleProposal(reviewId: string, episodeId: string) {
-  return {
-    reason: 'The KSTAR review found a missing verification step.',
-    evidence: [`kstar-review:${reviewId}`, `kstar-episode:${episodeId}`],
-    actions: [{
-      intent: 'create', recordId: 'rule-kstar-verify', sourceLabel: 'KSTAR review lesson',
-      record: {
-        kind: 'rule', moduleId: MODULE_ID, name: 'Include verification',
-        requirement: 'Always include the verification section before delivery.',
-        strength: 'default', condition: null, effect: { kind: 'note' }, exception: '',
-      },
-    }],
-    refs: [{ moduleId: MODULE_ID, recordId: 'rule-kstar-verify', versionPolicy: 'current' }],
-    identityEvidence: [],
-  };
-}
-
-describe('KSTAR ontology evolution', () => {
-  it('auto-applies a content rule and records the receipt on the card', async () => {
-    await seedModule();
-    const { requirement, episode, review } = await seedReview();
-    const cards = await import('../../../../src/main/features/kstar/evolution-card');
-    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
+import { UID, MODULE_ID, seedKstarFormation, ruleProposal } from '../../../helpers/kstar-formation-fixture';
+let tmp: string, previous: string | undefined;
+beforeEach(() => { vi.resetModules(); tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kstar-ontology-')); previous = process.env.COGSEED_WORKSPACE_ROOT; process.env.COGSEED_WORKSPACE_ROOT = tmp; });
+afterEach(async () => { vi.restoreAllMocks(); await (await import('../../../helpers/drain-main-runtime')).drainMainRuntimeForTest(UID); if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT; else process.env.COGSEED_WORKSPACE_ROOT = previous; fs.rmSync(tmp, { recursive: true, force: true }); });
+const evolve = async (f: Awaited<ReturnType<typeof seedKstarFormation>>, runModel?: (input: { systemPrompt: string; message: string }) => Promise<string>, signal?: AbortSignal) =>
+  (await import('../../../../src/main/features/kstar/evolution-ontology')).evolveOntologyFromReview(UID, { ...f, attempt: 1 }, { runModel, signal });
+describe('draft-only KSTAR ontology evolution', () => {
+  it('leaves content pending confirmation and recovers its actual candidate before another model call', async () => {
+    const f = await seedKstarFormation(); const runModel = vi.fn(async () => JSON.stringify(ruleProposal(f.review.id, f.episode.id)));
+    const result = await evolve(f, runModel); expect(result.status).toBe('awaiting_confirmation');
+    const service = await import('../../../../src/main/features/recall/candidate-service');
+    const candidate = await service.readRecallCandidate(UID, result.candidateId!);
+    expect(candidate.status).toBe('pending_review'); expect(candidate.crystallizationGate?.level).toBe('confirm');
+    expect((await evolve(f, runModel)).candidateId).toBe(candidate.id); expect(runModel).toHaveBeenCalledTimes(1);
     const ontology = await import('../../../../src/main/features/cognition/ontology/service');
-    await cards.notifyRequirementSettled(UID, requirement.id, 'requirement_closed');
-
-    const card = await evaluate.runKstarEvolutionForRequirement(UID, requirement.id, {
-      trigger: 'manual',
-      runModel: async () => JSON.stringify(ruleProposal(review.id, episode.id)),
+    expect(ontology.readOntologyDocument(UID).records['rule-kstar-verify']).toBeUndefined();
+    await expect(service.confirmRecallOntologyCandidate(UID, candidate.id, { actor: 'system', kstar: { cardId: f.card.id,
+      requirementId: f.requirement.id, attempt: 1, commandId: candidate.ontologyFormation!.commandId } })).rejects.toThrow(/confirmation|automatic|draft/i);
+  });
+  it.each(['missing grant', 'rejected review', 'fabricated card', 'fabricated review', 'no model authorization'])('holds before model with %s', async kind => {
+    const f = await seedKstarFormation({ grant: kind !== 'missing grant' });
+    if (kind === 'rejected review') await (await import('../../../../src/main/features/kstar/review-service')).saveKstarReviewRecord(UID, { ...f.review, reviewStatus: 'rejected' });
+    if (kind === 'fabricated card') f.card = { ...f.card, requirementId: 'forged', fingerprint: 'a'.repeat(64) };
+    if (kind === 'fabricated review') f.review = { ...f.review, lesson: 'Forged lesson without persisted review change.' };
+    const runModel = vi.fn(async () => JSON.stringify(ruleProposal(f.review.id, f.episode.id)));
+    expect((await evolve(f, kind === 'no model authorization' ? undefined : runModel)).status).toBe('blocked'); expect(runModel).not.toHaveBeenCalled();
+  });
+  it.each(['grant', 'review', 'source'])('rechecks %s after externally authorized model work', async kind => {
+    const f = await seedKstarFormation();
+    const result = await evolve(f, async () => {
+      if (kind === 'grant') await (await import('../../../../src/main/features/recall/capture-settings')).updateRecallCaptureSettings(UID, { kstarDraftsEnabled: false });
+      if (kind === 'review') await (await import('../../../../src/main/features/kstar/review-service')).saveKstarReviewRecord(UID, { ...f.review, lesson: 'Edited during model work.' });
+      if (kind === 'source') await (await import('../../../../src/main/features/recall/source-control')).pauseCognitionSource(UID, f.source);
+      return JSON.stringify(ruleProposal(f.review.id, f.episode.id));
     });
-
-    expect(card?.status).toBe('applied');
-    expect(card?.targets[0]).toMatchObject({ kind: 'ontology', box: 'content', status: 'applied', autoApply: true });
-    const doc = ontology.readOntologyDocument(UID);
-    expect(doc.records['rule-kstar-verify']).toMatchObject({ kind: 'rule', status: 'active' });
-    expect(doc.revision).toBeGreaterThan(1);
-    const commandId = card?.targets[0]?.kind === 'ontology' ? card.targets[0].commandId : '';
-    expect(doc.receipts[commandId]).toBeTruthy();
+    expect(result.status).toBe('blocked');
+    expect(await (await import('../../../../src/main/features/recall/candidate-service')).listRecallCandidates(UID)).toEqual([]);
+  });
+  it.each(['direct', 'executor'] as const)('cancels after awaited source recapture before candidate admission (%s)', async caller => {
+    const f = await seedKstarFormation();
+    const controller = new AbortController();
+    const provenance = await import('../../../../src/main/features/recall/kstar-formation-provenance');
+    const capture = provenance.captureKstarFormationSource;
+    vi.spyOn(provenance, 'captureKstarFormationSource').mockImplementationOnce(capture).mockImplementationOnce(async (...args) => {
+      const snapshot = await capture(...args);
+      controller.abort();
+      return snapshot;
+    });
+    const submission = await import('../../../../src/main/features/cognition/candidate-submission');
+    const admit = vi.spyOn(submission, 'submitCognitionCandidate');
+    const model = vi.fn(async () => JSON.stringify(ruleProposal(f.review.id, f.episode.id)));
+    if (caller === 'direct') expect(await evolve(f, model, controller.signal)).toMatchObject({ reason: 'cancelled' });
+    else {
+      const result = await (await import('../../../../src/main/features/kstar/evolution-evaluate')).runKstarEvolutionForRequirement(UID,
+        f.requirement.id, { runModel: model, signal: controller.signal });
+      expect(result).toMatchObject({ status: 'failed', checkpoint: { state: 'cancelled' } });
+      expect(result?.attempts.at(-1)).toMatchObject({ outcome: 'cancelled', reasons: ['cancelled'] });
+      expect(result?.evaluatedFingerprint).toBeUndefined();
+    }
+    expect(model).toHaveBeenCalledTimes(1);
+    expect(admit).not.toHaveBeenCalled();
+    expect(await (await import('../../../../src/main/features/recall/candidate-service')).listRecallCandidates(UID)).toEqual([]);
   });
 
-  it('keeps a structural plan pending for exactly one human confirmation', async () => {
-    await seedModule();
-    const { requirement, episode, review } = await seedReview();
-    const cards = await import('../../../../src/main/features/kstar/evolution-card');
-    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
-    const candidates = await import('../../../../src/main/features/recall/candidate-service');
-    const ontology = await import('../../../../src/main/features/cognition/ontology/service');
-    await cards.notifyRequirementSettled(UID, requirement.id, 'requirement_closed');
-
-    const proposal = {
-      ...ruleProposal(review.id, episode.id),
-      actions: [{
-        intent: 'create', recordId: 'mod-kstar-new', sourceLabel: 'KSTAR review structural need',
-        record: { kind: 'module', name: 'KSTAR module', description: 'Requires review', scope: { kind: 'personal' }, access: 'task' },
-      }],
-      refs: [{ moduleId: 'mod-kstar-new', recordId: 'mod-kstar-new', versionPolicy: 'current' }],
-    };
-    const card = await evaluate.runKstarEvolutionForRequirement(UID, requirement.id, {
-      trigger: 'manual',
-      runModel: async () => JSON.stringify(proposal),
-    });
-
-    expect(card?.status).toBe('awaiting_confirmation');
-    expect(card?.targets[0]).toMatchObject({ kind: 'ontology', box: 'structural', status: 'awaiting_confirmation', autoApply: false });
-    const candidateId = card?.targets[0] && 'candidateId' in card.targets[0] ? card.targets[0].candidateId : '';
-    const candidate = await candidates.readRecallCandidate(UID, candidateId);
-    expect(candidate.status).toBe('pending_review');
-    expect(ontology.readOntologyDocument(UID).records['mod-kstar-new']).toBeUndefined();
-
-    await candidates.confirmRecallOntologyCandidate(UID, candidateId);
-    const reconciled = await evaluate.runKstarEvolutionForRequirement(UID, requirement.id, { trigger: 'manual' });
-    expect(reconciled?.status).toBe('applied');
-    expect(reconciled?.targets[0]).toMatchObject({ status: 'applied' });
-    expect(ontology.readOntologyDocument(UID).records['mod-kstar-new']).toMatchObject({ kind: 'module', status: 'active' });
-
-    await candidates.confirmRecallOntologyCandidate(UID, candidateId);
-    const again = await evaluate.runKstarEvolutionForRequirement(UID, requirement.id, { trigger: 'manual' });
-    expect(again?.status).toBe('applied');
-    expect(again?.targets).toHaveLength(1);
+  it.each(['record lock', 'unified commit'] as const)('cancels at the candidate storage boundary after admission (%s)', async boundary => {
+    const f = await seedKstarFormation();
+    const controller = new AbortController();
+    let reached = false;
+    if (boundary === 'record lock') {
+      const store = await import('../../../../src/main/features/recall/store');
+      const original = store.updateRecallJsonRecord;
+      vi.spyOn(store, 'updateRecallJsonRecord').mockImplementation(async (...args) => {
+        if (args[1] !== 'candidates' || reached) return original(...args);
+        reached = true;
+        const { recallJsonRecordPath } = await import('../../../../src/main/features/recall/paths');
+        const { fileEditLock } = await import('../../../../src/main/util/locks');
+        let release!: () => void;
+        let entered!: () => void;
+        const held = new Promise<void>(resolve => { entered = resolve; });
+        const unblock = new Promise<void>(resolve => { release = resolve; });
+        const blocker = fileEditLock(recallJsonRecordPath(UID, 'candidates', args[2])).runExclusive(async () => { entered(); await unblock; });
+        await held;
+        const pending = original(...args);
+        controller.abort(); release();
+        await blocker;
+        return pending;
+      });
+    } else {
+      const store = await import('../../../../src/main/features/cognition_kernel/store');
+      const original = store.editCognitionCompatibility;
+      vi.spyOn(store, 'editCognitionCompatibility').mockImplementation(async (...args) => {
+        reached = true;
+        controller.abort();
+        return original(...args);
+      });
+    }
+    const result = await evolve(f, async () => JSON.stringify(ruleProposal(f.review.id, f.episode.id)), controller.signal);
+    expect(reached).toBe(true);
+    expect(result).toMatchObject({ status: 'failed', reason: 'cancelled' });
+    expect(await (await import('../../../../src/main/features/recall/candidate-service')).listRecallCandidates(UID)).toEqual([]);
   });
 
-  it('writes nothing when the model declines', async () => {
-    await seedModule();
-    const { requirement } = await seedReview();
-    const cards = await import('../../../../src/main/features/kstar/evolution-card');
-    const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
+  it('preserves requirement workspace in context and candidate scope', async () => {
+    const f = await seedKstarFormation({ workspaceId: 'space-evolution' });
     const ontology = await import('../../../../src/main/features/cognition/ontology/service');
-    const before = ontology.readOntologyDocument(UID);
-    await cards.notifyRequirementSettled(UID, requirement.id, 'requirement_closed');
-
-    const card = await evaluate.runKstarEvolutionForRequirement(UID, requirement.id, {
-      trigger: 'manual',
-      runModel: async () => JSON.stringify({ skip: true }),
+    await ontology.commitOntologyCommand(UID, { commandId: 'foreign-module', expectedRevision: 1, actions: [{ intent: 'create', recordId: 'mod-foreign', sourceLabel: 'Synthetic foreign scope fixture',
+      record: { kind: 'module', name: 'Foreign', description: 'Synthetic foreign module', scope: { kind: 'workspace', id: 'space-other' }, access: 'task' } }] });
+    const result = await evolve(f, async input => {
+      const context = JSON.parse(input.message).ontology;
+      expect(context.records.some((r: any) => r.id === MODULE_ID)).toBe(true);
+      expect(context.records.some((r: any) => r.id === 'mod-foreign')).toBe(false);
+      return JSON.stringify(ruleProposal(f.review.id, f.episode.id));
     });
-
-    expect(card?.status).toBe('no_change');
-    expect(ontology.readOntologyDocument(UID).revision).toBe(before.revision);
+    expect(result.status).toBe('awaiting_confirmation');
+    const candidate = await (await import('../../../../src/main/features/recall/candidate-service')).readRecallCandidate(UID, result.candidateId!);
+    expect(candidate.scopePolicy).toEqual({ workspaceIds: ['space-evolution'] }); expect(candidate.spaceId).toBe('space-evolution');
+  });
+  it('preserves the authoritative conversation project in context and scope policy', async () => {
+    const f = await seedKstarFormation({ projectId: 'project-evolution' });
+    const result = await evolve(f, async input => {
+      expect(JSON.parse(input.message).ontology.records.some((row: any) => row.id === MODULE_ID)).toBe(true);
+      return JSON.stringify(ruleProposal(f.review.id, f.episode.id));
+    });
+    expect(result.status).toBe('awaiting_confirmation');
+    const candidate = await (await import('../../../../src/main/features/recall/candidate-service')).readRecallCandidate(UID, result.candidateId!);
+    expect(candidate.scopePolicy).toEqual({ projectIds: ['project-evolution'] });
+  });
+  it('holds unrepresentable project/workspace source intersections before model dispatch', async () => {
+    const f = await seedKstarFormation({ workspaceId: 'space-evolution', projectId: 'project-evolution' });
+    const model = vi.fn(async () => JSON.stringify({ skip: true }));
+    const result = await evolve(f, model); expect(result.status).toBe('blocked'); expect(model).not.toHaveBeenCalled();
+  });
+  it('blocks an ontology plan that broadens workspace source scope', async () => {
+    const f = await seedKstarFormation({ workspaceId: 'space-evolution' });
+    const result = await evolve(f, async () => JSON.stringify({ ...ruleProposal(f.review.id, f.episode.id), actions: [{ intent: 'create', recordId: 'mod-wide', sourceLabel: 'Synthetic broad scope proposal',
+      record: { kind: 'module', name: 'Wide', description: 'Synthetic wide module', scope: { kind: 'personal' }, access: 'task' } }], refs: [] }));
+    expect(result.status).toBe('blocked'); expect(result.reason).toMatch(/scope/);
+  });
+  it('writes nothing when the fake model declines', async () => {
+    const f = await seedKstarFormation(); expect((await evolve(f, async () => JSON.stringify({ skip: true }))).status).toBe('skipped');
   });
 });

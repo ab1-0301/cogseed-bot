@@ -1,14 +1,23 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
 let tmpDir: string;
 let prev: string | undefined;
-beforeEach(() => {
+beforeEach(async () => {
+  vi.resetModules();
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'closure-signal-'));
   prev = process.env.COGSEED_WORKSPACE_ROOT;
   process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
+  const { conversationLayout } = await import('../../../../src/main/util/project-layout');
+  for (const [cid, id, text] of [
+    ['cid-judge', 'm2', '帮我写个 Python 脚本处理 CSV'], ['cid-fresh', 'm1', '完成'],
+  ]) {
+    const file = conversationLayout('closure-user', cid).messageFile;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ id, ts: '2026-11-13T00:00:00Z', from: 'user', to: ['commander'], text }) + '\n');
+  }
 });
 afterEach(() => {
   if (prev === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
@@ -38,6 +47,7 @@ describe('kstar_task supersede (user moved to a new request)', () => {
     const tool = buildKstarTaskTool({
       uid: 'closure-user',
       cid: 'cid-judge',
+      actorId: 'commander', turnId: 'closure-turn',
       sourceMessageId: 'm2',
       sourceMessageText: '帮我写个 Python 脚本处理 CSV',
     });
@@ -57,16 +67,15 @@ describe('kstar_task supersede (user moved to a new request)', () => {
     )).toBe(true);
   });
 
-  it('finish without an open task is a visible error, and a closing-intent message never opens', async () => {
+  it('finish without an open task reports already closed, and a closing-intent message never opens', async () => {
     const { buildKstarTaskTool } = await import('../../../../src/main/features/group_chat/kstar-task-tool');
     const store = await import('../../../../src/main/features/kstar/requirement-store');
-    const tool = buildKstarTaskTool({ uid: 'closure-user', cid: 'cid-fresh', sourceMessageId: 'm1' });
+    const tool = buildKstarTaskTool({ uid: 'closure-user', cid: 'cid-fresh', actorId: 'commander', turnId: 'closure-turn', sourceMessageId: 'm1' });
 
     const finish = await tool.execute({ action: 'finish', reason: '完成' });
-    const finishContent = JSON.parse(String((finish as { content: string }).content));
-    expect((finish as { isError?: boolean }).isError).not.toBe(true);
-    expect(finishContent).toMatchObject({ ok: true, action: 'finish', already_closed: true });
-    expect(finishContent.note).toContain('No open tracked task');
+expect((finish as { isError?: boolean }).isError).toBe(false);
+    expect(JSON.parse(finish.content)).toMatchObject({ already_closed: true });
+    expect(String((finish as { content: string }).content)).toContain('No open tracked task');
 
     // 结束语消息已被确定性层记为 closing_intent：工具必须拒绝从中开新任务。
     await store.recordKstarRoutingDecision('closure-user', 'cid-fresh', {

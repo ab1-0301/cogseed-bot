@@ -188,9 +188,10 @@ async function finish(userId: string, candidate: RecallCandidateRecord, duplicat
   }
   if (candidate.proposalTarget === 'skill') {
     const { writeSkillFromCandidate } = await import('./skill-formation');
-    const formed = await writeSkillFromCandidate(userId, candidate);
+    const formed = await writeSkillFromCandidate(userId, candidate, { actor: 'user' });
     return { status: 'applied', candidateId: candidate.id, skillId: formed.skillId,
-      receiptId: formed.reference, ...(duplicate ? { duplicate } : {}) };
+      decisionId: formed.decision.decision_id, receiptId: formed.revisionId, version: formed.version,
+      activeVersion: formed.version, ...(duplicate ? { duplicate } : {}) };
   }
   if (candidate.proposalTarget === 'ontology') {
     const saved = await confirmRecallOntologyCandidate(userId, candidate.id, { actor: 'user' });

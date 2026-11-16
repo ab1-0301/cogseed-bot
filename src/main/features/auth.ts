@@ -192,6 +192,8 @@ interface ApiKeyProfile {
   baseUrl?: string;
   /** Per-profile output-token cap for OpenAI-compatible chat endpoints. */
   maxOutputTokens?: number;
+  /** Explicit cache capability (D07). Absent means unknown/no params. */
+  cacheMode?: 'none' | 'auto_prefix' | 'explicit';
   email?: string;
   createdAt: number;
   lastUsed: number;
@@ -2632,6 +2634,8 @@ export interface ChatEntryChoice {
   apiKey: string;
   baseUrl?: string;
   maxOutputTokens?: number;
+  /** Explicit provider cache capability (D07); absent means unknown. */
+  cacheMode?: 'none' | 'auto_prefix' | 'explicit';
   /** Wire protocol this entry speaks; undefined = native pi-ai surface the
    *  CogSeed runtime cannot reach (OpenAI Responses, OpenRouter, zai, ...). */
   protocol?: RuntimeChatProtocol;
@@ -2721,6 +2725,7 @@ export async function pickRuntimeChatEntryForUser(
       ...(apiProfile && isOpenAICompatibleProvider(entry.provider)
         ? { maxOutputTokens: normalizeOpenAICompatibleMaxOutputTokens(entry.provider, apiProfile.maxOutputTokens) }
         : {}),
+      ...(apiProfile?.cacheMode ? { cacheMode: apiProfile.cacheMode } : {}),
     };
   }
   return null;
@@ -2911,6 +2916,7 @@ export async function pickChatEntryGroupForUser(userId: string): Promise<ChatEnt
       ...(apiProfile && isOpenAICompatibleProvider(entry.provider)
         ? { maxOutputTokens: normalizeOpenAICompatibleMaxOutputTokens(entry.provider, apiProfile.maxOutputTokens) }
         : {}),
+      ...(apiProfile?.cacheMode ? { cacheMode: apiProfile.cacheMode } : {}),
     };
     if (cooled) {
       log.info(`holding cooled-down profile ${entry.profileId} as last-resort candidate`);

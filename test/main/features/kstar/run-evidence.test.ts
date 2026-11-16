@@ -1053,22 +1053,16 @@ describe('KSTAR run evidence', () => {
         assetVersions: { [assetId]: '1' },
       },
     });
-    const assets = await import('../../../../src/main/features/cognition/cognition-asset-read');
     const recallPaths = await import('../../../../src/main/features/recall/paths');
     const versionFile = recallPaths.recallJsonlPath(userId, 'ability-asset-versions', assetId);
     fs.mkdirSync(path.dirname(versionFile), { recursive: true });
     fs.writeFileSync(versionFile, '{not valid json\n', 'utf8');
-    const listVersions = vi.spyOn(assets, 'listCognitionAssetVersionSnapshots');
     const { readKstarRunEvidence } = await import('../../../../src/main/features/kstar/run-evidence');
 
-    const evidence = await readKstarRunEvidence(userId, {
+    await expect(readKstarRunEvidence(userId, {
       taskId: linked.task.id,
       taskRunId: 'aggregate-snapshot-error',
-    });
-    expect(evidence.gaps).not.toContain('asset_version_snapshot_not_recorded');
-    expect(evidence.assets.some(row => row.assetId === assetId && row.snapshot)).toBe(true);
-    expect(listVersions).toHaveBeenCalledTimes(1);
-    expect(listVersions).toHaveBeenCalledWith(userId, assetId);
+    })).rejects.toThrow(/invalid JSON/);
   });
 
   it('does not bind projections or receipts to an aggregate run without an authoritative Episode', async () => {

@@ -11,7 +11,7 @@
  * raw payloads.
  */
 
-import type { SignalInput, SkillSystem, SkillInvokeTrigger } from '../types';
+import type { SignalInput, SkillSystem, SkillInvokeTrigger, SkillBodyReadEvidence } from '../types';
 import { EXTRACTOR_VERSION } from '../types';
 
 // ── retry / skip ────────────────────────────────────────────────────────
@@ -200,9 +200,10 @@ export function buildSkillIneffectiveSignal(args: {
   };
 }
 
-/** Emitted when the agent's `read_file` resolves to a SKILL.md path inside
- *  one of the three skill roots. Same turn can produce multiple invoked
- *  signals for distinct skills; consumers de-dup by (turn_id, system, skill_id). */
+/** Emitted for read_file delivery or observational bash_path reach inside
+ *  one of the three skill roots. Dedup by (turn_id, system, skill_id, trigger);
+ *  only read_file carries historical body digest/range evidence. A shell path
+ *  reference never establishes that the model received the skill body. */
 export function buildSkillInvokedSignal(args: {
   cid: string;
   aid: string | null;
@@ -210,6 +211,7 @@ export function buildSkillInvokedSignal(args: {
   system: SkillSystem;
   skill_id: string;
   trigger: SkillInvokeTrigger;
+  reads?: SkillBodyReadEvidence[];
   msg_ids?: string[];
   task_run_id?: string;
   skill_version?: string;
@@ -228,6 +230,8 @@ export function buildSkillInvokedSignal(args: {
       skill_id: args.skill_id,
       trigger: args.trigger,
       ...(args.skill_version ? { skill_version: args.skill_version } : {}),
+      ...(args.trigger === 'read_file' && args.reads?.length
+        ? { reads: args.reads.map(read => ({ ...read, range: { ...read.range } })) } : {}),
     },
   };
 }

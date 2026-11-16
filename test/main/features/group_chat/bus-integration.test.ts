@@ -7053,6 +7053,75 @@ describe("group_chat bus integration › Retired asset projection", () => {
 });
 
 describe("group_chat bus integration › model-judged task routing (kstar_task in the turn)", () => {
+  it.each(['switch', 'clarification', 'abandon', 'multiple', 'defer'])(
+    'Task2D real enqueue/factory/drain source ownership: %s', async (scenario) => {
+      const cid = newCid();
+      const state = await import("../../../../src/main/features/group_chat/state");
+      const bus = await import("../../../../src/main/features/group_chat/bus");
+      const store = await import("../../../../src/main/features/kstar/requirement-store");
+      const sid = state.buildGconvSessionId(cid);
+      let firstRequirementId = '';
+      let sourceB = '';
+      let sourceC = '';
+      const openCall = (goal: string) => ({ type: '__call_tool__', name: 'kstar_task', input: { action: 'open', goal } });
+      const events: any[] = [
+        openCall('研究 A'),
+        { type: '__drain_steer__', async beforeDrain() {
+          firstRequirementId = (await store.readConversationTaskState(TEST_UID, cid))!.currentRequirementId!;
+          sourceB = (await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user',
+            forceTo: ['commander'], text: scenario === 'clarification' ? '补充：只看本地文件' : '研究 B' })).id;
+          if (scenario === 'multiple') {
+            sourceC = (await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user',
+              forceTo: ['commander'], text: '研究 C' })).id;
+          }
+          if (scenario === 'defer') {
+            // Invalidate the active source binding; B must remain on enqueue's
+            // original FIFO and execute with a genuine next-turn factory.
+            const runtime = (bus._cidStateForTest(TEST_UID, cid) as any).workers.get('__runtime__');
+            runtime.currentRunId = 'stale-run';
+          }
+        } },
+      ];
+      if (scenario === 'switch' || scenario === 'multiple') {
+        const goal = scenario === 'multiple' ? '研究 C' : '研究 B';
+        events.push(openCall(goal), openCall(goal)); // replay in the same actor turn
+      } else if (scenario === 'abandon') {
+        events.push({ type: '__call_tool__', name: 'kstar_task', input: { action: 'abandon', reason: '用户放弃研究' } });
+      }
+      events.push({ type: 'final', text: 'Local scripted reply' });
+      _setScript(sid, events);
+      if (scenario === 'defer') _setScript(sid, [openCall('研究 B'), { type: 'final', text: 'Deferred local reply' }]);
+      const sourceA = await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user', forceTo: ['commander'], text: '研究 A' });
+      await waitForQuiescent(TEST_UID, cid);
+      const results = _recordedToolResults.filter(result => result.name === 'kstar_task');
+      expect(results.every(result => !result.isError), JSON.stringify(results)).toBe(true);
+      expect(_recordedCalls.filter(call => call.sid === sid)).toHaveLength(scenario === 'defer' ? 2 : 1);
+      expect(_recordedSteers[0]).toHaveLength(scenario === 'defer' ? 0 : scenario === 'multiple' ? 2 : 1);
+      const first = await store.readKstarRequirement(TEST_UID, firstRequirementId);
+      expect(first?.userMessageIds).toEqual([sourceA.id]);
+      const finalState = await store.readConversationTaskState(TEST_UID, cid);
+      const tasks = await store.listKstarTasksForConversation(TEST_UID, cid);
+      if (scenario === 'clarification') {
+        expect(tasks).toHaveLength(1);
+        expect(first?.status).toBe('open');
+        expect(finalState?.currentRequirementId).toBe(firstRequirementId);
+        expect(await store.listKstarRequirementsForTask(TEST_UID, tasks[0].id)).toHaveLength(1);
+      } else if (scenario === 'abandon') {
+        expect(tasks).toHaveLength(1);
+        expect(first?.status).toBe('abandoned');
+        expect(finalState?.routingDecisions?.at(-1)).toMatchObject({ kind: 'model_tool_abandon', sourceMessageId: sourceB });
+      } else {
+        expect(tasks).toHaveLength(2);
+        expect(first?.completionEvidence?.finalStatus).toBe('cancelled');
+        const current = await store.readKstarRequirement(TEST_UID, finalState!.currentRequirementId!);
+        expect(current?.userMessageIds).toEqual([sourceC || sourceB]);
+        expect(current?.goalText).toBe(scenario === 'multiple' ? '研究 C' : '研究 B');
+        expect(finalState?.routingDecisions?.filter(d => d.kind === 'model_tool_open' && d.sourceMessageId === (sourceC || sourceB))).toHaveLength(1);
+        if (scenario !== 'defer') expect(JSON.parse(results[1].content)).toEqual(JSON.parse(results[2].content));
+      }
+    }, BUS_TEST_TIMEOUT_MS,
+  );
+
   it("opens a governed KStar task + confirmed projection in-turn via the kstar_task tool", async () => {
     const cid = newCid();
     const state = await import("../../../../src/main/features/group_chat/state");

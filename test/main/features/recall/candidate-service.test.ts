@@ -401,13 +401,13 @@ describe('Recall candidate governance', () => {
       suggestedType: 'rule', suggestedScope: 'project', sourceRefs: [{ kind: 'execution', id: 'kse-a' }],
     });
     await expect(candidates.saveRecallCandidate('user-a', { ...input, manual: true }))
-      .rejects.toThrow(/retired candidate producer/);
+      .rejects.toThrow(/KSTAR source requires its single owning formation proof/);
     await expect(candidates.saveRecallCandidate('user-a', { ...input, learningProvenance: {
       projectionId: 'proj-a', forecastId: 'wf-a', episodeId: 'kse-a', ruleRefs: ['rule:asset-a:1'], attribution: 'rule_gap',
-    } })).rejects.toThrow(/retired candidate producer/);
+    } })).rejects.toThrow(/KSTAR source requires its single owning formation proof/);
     await expect(candidates.saveRecallCandidate('user-a', { ...input, learningSignal: {
       deltaR: 'unknown', deltaA: 'unknown', outcome: 'unclear', confidence: 0.5, source: 'review',
-    } })).rejects.toThrow(/retired candidate producer/);
+    } })).rejects.toThrow(/KSTAR source requires its single owning formation proof/);
     expect(await candidates.listRecallCandidates('user-a')).toEqual([]);
   });
 
@@ -424,7 +424,7 @@ describe('Recall candidate governance', () => {
         projectionId: '../proj-a', forecastId: 'wf-a', episodeId: 'kse-a',
         ruleRefs: [], attribution: 'rule_gap',
       },
-    } as any)).rejects.toThrow(/retired candidate producer/i);
+    } as any)).rejects.toThrow(/KSTAR source requires its single owning formation proof/i);
   });
 
   it('preserves legacy evidence identity when returning an already-promoted asset', async () => {
@@ -1346,7 +1346,7 @@ describe('Recall candidate governance', () => {
         confidence: 0.8,
         source: 'review',
       },
-    })).rejects.toThrow(/retired candidate producer/i);
+    })).rejects.toThrow(/KSTAR source requires its single owning formation proof/i);
   });
 
   it('explicit user confirmation still checks sensitivity and prompt-injection', async () => {
@@ -1954,8 +1954,9 @@ describe('candidate formation recovery boundaries', () => {
     await store.updateRecallJsonRecord('user-a', 'ability-assets', result.asset.id, current => ({
       ...current!, pendingVersionSnapshots: pending,
     }));
-    const { assetVersionLedgerPath } = await import('../../../../src/main/features/recall/paths');
-    const ledger = assetVersionLedgerPath('user-a', result.asset.id);
+    const { assetVersionLedgerPath, recallJsonlPath } = await import('../../../../src/main/features/recall/paths');
+    const migrated = assetVersionLedgerPath('user-a', result.asset.id);
+    const ledger = fs.existsSync(migrated) ? migrated : recallJsonlPath('user-a', 'ability-asset-versions', result.asset.id);
     const rows = fs.readFileSync(ledger, 'utf8').trim().split('\n').filter(line => JSON.parse(line).version !== '2');
     fs.writeFileSync(ledger, rows.join('\n') + '\n');
     const assets = await import('../../../../src/main/features/recall/asset-service');

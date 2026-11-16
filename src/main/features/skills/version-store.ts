@@ -31,6 +31,11 @@ export interface SkillVersionSource {
   cardId?: string;
   reviewIds?: string[];
   baseRevisionId?: string;
+  /** Existing evolution proposal, distinct from candidate formation. */
+  evolutionMode?: 'human' | 'kstar';
+  evolutionPhase?: 'promotion' | 'rollback';
+  /** Explicit publication action, retained in the actual immutable receipt. */
+  acknowledgedAt?: string;
 }
 
 export interface SkillVersionRecord {
@@ -44,6 +49,8 @@ export interface SkillVersionRecord {
   operation: SkillVersionOperation;
   files?: SkillSnapshotFile[];
   manifestHash?: string;
+  /** Final complete tree identity, including ignored metadata and file modes. */
+  treeOwnershipHash?: string;
   content?: string;
   source: SkillVersionSource;
   security: SkillVersionSecurity;
@@ -58,7 +65,7 @@ export interface SkillVersionEnvelope {
   records: SkillVersionRecord[];
   legacy?: boolean;
   /** Create rollback keeps the ledger but records why the live package retired. */
-  retirement?: { at: string; reason: string; proposalId?: string };
+  retirement?: { at: string; reason: string; proposalId?: string; revisionId?: string; treeOwnershipHash?: string };
 }
 
 export interface AppendFullSkillVersionInput {
@@ -68,7 +75,8 @@ export interface AppendFullSkillVersionInput {
   files: ReadonlyArray<SkillSnapshotFile>;
   source: SkillVersionSource;
   security: SkillVersionSecurity;
-  expectedCurrentRevisionId?: string;
+  expectedCurrentRevisionId?: string | null;
+  treeOwnershipHash?: string;
 }
 
 function versionsDir(uid: string): string {
@@ -140,6 +148,7 @@ function asV2Record(row: unknown): SkillVersionRecord | null {
     ...(typeof item.runId === 'string' ? { runId: item.runId } : {}),
     operation: typeof item.operation === 'string' ? item.operation as SkillVersionOperation : 'migration',
     ...(files ? { files, manifestHash: snapshotSkillFiles(files).manifestHash } : {}),
+    ...(typeof item.treeOwnershipHash === 'string' ? { treeOwnershipHash: item.treeOwnershipHash } : {}),
     ...(content !== undefined ? { content } : {}),
     source,
     security,
@@ -169,7 +178,7 @@ async function readEnvelopeUnlocked(uid: string, skillId: string): Promise<Skill
         ...(typeof raw.currentRevisionId === 'string' ? { currentRevisionId: raw.currentRevisionId } : {}),
         records,
         ...(raw.retirement && typeof raw.retirement === 'object' && !Array.isArray(raw.retirement)
-          ? { retirement: raw.retirement as { at: string; reason: string; proposalId?: string } }
+          ? { retirement: raw.retirement as NonNullable<SkillVersionEnvelope['retirement']> }
           : {}),
       };
     }
@@ -193,6 +202,18 @@ export async function writeSkillVersionEnvelope(
 ): Promise<void> {
   const file = skillVersionsPath(uid, skillId);
   await fileEditLock(file).runExclusive(() => writeJson(file, envelope));
+}
+
+/** Stamp an actual archived creation without replacing later version history. */
+export async function markSkillVersionRetired(uid: string, skillId: string,
+  retirement: NonNullable<SkillVersionEnvelope['retirement']> & { revisionId: string }): Promise<boolean> {
+  const file = skillVersionsPath(uid, skillId);
+  return fileEditLock(file).runExclusive(async () => {
+    const envelope = await readEnvelopeUnlocked(uid, skillId);
+    if (envelope.currentRevisionId !== retirement.revisionId) return false;
+    await writeJson(file, { ...envelope, retirement });
+    return true;
+  });
 }
 
 export async function listSkillVersions(uid: string, skillId: string): Promise<SkillVersionRecord[]> {
@@ -270,7 +291,7 @@ export async function appendFullSkillVersion(
   return fileEditLock(file).runExclusive(async () => {
     const envelope = await readEnvelopeUnlocked(uid, skillId);
     if (entry.expectedCurrentRevisionId !== undefined
-      && envelope.currentRevisionId !== entry.expectedCurrentRevisionId) {
+      && (envelope.currentRevisionId ?? null) !== entry.expectedCurrentRevisionId) {
       throw new Error('skill version changed');
     }
     const snapshot = snapshotSkillFiles(entry.files);
@@ -288,6 +309,7 @@ export async function appendFullSkillVersion(
       operation: entry.operation,
       files: snapshot.files,
       manifestHash: snapshot.manifestHash,
+      ...(entry.treeOwnershipHash ? { treeOwnershipHash: entry.treeOwnershipHash } : {}),
       source: entry.source,
       security: entry.security,
       rollbackScope: 'full_tree',
