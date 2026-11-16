@@ -4204,20 +4204,6 @@ async function reconcileNightlySuggestions(
   };
 }
 
-/** Legacy installations that used to get a daily cleanup report keep one per
- * day. New installations do not gain a report they never had. */
-async function runLegacyNightlyCleanup(userId: string): Promise<void> {
-  const { readInspectionSettings } = await import('./asset-inspection-service');
-  const settings = await readInspectionSettings(userId);
-  if (!settings.enabled) return;
-  const { listCleanupReports, runAssetCleanup } = await import('./cleanup-report-service');
-  const latest = (await listCleanupReports(userId, 1))[0];
-  const today = new Date().toISOString().slice(0, 10);
-  if (latest && String(latest.trigger || '') === 'inspection'
-    && String(latest.createdAt || '').slice(0, 10) === today) return;
-  await runAssetCleanup(userId, { trigger: 'inspection' });
-}
-
 interface SweepControl { controller: AbortController; tasks: Set<ScheduledBootBackgroundTask>; captureTasks: Map<string, ScheduledBootBackgroundTask>; window: string; nightlyStart: string; nightlyEnd: string; manual: boolean }
 const sweepControls = new Map<string, SweepControl>();
 export async function stopRecallCaptureSweep(userId: string): Promise<{ stopped: boolean }> {
@@ -4748,44 +4734,25 @@ export async function runNightlyCaptureSweep(
     let inspectionFailed = false;
     if (await canContinue()) {
       try {
-        const { runAssetInspection } = await import('./asset-inspection-service');
-        const run = await runAssetInspection(userId, {
-          trigger: 'nightly',
-          excludeAssetIds: new Set([...Object.keys(claims?.assets || {}), ...Object.keys(claims?.heldAssets || {})]),
-          signal,
-        });
-        const currentKeys = new Set(run.currentFindingKeys || run.findings.map(finding => finding.key));
-        const currentFindings = run.findings.filter(finding => currentKeys.has(finding.key));
-        const count = (category: string) => currentFindings.filter(finding => finding.category === category).length;
-        receipt.inspectionRunId = run.id;
-        receipt.findingKeys = [...new Set([...receipt.findingKeys, ...currentKeys])];
+        const { inspectTwoHomes } = await import('../cognition/two-homes-inspection');
+        const twoHomes = await inspectTwoHomes(userId, { signal });
+        const scanned = twoHomes.scanned.skills + twoHomes.scanned.objects;
+        receipt.findingKeys = [...new Set([...(receipt.findingKeys || []),
+          ...twoHomes.issues.map(issue => `two-homes:${issue.key}`)])];
         inspectionProgress = {
-          scanned: run.scanned,
-          findings: currentFindings.length,
-          duplicate: count('duplicate'),
-          outdated: count('outdated'),
-          conflict: count('conflict'),
-          skippedClaimed: run.skippedAssetIds?.length || 0,
-          ...(run.coverage ? { coverage: run.coverage } : {}),
-          ...(run.evaluatedAssetIds ? { evaluatedAssetIds: run.evaluatedAssetIds } : {}),
-          ...(run.coveredAssetIds ? { coveredAssetIds: run.coveredAssetIds } : {}),
-          ...(run.pendingAssetIds ? { pendingAssetIds: run.pendingAssetIds } : {}),
-          ...(run.unavailableAssetIds ? { unavailableAssetIds: run.unavailableAssetIds } : {}),
+          scanned,
+          findings: twoHomes.issues.length,
+          duplicate: 0,
+          outdated: 0,
+          conflict: 0,
+          skippedClaimed: 0,
         };
-        await runLegacyNightlyCleanup(userId);
-        try {
-          const { inspectTwoHomes } = await import('../cognition/two-homes-inspection');
-          const twoHomes = await inspectTwoHomes(userId, { signal });
-          if (twoHomes.issues.length || twoHomes.errors.length) {
-            log.info('nightly two-homes inspection', {
-              userId: maskId(userId), issues: twoHomes.issues.length,
-              candidates: twoHomes.candidates.length, errors: twoHomes.errors.length,
-            });
-          }
-        } catch (error) {
-          log.warn('nightly two-homes inspection failed', { userId: maskId(userId), error: (error as Error).message.slice(0, 300) });
+        if (twoHomes.errors.length) {
+          log.warn('nightly two-homes inspection degraded', {
+            userId: maskId(userId), errors: twoHomes.errors.slice(0, 3),
+          });
         }
-        // 学习记录扫描已收编到 KSTAR 夜间演进链路，不再在 capture sweep 内触发。
+        // 旧资产巡检与清理已退役：夜间只巡检本体与认知技能。
       } catch (error) {
         inspectionFailed = true;
         inspectionProgress = { scanned: 0, findings: 0, duplicate: 0, outdated: 0, conflict: 0,
