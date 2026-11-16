@@ -2590,19 +2590,11 @@ describe('CogSeed Runtime controller', () => {
       import('../../../../src/main/storage'),
       import('../../../../src/main/util/project-layout'),
     ]);
-    const { createNightlyCandidateFixture } = await import('../../../helpers/nightly-formation-fixture');
-    const candidate = await createNightlyCandidateFixture(USER, {
-      judgment: 'Keep runtime boundaries explicit before changing them.',
-      summary: 'Runtime boundary decision log',
-      suggestedType: 'rule',
-      suggestedScope: 'review,project',
-      sourceRefs: [{ kind: 'execution', id: 'exec-m1' }],
-    });
-const ontologyRefs = hasAuthority
-      ? await createCanonicalRuleRefs('m1-rule', 'Runtime boundary decision log', 'Canonical rule: keep runtime boundaries explicit before changing them.')
-      : undefined;
-    const asset = await candidates.promoteRecallCandidate(USER, candidate.id, { actor: 'user', ontologyRefs });
-    await refs.addWorkspaceAssetReference(USER, { assetId: asset.asset.id, workspaceId: 'workspace-m1', scope: 'review' });
+    const knowledgeId = 'm1-rule';
+    if (hasAuthority) {
+      await createCanonicalRuleRefs(knowledgeId, 'Runtime boundary decision log', 'Canonical rule: keep runtime boundaries explicit before changing them.');
+      await refs.addWorkspaceAssetReference(USER, { assetId: knowledgeId, workspaceId: 'workspace-m1', scope: 'review' });
+    }
     const preview = await projection.previewContextProjection(USER, {
       taskRunId: 'task-m1', workspaceId: 'workspace-m1', purpose: 'review',
     });
@@ -2664,16 +2656,8 @@ const ontologyRefs = hasAuthority
   it('injects the live Commander-granted asset body into the runtime prompt', async () => {
     const candidates = await import('../../../../src/main/features/recall/candidate-service');
     const { createNightlyCandidateFixture } = await import('../../../helpers/nightly-formation-fixture');
-    const candidate = await createNightlyCandidateFixture(USER, {
-      judgment: 'Always include the acceptance criteria in the implementation report.',
-      summary: 'Implementation report acceptance criteria',
-      suggestedType: 'rule',
-      suggestedScope: 'project,review',
-      sourceRefs: [{ kind: 'execution', id: 'exec-dispatched-asset' }],
-    });
-    const ontologyRefs = await createCanonicalRuleRefs('dispatched-rule', 'Implementation report acceptance criteria',
+    await createCanonicalRuleRefs('dispatched-rule', 'Implementation report acceptance criteria',
       'Always include the acceptance criteria in the implementation report.');
-    const promoted = await candidates.promoteRecallCandidate(USER, candidate.id, { actor: 'user', ontologyRefs });
     const runtime = runtimeFrom([
       { type: 'result', request_id: 'req-dispatched-asset', runtime_session_id: 'mruntime-dispatched-asset', status: 'completed', text: 'done' },
     ]);
@@ -2684,7 +2668,7 @@ const ontologyRefs = hasAuthority
       requestId: 'req-dispatched-asset',
       task: 'Prepare the implementation report.',
       agentId: 'agent-dispatched-asset',
-      abilityAssetIds: [promoted.asset.id],
+      abilityAssetIds: ['dispatched-rule'],
     });
 
     await eventually(() => {

@@ -439,7 +439,7 @@
     async assets() {
       const gen = beginBlockRead('assets');
       try {
-        const assets = await api.call('recall.assets.list', {});
+        const assets = await api.call('cognition.assets.list', {});
         if (isStaleBlockRead('assets', gen)) return;
         if (!Array.isArray(assets) && !Array.isArray(assets?.assets) && !Array.isArray(assets?.items)) throw new Error('invalid asset list response');
         store.assets = toArr(assets, ['assets', 'items']);
@@ -1137,7 +1137,7 @@
         target = Object.assign({}, target, { activityView: 'done', activityDone: '1' });
       }
       if (target.candCreate) target = Object.assign({}, target, { candCreate: '' });
-      const merged = Object.assign({ name: 'overview', category: '', assetId: '', objectId: '', skillId: '', candidateId: '', approvalId: '', moduleId: '', recordId: '', recordVersion: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', taskFailedOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', manage: '', activityDone: '' }, target);
+      const merged = Object.assign({ name: 'ontology', category: '', assetId: '', objectId: '', skillId: '', candidateId: '', approvalId: '', moduleId: '', recordId: '', recordVersion: '', proofEventId: '', inboxId: '', planId: '', poCandidateId: '', activityQuery: '', activityPage: '', captureBucket: '', captureId: '', sourceIssueOpen: '', taskFailedOpen: '', kstarEpisodeId: '', assetVersionId: '', assetEdit: '', assetVersionDiff: '', assetVersionsExpanded: '', assetView: '', candCreate: '', manage: '', activityDone: '' }, target);
       // 旧「我的认知」深链归一：资产 id 与对象 id 同源，统一交给本体工作台定位记录。
       if (merged.name === 'overview') {
         merged.name = 'ontology';
@@ -1423,7 +1423,7 @@
         return confirmedPromotion({ candidate, ontologyHandoff: handoff }, candidateId);
       }
       if (String(candidate?.id || '') !== String(candidateId) || candidate.status !== 'confirmed' || !candidate.promotedAssetId) return null;
-      const saved = await api.call('recall.assets.read', { assetId: candidate.promotedAssetId });
+      const saved = await api.call('cognition.assets.read', { assetId: candidate.promotedAssetId });
       return confirmedPromotion({ candidate, asset: saved?.asset }, candidateId);
     } catch {
       return null;

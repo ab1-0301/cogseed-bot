@@ -23,8 +23,8 @@ vi.mock('../../../../src/main/features/kstar/knowledge-audit', () => ({
   })),
 }));
 
-vi.mock('../../../../src/main/features/recall/asset-service', () => ({
-  readAbilityAsset: vi.fn(async (userId: string, assetId: string) => ({
+vi.mock('../../../../src/main/features/cognition/knowledge-service', () => ({
+  readKnowledgeRecord: vi.fn(async (userId: string, assetId: string) => ({
     id: assetId, title: 'Decision log rule', type: 'rule', status: 'active',
     statement: 'Keep every architecture decision in the shared decision log.',
     scope: 'general', maturity: 'transfer_validated', evidenceRefs: [], version: '2', activeVersion: '1',

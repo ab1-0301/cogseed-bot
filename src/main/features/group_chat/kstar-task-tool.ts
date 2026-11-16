@@ -12,7 +12,7 @@ import { readContextProjection } from '../recall/context-projection';
 import { readTaskRuleDigest } from '../cognition/ontology/task-rule-digest';
 import { readConversationTaskState, recordKstarRoutingDecision } from '../kstar/requirement-store';
 import { readKstarTaskLifecycle } from '../kstar/lifecycle-adapter';
-import { readAbilityAsset } from '../recall/asset-service';
+import { readKnowledgeRecord } from '../cognition/knowledge-service';
 import { listActionSnapshots } from '../kstar/action-snapshot';
 import { groupRunSessionId } from '../kstar/episode-builder';
 import type { KstarEvidenceItem, KstarForecastCheck, KstarForecastCheckItem } from '../kstar/requirement-types';
@@ -204,7 +204,7 @@ async function projectedAssetTitles(uid: string, projectionId: string | undefine
     const projection = await readContextProjection(uid, projectionId);
     const titles: string[] = [];
     for (const assetId of projection.assetIds.slice(0, 8)) {
-      const asset = await readAbilityAsset(uid, assetId).catch(() => null);
+      const asset = await readKnowledgeRecord(uid, assetId).catch(() => null);
       if (asset) titles.push(String(asset.title || asset.id));
     }
     return titles;

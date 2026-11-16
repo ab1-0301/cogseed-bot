@@ -16,11 +16,12 @@
  * Skill 建议才需要主动确认。分级只影响呈现，不影响是否入列。
  */
 
+interface AssetVersionDiff { actor?: string; kinds: string[]; changes: Array<{ kind: string; before: string; after: string }>; reason?: string; fromVersion: string; toVersion: string }
+
 import { tryGetRecallCandidateCapabilities } from '../candidate-capabilities';
 import { comparableJudgmentText } from '../candidate-service';
 import { validatePromotionByAssetType } from './promotion';
 import type { FormalAbilityAsset, FormalAssetType } from './types';
-import type { AssetVersionDiff } from './version-diff';
 
 export type CognitionInboxKind =
   /** 已确认拥有的方法，还没落成可执行 Skill。 */

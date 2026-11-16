@@ -43,7 +43,8 @@ import { detectAll } from '../local_agents/registry';
 import type { ReviewDecision } from '../cognition/review-decision';
 import { getRecallCandidateCapabilities, recallCandidateError, type RecallCandidateCapabilities } from './candidate-capabilities';
 import { isAssetScopeAllowed, normalizeAssetScopeValue } from './scope-policy';
-import type { PersonalProfileSyncResult, PersonalProfileTarget } from './personal-profile-sync';
+interface PersonalProfileTarget { fieldRef: string }
+type PersonalProfileSyncResult = Record<string, unknown>;
 import {
   isQuiescent,
 } from '../group_chat/bus';

@@ -8536,17 +8536,7 @@ async function runActorTurnBody(
         log.warn(`Recall usage persistence partially failed cid=${cid} failed=${failedUsageWrites.length}`);
       }
       const { recordInjectionReceipt } = await import('../recall/injection-receipt');
-      // 「为什么排前」拆解随回执留痕：拆解只出自当轮目录
-      // 构建的那一次 rankAssets（asset-catalog-hint 按 userId+cid 记住的
-      // ranked 视图，见上方 catalog 调用同键）——这里查表透传，不在写侧
-      // 重算（排序唯一处）。资产不在当轮 ranked 视图里时不带 ranking，
-      // 读取侧（recall.catalog.ranking）按 explainable:false 如实说
-      // 「没有记录」，不编造。
-      const { lastCatalogRankedForTurn } = await import('../recall/asset-catalog-hint');
-      const { explainRanking } = await import('../recall/asset-ranking');
-      const rankedThisTurn = lastCatalogRankedForTurn(uid, cid, item.turnId);
       await Promise.allSettled(persistedRecallCitations.map((citation) => {
-        const rankedRow = rankedThisTurn.get(String(citation.asset_id || ''));
         return recordInjectionReceipt(uid, {
           assetId: citation.asset_id,
           assetVersion: citation.version,
@@ -8556,7 +8546,6 @@ async function runActorTurnBody(
           boundary: 'real',
           status: 'injected',
           channel: 'projection',
-          ...(rankedRow ? { ranking: explainRanking(rankedRow) } : {}),
         });
       }));
     }

@@ -32,7 +32,7 @@ import { docKeyForDocId, getMeetingDoc, MAX_DOC_ID_CHARS, MeetingDocError } from
 import { foldText } from './transcript_glossary';
 import type { CorrectionCandidate } from './transcript_auto_correct';
 import type { MeetingConclusion, MeetingConclusionAssetRef } from './meeting_conclusions';
-import { readAbilityAsset } from './recall/asset-service';
+import { readKnowledgeRecord } from './cognition/knowledge-service';
 import {
   assetRuntimeBlockRule,
   evaluateAssetRuntimeEligibility,
@@ -164,7 +164,7 @@ function normalizeVia(via: unknown): MeetingRefVia {
 async function admitAsset(uid: string, assetId: string): Promise<RecallAbilityAssetRecord> {
   let asset: RecallAbilityAssetRecord;
   try {
-    asset = await readAbilityAsset(uid, assetId);
+    asset = await readKnowledgeRecord(uid, assetId);
   } catch {
     throw new MeetingRefError(`meeting ref asset missing: ${assetId}`, 'asset_missing');
   }
@@ -322,7 +322,7 @@ export async function listMeetingAssetCanonicalNames(
   for (const ref of pack.assetRefs) {
     let asset: RecallAbilityAssetRecord;
     try {
-      asset = await readAbilityAsset(uid, ref.assetId);
+      asset = await readKnowledgeRecord(uid, ref.assetId);
     } catch {
       continue; // 资产已删/不可读：如实跳过，不造依据
     }
@@ -429,7 +429,7 @@ export async function listMeetingAssetRefViews(uid: string, docId: string): Prom
   for (const ref of pack.assetRefs) {
     let asset: RecallAbilityAssetRecord | null = null;
     try {
-      asset = await readAbilityAsset(uid, ref.assetId);
+      asset = await readKnowledgeRecord(uid, ref.assetId);
     } catch {
       asset = null; // 已彻底删除等：如实呈现，不抛错、不假装读到
     }

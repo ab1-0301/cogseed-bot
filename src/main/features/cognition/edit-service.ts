@@ -12,7 +12,9 @@ import { readRecallCandidate } from '../recall/candidate-service';
 import { isCognitionSourceEnabled } from '../recall/source-control';
 import { hasReviewedStandingContract, withHumanInstructionEdit } from '../recall/standing-preference-authority';
 import { classifyMemoryReplaceIntent } from '../recall/memory-save-intent';
-import { normalizeAbilityTagList } from '../recall/ability-tag-service';
+const normalizeAbilityTagList = (value: unknown): string[] => Array.isArray(value)
+  ? [...new Set(value.filter((tag): tag is string => typeof tag === 'string' && Boolean(tag.trim())).map(tag => tag.trim()))]
+  : [];
 import { assertNotForbiddenToPersist } from '../../util/cognition-sensitivity';
 import { applyOntologyCommand, type OntologyAction, type OntologyCommand } from './ontology/commands';
 import { ONTOLOGY_EDIT_FIELDS } from './ontology/edit-fields';

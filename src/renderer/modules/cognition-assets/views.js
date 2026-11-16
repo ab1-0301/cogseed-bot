@@ -3358,7 +3358,7 @@
     // 旧深链统一到当前页面入口：router.go 已在
     // 入栈前归一，这里兜住直接写 store 的路径（持久化恢复/测试装配）。只归一
     // 渲染视角、不回写 store。
-    if (route.name === 'tree') route = Object.assign({}, route, { name: 'ontology' });
+    if (route.name === 'tree' || route.name === 'overview') route = Object.assign({}, route, { name: 'ontology' });
     else if (route.name === 'organize' || route.name === 'review') route = Object.assign({}, route, { name: 'activity' });
     else if (route.name === 'organize-settings') route = Object.assign({}, route, { name: 'settings' });
     if (route.category === 'kstar') route = Object.assign({}, route, { category: '' });
@@ -3381,9 +3381,7 @@
     // overview 详情深链保留，但不再作为顶级页签。
     const activeTab = route.name === 'activity' || route.captureId || route.candidateId ? 'activity'
       : route.name === 'settings' ? 'settings'
-        : route.name === 'ontology' ? 'ontology'
-          : route.name === 'skill' ? 'skill'
-            : route.name === 'tree' ? 'tree' : 'overview';
+        : route.name === 'skill' ? 'skill' : 'ontology';
     // 详情子界面（资产/整理详情）也走整页版式；候选详情
     // 复用旧 review 工作台的全宽态（候选卡类名同一套，layout 类名仅为宽度）。
     const isDetailRoute = Boolean(route.assetId || route.candidateId
@@ -3416,8 +3414,7 @@
     else if (route.name === 'skill') body = viewSkillHome(route);
     else if (route.name === 'activity') body = route.captureId ? viewCaptureDetail(route) : NS.viewActivity(route);
     else if (route.name === 'settings') body = viewOrganizeSettingsPage();
-    else if (route.name === 'tree') body = viewTree(route);
-    else body = viewOverview(route);
+    else body = viewOntology(route);
     const errorBanner = S.errors.length && S.loaded
       ? `<div class="ca-banner">${esc(T('cognition.partial_load', '部分数据读取失败，页面已用可用数据渲染。'))}${btn(T('common.retry', '重试'), 'refresh', { small: true })}</div>`
       : '';

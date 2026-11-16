@@ -65,11 +65,7 @@ export { listRecallUsage, recordRecallUsage } from './usage-service';
 export { recordRecallMessageFeedback } from './usage-feedback-service';
 export type { RecallMessageFeedback, RecordRecallMessageFeedbackInput, RecordRecallMessageFeedbackResult } from './usage-feedback-service';
 export type { RecallUsageRecord, RecordRecallUsageInput } from './usage-service';
-export { COGNITION_TREE_CONTRACT, COGNITION_TREE_CONTRACT_VERSION, readCognitionTree, rebuildCognitionTree } from './tree-service';
-export type { CognitionTreeAssetNode, CognitionTreeAssetNodeId, CognitionTreeCandidateNode, CognitionTreeCandidateNodeId, CognitionTreeEdge, CognitionTreeNode, CognitionTreeNodeId, CognitionTreeRecord } from './tree-service';
 
-export { listAbilityAssetTimeline, listRecallTimeline, REAL_USAGE_KINDS } from './timeline-service';
-export type { RecallAssetTimelineItem, RecallAssetTimelineKind } from './timeline-service';
 export { buildProjectionCard } from './projection-card';
 export type { RecallProjectionCard, ProjectionCardAssetSummary } from './projection-card';
 export { postProjectionCardMessage, previewAndPostProjectionCard, previewAndPostProjectionCardForNextTask, reviseAndPostProjectionCard } from './projection-message';

@@ -88,7 +88,8 @@ import {
   RECALL_CANDIDATE_TERMINAL_ERROR_CODE,
   RecallCandidateStateError,
 } from './candidate-capabilities';
-import type { PersonalProfileSyncResult, PersonalProfileTarget } from './personal-profile-sync';
+interface PersonalProfileTarget { fieldRef: string }
+type PersonalProfileSyncResult = Record<string, unknown>;
 
 export type RecallCandidateStatus =
   | 'observed'
@@ -2961,21 +2962,11 @@ export async function promoteRecallCandidate(
       return promoteSkillDomainCandidate(userId, preliminary, options);
     }
   }
-  // 两家迁移完成后，资产晋升分支不再接受任何新确认。已确认的历史候选只走
-  // 只读恢复；未完成候选必须重新生成为 ontology/skill 提案。
-  if (cognitionAbilityAssetsRetired(userId)) {
-    const current = await readRecallCandidate(userId, candidateId);
-    if (!(current.status === 'confirmed' && current.promotedAssetId)) {
-      throw recallCandidateError(
-        TWO_HOMES_TARGET_RETIRED_CODE,
-        '资产库已退役：这条候选不能再确认为资产。请从本体或 SKILL 入口重新保存。',
-      );
-    }
-  }
-  if (options.actor === 'system') {
-    throw new Error('automatic asset promotion is retired; use KSTAR evolution');
-  }
-  return promoteRecallCandidateWithGrant(userId, candidateId, options);
+  // 资产晋升分支彻底退役：新确认只走 ontology / SKILL。
+  throw recallCandidateError(
+    TWO_HOMES_TARGET_RETIRED_CODE,
+    '资产库已退役：这条候选不能再确认为资产。请从本体或 SKILL 入口重新保存。',
+  );
 }
 
 function assertPromotionContentWithinContract(candidate: RecallCandidateRecord): void {
@@ -3053,14 +3044,6 @@ async function promoteRecallCandidateWithGrant(
   const optionSemantics = readAbilityAssetSemantics(options as unknown as Record<string, unknown>);
   const recovered = await withRecallCandidatePromotionLock(userId, () => recoverCommittedCandidatePromotion(userId, candidateId));
   if (recovered) {
-    if (recovered.asset.type === 'personal') {
-      try {
-        const { schedulePersonalProfileSync } = await import('./personal-profile-sync');
-        recovered.profileProjection = await schedulePersonalProfileSync(userId, { assetId: recovered.asset.id, ...(profileTarget ? { target: profileTarget } : {}) });
-      } catch (error) {
-        log.warn('personal profile projection after recovery degraded', { userId, assetId: recovered.asset.id, error: (error as Error).message });
-      }
-    }
     return recovered;
   }
   const preflight = await readRecallCandidate(userId, candidateId);
@@ -3487,21 +3470,6 @@ async function promoteRecallCandidateWithGrant(
         createdAt: now,
         updatedAt: now,
       }, { actor: handoffActor, reason: handoffReason });
-      // 入库自动挂族：新资产与既有资产静态同键或语义
-      // ≥ 0.60 → 写 same_family 关系。挂族是增强不是闸门，失败在函数内静默。
-      try {
-        const { listAbilityAssets } = await import('./asset-service');
-        const { attachFamilyOnCreate } = await import('./family');
-        const peers = (await listAbilityAssets(userId))
-          .filter((asset) => asset.id !== stored.id && asset.status === 'active');
-        await attachFamilyOnCreate(userId, stored, peers, {
-          reviewDecisionId: decision.decision_id,
-          sourceCandidateId: candidate.id,
-        });
-      } catch {
-        // 挂族失败不影响入库。
-      }
-
     } else {
       if (!candidate.targetAssetId) throw new Error('candidate target asset is required');
       const target = await readAbilityAsset(userId, candidate.targetAssetId);
@@ -3716,23 +3684,6 @@ async function promoteRecallCandidateWithGrant(
   // 第二个、单向增量视图：
   // 它失败不能反过来把正式资产判成失败，但要在本次确认返回前完成，保证用户
   // 点击确认后马上能在「关于我」看到结果。显式目标优先；没有目标时由路由器
-  // 自动匹配字段。schedulePersonalProfileSync 自带同用户在途去重。
-  let profileProjection: PersonalProfileSyncResult | undefined;
-  if (asset.type === 'personal') {
-    try {
-      const { schedulePersonalProfileSync } = await import('./personal-profile-sync');
-      profileProjection = await schedulePersonalProfileSync(userId, {
-        assetId: asset.id,
-        ...(profileTarget ? { target: profileTarget } : {}),
-      });
-    } catch (error) {
-      log.warn('personal profile projection after promote degraded', {
-        userId,
-        assetId: asset.id,
-        error: (error as Error).message,
-      });
-    }
-  }
   return {
     candidate,
     asset,
@@ -3740,6 +3691,5 @@ async function promoteRecallCandidateWithGrant(
     receipt,
     ...(versionCheckSkipped ? { versionCheckSkipped: true as const } : {}),
     ...(rebasedFrom ? { rebasedFrom } : {}),
-    ...(profileProjection ? { profileProjection } : {}),
   };
 }

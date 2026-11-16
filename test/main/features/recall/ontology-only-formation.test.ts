@@ -73,14 +73,14 @@ describe('independent ontology proposals use the canonical formation chain', () 
     expect(aliases).toHaveLength(1);
     const assets = await import('../../../../src/main/features/recall/asset-service');
     await expect(assets.readAbilityAsset(user, aliases[0])).resolves.toMatchObject({
-      statement: rule.requirement, legacyAlias: true, ontologyRefs: [expect.objectContaining({ recordId: 'source-rule' })],
+      statement: rule.requirement, ontologyRefs: [expect.objectContaining({ recordId: 'source-rule' })],
     });
     await f.candidates.confirmRecallOntologyCandidate(user, f.candidate.id);
     expect(f.ontology.readOntologyDocument(user).revision).toBe(document.revision);
   });
   it('cannot be saved as a cognition or mixed into the batch asset path', async () => {
     const f = await fixture();
-    await expect(f.candidates.promoteRecallCandidate(user, f.candidate.id, { actor: 'user' })).rejects.toThrow('ontology-only');
+    await expect(f.candidates.promoteRecallCandidate(user, f.candidate.id, { actor: 'user' })).rejects.toThrow(/资产库已退役/);
     const caps = await import('../../../../src/main/features/recall/candidate-capabilities');
     expect(caps.getRecallCandidateCapabilities(f.candidate)).toMatchObject({ canPromote: true, canBatchSelect: false });
     expect(f.ontology.readOntologyDocument(user).records['source-rule']).toBeUndefined();

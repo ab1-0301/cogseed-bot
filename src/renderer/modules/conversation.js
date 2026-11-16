@@ -392,12 +392,12 @@ function _renderMessageMarkdown(text) {
 let _abilityAssetTitleCache = null; // Map<id, title> | null；null = 未加载
 let _abilityAssetTitleLoading = false;
 
-/** 加载全局资产名映射（recall.assets.list 全量只读；失败退化为空映射，不阻断渲染）。 */
+/** 加载全局资产名映射（cognition.assets.list 全量只读；失败退化为空映射，不阻断渲染）。 */
 async function _ensureAbilityAssetTitles() {
   if (_abilityAssetTitleCache || _abilityAssetTitleLoading) return;
   _abilityAssetTitleLoading = true;
   try {
-    const res = await window.cogseed.invoke('recall.assets.list', {});
+    const res = await window.cogseed.invoke('cognition.assets.list', {});
     _abilityAssetTitleCache = new Map((res && Array.isArray(res.assets) ? res.assets : [])
       .map((a) => [a.id, (a && (a.title || a.id)) || a.id]));
   } catch (_) {
@@ -4447,7 +4447,6 @@ function _groupMsgToLegacy(gm) {
     ...(Array.isArray(gm.marketplace_requests) && gm.marketplace_requests.length ? { marketplace_requests: gm.marketplace_requests } : {}),
     ...(Array.isArray(gm.wake_requests) && gm.wake_requests.length ? { wake_requests: gm.wake_requests } : {}),
     ...(gm.kstar_review_card ? { kstar_review_card: gm.kstar_review_card } : {}),
-    ...(gm.asset_change_approval_card ? { asset_change_approval_card: gm.asset_change_approval_card } : {}),
     ...(gm.recall_projection_card ? { recall_projection_card: gm.recall_projection_card } : {}),
     ...(gm.projection_receipt ? { projection_receipt: gm.projection_receipt } : {}),
     ...(typeof gm.welcome_carry === 'string' && gm.welcome_carry ? { welcome_carry: gm.welcome_carry } : {}),
@@ -9828,7 +9827,6 @@ function _messageRecordHasMountedSidecars(gm, el, opts = {}) {
   if (Array.isArray(gm.cognition_save_receipts) && gm.cognition_save_receipts.length && !el.querySelector('.chat-cognition-save-receipts')) return false;
   if (Array.isArray(gm.marketplace_requests) && gm.marketplace_requests.length && !el.querySelector('.chat-marketplace-request')) return false;
   if (gm.kstar_review_card && !el.querySelector('.chat-kstar-result-review')) return false;
-  if (gm.asset_change_approval_card && !el.querySelector('.chat-asset-approval')) return false;
   // 合并卡（拍板项 #8）挂载标记：投影补全后 host 带 data-projection-id。
   if (gm.recall_projection_card && !el.querySelector('.chat-recall-citations[data-projection-id]')) return false;
   // conv-core：过程显示已由 chat-stream 面板（.cs-flow）接管，老 details
@@ -11079,10 +11077,6 @@ function appendChatMessage(message, autoScroll = true, opts = {}) {
     const bubble = msgDiv.querySelector('.chat-bubble');
     if (bubble) _mountKstarResultReviewCard(bubble, message.kstar_review_card);
   }
-  if (role === 'assistant' && message.asset_change_approval_card) {
-    const bubble = msgDiv.querySelector('.chat-bubble');
-    if (bubble) _mountAssetApprovalCard(bubble, message.asset_change_approval_card);
-  }
 
   // 资产检索与带入状态卡补全（拍板项 #8，2026-09-28）：带入回执与投影卡
   // 合并为一张——有引用数据时同步骨架已随气泡渲染（recallCitationsHtml），
@@ -11502,18 +11496,6 @@ async function _resolveKstarResultReview(card, review, action) {
     card.querySelectorAll('button').forEach((button) => { button.disabled = false; });
     if (typeof uiAlert === 'function') await uiAlert((error && error.message) || String(error));
   }
-}
-
-/* ── 资产审批卡片（specs/008 US-406）──────────────────────────────────────
- * 卡片本体（渲染 / 编辑 / 三态处置）在 `modules/chat-asset-approval.js`——它得能被
- * 真实调用测试，而不是只靠"源码里有这一行"的断言（真机吃过一次亏：卡片渲染抛错被
- * 吞掉，界面上只剩一块空白）。这里只留挂载点，模块缺席要吵，不要静默不挂。 */
-function _mountAssetApprovalCard(host, payload) {
-  if (typeof ChatAssetApproval === 'undefined' || !ChatAssetApproval) {
-    _convLog.warn('chat-asset-approval module missing; approval card not mounted');
-    return;
-  }
-  ChatAssetApproval.mount(host, payload);
 }
 
 function _mountKstarResultReviewCard(host, review) {
@@ -18640,10 +18622,6 @@ function _finalizeActorPlaceholder(ph, gm, cid, archive) {
     if (bubble) _mountKstarResultReviewCard(bubble, gm.kstar_review_card);
   }
 
-  if (gm.asset_change_approval_card) {
-    const bubble = ph.querySelector('.chat-bubble');
-    if (bubble) _mountAssetApprovalCard(bubble, gm.asset_change_approval_card);
-  }
 
   // Interactive web-app artifacts (chat-app:// iframe). Idempotent — skips
   // ids already mounted in this bubble.
