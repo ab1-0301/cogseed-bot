@@ -389,7 +389,7 @@ function bindStaticHandlers() {
   // New-chat landing input
   const newInput = document.getElementById('new-chat-input');
   const newBtn = document.getElementById('new-chat-send-btn');
-  newBtn.addEventListener('click', handleNewChatSubmit);
+  newBtn.addEventListener('click', () => handleNewChatSubmit());
   newInput.addEventListener('keydown', (e) => {
     // Plain Enter sends; Shift/Cmd/Ctrl+Enter inserts a newline. Skip while
     // IME is composing — Chinese pinyin commit also fires Enter and would
