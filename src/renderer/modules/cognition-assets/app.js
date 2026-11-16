@@ -527,14 +527,6 @@
               proofEventId: String(S.route.proofEventId) === id ? '' : id,
             });
             break;
-          case 'proof-rate': {
-            // 说明是可选的：先写再点评，说明随评价一起附上。
-            const zone = el.closest('.ca-rating');
-            const noteEl = zone ? zone.querySelector('textarea[data-f="note"]') : null;
-            const note = noteEl ? String(noteEl.value || '').trim() : '';
-            await A.rateProof(id, el.dataset.feedback, note ? { note } : undefined);
-            break;
-          }
           default: break;
         }
       } catch (error) {

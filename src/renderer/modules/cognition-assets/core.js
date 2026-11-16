@@ -336,7 +336,7 @@
     async snapshot() {
       store.errors = [];
       // 事件驱动刷新与冷启动共用具名 BLOCK_FETCHERS，避免位置解构导致区块错配。
-      await loadBlocks(['assets', 'ontology', 'candidates', 'captures', 'nightly', 'timeline', 'inbox'], true);
+      await loadBlocks(['assets', 'ontology', 'candidates', 'captures', 'nightly', 'inbox'], true);
       // 跨区块联动 stale（改复盘/沉淀/打标后回来别吃旧值）：按需加载器的
       // stale 守卫会跳过从未拉过的场景，这里只标记已存在的状态。
       if (store.improvementOutcomes) store.improvementOutcomes = { ...store.improvementOutcomes, stale: true };
@@ -542,12 +542,8 @@
     if (route.name === 'ontology') return ['ontology', 'assets'];
     if (route.name === 'settings') return ['nightly'];
     // 统一收件箱只在会展示它的页面读取：认知生长，或已打开资产详情的我的认知。
-    if (route.name === 'overview') return [
-      'assets',
-      ...(store.libraryView?.sort === 'used' ? ['timeline'] : []),
-      ...(route.assetId ? ['inbox'] : []),
-    ];
-    return ['assets', 'candidates', 'captures', 'nightly', 'timeline', 'inbox'];
+    if (route.name === 'overview') return ['assets', ...(route.assetId ? ['inbox'] : [])];
+    return ['assets', 'candidates', 'captures', 'nightly', 'inbox'];
   }
   async function loadBlocks(names, force = false) {
     let started = false;
@@ -582,10 +578,10 @@
   /** collection → 需要刷新的区块/动作。没列出的 collection（world-model 等）
    *  面板没有对应区块，静默忽略——主进程广播所有认知写入，订阅端自取所需。 */
   const COLLECTION_BLOCKS = {
-    'ability-assets': ['assets', 'timeline', 'candidates', 'inbox'],
+    'ability-assets': ['assets', 'candidates', 'inbox'],
     'ability-asset-versions': ['assets', 'candidates', 'inbox'],
-    'ability-asset-audit': ['assets', 'timeline'],
-    'source-controls': ['assets', 'candidates', 'sources', 'timeline', 'inbox'],
+    'ability-asset-audit': ['assets'],
+    'source-controls': ['assets', 'candidates', 'sources', 'inbox'],
     'candidates': ['candidates', 'inbox'],
 
     // 旧停驻页退役：po 候选与 Recall 候选同住「待我处理」收件箱，
@@ -604,7 +600,7 @@
     // 重拉——此前全表无 inbox 映射，事件刷新永远轮不到它，只靠动作后全量
     // reload 兜底。巡检 runs 不经 recall store 广播，其处置后的刷新由动作
     // 响应路径补。
-    'cleanup-reports': ['timeline', 'inbox'],
+    'cleanup-reports': ['inbox'],
     'effectiveness-proofs': ['timeline'],
     'validation-records': ['timeline'],
     'asset-approvals': ['assets', 'candidates', 'inbox'],
