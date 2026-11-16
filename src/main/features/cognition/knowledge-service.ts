@@ -209,7 +209,11 @@ export async function listKnowledgeRecords(
   const skillRecords = await Promise.all(skills.map(async listing =>
     skillRecord(userId, listing, await readSkillBody(userId, listing), references.get(listing.id))));
   const known = new Set([...ontology, ...skillRecords].map(row => row.id));
-  const legacy = legacyAssetRecords(userId).filter(row => !known.has(row.id));
+  const legacy = legacyAssetRecords(userId).filter(row => {
+    if (known.has(row.id)) return false;
+    const recordId = (row as { recordId?: unknown }).recordId;
+    return !(typeof recordId === 'string' && known.has(recordId));
+  });
   return filterStatuses([...ontology, ...legacy, ...skillRecords], options.statuses);
 }
 
@@ -229,6 +233,12 @@ export async function readKnowledgeRecord(userId: string, id: string): Promise<R
     return skillRecord(userId, listing, await readSkillBody(userId, listing), reference);
   }
   const doc = readOntologyDocument(userId);
+  const store = loadCognitionStoreSync(userId);
+  const alias = legacyAssetAliasFor(store, id);
+  if (alias) {
+    const record = legacyAssetAliasToAssetRecord(userId, alias, store);
+    if (record) return { ...record, id };
+  }
   const record = doc.records[ontologyIdForKnowledgeId(userId, id)];
   if (!record || (record.kind !== 'rule' && record.kind !== 'assertion') || !['active', 'paused', 'archived', 'corrected'].includes(record.status)) {
     const legacy = legacyAssetFor(userId, id)
