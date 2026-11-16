@@ -269,7 +269,7 @@ export async function listKnowledgeRecords(
     skillRecord(userId, listing, await readSkillBody(userId, listing), references.get(listing.id))));
   const known = new Set([...ontology, ...skillRecords].map(row => row.id));
   const knownRecordIds = new Set(Object.keys(doc.records));
-  const legacy = [...legacyAssetRecords(userId), ...await legacyJsonlAssetRecords(userId)]
+  const legacy = [...await legacyJsonlAssetRecords(userId), ...legacyAssetRecords(userId)]
     .filter((row, index, all) => all.findIndex(candidate => candidate.id === row.id) === index)
     .filter(row => {
       if (known.has(row.id)) return false;
@@ -305,9 +305,9 @@ export async function readKnowledgeRecord(userId: string, id: string): Promise<R
   }
   const record = doc.records[ontologyIdForKnowledgeId(userId, id)];
   if (!record || (record.kind !== 'rule' && record.kind !== 'assertion') || !['active', 'paused', 'archived', 'corrected'].includes(record.status)) {
-    const legacy = legacyAssetFor(userId, id)
-      ?? skillAliasToAssetRecord(userId, id)
-      ?? await readRecallJsonRecord(userId, 'ability-assets', id).catch(() => undefined);
+    const legacy = await readRecallJsonRecord(userId, 'ability-assets', id).catch(() => undefined)
+      ?? legacyAssetFor(userId, id)
+      ?? skillAliasToAssetRecord(userId, id);
     if (legacy) return { ...(legacy as unknown as RecallAbilityAssetRecord), id };
     throw new Error('knowledge record not found');
   }
