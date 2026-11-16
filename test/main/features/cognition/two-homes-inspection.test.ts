@@ -94,4 +94,17 @@ describe('cognition/two-homes-inspection — 巡检产修正候选', () => {
     expect(result.issues).toHaveLength(2);
     expect(result.candidates).toEqual([]);
   });
+
+  it('手动巡检返回界面可消费的轮次结果，并可从报告重读', async () => {
+    seed();
+    const { runTwoHomesInspection, readTwoHomesInspectionRun } = await import('../../../../src/main/features/cognition/two-homes-inspection');
+    const run = await runTwoHomesInspection(uid, { trigger: 'manual' });
+    expect(run).toMatchObject({ trigger: 'manual', scanned: 2, errors: [] });
+    expect(run.findings.map((row) => row.key).sort()).toEqual(['candidate-merge:cand-ok', 'skill-ref:missing-skill']);
+    expect(run.findings.every((row) => row.title && row.detail && row.at)).toBe(true);
+
+    const latest = readTwoHomesInspectionRun(uid);
+    expect(latest).toMatchObject({ trigger: 'manual', scanned: 2 });
+    expect(latest!.findings.map((row) => row.key).sort()).toEqual(run.findings.map((row) => row.key).sort());
+  });
 });

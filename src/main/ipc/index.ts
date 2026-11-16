@@ -3296,23 +3296,25 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, report };
   },
 
-  // 后台巡检：只报不改。run 是手动触发（用户自己要的，
-  // 与开关无关）；settings 承载开关，关掉之后只是不再自动运行。
-  'recall.inspection.run': async (_args, ctx) => ({
-    ok: true,
-    run: await recallInspection.runAssetInspection(ctx.userId, { trigger: 'manual' }),
-  }),
+  // 后台巡检：只报不改。手动触发跑两家一致性巡检，与开关无关。
+  'recall.inspection.run': async (_args, ctx) => {
+    const { runTwoHomesInspection } = await import('../features/cognition/two-homes-inspection');
+    return { ok: true, run: await runTwoHomesInspection(ctx.userId, { trigger: 'manual' }) };
+  },
 
-  // 用户手动触发检查与完整整理，分别返回 inspection runs 和 cleanup-reports。
-  // 夜间仅执行对话整理、检查与机械规则；LLM 正文改写保留在手动入口。
+  // 用户手动触发检查与完整整理，分别返回 inspection run 和 cleanup-report。
+  // 检查走两家巡检；整理仍是资产库的机械整理链路。
   'recall.maintenance.run': async (_args, ctx) => {
-    const inspection = await recallInspection.runAssetInspection(ctx.userId, { trigger: 'manual' });
+    const { runTwoHomesInspection } = await import('../features/cognition/two-homes-inspection');
+    const inspection = await runTwoHomesInspection(ctx.userId, { trigger: 'manual' });
     const cleanup = await recallCleanup.runAssetFullCleanup(ctx.userId, { trigger: 'user' });
     return { ok: true, inspection, cleanup };
   },
   'recall.inspection.list': async ({ limit } = {}, ctx) => {
     if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) throw new Error('invalid inspection limit');
-    return { ok: true, runs: await recallInspection.listInspectionRuns(ctx.userId, limit ?? 20) };
+    const { readTwoHomesInspectionRun } = await import('../features/cognition/two-homes-inspection');
+    const run = readTwoHomesInspectionRun(ctx.userId);
+    return { ok: true, runs: run ? [run] : [] };
   },
   'recall.inspection.settings': async (_args, ctx) => ({
     ok: true,

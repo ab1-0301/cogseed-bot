@@ -2255,9 +2255,8 @@
     },
     /** 手动跑一轮巡检（与开关无关）。 */
     async runInspection() {
-      await api.call('recall.inspection.run', {});
-      const result = await api.call('recall.inspection.list', { limit: 1 });
-      const run = ((result && result.runs) || [])[0] || null;
+      const result = await api.call('recall.inspection.run', {});
+      const run = (result && result.run) || null;
       toast(T('cognition.inspection_done', '巡检完成：发现 {n} 条待处理', { n: String(((run && run.findings) || []).length) }));
       store.inspection = { loading: false, stale: true, settings: (store.inspection && store.inspection.settings) || null, latestRun: run };
       await NS.reload();

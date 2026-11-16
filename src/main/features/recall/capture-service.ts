@@ -4735,7 +4735,7 @@ export async function runNightlyCaptureSweep(
     if (await canContinue()) {
       try {
         const { inspectTwoHomes } = await import('../cognition/two-homes-inspection');
-        const twoHomes = await inspectTwoHomes(userId, { signal });
+        const twoHomes = await inspectTwoHomes(userId, { signal, trigger: 'nightly' });
         const scanned = twoHomes.scanned.skills + twoHomes.scanned.objects;
         receipt.findingKeys = [...new Set([...(receipt.findingKeys || []),
           ...twoHomes.issues.map(issue => `two-homes:${issue.key}`)])];
