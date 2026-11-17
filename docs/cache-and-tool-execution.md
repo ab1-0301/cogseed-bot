@@ -16,6 +16,18 @@ The durable transcript is an append-only prefix with the current request last. V
 
 ## Tool execution and stopping
 
+### Text read formatting reuse
+
+Each Runtime runner owns a bounded in-memory read cache. Every `read_file` first checks the current policy and path permissions, then calls the existing `file_indexer.readRange`. Only a text result with a valid `sha256:` sourceHash can use the cache. That hash comes from the body observed by this read; there is no separate version probe, extra hash, or mtime/size/watch-based version inference.
+
+Keys include user, session scope, tool, normalized path, sourceHash, the actual clamped character range and line-rendering format version. Cached values contain only numbered lines. Each response builds its own `runtime-file` wrapper from the current read's metadata, total, range and requested freshness. `freshness=verify` skips lookup and does not count as a cache hit; it may store neutral numbered text for a later ordinary read, without carrying over `verified` freshness.
+
+Mutable text still incurs real file I/O on every read, including cache hits. Reuse saves only numbered-line formatting; it does not reduce executed-tool counts or imply lower model/token costs. Same-size external rewrites, preserved mtimes and path replacements are observed by the real read. Missing/invalid hashes and rich documents bypass lookup and storage; rich documents retain the existing stat-first protocol, with no extraction fallback in `read_file`.
+
+Successful writes/edits invalidate their path. Shell, skill and connector dispatch invalidate the run scope even if dispatch fails. Entries are isolated by user/session and are not shared between runners. Formatting-cache hit/miss statistics are separate from provider prompt-cache tokens and knowledge reuse adoption metrics.
+
+### Execution budgets
+
 Independent supported read-only calls can share a bounded execution pool. Writes, shell, skills, connector calls and delegation remain barriers; results and emitted events preserve model order. Connector discovery reuses the existing live schema cache and preserves user tool selection.
 
 Explicit per-turn tool-call budgets count actual executions across batches. Denied, unknown or skipped proposals do not spend execution slots; failed executions do. At the cap, remaining proposed calls receive paired skipped results. This cap limits tool executions, not model input tokens or overall cost.

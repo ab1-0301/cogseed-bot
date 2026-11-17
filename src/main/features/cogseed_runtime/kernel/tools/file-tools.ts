@@ -38,10 +38,8 @@ export interface RuntimeToolCallContext {
   skillVersionPins?: readonly RuntimeSkillVersionPin[];
   actionApproval?: RuntimeActionApprovalClient;
   beforeAction?: (toolName: string, input: Record<string, unknown>, signal?: AbortSignal | null) => Promise<(RuntimeToolResult & { approvalRequestId?: string }) | undefined>;
-  /** Run-scoped read cache (WP7); hits require a trusted content version. */
+  /** Run-scoped formatting cache; text versions come from each real readRange. */
   readReuse?: ReturnType<typeof createReadReuseCache>;
-  /** Host-proven immutable content version for an absolute path. */
-  contentVersion?: (absPath: string) => Promise<string | undefined> | string | undefined;
 }
 
 export interface RuntimeToolImplementation<TInput = Record<string, unknown>> {
@@ -193,33 +191,34 @@ async function runReadFile(input: { path: string; charStart?: number; charEnd?: 
   }
   try {
     const abs = normalizeReadableRuntimePath(input.path, ctx);
-    const version = ctx.readReuse && ctx.contentVersion
-      ? await Promise.resolve(ctx.contentVersion(abs)).catch(() => undefined)
-      : undefined;
-    const cacheKey = version ? {
-      userId: ctx.userId,
-      scopeHash: ctx.runtimeSessionId,
-      tool: 'read_file',
-      path: abs,
-      version,
-      range: `${input.charStart ?? ''}:${input.charEnd ?? ''}`,
-    } : null;
-    if (input.freshness !== 'verify' && cacheKey && ctx.readReuse) {
-      const hit = ctx.readReuse.lookup(cacheKey);
-      if (hit !== undefined) return { content: hit };
-    }
+    // Always read after current permission/path checks. The returned hash,
+    // range and body describe the same observation; metadata is not a version.
     const slice = await readRange(ctx.userId, abs, {
       charStart: typeof input.charStart === 'number' ? input.charStart : undefined,
       charEnd: typeof input.charEnd === 'number' ? input.charEnd : undefined,
     });
+    const cacheKey = ctx.readReuse && slice.meta.kind === 'text'
+      && typeof slice.sourceHash === 'string' && /^sha256:[a-f0-9]{64}$/.test(slice.sourceHash) ? {
+      userId: ctx.userId,
+      scopeHash: ctx.runtimeSessionId,
+      tool: 'read_file',
+      path: abs,
+      version: slice.sourceHash,
+      range: `line-range-v1:${slice.range.charStart}:${slice.range.charEnd}`,
+    } : null;
+    const cachedLines = input.freshness !== 'verify' && cacheKey
+      ? ctx.readReuse?.lookup(cacheKey) : undefined;
+    const lines = cachedLines ?? lineRange(slice.content, slice.startLine);
+    // Cache only neutral numbered text. Verify skips lookup/hit accounting;
+    // its freshly formatted text is safe for a later ordinary read to reuse.
+    if (cacheKey && cachedLines === undefined) ctx.readReuse?.store(cacheKey, lines);
     const totalChars = slice.meta.totalChars ?? slice.content.length;
     const endLine = slice.startLine + Math.max(0, slice.content.split(/\r?\n/).length - 1);
     const content = [
       `<runtime-file path="${escapeAttr(abs)}" kind="${escapeAttr(slice.meta.kind)}" total_chars="${totalChars}" covered="${slice.range.charStart}-${slice.range.charEnd}" lines="${slice.startLine}-${endLine}" freshness="${input.freshness === 'verify' ? 'verified' : 'snapshot_allowed'}">`,
-      lineRange(slice.content, slice.startLine),
+      lines,
       `</runtime-file>`,
     ].join('\n');
-    if (cacheKey && ctx.readReuse) ctx.readReuse.store(cacheKey, content);
     return { content };
   } catch (err) {
     return formatError((err as { code?: string }).code || 'E_RUNTIME_TOOL_FAILED', (err as Error).message);

@@ -73,8 +73,8 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
     skillVersionPins: options.skillVersionPins ?? [],
     actionApproval,
     readReuse,
-    // No contentVersion provider is wired in production: without host-proven
-    // immutable versions the cache never hits (D08/WP7).
+    // File tools reuse only formatting, keyed by each real text read's hash.
+    // A cache hit still performs I/O and remains an executed tool call.
   };
   callContext.beforeAction = async (toolName, input, signal) => {
     if (!options.hostToolClient || !options.requestId)
