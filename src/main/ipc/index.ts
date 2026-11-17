@@ -2652,7 +2652,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       ok: true,
       now: new Date().toISOString(),
       ...status,
-      capabilities: { autoApproval: false, kstarDrafts: true },
+      capabilities: { autoApproval: false },
       modelSelection: await readRecallCaptureModelSelection(ctx.userId, status.settings.modelCandidates),
       model: { ...model, configured: runtime.apiConfigured, ...runtime },
     };

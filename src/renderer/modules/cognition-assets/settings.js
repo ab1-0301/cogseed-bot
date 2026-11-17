@@ -60,107 +60,6 @@
       bodyHtml: `<div class="ca-setting-head"><div class="ca-setting-head-copy"><div class="tt">${esc(title)}${hintInline ? hintHtml : ''}</div>${hintInline ? '' : hintHtml}</div><div class="ca-setting-head-ctl">${controls || ''}</div></div>${bodyHtml ? `<div class="ca-setting-body">${bodyHtml}</div>` : ''}`,
     });
   }
-  // Existing settingCard/shared controls only (COG-PV-020 remains Proposed).
-  // This grant only permits draft storage, never model fees or permanent skill publication.
-  let kstarDraftSaving = false;
-  let kstarDraftReading = false;
-  let kstarDraftLimitDraft = null;
-  let kstarDraftError = '';
-  let kstarDraftRetryPatch = null;
-  function supportsKstarDrafts() {
-    return nightlyState().known
-      && NS.store.nightly?.capabilities?.kstarDrafts === true
-      && !NS.store.blockStatus?.nightly?.loading && !kstarDraftReading;
-  }
-  function kstarDraftControls() {
-    const { T, esc } = NS;
-    const known = nightlyState().known;
-    const supported = supportsKstarDrafts();
-    const disabled = !supported || kstarDraftSaving;
-    const on = known && nightlyState().settings.kstarDraftsEnabled === true;
-    const value = kstarDraftLimitDraft ?? (known ? nightlyState().settings.kstarDraftDailyLimit ?? 20 : '');
-    const status = kstarDraftSaving ? T('cognition.settings_kstar_saving', 'Saving…')
-      : kstarDraftReading ? T('cognition.settings_kstar_loading', 'Loading…')
-        : !known ? T('cognition.settings_kstar_unknown', 'Status unknown')
-          : on ? T('cognition.settings_kstar_on', 'Drafts enabled') : T('cognition.settings_kstar_off', 'Drafts disabled');
-    const error = !known ? T('cognition.settings_kstar_read_failed', 'Could not read draft settings. Retry before making changes.')
-      : kstarDraftError === 'invalid' ? T('cognition.settings_kstar_invalid', 'Enter a whole number from 0–1000.')
-        : kstarDraftError === 'save' ? T('cognition.settings_kstar_save_failed', 'Save was not confirmed. Your input is kept; retry to confirm the saved setting.') : '';
-    const limitLabel = T('cognition.settings_kstar_limit', 'Daily draft limit');
-    const reload = !known || NS.store.nightly?.capabilities?.kstarDrafts !== true;
-    return settingCard({
-      id: 'ca-settings-kstar-drafts',
-      title: T('cognition.settings_kstar_title', 'KSTAR drafts'),
-      hint: T('cognition.settings_kstar_hint', 'Allows saving KSTAR drafts only. This setting does not start model calls or authorize model fees. Permanent skill publication requires your explicit confirmation.'),
-      controls: `${window.uiStatusPill({ label: status, tone: supported && on ? 'success' : 'neutral' })}${window.uiSwitch({
-        label: T('cognition.settings_kstar_switch', 'Allow KSTAR drafts'), checked: on, disabled,
-        describedBy: 'ca-kstar-drafts-note', attrs: { 'data-act': 'kstar-drafts-toggle' },
-      })}`,
-      bodyHtml: `<p class="note" id="ca-kstar-drafts-note">${esc(T('cognition.settings_kstar_limit_hint', 'Default: 20 drafts per day. You can change the limit from 0–1000; 0 permits no drafts. Resets daily at 00:00 UTC.'))}</p><div class="ca-auto-actions"><label class="ca-run-field"><span>${esc(limitLabel)}</span>${window.uiInput({
-        id: 'ca-kstar-draft-limit', type: 'number', value, disabled,
-        invalid: kstarDraftError === 'invalid', describedBy: 'ca-kstar-drafts-note ca-kstar-drafts-error',
-        attrs: { 'data-kstar-draft-limit': '', 'aria-label': limitLabel, min: 0, max: 1000, step: 1 },
-      })}</label>${window.uiButton({
-        label: kstarDraftSaving ? T('cognition.settings_kstar_saving', 'Saving…') : T('cognition.settings_kstar_save', 'Save daily limit'),
-        role: 'primary', size: 'sm', disabled, attrs: { 'data-act': 'kstar-drafts-save' },
-      })}${reload || kstarDraftError === 'save' ? window.uiButton({
-        label: T('cognition.settings_kstar_retry', 'Retry'), size: 'sm',
-        disabled: kstarDraftSaving || kstarDraftReading || (!reload && !supported),
-        attrs: { 'data-act': reload ? 'kstar-drafts-reload' : 'kstar-drafts-retry' },
-      }) : ''}</div><p class="note" id="ca-kstar-drafts-error" role="alert" ${error ? '' : 'hidden'}>${esc(error)}</p>${known && NS.store.nightly?.capabilities?.kstarDrafts !== true
-        ? `<p class="note" role="status">${esc(T('cognition.settings_kstar_unavailable', 'This running version does not support KSTAR drafts. Controls are disabled.'))}</p>` : ''}`,
-    });
-  }
-  function kstarDraftLimitInput(event) {
-    if (!supportsKstarDrafts() || kstarDraftSaving) return;
-    kstarDraftLimitDraft = String(event.target.value ?? '');
-    kstarDraftError = '';
-    kstarDraftRetryPatch = null;
-    event.target.removeAttribute?.('aria-invalid');
-    const error = event.target.closest?.('#ca-settings-kstar-drafts')?.querySelector?.('#ca-kstar-drafts-error');
-    if (error) { error.textContent = ''; error.hidden = true; }
-  }
-  async function kstarDraftAction(action) {
-    if (kstarDraftSaving || kstarDraftReading) return;
-    if (action === 'kstar-drafts-reload') {
-      kstarDraftReading = true;
-      NS.notify();
-      try { await NS.actions.reloadNightlySettings(); }
-      finally { kstarDraftReading = false; NS.notify(); }
-      return;
-    }
-    if (!supportsKstarDrafts()) return;
-    let patch;
-    if (action === 'kstar-drafts-toggle') {
-      patch = { kstarDraftsEnabled: nightlyState().settings.kstarDraftsEnabled !== true };
-    } else if (action === 'kstar-drafts-retry') {
-      patch = kstarDraftRetryPatch;
-    } else if (action === 'kstar-drafts-save') {
-      const raw = kstarDraftLimitDraft ?? String(nightlyState().settings.kstarDraftDailyLimit ?? 20);
-      const limit = Number(raw);
-      if (!/^\d+$/.test(raw) || !Number.isInteger(limit) || limit < 0 || limit > 1000) {
-        kstarDraftError = 'invalid';
-        kstarDraftRetryPatch = null;
-        NS.notify();
-        return;
-      }
-      patch = { kstarDraftDailyLimit: limit };
-    }
-    if (!patch) return;
-    kstarDraftSaving = true;
-    kstarDraftError = '';
-    kstarDraftRetryPatch = patch;
-    NS.notify();
-    try {
-      await NS.actions.updateNightlySettings(patch, { silent: true });
-      if (Object.prototype.hasOwnProperty.call(patch, 'kstarDraftDailyLimit')) kstarDraftLimitDraft = null;
-      kstarDraftRetryPatch = null;
-      NS.toast(NS.T('cognition.settings_kstar_saved', 'Draft settings saved.'), 'success');
-    } catch {
-      kstarDraftError = 'save';
-    } finally { kstarDraftSaving = false; NS.notify(); }
-  }
-
   const keyOf = (model) => JSON.stringify([model.provider, model.model]);
   function candidates() { return (nightlyState().settings.modelCandidates || []).map(item => ({ provider: item.provider, model: item.model })); }
   function effectiveModels() {
@@ -615,7 +514,6 @@
   NS.assetSettings = { loadModels, modelControls, modelAction,
     modelDragStart, modelDragOver, modelDrop, clearModelDrag, modelSortKeydown,
     settingCard, runSettingsCard,
-    kstarDraftControls, kstarDraftAction, kstarDraftLimitInput,
     windowControls, windowAction, windowInput, nextRunParts, nextRunText, nextRunValue,
     nightlyState, getRunFilter, setRunFilter, getSelectedRunId, setSelectedRunId };
 })();
