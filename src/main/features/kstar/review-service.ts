@@ -288,6 +288,15 @@ export function isKstarReviewEvolutionReady(review: KstarReviewRecord): boolean 
     && review.needsConfirmation !== true;
 }
 
+/** Unconfirmed reviews may be drafted into a change candidate. The draft is
+ * evidence-bound but cannot be promoted until the review is confirmed. */
+export function isKstarReviewDraftEligible(review: KstarReviewRecord): boolean {
+  return review.reviewStatus === 'pending'
+    && review.reviewState === 'inferred'
+    && review.needsConfirmation !== true
+    && typeof review.lesson === 'string' && review.lesson.trim().length > 0;
+}
+
 export async function readKstarReview(userId: string, episodeId: string): Promise<KstarReviewRecord | null> {
   const raw = await readKstarJsonRecord(userId, 'reviews', `ksr-${episodeId}`);
   if (!raw) return null;
