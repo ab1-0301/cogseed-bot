@@ -3881,6 +3881,8 @@ function createMarkdownToPdfTool(opts: LocalToolsOpts): AgentTool {
       try {
         const footerText = producedDocumentFooterText({ userId: opts.userId, cid: opts.cid, source: 'markdown_to_pdf' });
         await markdownToPdf(String(input.markdown ?? ''), finalPath, {
+          signal: ctx.signal,
+          beginAtomicCommit: ctx.beginAtomicCommit,
           ...(typeof input.title === 'string' ? { title: input.title } : {}),
           ...(typeof input.pageSize === 'string' ? { pageSize: input.pageSize as any } : {}),
           ...(typeof input.landscape === 'boolean' ? { landscape: input.landscape } : {}),
@@ -3938,6 +3940,8 @@ function createHtmlToPdfTool(opts: LocalToolsOpts): AgentTool {
       try {
         const footerText = producedDocumentFooterText({ userId: opts.userId, cid: opts.cid, source: 'html_to_pdf' });
         await htmlToPdf(String(input.html ?? ''), finalPath, {
+          signal: ctx.signal,
+          beginAtomicCommit: ctx.beginAtomicCommit,
           ...(typeof input.pageSize === 'string' ? { pageSize: input.pageSize as any } : {}),
           ...(typeof input.landscape === 'boolean' ? { landscape: input.landscape } : {}),
           ...(footerText ? { footerText } : {}),
