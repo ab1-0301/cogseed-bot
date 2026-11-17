@@ -57,6 +57,53 @@ describe('draft-only KSTAR ontology evolution', () => {
     expect(ontology.readOntologyDocument(UID).records['rule-kstar-verify']).toBeDefined();
   });
 
+  it('rejects the candidate before retiring its review and heals a failed review write on retry', async () => {
+    const f = await seedKstarFormation();
+    const reviews = await import('../../../../src/main/features/kstar/review-service');
+    await reviews.saveKstarReviewRecord(UID, {
+      ...f.review, reviewState: 'inferred', reviewStatus: 'pending', confirmedAt: undefined,
+    } as Parameters<typeof reviews.saveKstarReviewRecord>[1], f.episode.evidenceRefs);
+    const evaluator = await import('../../../../src/main/features/kstar/evolution-evaluate');
+    const service = await import('../../../../src/main/features/recall/candidate-service');
+    const model = vi.fn(async () => JSON.stringify(ruleProposal(f.review.id, f.episode.id)));
+    await evaluator.evaluateKstarEvolution(UID, f.requirement.id, { runModel: model, trigger: 'manual' });
+    const candidate = (await service.listRecallCandidates(UID))
+      .find(row => row.kstarProvenance?.draftPendingReviewConfirmation === true)!;
+
+    const paths = await import('../../../../src/main/features/kstar/paths');
+    const reviewPath = paths.kstarReviewPath(UID, f.review.id);
+    const reviewBackup = fs.readFileSync(reviewPath);
+    fs.writeFileSync(reviewPath, '{broken');
+    await expect(service.rejectRecallCandidate(UID, candidate.id, 'Not useful.')).rejects.toThrow();
+    expect((await service.readRecallCandidate(UID, candidate.id))?.status).toBe('rejected');
+
+    fs.writeFileSync(reviewPath, reviewBackup);
+    await service.rejectRecallCandidate(UID, candidate.id, 'Not useful.');
+    expect(await reviews.readKstarReview(UID, f.episode.id))
+      .toMatchObject({ reviewStatus: 'skipped', reviewState: 'unknown' });
+  });
+
+  it('leaves the review pending when a draft candidate cannot be approved', async () => {
+    const f = await seedKstarFormation();
+    const reviews = await import('../../../../src/main/features/kstar/review-service');
+    await reviews.saveKstarReviewRecord(UID, {
+      ...f.review, reviewState: 'inferred', reviewStatus: 'pending', confirmedAt: undefined,
+    } as Parameters<typeof reviews.saveKstarReviewRecord>[1], f.episode.evidenceRefs);
+    const evaluator = await import('../../../../src/main/features/kstar/evolution-evaluate');
+    const service = await import('../../../../src/main/features/recall/candidate-service');
+    const model = vi.fn(async () => JSON.stringify(ruleProposal(f.review.id, f.episode.id)));
+    await evaluator.evaluateKstarEvolution(UID, f.requirement.id, { runModel: model, trigger: 'manual' });
+    const candidate = (await service.listRecallCandidates(UID))
+      .find(row => row.kstarProvenance?.draftPendingReviewConfirmation === true)!;
+    const store = await import('../../../../src/main/features/recall/store');
+    await store.updateRecallJsonRecord(UID, 'candidates', candidate.id,
+      row => ({ ...row!, expiresAt: '2000-01-01T00:00:00.000Z' }));
+
+    await expect(service.confirmRecallOntologyCandidate(UID, candidate.id)).rejects.toThrow('candidate expired');
+    expect(await reviews.readKstarReview(UID, f.episode.id))
+      .toMatchObject({ reviewStatus: 'pending', reviewState: 'inferred' });
+  });
+
   it('retires the review and card when the draft candidate is rejected', async () => {
     const f = await seedKstarFormation();
     const reviews = await import('../../../../src/main/features/kstar/review-service');

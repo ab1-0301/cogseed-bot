@@ -99,6 +99,9 @@ export interface VerifyKstarFormationOptions {
   newWrite?: boolean;
   committed?: boolean;
   publication?: boolean;
+  /** Internal pre-check only: omit the review-verdict gate so a draft can be
+   * validated before its review is confirmed. Promotion always runs without it. */
+  pendingDraftReview?: boolean;
 }
 
 /** Source/grant admission and historical verification. Fresh action/baseline
@@ -175,7 +178,7 @@ export async function verifyKstarFormationCandidate(
   if (!provenance.reviewIds.every((reviewId) => storedReviewIds.has(reviewId))) {
     throw new Error('KSTAR formation review unavailable');
   }
-  if (provenance.draftPendingReviewConfirmation === true) {
+  if (provenance.draftPendingReviewConfirmation === true && options.pendingDraftReview !== true) {
     for (const episodeId of provenance.episodeIds) {
       const review = await readKstarReview(userId, episodeId);
       if (!review || !provenance.reviewIds.includes(review.id) || !isKstarReviewEvolutionReady(review)) {

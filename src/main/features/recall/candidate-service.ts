@@ -506,21 +506,33 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
         log.warn('kstar draft card stamp failed', { userId, candidateId, error: (error as Error).message });
       }
     };
+    if (preliminary.status === 'integrated' && preliminary.ontologyHandoff) {
+      if (draftProvenance) {
+        const { confirmKstarReviewForDraftApproval } = await import('../kstar/task-closure');
+        for (const episodeId of draftProvenance.episodeIds) {
+          await confirmKstarReviewForDraftApproval(userId, episodeId, candidateId);
+        }
+      }
+      await stampDraftCard('applied');
+      return { candidate: preliminary, ontologyHandoff: preliminary.ontologyHandoff };
+    }
+    if (isTerminalCandidate(preliminary.status)) throw new RecallCandidateStateError(RECALL_CANDIDATE_TERMINAL_ERROR_CODE, 'candidate is terminal', preliminary.status);
+    if (!preliminary.value?.trim() || !preliminary.suggestedScope.trim() || !preliminary.summary.trim())
+      throw new Error('ontology proposal explanation, future use and scope are required');
+    if (!preliminary.ontologyFormation) throw new Error('ontology plan is missing');
+    if (Date.parse(preliminary.expiresAt) <= Date.now()) throw new Error('candidate expired');
+    if (preliminary.uncertainty?.trim()) throw recallCandidateError('ontology_meaning_unresolved', 'ontology proposal has unresolved meaning');
+    if (preliminary.risk === 'high' && !options.riskAcknowledged) throw new Error('high-risk ontology changes require individual acknowledgment');
     if (draftProvenance) {
+      // Validate everything that does not depend on the review verdict first;
+      // a failed approval must not confirm the review without applying the change.
+      await verifyCandidateFormationForPromotion(userId, preliminary, { pendingDraftReview: true });
       const { confirmKstarReviewForDraftApproval } = await import('../kstar/task-closure');
       for (const episodeId of draftProvenance.episodeIds) {
         await confirmKstarReviewForDraftApproval(userId, episodeId, candidateId);
       }
     }
-    if (preliminary.status === 'integrated' && preliminary.ontologyHandoff) {
-      await stampDraftCard('applied');
-      return { candidate: preliminary, ontologyHandoff: preliminary.ontologyHandoff };
-    }
-    if (isTerminalCandidate(preliminary.status)) throw new RecallCandidateStateError(RECALL_CANDIDATE_TERMINAL_ERROR_CODE, 'candidate is terminal', preliminary.status);
     await verifyCandidateFormationForPromotion(userId, preliminary);
-    if (!preliminary.value?.trim() || !preliminary.suggestedScope.trim() || !preliminary.summary.trim())
-      throw new Error('ontology proposal explanation, future use and scope are required');
-    if (!preliminary.ontologyFormation) throw new Error('ontology plan is missing');
     await withOntologyOnlyFormation(userId, preliminary.ontologyFormation, () => updateRecallJsonRecord(userId, 'candidates', candidateId, async raw => {
       if (!raw) throw new Error('candidate is unavailable');
       const candidate = asCandidate(raw);
@@ -2311,16 +2323,10 @@ async function decideWithoutAsset(
 ): Promise<RecallCandidateRecord> {
   const decisionNote = boundedText(note, 'decision note', 1_000);
   // Draft reviews are evidence for the candidate the user is rejecting; retire
-  // them before the candidate terminal write so a retry cannot re-draft them.
+  // them only after the candidate terminal write commits.
   const preliminary = await readRecallCandidate(userId, candidateId).catch(() => null);
   const draftProvenance = preliminary?.kstarProvenance?.draftPendingReviewConfirmation === true
     ? preliminary.kstarProvenance : null;
-  if (draftProvenance) {
-    const { skipKstarReviewForDraftRejection } = await import('../kstar/task-closure');
-    for (const episodeId of draftProvenance.episodeIds) {
-      await skipKstarReviewForDraftRejection(userId, episodeId, candidateId);
-    }
-  }
   // 账本是否已落：writeReviewDecision 在 updater 内执行，主档写失败
   // 时据它区分「账本已落、候选仍 pending」的半提交（需补偿）与 updater 早退
   // （账本未落，无需补偿）。
@@ -2391,6 +2397,16 @@ async function decideWithoutAsset(
     throw error;
   }
   if (draftProvenance) {
+    let skipError: unknown;
+    try {
+      const { skipKstarReviewForDraftRejection } = await import('../kstar/task-closure');
+      for (const episodeId of draftProvenance.episodeIds) {
+        await skipKstarReviewForDraftRejection(userId, episodeId, candidateId);
+      }
+    } catch (error) {
+      skipError = error;
+      log.warn('kstar draft review skip failed', { userId, candidateId, error: (error as Error).message });
+    }
     try {
       const cards = await import('../kstar/evolution-card');
       await cards.stampDraftResolution(userId, draftProvenance.requirementId, {
@@ -2399,6 +2415,7 @@ async function decideWithoutAsset(
     } catch (error) {
       log.warn('kstar draft card stamp failed', { userId, candidateId, error: (error as Error).message });
     }
+    if (skipError) throw skipError;
   }
   return asCandidate(updated);
 }
