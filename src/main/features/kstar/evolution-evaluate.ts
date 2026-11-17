@@ -31,7 +31,9 @@ import { reconcileSkillsFromReview, evolveSkillsFromReview } from './evolution-s
 import type { KstarEpisodeRecord, KstarReviewRecord } from './types';
 
 const log = createLogger('kstar.evolution-evaluate');
-const DRAFT_DAILY_LIMIT = 20;
+// Nightly candidate drafts keep their own cap; kstarDraftDailyLimit only
+// governs the legacy native formation drafts.
+const NIGHTLY_DRAFT_DAILY_LIMIT = 20;
 
 export interface RunKstarEvolutionOptions {
   trigger?: KstarEvolutionTrigger;
@@ -276,7 +278,7 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
       const reserved = await reserveDraft(userId, {
         reviewId: selected.pair!.review.id,
         cardId: card.id,
-        limit: DRAFT_DAILY_LIMIT,
+        limit: NIGHTLY_DRAFT_DAILY_LIMIT,
       });
       if (!reserved) return card;
       if (options.draftAllowance) options.draftAllowance.remaining -= 1;

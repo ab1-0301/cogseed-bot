@@ -24,7 +24,7 @@ interface EvolutionDraftLedger extends KstarJsonRecord {
   reviews: DraftReservation[];
 }
 
-export function draftDayKey(now: Date = new Date()): string {
+function draftDayKey(now: Date = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
 
@@ -55,9 +55,4 @@ export async function reserveDraft(userId: string, input: {
     });
     return true;
   });
-}
-
-export async function readDraftUsage(userId: string, day = draftDayKey()): Promise<number> {
-  const current = await readKstarJsonRecord(userId, COLLECTION, `day-${day}`).catch(() => null) as EvolutionDraftLedger | null;
-  return Array.isArray(current?.reviews) ? current!.reviews.length : 0;
 }

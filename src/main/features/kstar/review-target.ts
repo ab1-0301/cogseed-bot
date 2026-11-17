@@ -2,8 +2,7 @@ import type { KstarReviewRecord } from './types';
 
 export type KstarReviewEvolutionTarget = 'ontology' | 'skill' | 'skip';
 
-/** Which evolution path a persisted review would take. Shared by the nightly
- * evaluator and the approval queue so "needs confirmation" keeps one meaning. */
+/** Which evolution path a persisted review would take. */
 export function reviewEvolutionTarget(
   review: Pick<KstarReviewRecord, 'skillTarget' | 'attribution' | 'lesson'>,
 ): KstarReviewEvolutionTarget {
