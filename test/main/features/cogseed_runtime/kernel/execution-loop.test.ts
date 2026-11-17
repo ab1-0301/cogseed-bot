@@ -3,6 +3,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import * as paths from '../../../../../src/main/paths';
+import { readJsonl } from '../../../../../src/main/storage';
+import { promptPrefixDigest } from '../../../../../src/main/util/prompt-prefix';
+import { appendRuntimeRoundMetric, type RuntimeRoundMetric } from '../../../../../src/main/features/cogseed_runtime/kernel/metrics-store';
 import { DEFAULT_RUNTIME_TOOL_POLICY } from '../../../../../src/main/features/cogseed_runtime/kernel/config';
 import { promptScopeHash } from '../../../../../src/main/features/cogseed_runtime/kernel/prompt-checkpoint';
 import { createRuntimeSessionRunner } from '../../../../../src/main/features/cogseed_runtime/kernel/session-runner';
@@ -523,6 +526,75 @@ describe('CogSeed Runtime native execution loop', () => {
     expect(tools[0]).toMatchObject({ round: 0, name: 'read_file', is_error: false });
     expect(typeof tools[0].tool_ms).toBe('number');
     fs.rmSync(paths.userRoot(uid), { recursive: true, force: true });
+  });
+
+  it('captures each attempt diagnostic from the actual request before stream-time catalog drift', async () => {
+    const catalog = [{ name: 'read_file' as const, summary: 'PRIVATE_TOOL_DESCRIPTION', kind: 'file' as const,
+      parameters: { type: 'object', properties: { path: { type: 'string', description: 'PRIVATE_SCHEMA_TEXT' } } } }];
+    const seen: RuntimeModelRequest[] = [];
+    const expectedDigests: string[] = [];
+    const model: RuntimeModelAdapter = {
+      stream(input) {
+        seen.push(JSON.parse(JSON.stringify(input)));
+        expectedDigests.push(promptPrefixDigest({ systemRules: input.systemPrompt!, toolCatalog: input.tools }));
+        // This runs at stream() invocation, before its first async event. The
+        // catalog (including shared nested schema) can change while in flight.
+        catalog[0].summary += '-changed';
+        catalog[0].parameters.properties.path.description += '-changed';
+        const first = seen.length === 1;
+        return (async function* (): AsyncGenerator<RuntimeModelEvent> {
+          if (first) yield { type: 'error', code: 'provider_network', message: 'connection reset' };
+          else yield { type: 'delta', text: 'Recovered.' };
+          yield { type: 'done' };
+        })();
+      },
+    };
+    const runner = createRuntimeSessionRunner({ modelAdapter: model, maxToolRounds: 2, maxModelRetries: 1,
+      toolRunner: { catalog, async run() { return { content: 'unused' }; } } });
+    const events = await collect(runner.run(request({ task: 'PRIVATE_REQUEST_TEXT' })));
+    expect(events.at(-1)).toMatchObject({ type: 'result', text: 'Recovered.' });
+    expect(seen).toHaveLength(2);
+    expect(seen[1].message).toBe(seen[0].message);
+    expect(seen[1].systemPrompt).toBe(seen[0].systemPrompt);
+    expect(expectedDigests[1]).not.toBe(expectedDigests[0]);
+    const file = path.join(paths.cogseedRuntimeRoot(UID), 'metrics.jsonl');
+    const rows = (await readJsonl<RuntimeRoundMetric>(file)).filter(row => row.kind === 'round');
+    expect(rows.map(row => row.prompt_prefix_digest)).toEqual(expectedDigests);
+    expect(rows.map(row => [row.attempt, row.prompt_prefix_digest_version, row.usage_schema_version]))
+      .toEqual([[0, 2, 2], [1, 2, 2]]);
+    const raw = fs.readFileSync(file, 'utf8');
+    for (const text of ['PRIVATE_REQUEST_TEXT', 'PRIVATE_TOOL_DESCRIPTION', 'PRIVATE_SCHEMA_TEXT', seen[0].systemPrompt!]) {
+      expect(raw).not.toContain(text);
+    }
+  });
+
+  it('diagnoses the empty wrapup tools actually sent and keeps unversioned legacy metrics readable', async () => {
+    const file = path.join(paths.cogseedRuntimeRoot(UID), 'metrics.jsonl');
+    const legacy: RuntimeRoundMetric = { kind: 'round', request_id: 'legacy', runtime_session_id: SESSION,
+      round: 0, prompt_chars: 10, tool_calls: 0, model_ms: 1, prompt_prefix_digest: 'legacy-digest', created_at: '2026-10-18T00:00:00Z' };
+    await appendRuntimeRoundMetric(UID, legacy);
+    const model = adapterFromRuns([
+      [{ type: 'tool_call', call: { id: 'budget-read', name: 'read_file', arguments: { path: '/w/a.md' } } }, { type: 'done' }],
+      [{ type: 'delta', text: 'Remaining work.' }, { type: 'done' }],
+    ]);
+    const runner = createRuntimeSessionRunner({ modelAdapter: model, maxToolRounds: 2,
+      toolRunner: { catalog: [{ name: 'read_file', summary: 'Read a file.', kind: 'file', parameters: { type: 'object', properties: { path: { type: 'string' } } } }],
+        async run() { return { content: 'Authoritative result.' }; } } });
+    const events = await collect(runner.run(request({ maxToolCalls: 1 })));
+    const rows = (await readJsonl<RuntimeRoundMetric>(file)).filter(row => row.kind === 'round');
+    expect(rows[0]).toEqual(legacy);
+    expect(rows[0]).not.toHaveProperty('prompt_prefix_digest_version');
+    expect(model.seen).toHaveLength(2);
+    expect(model.seen[0].tools).toHaveLength(1);
+    expect(model.seen[1].tools).toEqual([]);
+    expect(model.seen[1].maxOutputTokens).toBe(1200);
+    expect(model.seen[1].message).toContain('Authoritative result.');
+    expect(events.at(-1)?.metadata).toMatchObject({ code: 'tool_call_limit', incomplete: true });
+    expect(rows.slice(1).map(row => row.prompt_prefix_digest)).toEqual(model.seen.map(input =>
+      promptPrefixDigest({ systemRules: input.systemPrompt!, toolCatalog: input.tools })));
+    expect(rows.slice(1).map(row => [row.phase, row.prompt_prefix_digest_version]))
+      .toEqual([['execution', 2], ['wrapup', 2]]);
+    expect(rows[1].prompt_prefix_digest).not.toBe(rows[2].prompt_prefix_digest);
   });
 
 

@@ -1,19 +1,25 @@
-/** Provider-prefix diagnostic digest (D07/WP6). Local only; ids/counts, no text. */
+/** Local system/tool diagnostic only, not full history or proof of provider cache reuse. */
 import { createHash } from 'node:crypto';
+
+/** V1 (unversioned metrics) omitted schemas and used ambiguous separators. */
+export const PROMPT_PREFIX_DIGEST_VERSION = 2;
 
 export interface PromptPrefixParts {
   systemRules: string;
-  toolCatalog: readonly { name: string; description?: string }[];
+  toolCatalog: readonly { name: string; description?: string; parameters: Record<string, unknown> }[];
   checkpointSummary?: string;
 }
 
 export function promptPrefixDigest(parts: PromptPrefixParts): string {
+  // JSON frames field boundaries and preserves the transmitted tool/schema
+  // order. Do not sort: differently ordered request structures are distinct.
+  // Serialize synchronously before streaming; retain only the resulting hash.
   return createHash('sha256')
-    .update(parts.systemRules)
-    .update('\u0000')
-    .update(parts.toolCatalog.map(tool => `${tool.name}:${tool.description ?? ''}`).join('\n'))
-    .update('\u0000')
-    .update(parts.checkpointSummary ?? '')
+    .update(JSON.stringify({
+      systemRules: parts.systemRules,
+      toolCatalog: parts.toolCatalog,
+      checkpointSummary: parts.checkpointSummary ?? '',
+    }))
     .digest('hex');
 }
 

@@ -10,7 +10,7 @@ import type { RuntimeToolResult } from './tools/file-tools';
 import type { RuntimeKernelEvent, RuntimeKernelRequest } from './types';
 import { isRuntimeAborted } from './cancellation';
 import { getRuntimeOpenAIToolCatalog } from './tools/catalog';
-import { promptPrefixDigest } from '../../../util/prompt-prefix';
+import { PROMPT_PREFIX_DIGEST_VERSION, promptPrefixDigest } from '../../../util/prompt-prefix';
 import { createTranscriptGate } from './transcript-gate';
 import { parseTextToolCalls } from './text-tool-calls';
 import { KSTAR_FORECAST_TOOL, parseKstarForecastEnvelope, type KstarForecastEnvelope } from './kstar-forecast';
@@ -771,6 +771,10 @@ export async function* runRuntimeExecutionLoop(
       const attemptSignal = signal
         ? AbortSignal.any([signal, attemptController.signal])
         : attemptController.signal;
+      const requestTools = wrappingUp ? [] : getRuntimeOpenAIToolCatalog(deps.toolRunner.catalog);
+      // Capture this attempt's actual definitions before stream() can yield or
+      // the live catalog can drift. This does not change request/cache fields.
+      const prefixDigest = promptPrefixDigest({ systemRules: prompt.system, toolCatalog: requestTools });
       const iterator = deps.modelAdapter.stream({
         userId: request.userId,
         requestId: request.requestId,
@@ -780,7 +784,7 @@ export async function* runRuntimeExecutionLoop(
         modelProfile: request.modelProfile,
         workingDir: request.workingDir,
         readOnlyRoots: request.readOnlyRoots,
-        tools: wrappingUp ? [] : getRuntimeOpenAIToolCatalog(deps.toolRunner.catalog),
+        tools: requestTools,
         ...(wrappingUp ? { maxOutputTokens: 1200 } : {}),
       }, { signal: attemptSignal })[Symbol.asyncIterator]();
       let interrupted = false;
@@ -919,10 +923,6 @@ export async function* runRuntimeExecutionLoop(
           retry: modelAttempt > 0,
           usage: roundUsage,
         });
-        const prefixDigest = promptPrefixDigest({
-          systemRules: prompt.system,
-          toolCatalog: deps.toolRunner.catalog.map(entry => ({ name: entry.name })),
-        });
         await appendRuntimeRoundMetric(request.userId, {
           kind: 'round',
           usage_schema_version: 2,
@@ -934,6 +934,7 @@ export async function* runRuntimeExecutionLoop(
           tool_calls: toolCalls.length,
           model_ms: Date.now() - roundStartedAt,
           prompt_prefix_digest: prefixDigest,
+          prompt_prefix_digest_version: PROMPT_PREFIX_DIGEST_VERSION,
           model_attempts: 1,
           attempt: modelAttempt,
           phase: wrappingUp ? 'wrapup' : 'execution',

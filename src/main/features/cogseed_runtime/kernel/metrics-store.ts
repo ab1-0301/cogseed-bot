@@ -28,8 +28,10 @@ export interface RuntimeRoundMetric {
   prompt_chars: number;
   tool_calls: number;
   model_ms: number;
-  /** Local diagnostic: stable prefix identity for this scope (D07/WP6). */
+  /** Local system/tool diagnostic only; excludes history and proves no provider cache hit. */
   prompt_prefix_digest?: string;
+  /** Independent of usage_schema_version; absent on legacy records (no migration). */
+  prompt_prefix_digest_version?: 2;
   /** Attempts used by this round (retries included, D10/WP10). */
   model_attempts?: number;
   attempt?: number;
