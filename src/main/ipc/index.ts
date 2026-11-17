@@ -2965,6 +2965,16 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       return { ok: false, error: (error as Error).message };
     }
   },
+  'kstar.review.pending.list': async ({ limit, offset } = {}, ctx) => {
+    const pageLimit = limit === undefined ? 200 : limit;
+    const pageOffset = offset === undefined ? 0 : offset;
+    if (!Number.isInteger(pageLimit) || pageLimit < 1 || pageLimit > 200
+      || !Number.isInteger(pageOffset) || pageOffset < 0 || pageOffset > 10_000) {
+      return { ok: false, error: 'invalid kstar review page' };
+    }
+    const { listPendingKstarReviews } = await import('../features/kstar/kstar-review-queue');
+    return { ok: true, ...(await listPendingKstarReviews(ctx.userId, { limit: pageLimit, offset: pageOffset })) };
+  },
   'kstar.trace.read': async ({ conversationId, taskId } = {}, ctx) => {
     if ((conversationId === undefined && taskId === undefined)
       || (conversationId !== undefined && !safeId(conversationId))

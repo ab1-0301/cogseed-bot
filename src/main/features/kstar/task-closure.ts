@@ -624,6 +624,8 @@ export async function confirmKstarReview(
     const current = await readKstarReview(userId, episodeId);
     if (!current) throw new Error('kstar review not found');
     const review = await saveKstarReview(userId, episode, confirmationReviewInput(episode, current, input));
+    const { notifyCognitionWrite } = await import('../recall/store-events');
+    notifyCognitionWrite(userId, 'kstar-reviews', 'update', review.id);
     const result = await reconcileKstarExtraction(userId, episode, review);
     // 用户判定是需求验收的权威来源（R04）：回写需求收口。skip 不算判定，
     // 不能拿它抹掉已有推断；收口失败只降级，不影响已落盘的评审终态。
