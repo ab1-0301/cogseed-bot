@@ -100,6 +100,8 @@ export interface RecallCandidateCapabilityInput {
    * tree）算好传进来——`promoteRecallCandidate` 也是这么算的。不传 = 不判冲突。
    */
   conflictingTypes?: readonly string[];
+  /** KSTAR draft marker; only the boolean meaning is read here. */
+  kstarProvenance?: { draftPendingReviewConfirmation?: boolean };
 }
 
 export interface RecallCandidateCapabilities {
@@ -136,6 +138,8 @@ export interface RecallCandidateCapabilities {
   disabledReason?: RecallCandidateBlockedReason;
   /** 候选本身可操作、但不能进批量时给出。用于批量按钮的真实 disabled 文案。 */
   batchBlockedReason?: RecallCandidateBlockedReason;
+  /** True only for user-reviewable KSTAR draft candidates. */
+  kstarDraftApproval?: true;
 }
 
 /** 可操作候选的公共底：编辑 / 确认 / 晋升 / 拒绝 / 稍后都开。 */
@@ -344,6 +348,9 @@ export function getRecallCandidateCapabilities(
     ...(candidate.proposalTarget === 'ontology' && base.canPromote
       ? { batchBlockedReason: 'candidate_ontology_needs_single_review' as const }
       : batchBlocked ? { batchBlockedReason: 'candidate_high_risk_needs_single_review' as const } : {}),
+    ...(candidate.kstarProvenance?.draftPendingReviewConfirmation === true
+      && candidate.proposalTarget === 'ontology' && !base.isTerminal
+      ? { kstarDraftApproval: true as const } : {}),
   };
 }
 
