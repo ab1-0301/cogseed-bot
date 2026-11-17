@@ -12,7 +12,7 @@ import { backgroundModelHeldReason } from './review-inference';
 import { readRecallCandidate } from '../recall/candidate-service';
 import { kstarRecordPath } from './paths';
 import { readKstarEpisode } from './episode-store';
-import { readKstarReview } from './review-service';
+import { isKstarReviewEvolutionReady, readKstarReview } from './review-service';
 import {
   evolutionCardId,
   notifyRequirementSettled,
@@ -99,6 +99,12 @@ async function pickReview(
     const review = await readKstarReview(userId, episodeId).catch(() => null);
     if (!review || !card.reviewIds.includes(review.id)) continue;
     if (review.reviewStatus === 'rejected' || review.reviewState === 'unknown') continue;
+    // 未确认的复盘不能用于本体写入：底层形成链要求用户确认过结果卡。
+    // 等待确认不占批量名额、不写尝试；确认后指纹变化会自然重进。
+    if (!isKstarReviewEvolutionReady(review) && reviewTarget(review) === 'ontology') {
+      awaitingConfirmation = true;
+      continue;
+    }
     // 等用户确认的复盘先不参与演进：结果卡还没回答，不能拿系统的猜测去改技能。
     if (review.needsConfirmation === true && review.reviewState !== 'confirmed') {
       awaitingConfirmation = true;
@@ -230,6 +236,10 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
     // source collectible so confirmation can re-enter this same card later.
     const selected = await pickReview(userId, card);
     if (!selected.pair && selected.awaitingConfirmation) return card;
+    // An unauthorized model run is not a failed attempt either: targeted work
+    // waits for the nightly/manual dispatch instead of burning retries.
+    if (selected.pair && reviewTarget(selected.pair.review) !== 'skip'
+      && await backgroundModelHeldReason(userId, options.runModel)) return card;
     const fingerprint = card.fingerprint!;
     // A process death after STARTED is a consumed finite attempt, never a completed evaluation.
     if (card.checkpoint?.state === 'started' && card.checkpoint.fingerprint === fingerprint) {

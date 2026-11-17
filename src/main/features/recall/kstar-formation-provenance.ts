@@ -25,7 +25,7 @@ import { ontologyScopeViolations } from '../cognition/ontology/cognition-scope';
 import { safeId } from '../../storage';
 import { evolutionCardId, readEvolutionCard } from '../kstar/evolution-card';
 import { readKstarEpisode } from '../kstar/episode-store';
-import { readKstarReview } from '../kstar/review-service';
+import { isKstarReviewEvolutionReady, readKstarReview } from '../kstar/review-service';
 import type { RecallCandidateRecord, SaveRecallCandidateInput } from './candidate-service';
 
 export interface KstarFormationProvenance {
@@ -321,7 +321,7 @@ async function currentFormationSource(userId: string, proof: KstarFormationProve
       throw new Error('KSTAR projection membership or scope mismatch');
     const review = await readKstarReview(userId, id);
     if (!review || review.episodeId !== id || !proof.reviewIds.includes(review.id) || !card.reviewIds.includes(review.id)
-      || review.reviewStatus !== 'confirmed' || review.reviewState !== 'confirmed' || review.needsConfirmation === true)
+      || !isKstarReviewEvolutionReady(review))
       throw new Error('KSTAR review is not currently accepted and usable');
     foundReviews.add(review.id);
     episodes.push(episode); reviews.push(review); projections.push(projection);
