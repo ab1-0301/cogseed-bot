@@ -199,11 +199,12 @@ function cardFingerprint(input: {
  * 收口通知：只建/更新卡片，不做模型调用和写入。真正的演进评估在
  * evolution-evaluate 里异步执行。重复触发按 fingerprint 幂等。
  */
-export async function notifyRequirementSettled(
-  userId: string,
-  requirementId: string,
-  trigger: KstarEvolutionTrigger,
-): Promise<KstarEvolutionCardRecord | null> {
+async function settledCardSnapshot(userId: string, requirementId: string): Promise<{
+  requirement: NonNullable<Awaited<ReturnType<typeof readKstarRequirement>>>;
+  episodeIds: string[];
+  reviewIds: string[];
+  fingerprint: string;
+} | null> {
   const requirement = await readKstarRequirement(userId, requirementId);
   if (!requirement) return null;
   const episodeIds = [...new Set(requirement.episodeIds || [])];
@@ -226,6 +227,21 @@ export async function notifyRequirementSettled(
     reviewIds,
     reviewStamp,
   });
+  return { requirement, episodeIds, reviewIds, fingerprint };
+}
+
+/**
+ * 收口通知：只建/更新卡片，不做模型调用和写入。真正的演进评估在
+ * evolution-evaluate 里异步执行。重复触发按 fingerprint 幂等。
+ */
+export async function notifyRequirementSettled(
+  userId: string,
+  requirementId: string,
+  trigger: KstarEvolutionTrigger,
+): Promise<KstarEvolutionCardRecord | null> {
+  const snapshot = await settledCardSnapshot(userId, requirementId);
+  if (!snapshot) return null;
+  const { requirement, episodeIds, reviewIds, fingerprint } = snapshot;
   const cardId = evolutionCardId(requirementId);
   const lock = fileEditLock(`${cardPath(userId, cardId)}.evolution`);
   return lock.runExclusive(async () => {
@@ -266,6 +282,38 @@ export async function notifyRequirementSettled(
       log.warn('formation card consumer deferred', { requirementId });
     });
     return saved;
+  });
+}
+
+/** Close a draft candidate's card at the same fingerprint that includes the
+ * review transition, so the nightly pass does not re-evaluate or re-draft it. */
+export async function stampDraftResolution(
+  userId: string,
+  requirementId: string,
+  input: { status: 'applied' | 'no_change'; candidateId?: string; failureCode?: string },
+): Promise<KstarEvolutionCardRecord | null> {
+  const snapshot = await settledCardSnapshot(userId, requirementId);
+  if (!snapshot) return null;
+  const cardId = evolutionCardId(requirementId);
+  const lock = fileEditLock(`${cardPath(userId, cardId)}.evolution`);
+  return lock.runExclusive(async () => {
+    const card = await readEvolutionCard(userId, cardId);
+    if (!card) return null;
+    const targets = card.targets.map((target) => {
+      if (target.kind !== 'ontology') return target;
+      if (input.candidateId && target.candidateId && target.candidateId !== input.candidateId) return target;
+      return input.status === 'applied'
+        ? { ...target, status: 'applied' as const }
+        : { ...target, status: 'rejected' as const, failureCode: input.failureCode || 'candidate_rejected' };
+    });
+    return replaceEvolutionCard(userId, {
+      ...card,
+      status: input.status,
+      targets,
+      evaluatedFingerprint: snapshot.fingerprint,
+      evaluatedInputFingerprint: card.currentInputFingerprint,
+      ...(card.checkpoint ? { checkpoint: { ...card.checkpoint, state: 'complete' as const, reason: 'draft_resolved' } } : {}),
+    });
   });
 }
 

@@ -701,6 +701,7 @@ async function runNightlyEvolutionPass(
     const now = new Date();
     const cutoff = now.getTime() - DAY_MS;
     const settings = await readRecallCaptureSettings(userId);
+    const draftsEnabled = settings.kstarDraftsEnabled === true;
     const modelCandidates = settings.modelCandidates.length
       ? await resolveRecallCaptureModelCandidates(userId, settings.modelCandidates)
       : undefined;
@@ -720,10 +721,11 @@ async function runNightlyEvolutionPass(
       if (!['closed', 'abandoned'].includes(requirement.status)) continue;
       let card = await notifyRequirementSettled(userId, requirement.id, 'nightly_catchup');
       if (card) card = await reconcileEvolutionReceipts(userId, card, { signal: context.controller.signal });
-      if (card && await isEvolutionAwaitingReviewConfirmation(userId, card)) {
+      if (card && await isEvolutionAwaitingReviewConfirmation(userId, card, draftsEnabled)) {
         record.items.push({ stage: 'evolution', requirementId: requirement.id, conversationId: requirement.conversationId,
           title: boundedTitle(requirement.title || requirement.goalText), cardId: card.id,
-          outcome: 'deferred', reasons: ['review_confirmation_pending'], targets: mapTargets(card.targets), at: new Date().toISOString() });
+          outcome: 'skipped', reasons: [draftsEnabled ? 'review_not_draftable' : 'draft_grant_disabled'],
+          targets: mapTargets(card.targets), at: new Date().toISOString() });
         continue;
       }
       if (card && !isEvolutionPending(card)) {
@@ -837,6 +839,7 @@ async function runNightlyEvolutionPass(
       running: true, total: context.total, done: evolutionBase, phase: 'evolution', currentTitle: '正在补跑演进卡',
     })).catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
     let done = evolutionBase;
+    const draftAllowance = { remaining: 5 };
     if (!context.abortRequested) {
       for (const requirement of candidates) {
         if (context.abortRequested) {
@@ -857,6 +860,7 @@ async function runNightlyEvolutionPass(
         })).catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
         const item: NightlyRunItem = {
           ...(await evaluateNightlyRequirement(userId, requirement, { ...options, signal: context.controller.signal,
+            draftAllowance,
             ...(modelCandidates?.length ? { modelCandidates } : {}) })),
           stage: 'evolution',
         };
