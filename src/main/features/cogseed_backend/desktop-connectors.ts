@@ -14,6 +14,7 @@ import type { CogSeedHostToolResult } from './office-adapter';
 import { grantAutoActionApproval, recordActionApprovalExecution, requestActionApproval } from '../action_approval';
 import { shouldAutoApproveRuntimeAction } from './runtime-tool-policy';
 import { isTencentMeetingRead, isTencentMeetingWrite } from '../connectors/tencent-meeting-approval';
+import { parseConnectorSchemaSelection, connectorSchemaResult, connectorSchemaUnavailable } from '../../util/connector-schema-selection';
 
 /** The meeting connector includes a normalized transcript and a duplicate raw
  * provider response. Keep all normalized source/pagination fields before the
@@ -36,6 +37,8 @@ export async function runDesktopConnectorTool(userId: string, name: string, inpu
   if (request.user_id !== userId || request.tool_policy?.connectors !== 'enabled') {
     return { content: '[E_RUNTIME_CONNECTOR_DISABLED] Connectors are disabled', isError: true };
   }
+  const discovery = name === 'desktop_connector_list_tools' ? parseConnectorSchemaSelection(input) : undefined;
+  if (discovery?.error) return discovery.error;
   const id = typeof input.connector_id === 'string' ? input.connector_id.trim() : '';
   const visible = await resolveVisibleConnectors(userId, request.agent_id);
   const desktopIds = new Set(listInstances(userId).map(i => i.id));
@@ -47,12 +50,17 @@ export async function runDesktopConnectorTool(userId: string, name: string, inpu
     // Agent workers may access only explicitly enabled desktop connectors; don't widen their
     // scope through the parallel native store. Commander keeps existing native-store access.
     if (!request.agent_id && (!id || !isDesktop(id))) {
-      const native = id ? await cogseedConnectorManager.listTools(userId, id, { signal: signal ?? undefined })
-        : await cogseedConnectorManager.listAllTools(userId, { signal: signal ?? undefined });
-      tools.push(...native.filter(t => !isDesktop(t.connectorId)).map(t => ({ connector_id: t.connectorId,
-        tool_name: t.name, description: t.description, input_schema: t.input_schema })));
+      try {
+        const native = id ? await cogseedConnectorManager.listTools(userId, id, { signal: signal ?? undefined })
+          : await cogseedConnectorManager.listAllTools(userId, { signal: signal ?? undefined });
+        tools.push(...native.filter(t => !isDesktop(t.connectorId)).map(t => ({ connector_id: t.connectorId,
+          tool_name: t.name, description: t.description, input_schema: t.input_schema })));
+      } catch (error) {
+        if (discovery?.selection) return connectorSchemaUnavailable();
+        throw error;
+      }
     }
-    return { content: JSON.stringify(tools) };
+    return connectorSchemaResult(tools, discovery?.selection);
   }
   const toolName = typeof input.tool_name === 'string' ? input.tool_name.trim() : '';
   if (!id || !toolName || !input.arguments || typeof input.arguments !== 'object' || Array.isArray(input.arguments)) {

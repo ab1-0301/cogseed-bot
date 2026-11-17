@@ -97,9 +97,13 @@ export const TOOL_CATALOG = Object.freeze<readonly RuntimeToolCatalogEntry[]>([
   },
   {
     name: 'list_connector_tools',
-    summary: 'List tools exposed by the user-enabled CogSeed connectors.',
+    summary: 'List tools exposed by the user-enabled CogSeed connectors. Omit tool_names for full discovery (connector_id is optional). To retrieve only selected schemas, provide an explicit connector_id and exact action names in tool_names. All selected actions must be currently visible or the whole request fails. Reuse schemas already learned in this conversation unless an action or schema changes; do not rediscover before every call.',
     kind: 'skill',
-    parameters: { type: 'object', properties: { connector_id: { type: 'string' } }, additionalProperties: false },
+    parameters: { type: 'object', properties: {
+      connector_id: { type: 'string' },
+      tool_names: { type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1,
+        description: 'Optional exact action names whose full schemas are needed. Requires connector_id. Omit for all visible actions.' },
+    }, additionalProperties: false },
   },
   {
     name: 'call_connector_tool',

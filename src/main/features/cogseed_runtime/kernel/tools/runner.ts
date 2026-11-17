@@ -1,6 +1,7 @@
 import { unconfirmedConnectorResult } from '../../../tool-execution-contract';
 import { toolExceptionContent } from '../../../../util/tool-failure-identity';
 import { capToolResult, DEFAULT_INLINE_RESULT_TOKENS } from '../../../../util/tool-result-cap';
+import { parseConnectorSchemaSelection, connectorSchemaResult, connectorSchemaUnavailable } from '../../../../util/connector-schema-selection';
 import type { RuntimeToolPolicy } from '../types';
 import { TOOL_CATALOG, type RuntimeToolCatalogEntry, type RuntimeToolName, getRuntimeToolCatalog, filterRuntimeToolCatalogByCapabilities, filterRuntimeToolCatalogByPolicy } from './catalog';
 import { RUNTIME_FILE_TOOLS, runRuntimeFileTool, type RuntimeToolCallContext, type RuntimeToolResult } from './file-tools';
@@ -140,15 +141,22 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
       }
       if (name === 'list_connector_tools') {
         if (callContext.toolPolicy.connectors !== 'enabled' || (!options.connectorManager && !options.hostToolClient)) return { content: '[E_RUNTIME_CONNECTOR_DISABLED] CogSeed connectors are disabled', isError: true };
+        const discovery = parseConnectorSchemaSelection(input);
+        if (discovery.error) return discovery.error;
         if (options.hostToolClient) return capRuntimeResult(name, await options.hostToolClient.call({
           requestId: options.requestId ?? `req-${options.runtimeSessionId.replace(/^mruntime-/, '')}`,
           runtimeSessionId: options.runtimeSessionId, name: 'desktop_connector_list_tools', input, signal: _opts.signal,
         }));
-        const connectorId = typeof input.connector_id === 'string' ? input.connector_id : undefined;
-        const tools = connectorId
-          ? await options.connectorManager!.listTools(options.userId, connectorId, _opts)
-          : await options.connectorManager!.listAllTools(options.userId, _opts);
-        return capRuntimeResult('list_connector_tools', { content: JSON.stringify(tools.map((tool) => ({ connector_id: tool.connectorId, tool_name: tool.name, exposed_name: tool.exposedName, description: tool.description, input_schema: tool.input_schema }))) });
+        const connectorId = discovery.selection?.connectorId ?? (typeof input.connector_id === 'string' ? input.connector_id : undefined);
+        try {
+          const tools = connectorId
+            ? await options.connectorManager!.listTools(options.userId, connectorId, _opts)
+            : await options.connectorManager!.listAllTools(options.userId, _opts);
+          return capRuntimeResult(name, connectorSchemaResult(tools.map((tool) => ({ connector_id: tool.connectorId, tool_name: tool.name, exposed_name: tool.exposedName, description: tool.description, input_schema: tool.input_schema })), discovery.selection));
+        } catch (error) {
+          if (discovery.selection) return connectorSchemaUnavailable();
+          throw error;
+        }
       }
       if (name === 'call_connector_tool') {
         if (callContext.toolPolicy.connectors !== 'enabled' || (!options.connectorManager && !options.hostToolClient)) return { content: '[E_RUNTIME_CONNECTOR_DISABLED] CogSeed connectors are disabled', isError: true };
