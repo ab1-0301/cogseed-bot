@@ -37,6 +37,14 @@ describe('KSTAR evolution single driver', () => {
       .toContain('automatic ontology confirmation is retired');
   });
 
+  it('runs capture tasks inside the already-admitted nightly model lane', () => {
+    const extraction = read('src/main/features/kstar/nightly-extraction.ts');
+    const capture = read('src/main/features/recall/capture-service.ts');
+    expect(extraction).toContain('parentHoldsModelLane: true');
+    expect(capture).toContain('parentHoldsModelLane: options.parentHoldsModelLane === true');
+    expect(capture).toContain('{ preferIdle: false }');
+  });
+
   it('has no production import of deleted nightly scan or crystallization modules', () => {
     const files = sourceFiles(path.join(ROOT, 'src/main'));
     const offenders = files.filter((file) => {
