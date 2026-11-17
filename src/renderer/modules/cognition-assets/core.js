@@ -1647,15 +1647,12 @@
       if (Array.isArray(patch.modelCandidates) && JSON.stringify(result?.settings?.modelCandidates) !== JSON.stringify(patch.modelCandidates)) {
         throw new Error(T('cognition.settings_nightly_model_save_error', '未能保存模型列表，请重试。'));
       }
-      // A confirmed settings save supersedes status reads already in flight.
       if (store.nightly) store.nightly = {
         ...store.nightly,
         settings: { ...store.nightly.settings, ...result.settings },
         ...(result.modelSelection === undefined ? {} : { modelSelection: result.modelSelection }),
       };
       if (!options?.silent) toast(T('common.saved', '已保存'));
-      // Draft-only saves use their validated receipt without reloading unrelated state.
-      if (kstarFields.length && kstarFields.length === Object.keys(patch).length) { NS.notify(); return; }
       await loadBlocks(['nightly'], true);
     },
     async stopNightlyRun() {
