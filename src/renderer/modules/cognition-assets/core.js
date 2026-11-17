@@ -214,9 +214,6 @@
     skillCandidates: null,
     ontologyError: '',
     candidates: [],
-    /** Reviews waiting on the user's result-card confirmation (approval page). */
-    reviews: [],
-    reviewsError: '',
     /** Unified suggestion read model: candidates and approvals. */
     inbox: [],
     inboxGroups: [],
@@ -298,7 +295,9 @@
     const s = store;
     const confirmed = s.assets.filter((a) => !['archived', 'deleted', 'purged', 'revoked'].includes(String(a.status || 'active'))).length;
     // 需要关注与活动列表共用口径；稍后不是完成，仍保留在关注清单中。
-    const pending = NS.activityModel ? NS.activityModel().attention.length : s.candidates.filter((c) => !c.activityExclusionReason && !(NS.isKstarCandidate && NS.isKstarCandidate(c)) && (c.capabilities && c.capabilities.countsAsPending)).length;
+    const pending = NS.activityModel ? NS.activityModel().attention.length : s.candidates.filter((c) => !c.activityExclusionReason
+      && !((NS.isKstarCandidate && NS.isKstarCandidate(c)) && !(NS.isKstarDraftCandidate && NS.isKstarDraftCandidate(c)))
+      && (c.capabilities && c.capabilities.countsAsPending)).length;
     const validated = s.assets.filter((a) => a.maturity === 'effectiveness_validated').length;
     const transferOk = s.assets.filter((a) => a.maturity === 'transfer_validated' || a.maturity === 'effectiveness_validated').length;
     const sourceIssues = s.sources
@@ -515,20 +514,6 @@
         store.nightlyError = String(error?.message || error || 'load_failed');
       }
     },
-    async reviews() {
-      const gen = beginBlockRead('reviews');
-      try {
-        const result = await api.call('kstar.review.pending.list', { limit: 200 });
-        if (isStaleBlockRead('reviews', gen)) return;
-        if (!Array.isArray(result?.reviews)) throw new Error('invalid kstar review list response');
-        store.reviews = result.reviews;
-        store.reviewsError = '';
-      } catch (error) {
-        if (isStaleBlockRead('reviews', gen)) return;
-        // Keep the last readable list; a failed read is not an empty review queue.
-        store.reviewsError = String(error?.message || error || 'load_failed');
-      }
-    },
     async sources() {
       const gen = beginBlockRead('sources');
       // limit:100=IPC 上限：默认 25 会在会话超 25 后静默丢行。
@@ -547,7 +532,7 @@
     if (route.name === 'settings') return ['nightly'];
     // 统一收件箱只在会展示它的页面读取：认知生长，或已打开资产详情的我的认知。
     if (route.name === 'overview') return ['assets', ...(route.assetId ? ['inbox'] : [])];
-    return ['assets', 'candidates', 'captures', 'nightly', 'inbox', ...(route.name === 'activity' ? ['reviews'] : [])];
+    return ['assets', 'candidates', 'captures', 'nightly', 'inbox'];
   }
   async function loadBlocks(names, force = false) {
     let started = false;
@@ -595,7 +580,6 @@
     'ontology-graph': ['ontology'],
     'captures': ['captures'],
     'capture-settings': ['nightly'],
-    'kstar-reviews': ['reviews'],
     'evolution-nightly': ['nightly'],
     // 治理待办的数据源写入后，治理分区（inbox 区块）也要
     // 重拉——此前全表无 inbox 映射，事件刷新永远轮不到它，只靠动作后全量

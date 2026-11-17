@@ -310,6 +310,7 @@ export async function stampDraftResolution(
       ...card,
       status: input.status,
       targets,
+      fingerprint: snapshot.fingerprint,
       evaluatedFingerprint: snapshot.fingerprint,
       evaluatedInputFingerprint: card.currentInputFingerprint,
       ...(card.checkpoint ? { checkpoint: { ...card.checkpoint, state: 'complete' as const, reason: 'draft_resolved' } } : {}),

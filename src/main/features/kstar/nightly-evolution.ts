@@ -572,7 +572,7 @@ async function finalizeNightlyRun(
     || item.outcome === 'skipped' && item.reasons.some(reason => ['no_review', 'no_episode', 'review_confirmation_pending'].includes(reason)));
   const reason = record.reason || heldItem?.reasons[0];
   const status = options.aborted || context.controller.signal.aborted ? 'cancelled' : options.interrupted || counts.failed ? 'failed' : reason ? 'held' : 'completed';
-  const completeWindow = status === 'completed' && context.fullWindow;
+  const completeWindow = status === 'completed' && context.fullWindow && context.trigger !== 'manual';
   const attemptWindow = context.trigger !== 'manual' && context.fullWindow && !options.interrupted;
   const finalRecord: NightlyRunRecord = {
     ...record, status, processed: context.processed,

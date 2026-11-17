@@ -376,6 +376,9 @@
     if (candidate.learningSignal || candidate.learningProvenance) return true;
     return (candidate.sourceRefs || []).some((ref) => String(ref.id || '').startsWith('kse-') && ref.degraded !== true);
   };
+  NS.isKstarDraftCandidate = function isKstarDraftCandidate(candidate) {
+    return candidate?.capabilities?.kstarDraftApproval === true;
+  };
   /** 证据分组：KSTAR 任务复盘一组、对话与表态
    *  一组，各带一句来源说明——两线证据混排一排正是"杂揉"观感的来源。
    *  详情重构：组内同文 chip 去重（同一来源被引用两次只出一枚，

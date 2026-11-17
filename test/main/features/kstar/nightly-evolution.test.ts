@@ -260,9 +260,9 @@ describe('KSTAR nightly evolution chain', () => {
       const summary = await nightly.runNightlyEvolution(UID, 'manual', { ...authorizedOptions(), limit: 1 });
       const receipt = await nightly.readNightlyRun(UID, summary.runId);
       expect(receipt?.items).toEqual(expect.arrayContaining([expect.objectContaining({
-        requirementId: f.requirement.id, outcome: 'deferred', reasons: ['review_confirmation_pending'],
+        requirementId: f.requirement.id, outcome: 'skipped', reasons: ['review_not_draftable'],
       })]));
-      expect(summary.status).toBe('held');
+      expect(summary.status).toBe('completed');
       expect(summary.lastRunAt).toBeUndefined();
       expect(summary.windowKey).toBeUndefined();
     }
@@ -379,7 +379,9 @@ describe('KSTAR nightly evolution chain', () => {
     expect(receipt.items).toHaveLength(1);
     expect(receipt.items[0]).toMatchObject({ outcome: 'awaiting_confirmation',
       targets: [{ kind: 'skill', status: 'awaiting_confirmation', proposalId: expect.any(String), candidateId: expect.any(String) }] });
-    expect(receipt).toMatchObject({ status: 'completed', processed: 1, lastRunAt: expect.any(String), windowKey: expect.any(String) });
+    expect(receipt).toMatchObject({ status: 'completed', processed: 1 });
+    expect(receipt.lastRunAt).toBeUndefined();
+    expect(receipt.windowKey).toBeUndefined();
     const status = await nightly.readNightlyStatus(UID);
     expect(status.lastRun?.items).toHaveLength(1);
     expect(status.recentRuns.length).toBeGreaterThan(0);
@@ -492,13 +494,15 @@ describe('KSTAR nightly evolution chain', () => {
     expect(status.lastRun?.counts).toMatchObject({ scanned: 15, skipped: 15, blocked: 6, declined: 0 });
   });
 
-  it('defers ontology reviews until the user confirms and does not burn exhausted retries', async () => {
+  it('keeps unconfirmed reviews dormant when the draft grant is off', async () => {
     const f = await seedKstarFormation();
     const reviews = await import('../../../../src/main/features/kstar/review-service');
     await reviews.saveKstarReviewRecord(UID, {
       ...f.review, reviewState: 'inferred', reviewStatus: 'pending', needsConfirmation: false,
       confirmedAt: undefined,
     } as Parameters<typeof reviews.saveKstarReviewRecord>[1], f.episode.evidenceRefs);
+    const settings = await import('../../../../src/main/features/recall/capture-settings');
+    await settings.updateRecallCaptureSettings(UID, { kstarDraftsEnabled: false });
     const cards = await import('../../../../src/main/features/kstar/evolution-card');
     const settled = (await cards.notifyRequirementSettled(UID, f.requirement.id, 'manual'))!;
     const attempt = {
@@ -517,7 +521,7 @@ describe('KSTAR nightly evolution chain', () => {
     const summary = await nightly.runNightlyEvolution(UID, 'manual', authorizedOptions());
     const receipt = await nightly.readNightlyRun(UID, summary.runId);
     const item = receipt?.items.find(row => row.requirementId === f.requirement.id);
-    expect(item).toMatchObject({ stage: 'evolution', outcome: 'deferred', reasons: ['review_confirmation_pending'] });
+    expect(item).toMatchObject({ stage: 'evolution', outcome: 'skipped', reasons: ['draft_grant_disabled'] });
     expect(evaluatorMock.run).not.toHaveBeenCalled();
     expect((await cards.readEvolutionCard(UID, f.card.id))?.attempts).toHaveLength(3);
   });

@@ -65,7 +65,8 @@
   function activityModel(runFilter) {
     const attention = [], done = [];
     const candidates = (S.candidates || []).filter(c => !runFilter || runFilter.candidates.has(String(c.id)));
-    const excluded = new Set(candidates.filter(c => c.activityExclusionReason || NS.isKstarCandidate?.(c)).map(c => c.id));
+    const excluded = new Set(candidates.filter(c => c.activityExclusionReason
+      || (NS.isKstarCandidate?.(c) && !NS.isKstarDraftCandidate?.(c))).map(c => c.id));
     // Related suggestions only point at content a person can still open.
     const readableAssetIds = new Set((S.assets || [])
       .filter(asset => asset.status === 'active')
@@ -99,26 +100,6 @@
       decisionGroups.set(identity, row);
       (waiting ? attention : done).push(row);
     }
-    // Pending result-card reviews are a first-class approval source. They stay
-    // out of the run view and never join candidate dedupe/asset relations.
-    if (!runFilter) {
-      for (const review of (S.reviews || [])) {
-        const reviewAt = String(review.updatedAt || review.createdAt || '');
-        attention.push({
-          key: 'review:' + review.reviewId,
-          title: String(review.title || '').trim() || T('cognition.activity_review_untitled', '未命名任务'),
-          detail: String(review.lesson || review.reason || ''),
-          scope: T('cognition.activity_review_scope', '任务复盘'),
-          rawAt: reviewAt,
-          at: fmtDate(reviewAt),
-          result: T('cognition.activity_review_result', '复盘待确认'),
-          route: { reviewId: review.reviewId },
-          reviewIds: [review.reviewId],
-          kind: 'review',
-          source: 'review',
-        });
-      }
-    }
     // 本体逐次保存历史只在对应对象的详情查看；共同确认结果由候选的 integrated 记录承载。
     // Terminal rows never advertise possible further work. Pending rows only
     // relate through content that is still readable, so an unavailable asset
@@ -138,7 +119,7 @@
   NS.activityModel = activityModel;
 
   const ACTIVITY_PAGE_SIZE = 50;
-  const ACTIVITY_ACTIONS = Object.freeze(['activity-edit', 'activity-edit-cancel', 'activity-select', 'activity-tab', 'activity-clear', 'activity-page-select', 'activity-close', 'activity-expand', 'activity-expand-close', 'activity-next', 'activity-save-draft', 'activity-defer', 'activity-history', 'activity-approval', 'formation-recheck', 'activity-inbox', 'activity-filter', 'activity-review-confirm', 'activity-review-correct', 'activity-review-skip-all']);
+  const ACTIVITY_ACTIONS = Object.freeze(['activity-edit', 'activity-edit-cancel', 'activity-select', 'activity-tab', 'activity-clear', 'activity-page-select', 'activity-close', 'activity-expand', 'activity-expand-close', 'activity-next', 'activity-save-draft', 'activity-defer', 'activity-history', 'activity-approval', 'formation-recheck', 'activity-inbox', 'activity-filter']);
   const ACTIVITY_WRITE_ACTIONS = Object.freeze(['activity-save-draft', 'activity-defer']);
   const activityDrafts = new Map();
   const activityEditors = new Set();
@@ -168,9 +149,9 @@
     if (typeof viewer.getClientRects !== 'function') return true;
     return !viewer.closest?.('[hidden]') && viewer.getClientRects().length > 0;
   }
-  const activityRoute = (patch = {}) => Object.assign({}, S.route, { name: 'activity', candidateId: '', inboxId: '', poCandidateId: '', captureId: '', approvalId: '', reviewId: '' }, patch);
+  const activityRoute = (patch = {}) => Object.assign({}, S.route, { name: 'activity', candidateId: '', inboxId: '', poCandidateId: '', captureId: '', approvalId: '' }, patch);
   function selectedActivityKey(route) {
-    return route.approvalId ? 'approval:' + route.approvalId : route.candidateId ? 'candidate:' + route.candidateId : route.inboxId ? 'inbox:' + route.inboxId : route.reviewId ? 'review:' + route.reviewId : route.poCandidateId ? 'legacy:' + route.poCandidateId : activitySelection;
+    return route.approvalId ? 'approval:' + route.approvalId : route.candidateId ? 'candidate:' + route.candidateId : route.inboxId ? 'inbox:' + route.inboxId : route.poCandidateId ? 'legacy:' + route.poCandidateId : activitySelection;
   }
   function nightlyRunById(runId) {
     const id = String(runId || '');
@@ -217,7 +198,10 @@
     const actor = original.processingActor;
     const reason = original.processingReason || original.decisionNote;
     const processing = processed ? `<div class="ca-activity-processing ca-detail-kv" role="status"><div class="ca-detail-kv-row"><span class="ca-detail-kv-label">${esc(T('cognition.activity_actor', '处理者'))}</span><div class="ca-detail-kv-value">${esc(actor || T('cognition.activity_actor_unknown', '历史记录未提供'))}</div></div><div class="ca-detail-kv-row"><span class="ca-detail-kv-label">${esc(T('cognition.activity_reason', '处理依据'))}</span><div class="ca-detail-kv-value">${esc(reason || T('cognition.activity_reason_unknown', '历史记录未提供处理依据'))}</div></div></div>` : '';
-    return NS.candidate.formCard(candidate, { compact: true, editing: activityEditors.has(String(candidate.id)), processing }) + (row.candidateIds.length > 1 ? `<p class="note">${esc(T('cognition.activity_related_proposals', '相同建议已在列表合并，原始建议和来源仍分别保留。'))} ${esc(String(row.candidateIds.length))}</p>` : '');
+    const draftHint = original.capabilities?.kstarDraftApproval === true
+      ? `<p class="note" role="status">${esc(T('cognition.activity_draft_review_hint', '批准此改动会同时确认对应的任务复盘。'))}</p>`
+      : '';
+    return draftHint + NS.candidate.formCard(candidate, { compact: true, editing: activityEditors.has(String(candidate.id)), processing }) + (row.candidateIds.length > 1 ? `<p class="note">${esc(T('cognition.activity_related_proposals', '相同建议已在列表合并，原始建议和来源仍分别保留。'))} ${esc(String(row.candidateIds.length))}</p>` : '');
   }
   const approvalFields = ['value', 'statement', 'scope', 'applicableWhen', 'forbiddenWhen', 'tags'];
   function readableApproval(proposal) {
@@ -290,23 +274,6 @@
     return `<p class="content-text">${esc(item.detail || '')}</p><p class="note">${esc(categoryLabel)}</p>${related}${cards}${processed ? '' : actions}`;
   }
 
-  function activityReview(row, processed) {
-    const review = (S.reviews || []).find(item => String(item.reviewId) === String(row.route.reviewId));
-    if (!review) return `<p role="status">${esc(T('cognition.activity_review_missing', '这条复盘已处理或已刷新。'))}</p>${btn(T('common.refresh', '刷新'), 'refresh', { small: true })}`;
-    const read = (label, value) => `<dl class="ca-approval-fact"><dt>${esc(label)}</dt><dd class="content-text">${esc(value)}</dd></dl>`;
-    const facts = [
-      review.goal ? read(T('cognition.activity_review_goal', '任务目标'), review.goal) : '',
-      review.expectedResult ? read(T('kstar.review.expected', '你要的结果'), review.expectedResult) : '',
-      review.actualResult ? read(T('kstar.review.actual', '实际结果'), review.actualResult) : '',
-      read(T('cognition.activity_review_reason', '复盘原因'), review.reason || T('cognition.activity_not_recorded', '未记录')),
-      review.lesson ? read(T('cognition.activity_review_lesson', '可复用要点'), review.lesson) : '',
-    ].join('');
-    const meta = processed ? '' : `<p class="note" role="status">${esc(T('cognition.activity_review_inferred', '这是 AI 推断的复盘，尚未经你确认。'))}</p>`;
-    const impact = processed ? '' : `<p class="note">${esc(T('cognition.activity_review_effect', '确认后会作为后续本体与技能演进的依据。'))}</p>`;
-    const actions = processed ? '' : `<div class="actions actions-right" data-activity-primary-actions>${btn(T('kstar.review.confirm', '达到了'), 'activity-review-confirm', { id: review.episodeId, primary: true })}${btn(T('kstar.review.correct', '没达到'), 'activity-review-correct', { id: review.episodeId })}</div>`;
-    return `${meta}${facts}${impact}${actions}`;
-  }
-
   function activityChrome(presentation) {
     return NS.ui.detailTitleActions({
       expandAct: presentation === 'expanded' ? '' : 'activity-expand',
@@ -322,22 +289,15 @@
           T('cognition.activity_approval_missing_hint', '请刷新核对；不会改为打开其他提议。'));
         return `<header class="ca-activity-detail-head ca-detail-head"><div class="ca-library-detail-title"><h2>${esc(T('cognition.activity_detail', '活动详情'))}</h2>${chrome}</div></header><div class="ca-activity-detail-body ca-detail-body" data-activity-key="approval:${esc(S.route.approvalId)}" role="${!S.loading && S.candidatesError ? 'alert' : 'status'}">${message}</div>`;
       }
-      if (S.route.reviewId) {
-        const message = empty(
-          T(S.loading ? 'cognition.activity_loading' : S.reviewsError ? 'cognition.review_load_failed_title' : 'cognition.activity_review_missing', S.loading ? '正在读取活动…' : S.reviewsError ? '清单没能读取' : '这条复盘已处理或已刷新。'),
-          T('cognition.activity_review_missing_hint', '请刷新核对；已确认的复盘会从待确认列表移除。'));
-        return `<header class="ca-activity-detail-head ca-detail-head"><div class="ca-library-detail-title"><h2>${esc(T('cognition.activity_detail', '活动详情'))}</h2>${chrome}</div></header><div class="ca-activity-detail-body ca-detail-body" data-activity-key="review:${esc(S.route.reviewId)}" role="${!S.loading && S.reviewsError ? 'alert' : 'status'}">${message}</div>`;
-      }
       return '';
     }
     let content;
     if (row.route.candidateId) content = activityCandidate(row, processed);
     else if (row.route.approvalId) content = activityApproval(row, processed);
     else if (row.route.inboxId) content = activityInbox(row, processed);
-    else if (row.route.reviewId) content = activityReview(row, processed);
     else content = '';
     let fixedActions = '';
-    const actionPattern = (row.route.candidateId || row.route.approvalId || row.route.reviewId) ? /<div class="actions actions-right" data-activity-primary-actions>([\s\S]*?)<\/div>/ : /<div class="actions actions-right">([\s\S]*?)<\/div>/;
+    const actionPattern = (row.route.candidateId || row.route.approvalId) ? /<div class="actions actions-right" data-activity-primary-actions>([\s\S]*?)<\/div>/ : /<div class="actions actions-right">([\s\S]*?)<\/div>/;
     content = content.replace(actionPattern, (match, actions) => { fixedActions = actions; return ''; });
     const original = row.route.candidateId && S.candidates.find(item => String(item.id) === String(row.route.candidateId));
     const candidate = original ? Object.assign({}, original, processed ? {} : activityDrafts.get(String(original.id)) || {}) : null;
@@ -350,9 +310,9 @@
     const saved = processed && !candidate?.contentPurgedAt && !proposal?.contentPurgedAt ? (candidate?.status === 'confirmed' ? NS.ui.savedDecisionContent('candidate', candidate) : proposal?.state === 'confirmed' ? NS.ui.savedDecisionContent('approval', proposal) : null) : null;
     const detailTitle = saved?.content.title || (ontologyOnly && ontologyChanges.length === 1 ? ontologyChanges[0].after?.name : '') || (candidate ? String(candidate.summary || row.title) : baseline?.title || row.title);
     const version = saved?.version || (ontologyOnly && ontologyChanges.length === 1 ? processed && candidate.status === 'integrated' ? ontologyChanges[0].after?.version : ontologyChanges[0].before?.version : '') || candidate?.targetVersionUsed || proposal?.baselineActiveVersion || proposal?.baselineVersion;
-    const type = row.route.reviewId ? T('cognition.activity_filter_review', '复盘') : inboxItem ? T('cognition.activity_inbox_type', '巡检发现') : ontologyOnly ? T('cognition.ontology_record', '本体记录') : candidate ? NS.ui.contentCategoryLabel(candidate) : baseline ? NS.ui.contentCategoryLabel(baseline) : '';
+    const type = inboxItem ? T('cognition.activity_inbox_type', '巡检发现') : ontologyOnly ? T('cognition.ontology_record', '本体记录') : candidate ? NS.ui.contentCategoryLabel(candidate) : baseline ? NS.ui.contentCategoryLabel(baseline) : '';
     const subtitle = [version ? T(saved || (ontologyOnly && processed && candidate.status === 'integrated') ? 'cognition.detail_saved_version' : 'cognition.detail_based_version', saved || (ontologyOnly && processed && candidate.status === 'integrated') ? '已保存 v{n}' : '基于 v{n}', { n: String(version) }) : ''].filter(Boolean).join(' · ');
-    const actionLabel = processed ? '' : row.route.reviewId ? T('cognition.activity_review_decide', '核实复盘') : inboxItem ? T('cognition.activity_inbox_action', '核对建议') : candidate ? NS.candidate.suggestedActionLabel(candidate) : proposal ? T('cognition.activity_operation_update', '建议更新') : '';
+    const actionLabel = processed ? '' : inboxItem ? T('cognition.activity_inbox_action', '核对建议') : candidate ? NS.candidate.suggestedActionLabel(candidate) : proposal ? T('cognition.activity_operation_update', '建议更新') : '';
     const relatedHtml = !row.route.inboxId && (row.relatedSuggestionIds || []).length
       ? `<p class="note">${esc(row.kind === 'add'
         ? T('cognition.activity_related_create', '这条是新增建议，但与已有建议涉及同一批关联内容；处理前可先核对它们。', { n: String(row.relatedSuggestionIds.length) })
@@ -369,7 +329,7 @@
   function viewActivity(route) {
     const model = activityModelForRoute(route);
     const isNarrow = narrowActivity();
-    if (!activityRendered && isNarrow && (route.candidateId || route.approvalId || route.inboxId || route.poCandidateId || route.reviewId)) activityDrawer = true;
+    if (!activityRendered && isNarrow && (route.candidateId || route.approvalId || route.inboxId || route.poCandidateId)) activityDrawer = true;
     if (activityRendered && isNarrow !== activityWasNarrow) activityDrawer = false;
     activityRendered = true; activityWasNarrow = isNarrow;
     const processed = route.activityView === 'done' || route.activityDone === '1';
@@ -383,7 +343,6 @@
       ['update', T('cognition.activity_filter_update', '更新')],
       ['conflict', T('cognition.activity_filter_conflict', '冲突')],
       ['outdated', T('cognition.activity_filter_outdated', '建议复核')],
-      ['review', T('cognition.activity_filter_review', '复盘')],
     ];
     const all = activityRowsFor(route, model);
     const page = Math.max(0, Math.min(Number(route.activityPage) || 0, Math.max(0, Math.ceil(all.length / ACTIVITY_PAGE_SIZE) - 1)));
@@ -395,7 +354,7 @@
     let selected = all.find(row => row.key === key
       || (row.route.candidateId && row.candidateIds.includes(route.candidateId)));
     // Deep links can refer to an excluded or already processed item; retain its original content.
-    if (!selected && !route.activityRunId && (route.candidateId || route.approvalId || route.inboxId || route.poCandidateId || route.reviewId)) {
+    if (!selected && !route.activityRunId && (route.candidateId || route.approvalId || route.inboxId || route.poCandidateId)) {
       selected = [...model.attention, ...model.done].find(row => row.key === key
         || (row.route.candidateId && row.candidateIds.includes(route.candidateId)));
       if (!selected && route.candidateId) {
@@ -407,12 +366,12 @@
     }
 
     if (selected) activitySelection = selected.key;
-    else if (!(route.candidateId || route.approvalId || route.inboxId || route.poCandidateId || route.reviewId)) activitySelection = '';
+    else if (!(route.candidateId || route.approvalId || route.inboxId || route.poCandidateId)) activitySelection = '';
     S.activityDetailTarget = selected?.route || null;
-    const showDetail = !!selected || !!route.approvalId || !!route.reviewId;
+    const showDetail = !!selected || !!route.approvalId;
     if (!showDetail) activityExpanded = false;
     const showDrawer = isNarrow && showDetail && activityDrawer;
-    const failed = S.candidatesError || S.inboxError || S.reviewsError;
+    const failed = S.candidatesError || S.inboxError;
     const incomplete = failed || S.loading || model.runUnavailable;
     const count = value => incomplete ? T('cognition.activity_count_unknown', '待核对') : String(value);
     const viewOptions = ['attention', 'done'].map((value, index) => ({ value,
@@ -450,7 +409,7 @@
     return `<section class="ca-activity-page">${expandHtml}
       ${route.activityRunId ? `<p class="note">${esc(T('cognition.activity_run_only', '正在查看本轮建议。'))} ${btn(T('cognition.settings_view_all_suggestions', '查看全部建议'), 'go-review', { small: true })}</p>` : ''}
       <div class="ca-activity-toolbar" ${showDrawer ? 'inert' : ''}><div class="ca-prototype-search">${window.uiIconHtml('cognition-search')}${window.uiInput({ id: 'ca-activity-query', type: 'search', value: route.activityQuery || '', placeholder: T('cognition.activity_search_placeholder', '搜索标题、摘要或适用范围'), attrs: { 'aria-label': T('cognition.activity_search', '搜索变化内容或适用范围') } })}</div>${route.activityQuery ? btn(T('cognition.activity_clear_search', '清空搜索'), 'activity-clear', { small: true }) : ''}</div>
-      <div class="ca-library-filters" data-activity-selects ${showDrawer ? 'inert' : ''}><div class="ca-library-filter">${window.uiSelect({ id: 'ca-activity-view-filter', ariaLabel: T('cognition.activity_views', '活动视角'), value: processed ? 'done' : 'attention', options: viewOptions })}</div><div class="ca-library-filter">${window.uiSelect({ id: 'ca-activity-kind-filter', ariaLabel: T('cognition.activity_filters', '建议类型'), value: activeFilter, options: typeOptions })}</div>${!processed && (S.reviews || []).length ? `<div class="ca-library-filter">${btn(T('cognition.activity_review_skip_all', '全部不采纳'), 'activity-review-skip-all', { small: true })}</div>` : ''}<div class="ca-library-refresh"><span class="note ca-activity-sync" ${failed ? 'role="alert"' : 'role="status"'}>${esc(S.loading ? T('cognition.activity_loading', '正在读取活动…') : failed ? T('cognition.activity_read_failed', '部分变化未能读取，请重试；不能据此判断没有待处理内容。') : T('cognition.activity_updated', '已更新'))}</span>${btn(T(failed ? 'common.retry' : 'common.refresh', failed ? '重试' : '刷新'), 'refresh', { small: true })}</div></div>
+      <div class="ca-library-filters" data-activity-selects ${showDrawer ? 'inert' : ''}><div class="ca-library-filter">${window.uiSelect({ id: 'ca-activity-view-filter', ariaLabel: T('cognition.activity_views', '活动视角'), value: processed ? 'done' : 'attention', options: viewOptions })}</div><div class="ca-library-filter">${window.uiSelect({ id: 'ca-activity-kind-filter', ariaLabel: T('cognition.activity_filters', '建议类型'), value: activeFilter, options: typeOptions })}</div><div class="ca-library-refresh"><span class="note ca-activity-sync" ${failed ? 'role="alert"' : 'role="status"'}>${esc(S.loading ? T('cognition.activity_loading', '正在读取活动…') : failed ? T('cognition.activity_read_failed', '部分变化未能读取，请重试；不能据此判断没有待处理内容。') : T('cognition.activity_updated', '已更新'))}</span>${btn(T(failed ? 'common.retry' : 'common.refresh', failed ? '重试' : '刷新'), 'refresh', { small: true })}</div></div>
       <div class="ca-activity-layout"><div class="ca-activity-list" ${showDrawer ? 'inert' : ''}><div class="ca-activity-table-wrap">${table}</div><div class="ca-activity-pagination"><span>${esc(T('cognition.activity_pagination', '每页 50 条 · 第 {start}–{end} 条 / 共 {total} 条（合并后）', { start: String(all.length ? page * ACTIVITY_PAGE_SIZE + 1 : 0), end: String(Math.min(all.length, (page + 1) * ACTIVITY_PAGE_SIZE)), total: incomplete ? T('cognition.activity_count_unknown', '待核对') : String(all.length) }))}</span><div>${btn(T('common.previous', '上一页'), 'activity-page-select', { id: String(page - 1), small: true, disabled: page === 0 })}<span>${page + 1} / ${pages}</span>${btn(T('common.next', '下一页'), 'activity-page-select', { id: String(page + 1), small: true, disabled: page + 1 >= pages })}</div></div></div>${detailHtml}</div>${showDrawer && !activityExpanded ? window.uiButton({ label: T('common.close', '关闭'), role: 'ghost', className: 'ca-activity-scrim', attrs: { 'data-act': 'activity-close', 'aria-label': T('common.close', '关闭'), tabindex: '-1' } }) : ''}</section>`;
   }
 
@@ -641,68 +600,6 @@
           state.items = result.items; state.loaded = true;
         } catch (error) { state.error = T('cognition.activity_history_unavailable', '本条处理记录暂时无法读取，请重试。'); }
         finally { state.loading = false; NS.notify(); }
-        return true;
-      }
-      if (act === 'activity-review-confirm' || act === 'activity-review-correct') {
-        if (el.getAttribute('aria-busy') === 'true') return true;
-        const review = (S.reviews || []).find(item => String(item.episodeId) === String(id));
-        if (!review) return true;
-        let verdict = 'met';
-        let reason = '';
-        if (act === 'activity-review-correct') {
-          const input = typeof NS.promptUser === 'function'
-            ? await NS.promptUser(T('kstar.review.not_met_prompt', '哪里没达到？写一句原因。'))
-            : null;
-          if (input === null || input === undefined) return true;
-          verdict = 'not_met';
-          reason = String(input).trim().slice(0, 1000);
-        }
-        el.setAttribute('aria-busy', 'true');
-        el.setAttribute('disabled', 'disabled');
-        try {
-          await NS.api.call('kstar.review.confirm', { episodeId: review.episodeId, verdict, ...(reason ? { reason } : {}) });
-          S.reviews = (S.reviews || []).filter(item => String(item.episodeId) !== String(review.episodeId));
-          if (activitySelection === 'review:' + review.reviewId) activitySelection = '';
-          NS.toast(T('kstar.review.confirmed', '已记录反馈'));
-          NS.notify();
-        } catch (error) {
-          el.removeAttribute('aria-busy');
-          el.removeAttribute('disabled');
-          await NS.alertUser(T('cognition.activity_review_failed', '复盘确认没有保存，请重试。'));
-        }
-        return true;
-      }
-      if (act === 'activity-review-skip-all') {
-        if (el.getAttribute('aria-busy') === 'true') return true;
-        const reviews = (S.reviews || []).slice();
-        if (!reviews.length) return true;
-        const confirmed = await NS.confirmUser(T('cognition.activity_review_skip_confirm',
-          '将这 {n} 条复盘标记为不进入演进？它们会从待确认列表移除，之后不再参与认知演进。',
-          { n: String(reviews.length) }));
-        if (!confirmed) return true;
-        el.setAttribute('aria-busy', 'true');
-        el.setAttribute('disabled', 'disabled');
-        try {
-          const result = await NS.api.call('kstar.review.pending.skip', {
-            episodeIds: reviews.map(item => item.episodeId),
-          });
-          const failedIds = new Set((Array.isArray(result?.failed) ? result.failed : [])
-            .map(row => String(row.episodeId)));
-          S.reviews = reviews.filter(item => failedIds.has(String(item.episodeId)));
-          if (activitySelection.startsWith('review:')
-            && !S.reviews.some(item => 'review:' + item.reviewId === activitySelection)) activitySelection = '';
-          const skipped = Number(result?.skipped) || 0;
-          NS.toast(failedIds.size
-            ? T('cognition.activity_review_skip_partial', '已标记 {n} 条不采纳，{m} 条未处理', {
-              n: String(skipped), m: String(failedIds.size),
-            })
-            : T('cognition.activity_review_skip_done', '已标记 {n} 条不采纳', { n: String(skipped) }));
-          NS.notify();
-        } catch (error) {
-          el.removeAttribute('aria-busy');
-          el.removeAttribute('disabled');
-          await NS.alertUser(T('cognition.activity_review_skip_failed', '批量处理没有保存，请重试。'));
-        }
         return true;
       }
       if (ACTIVITY_WRITE_ACTIONS.includes(act)) {
