@@ -292,11 +292,11 @@ export async function stampDraftResolution(
   requirementId: string,
   input: { status: 'applied' | 'no_change'; candidateId?: string; failureCode?: string },
 ): Promise<KstarEvolutionCardRecord | null> {
-  const snapshot = await settledCardSnapshot(userId, requirementId);
-  if (!snapshot) return null;
   const cardId = evolutionCardId(requirementId);
   const lock = fileEditLock(`${cardPath(userId, cardId)}.evolution`);
   return lock.runExclusive(async () => {
+    const snapshot = await settledCardSnapshot(userId, requirementId);
+    if (!snapshot) return null;
     const card = await readEvolutionCard(userId, cardId);
     if (!card) return null;
     const targets = card.targets.map((target) => {
