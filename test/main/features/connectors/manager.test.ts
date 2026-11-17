@@ -402,7 +402,7 @@ describe('features/connectors/manager authorization recovery', () => {
 
     await expect(
       manager.callTool(TEST_UID, 'github', 'github_search_repositories', { query: 'slow' }),
-    ).rejects.toThrow(/timed out/i);
+    ).rejects.toMatchObject({ name: 'ToolExecutionUnconfirmedError', message: expect.stringMatching(/timed out/i) });
 
     expect(mocks.mcp.close).toHaveBeenCalledTimes(1);
     expect(registry.load(TEST_UID).connections.github.status).toMatchObject({
@@ -436,7 +436,10 @@ describe('features/connectors/manager authorization recovery', () => {
     await vi.waitFor(() => expect(mocks.mcp.callTool).toHaveBeenCalledTimes(1));
     controller.abort('user stopped task');
 
-    await expect(pending).rejects.toMatchObject({ name: 'AbortError', code: 'E_TOOL_CALL_CANCELLED' });
+    const cancelled = await pending.catch(error => error);
+    expect(cancelled).toMatchObject({ name: 'AbortError', code: 'E_TOOL_CALL_CANCELLED' });
+    const { unconfirmedConnectorResult } = await import('../../../../src/main/features/tool-execution-contract');
+    expect(unconfirmedConnectorResult(cancelled)).toMatchObject({ execution: { outcome: 'unknown' } });
     expect(mocks.mcp.close).toHaveBeenCalledTimes(1);
     expect(registry.load(TEST_UID).connections.github.status).toMatchObject({ kind: 'connected' });
   });

@@ -1,3 +1,4 @@
+import { isToolExecutionUnconfirmed, type ToolExecutionUnconfirmed } from '../tool-execution-contract';
 /**
  * Execution-instance lifecycle for one runtime run (P2).
  *
@@ -231,7 +232,7 @@ export async function supersedeWithForecast(
 export interface InstanceObserver {
   readonly instance: ExecutionInstance;
   observeToolCall(call: { id: string; name?: string; at?: string }): Promise<void>;
-  observeToolResult(result: { id: string; name?: string; isError?: boolean; at?: string }): Promise<void>;
+  observeToolResult(result: { id: string; name?: string; isError?: boolean; execution?: ToolExecutionUnconfirmed; at?: string }): Promise<void>;
   observeForecast(forecast: unknown): Promise<void>;
 }
 
@@ -321,8 +322,9 @@ export function createInstanceObserver(
       if (!result?.id || !isOpaqueIdentity(result.id)) return;
       await append(envelope('settled', result.id, {
         at: result.at,
-        outcome: result.isError ? 'error' : 'ok',
-        receiptRef: `tool:${result.id}`,
+        ...(isToolExecutionUnconfirmed(result.execution)
+          ? { outcome: 'unknown' as const, reasonCode: result.execution.reasonCode }
+          : { outcome: result.isError ? 'error' as const : 'ok' as const, receiptRef: `tool:${result.id}` }),
         toolName: result.name,
       }));
     },

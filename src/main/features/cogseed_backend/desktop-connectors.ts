@@ -3,6 +3,7 @@
  * execution behind the existing host JSONL channel, with live actor/user/subtool checks.
  * The native Runtime connector store remains available for its own non-catalog IDs.
  */
+import { ToolExecutionUnconfirmedError, unconfirmedConnectorResult } from '../tool-execution-contract';
 import * as crypto from 'node:crypto';
 import { resolveVisibleConnectors, stringifyMcpResult } from '../connectors/tools-adapter';
 import { callTool, listInstances } from '../connectors/manager';
@@ -58,29 +59,35 @@ export async function runDesktopConnectorTool(userId: string, name: string, inpu
     return { content: '[E_RUNTIME_CONNECTOR_INPUT] Invalid connector call', isError: true };
   }
   const args = input.arguments as Record<string, unknown>;
-  if (isDesktop(id)) {
-    const connector = visible.find(v => v.instance.id === id);
-    if (!connector?.tools.some(t => t.name === toolName)) return { content: '[E_RUNTIME_CONNECTOR_SCOPE] Connector tool is unavailable', isError: true };
-    // Reuse the standard connector path. Reads have no additional Runtime
-    // approval; mutations retain the provider's existing manager-owned gate.
-    // The Runtime's last-moment dispatch check must reach the manager call, not
-    // just this adapter: task conditions can change while approval is pending.
-    const execute = () => callTool(userId, id, toolName, args, {
-      signal: signal ?? undefined,
-      ...(beforeDispatch ? { beforeDispatch } : {}),
-    });
-    if (id !== 'tencent-meeting' || (!isTencentMeetingRead(toolName) && !isTencentMeetingWrite(toolName))) {
-      return callWithConnectorApproval(userId, id, toolName, args, request, signal, execute);
+  try {
+    if (isDesktop(id)) {
+      const connector = visible.find(v => v.instance.id === id);
+      if (!connector?.tools.some(t => t.name === toolName)) return { content: '[E_RUNTIME_CONNECTOR_SCOPE] Connector tool is unavailable', isError: true };
+      // Reuse the standard connector path. Reads have no additional Runtime
+      // approval; mutations retain the provider's existing manager-owned gate.
+      // The Runtime's last-moment dispatch check must reach the manager call, not
+      // just this adapter: task conditions can change while approval is pending.
+      const execute = () => callTool(userId, id, toolName, args, {
+        signal: signal ?? undefined,
+        ...(beforeDispatch ? { beforeDispatch } : {}),
+      });
+      if (id !== 'tencent-meeting' || (!isTencentMeetingRead(toolName) && !isTencentMeetingWrite(toolName))) {
+        return await callWithConnectorApproval(userId, id, toolName, args, request, signal, execute);
+      }
+      const result = await execute();
+      return { content: meetingResultText(result, toolName), ...((result as { isError?: boolean })?.isError ? { isError: true } : {}) };
     }
-    const result = await execute();
-    return { content: meetingResultText(result, toolName), ...((result as { isError?: boolean })?.isError ? { isError: true } : {}) };
+    if (request.agent_id) return { content: '[E_RUNTIME_CONNECTOR_SCOPE] Connector tool is unavailable', isError: true };
+    return await callWithConnectorApproval(userId, id, toolName, args, request, signal, () =>
+      cogseedConnectorManager.callTool(userId, id, toolName, args, {
+        signal: signal ?? undefined,
+        ...(beforeDispatch ? { beforeDispatch } : {}),
+      }));
+  } catch (error) {
+    const unknown = unconfirmedConnectorResult(error);
+    if (unknown) return unknown;
+    throw error;
   }
-  if (request.agent_id) return { content: '[E_RUNTIME_CONNECTOR_SCOPE] Connector tool is unavailable', isError: true };
-  return callWithConnectorApproval(userId, id, toolName, args, request, signal, () =>
-    cogseedConnectorManager.callTool(userId, id, toolName, args, {
-      signal: signal ?? undefined,
-      ...(beforeDispatch ? { beforeDispatch } : {}),
-    }));
 }
 
 async function callWithConnectorApproval(userId: string, id: string, toolName: string, args: Record<string, unknown>,
@@ -107,7 +114,9 @@ async function callWithConnectorApproval(userId: string, id: string, toolName: s
     await recordActionApprovalExecution({ ...execution, phase: isError ? 'failed' : 'succeeded' });
     return { content: stringifyMcpResult(result), ...(isError ? { isError: true } : {}) };
   } catch (error) {
-    await recordActionApprovalExecution({ ...execution, phase: 'failed', resultCode: 'E_RUNTIME_CONNECTOR_FAILED' });
+    if (!(error instanceof ToolExecutionUnconfirmedError)) {
+      await recordActionApprovalExecution({ ...execution, phase: 'failed', resultCode: 'E_RUNTIME_CONNECTOR_FAILED' });
+    }
     throw error;
   }
 }

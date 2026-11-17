@@ -1,3 +1,4 @@
+import type { ToolExecutionResult } from '../tool-execution-contract';
 import type { TranscriptCorrectionEvidence } from '../transcript-tool-contract';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -24,7 +25,7 @@ export interface CogSeedHostToolScope {
   workingDir?: string;
 }
 
-export interface CogSeedHostToolResult { content: string; isError?: boolean; correction?: TranscriptCorrectionEvidence }
+export interface CogSeedHostToolResult extends ToolExecutionResult { correction?: TranscriptCorrectionEvidence }
 
 export interface CogSeedOfficeAdapterDeps {
   officeCliAvailable?: () => boolean;

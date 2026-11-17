@@ -1,3 +1,4 @@
+import { isToolExecutionUnconfirmed, unconfirmedToolCancellationResult } from '../../tool-execution-contract';
 import { createHiddenMetadataFilter, stripHiddenMetadata } from '../../../util/hidden-metadata';
 import { assembleRuntimePrompt, type AssembledRuntimeContext } from './prompt-assembler';
 import { DEFAULT_RUNTIME_KERNEL_CONFIG } from './config';
@@ -471,8 +472,9 @@ export async function* runRuntimeExecutionLoop(
   const maxParallel = deps.maxParallelToolCalls ?? DEFAULT_RUNTIME_KERNEL_CONFIG.maxParallelToolCalls;
   const toolTimeoutMs = deps.toolTimeoutMs ?? DEFAULT_RUNTIME_KERNEL_CONFIG.toolTimeoutMs;
   const timeoutResult = (call: RuntimeModelToolCall): RuntimeToolResult => ({
-    content: `[E_RUNTIME_TOOL_TIMEOUT] ${call.name} exceeded the ${Math.round(toolTimeoutMs / 1000)}s per-call deadline. Treat the call as failed: narrow the input, read a smaller range, or continue without it.`,
+    content: `[E_RUNTIME_TOOL_TIMEOUT] ${call.name} exceeded the ${Math.round(toolTimeoutMs / 1000)}s per-call deadline. The result is unavailable; do not automatically repeat an action with unconfirmed side effects.`,
     isError: true,
+    ...(!isParallelSafeRuntimeTool(call.name) ? { execution: { outcome: 'unknown' as const, reasonCode: 'runtime_tool_timeout' as const } } : {}),
   });
   // Actual in-flight tool count, shared by the sequential and pooled paths.
   // The pool's configured size is an upper bound, not an observation.
@@ -516,10 +518,18 @@ export async function* runRuntimeExecutionLoop(
       else signal.addEventListener('abort', forwardAbort, { once: true });
     }
     let timedOut = false;
+    let handedOff = false;
+    const cancellationResult = (): RuntimeToolResult => handedOff && !isParallelSafeRuntimeTool(call.name)
+      ? unconfirmedToolCancellationResult()
+      : { content: '[E_RUNTIME_TOOL_CANCELLED] The task was cancelled; this call is incomplete.', isError: true };
     let onToolAbort: (() => void) | undefined;
     let timer: NodeJS.Timeout | null = null;
     try {
+      if (controller.signal.aborted) return await record(cancellationResult());
       executedToolCalls += 1;
+      // Handoff is not a provider dispatch ACK. Until the runner supplies an
+      // authoritative result, cancellation of a mutating attempt is unknown.
+      handedOff = true;
       const running = deps.toolRunner.run(call.name, call.arguments, { signal: controller.signal });
       // A tool that ignores the abort signal must not own the turn: race the
       // real call against the deadline so the loop always moves on. The
@@ -535,7 +545,7 @@ export async function* runRuntimeExecutionLoop(
         }, toolTimeoutMs);
       });
       const cancelled = new Promise<RuntimeToolResult>(resolve => {
-        onToolAbort = () => resolve({ content: '[E_RUNTIME_TOOL_CANCELLED] The task was cancelled; this call is incomplete.', isError: true });
+        onToolAbort = () => resolve(cancellationResult());
         if (controller.signal.aborted) onToolAbort();
         else controller.signal.addEventListener('abort', onToolAbort, { once: true });
       });
@@ -543,6 +553,7 @@ export async function* runRuntimeExecutionLoop(
       return await record(timedOut ? timeoutResult(call) : result);
     } catch (error) {
       if (timedOut) return await record(timeoutResult(call));
+      if (controller.signal.aborted) return await record(cancellationResult());
       return await record({
         content: toolExceptionContent(error, call.name),
         isError: true,
@@ -675,12 +686,12 @@ export async function* runRuntimeExecutionLoop(
     const rendered = renderToolResult(call, result);
     await options.onRecord?.('tool', rendered, { name: call.name, input: call.arguments, result });
     toolHistory.push({ text: rendered });
-    yield { type: 'tool_result', ...eventBase(request), text: result.content, metadata: { id: call.id, name: call.name, isError: !!result.isError } };
+    yield { type: 'tool_result', ...eventBase(request), text: result.content, metadata: { id: call.id, name: call.name, isError: !!result.isError, ...(result.execution ? { execution: result.execution } : {}) } };
     if (result.isError && /^\[(?:E_RUNTIME_ISOLATION_UNAVAILABLE|E_EXECUTION_CLEANUP_PENDING|E_RUNTIME_CLEANUP_PENDING)\]/.test(result.content)) {
       yield { type: 'error', ...eventBase(request), error: result.content, metadata: { code: 'execution_cleanup_pending' } };
       return;
     }
-    if (result.isError && result.content.startsWith('[E_RUNTIME_TOOL_TIMEOUT]')) {
+    if (isToolExecutionUnconfirmed(result.execution)) {
       yield { type: 'error', ...eventBase(request),
         error: 'The correction action outcome is unconfirmed; inspect its receipt before repeating it.',
         metadata: { code: 'tool_execution_unconfirmed', incomplete: true, tool: call.name } };
@@ -1158,11 +1169,11 @@ export async function* runRuntimeExecutionLoop(
       toolHistory.push({ text: rendered });
       await options.onRecord?.('tool', rendered, { name: call.name, input: call.arguments, result });
       const events: RuntimeKernelEvent[] = [
-        { type: 'tool_result', ...eventBase(request), text: result.content, metadata: { id: call.id, name: call.name, isError: !!result.isError } },
+        { type: 'tool_result', ...eventBase(request), text: result.content, metadata: { id: call.id, name: call.name, isError: !!result.isError, ...(result.execution ? { execution: result.execution } : {}) } },
       ];
-      if (result.isError && !isParallelSafeRuntimeTool(call.name) && result.content.startsWith('[E_RUNTIME_TOOL_TIMEOUT]')) {
+      if (isToolExecutionUnconfirmed(result.execution)) {
         events.push({ type: 'error', ...eventBase(request),
-          error: 'The action deadline expired before its outcome was confirmed. Check its receipt before repeating the action.',
+          error: 'The action outcome is unconfirmed. Check external state before repeating it; do not replay automatically.',
           metadata: { code: 'tool_execution_unconfirmed', incomplete: true, tool: call.name } });
         return { events, stop: true };
       }

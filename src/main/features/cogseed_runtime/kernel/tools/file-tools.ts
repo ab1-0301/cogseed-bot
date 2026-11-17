@@ -1,3 +1,4 @@
+import type { ToolExecutionResult } from '../../../tool-execution-contract';
 import type { TranscriptCorrectionEvidence } from '../../../transcript-tool-contract';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -13,10 +14,8 @@ import type { RuntimeSkillVersionPin } from '../../protocol';
 import type { RuntimeActionApprovalClient } from './action-approval';
 import type { createReadReuseCache } from '../read-reuse';
 
-export interface RuntimeToolResult {
+export interface RuntimeToolResult extends ToolExecutionResult {
   correction?: TranscriptCorrectionEvidence;
-  content: string;
-  isError?: boolean;
   persistedOutput?: {
     path: string;
     size: number;

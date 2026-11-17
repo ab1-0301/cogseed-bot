@@ -75,3 +75,23 @@ it('rejects foreign remote cancels and accepts an exact cancel only once', async
   await expect(pending).rejects.toThrow(/cancelled/);
   expect(client.cancel(id)).toBe(false);
 });
+
+it.each(['abort', 'cancel'] as const)('returns conservative unknown for a delegated connector %s and ignores late evidence', async method => {
+  const frames: any[] = [];
+  const client = createRuntimeHostToolClient(frame => frames.push(frame));
+  const abort = new AbortController();
+  const pending = client.call({ requestId: 'req-cancel-connector', runtimeSessionId: 'mruntime-cancel-connector',
+    name: 'desktop_connector_call_tool', input: {}, signal: abort.signal });
+  // Attach a rejection handler before abort so a red run has no unhandled rejection.
+  const outcome = pending.catch(error => error);
+  if (method === 'abort') abort.abort();
+  else expect(client.cancel(frames[0].call_id, 'run_end')).toBe(true);
+  expect(await outcome).toMatchObject({ isError: true, execution: { outcome: 'unknown', reasonCode: 'runtime_tool_cancelled' } });
+  expect(frames.map(frame => frame.type)).toEqual(['host_tool_call', 'host_tool_cancel']);
+  expect(client.resolve({ ...frames[0], type: 'host_tool_result', content: 'late', is_error: true,
+    execution: { outcome: 'unknown', reasonCode: 'connector_dispatch_unconfirmed' } })).toBe(false);
+  const pre = new AbortController(); pre.abort();
+  await expect(client.call({ requestId: 'req-pre-abort', runtimeSessionId: 'mruntime-pre-abort',
+    name: 'desktop_connector_call_tool', input: {}, signal: pre.signal })).rejects.toThrow(/aborted/);
+  expect(frames).toHaveLength(2);
+});

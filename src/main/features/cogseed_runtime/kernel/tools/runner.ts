@@ -1,3 +1,4 @@
+import { unconfirmedConnectorResult } from '../../../tool-execution-contract';
 import { toolExceptionContent } from '../../../../util/tool-failure-identity';
 import { capToolResult, DEFAULT_INLINE_RESULT_TOKENS } from '../../../../util/tool-result-cap';
 import type { RuntimeToolPolicy } from '../types';
@@ -181,7 +182,7 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
             // read it by path instead of the model re-reading spilled chunks.
             const { spillConnectorTranscript } = await import('../../../cogseed_backend/connector-transcript-spill');
             const spilled = spillConnectorTranscript(
-              { content: JSON.stringify(raw) },
+              { content: JSON.stringify(raw), ...((raw as { isError?: boolean })?.isError ? { isError: true } : {}) },
               {
                 workingDir: options.workspaceRoot ?? options.allowedRoots[0] ?? '',
                 writableRoots: options.writableRoots ?? options.allowedRoots,
@@ -189,7 +190,7 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
             );
             return capRuntimeResult('call_connector_tool', spilled);
           } catch (error) {
-            return { content: toolExceptionContent(error, name), isError: true };
+            return unconfirmedConnectorResult(error) ?? { content: toolExceptionContent(error, name), isError: true };
           }
         }, _opts.signal);
       }

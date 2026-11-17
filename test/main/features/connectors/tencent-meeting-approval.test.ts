@@ -79,8 +79,8 @@ describe('Tencent Meeting human approval boundary', () => {
   it('does not retry a meeting write after an uncertain transport failure', async () => {
     gate.request.mockResolvedValue({ approved: true, requestId: 'approval-2' });
     execute.mockRejectedValue(new Error('response lost'));
-    await expect(callApprovedTencentMeetingChange('user', connection, 'cancel_meeting', { meeting_id: '123' })).rejects.toThrow('response lost');
+    await expect(callApprovedTencentMeetingChange('user', connection, 'cancel_meeting', { meeting_id: '123' })).rejects.toMatchObject({ name: 'ToolExecutionUnconfirmedError', message: 'response lost' });
     expect(execute).toHaveBeenCalledOnce();
-    expect(gate.record.mock.calls.map(([input]) => input.phase)).toEqual(['started', 'failed']);
+    expect(gate.record.mock.calls.map(([input]) => input.phase)).toEqual(['started']);
   });
 });

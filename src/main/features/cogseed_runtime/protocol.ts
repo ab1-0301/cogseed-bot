@@ -1,3 +1,4 @@
+import type { ToolExecutionUnconfirmed } from '../tool-execution-contract';
 import { TRANSCRIPT_TOOL_DEFINITIONS, type TranscriptCorrectionEvidence } from '../transcript-tool-contract';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -176,6 +177,7 @@ export interface RuntimeHostToolCall {
 }
 
 export interface RuntimeHostToolResult {
+  execution?: ToolExecutionUnconfirmed;
   type: 'host_tool_result';
   request_id: string;
   runtime_session_id: string;

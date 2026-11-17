@@ -1,3 +1,4 @@
+import { isToolExecutionUnconfirmed } from '../tool-execution-contract';
 import {
   cogseedAgentRuntime,
   type CogSeedAgentRuntimeFacade,
@@ -1072,6 +1073,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
                 id: toolId,
                 ...(toolName ? { name: toolName } : {}),
                 isError: event.metadata?.isError === true,
+                ...(isToolExecutionUnconfirmed(event.metadata?.execution) ? { execution: event.metadata.execution } : {}),
               });
             } else if (kernelEvent === 'kstar_forecast'
               && event.request_id === task.requestId && event.runtime_session_id === task.runtimeSessionId

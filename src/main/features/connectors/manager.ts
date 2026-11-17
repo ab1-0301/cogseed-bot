@@ -13,6 +13,7 @@
  * MCP connection up. Tokens are lazily refreshed at boot / refresh-tools / reconnect; mid-call
  * expiry surfaces as a tool error and the user re-clicks "刷新工具".
  */
+import { dispatchWithUnconfirmedOutcome, ToolExecutionUnconfirmedError } from '../tool-execution-contract';
 import * as crypto from 'node:crypto';
 import { isEmailConnector } from './catalog-email';
 import { refreshEmail, removeEmail, callEmail, shutdownEmail } from './email-auth';
@@ -1329,8 +1330,8 @@ export async function callTool(
   if (!uid) throw new Error('uid required');
   if (opts.signal?.aborted) throw _connectorCancelledError(opts.signal.reason);
   assertConnectorRuntimeEnabled(uid, id);
-  if (isEmailConnector(id)) return callEmail(uid, id, name, args, opts.signal);
-  if (id === 'tencent-survey') return callTencentSurvey(uid, name, args, opts.signal);
+  if (isEmailConnector(id)) return callEmail(uid, id, name, args, opts.signal, opts.beforeDispatch);
+  if (id === 'tencent-survey') return callTencentSurvey(uid, name, args, opts.signal, opts.beforeDispatch);
   if (id === 'tencent-meeting' && isTencentMeetingInternal(name)) throw new Error('Host-only meeting action');
   const inst = getInstance(uid, id);
   if (!inst) throw new Error('instance not found');
@@ -1390,11 +1391,12 @@ export async function callTool(
   try {
     await opts.beforeDispatch?.();
     if (opts.signal?.aborted) throw _connectorCancelledError(opts.signal.reason);
+    if (!conn.isConnected) throw new Error('connector not connected');
     const result = id === 'tencent-meeting' && isTencentMeetingWrite(name)
       ? await callApprovedTencentMeetingChange(uid, conn, name, args, opts.signal, opts.beforeDispatch)
-      : opts.signal
-        ? await conn.callTool(name, args, { signal: opts.signal })
-        : await conn.callTool(name, args);
+      : await dispatchWithUnconfirmedOutcome(() => opts.signal
+        ? conn!.callTool(name, args, { signal: opts.signal })
+        : conn!.callTool(name, args));
     log.info('connector tool call completed', {
       id,
       tool: name,
@@ -1437,7 +1439,14 @@ export async function callTool(
       hard_auth: hardAuth,
       error: logErrorSummary(err),
     });
-    if (cancelled) throw _connectorCancelledError(opts.signal?.reason || err);
+    if (cancelled) {
+      const cancellation = _connectorCancelledError(opts.signal?.reason || err);
+      // Keep cancellation's existing surface without losing an already-dispatched outcome.
+      if (err instanceof ToolExecutionUnconfirmedError) {
+        throw Object.assign(new ToolExecutionUnconfirmedError(cancellation), { name: cancellation.name, code: cancellation.code });
+      }
+      throw cancellation;
+    }
     throw err;
   }
 }

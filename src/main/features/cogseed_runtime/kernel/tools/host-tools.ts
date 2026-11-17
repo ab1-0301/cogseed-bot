@@ -1,3 +1,4 @@
+import { isToolExecutionUnconfirmed, unconfirmedToolCancellationResult } from '../../../tool-execution-contract';
 import type {
   RuntimeHostToolCall,
   RuntimeHostToolCancel,
@@ -30,6 +31,7 @@ export function createRuntimeHostToolClient(
     reject: (error: Error) => void;
     requestId: string;
     runtimeSessionId: string;
+    name: RuntimeHostToolName;
     signal?: AbortSignal | null;
     onAbort?: () => void;
   }>();
@@ -40,6 +42,16 @@ export function createRuntimeHostToolClient(
     pending.delete(callId);
     if (item.signal && item.onAbort) item.signal.removeEventListener('abort', item.onAbort);
     return item;
+  }
+
+  function cancelWaiter(callId: string, message: string) {
+    const item = settle(callId);
+    if (!item) return;
+    // The request was delegated, but this wire has no host dispatch ACK.
+    // Release it as conservative unknown instead of awaiting a late reply or
+    // manufacturing a definite failure for a possibly executed connector call.
+    if (item.name === 'desktop_connector_call_tool') item.resolve(unconfirmedToolCancellationResult());
+    else item.reject(new Error(message));
   }
 
   return {
@@ -59,12 +71,11 @@ export function createRuntimeHostToolClient(
               reason: 'user_cancel',
             } satisfies RuntimeHostToolCancel);
           } catch { /* transport already closed */ }
-          const item = settle(callId);
-          item?.reject(new Error('Runtime host tool call aborted'));
+          cancelWaiter(callId, 'Runtime host tool call aborted');
         };
         pending.set(callId, {
           resolve, reject, signal: input.signal, onAbort,
-          requestId: input.requestId, runtimeSessionId: input.runtimeSessionId,
+          requestId: input.requestId, runtimeSessionId: input.runtimeSessionId, name: input.name,
         });
         input.signal?.addEventListener('abort', onAbort, { once: true });
         write({
@@ -81,7 +92,7 @@ export function createRuntimeHostToolClient(
       const expected = pending.get(result.call_id);
       if (!expected || result.request_id !== expected.requestId || result.runtime_session_id !== expected.runtimeSessionId) return false;
       const item = settle(result.call_id)!;
-      item.resolve({ content: result.content, isError: result.is_error === true, ...(result.correction ? { correction: result.correction } : {}) });
+      item.resolve({ ...(isToolExecutionUnconfirmed(result.execution) ? { execution: result.execution } : {}), content: result.content, isError: result.is_error === true, ...(result.correction ? { correction: result.correction } : {}) });
       return true;
     },
     rejectAll(error) {
@@ -99,7 +110,7 @@ export function createRuntimeHostToolClient(
           reason,
         } satisfies RuntimeHostToolCancel);
       } catch { /* transport closed; settle below still releases the waiter */ }
-      settle(callId)?.reject(new Error('Runtime host tool call cancelled'));
+      cancelWaiter(callId, 'Runtime host tool call cancelled');
       return true;
     },
   };

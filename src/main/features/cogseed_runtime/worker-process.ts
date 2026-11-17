@@ -1,3 +1,4 @@
+import type { ToolExecutionResult } from '../tool-execution-contract';
 import type { TranscriptToolResult } from '../transcript-tool-contract';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -46,7 +47,7 @@ export interface RuntimeHostToolHandlerContext {
 export type RuntimeHostToolHandler = (
   call: RuntimeHostToolCall,
   context: RuntimeHostToolHandlerContext,
-) => Promise<TranscriptToolResult>;
+) => Promise<ToolExecutionResult & Pick<TranscriptToolResult, 'correction'>>;
 
 export interface RuntimeWorkerServiceOptions {
   spawnWorker?: () => RuntimeWorkerChild;
@@ -143,7 +144,7 @@ export function createRuntimeWorkerService(options: RuntimeWorkerServiceOptions 
       run.callControllers.set(call.call_id, callController);
       const callSignal = AbortSignal.any([run.hostAbort.signal, callController.signal]);
       void (async () => {
-        let result: TranscriptToolResult;
+        let result: ToolExecutionResult & Pick<TranscriptToolResult, 'correction'>;
         try {
           result = options.hostToolHandler
             ? await options.hostToolHandler(call, { request: run.request, signal: callSignal })
@@ -155,7 +156,7 @@ export function createRuntimeWorkerService(options: RuntimeWorkerServiceOptions 
         }
         const response: RuntimeHostToolResult = {
           type: 'host_tool_result', request_id: call.request_id, runtime_session_id: call.runtime_session_id,
-          call_id: call.call_id, content: result.content, ...(result.correction ? { correction: result.correction } : {}), ...(result.isError ? { is_error: true } : {}),
+          call_id: call.call_id, content: result.content, ...(result.execution ? { execution: result.execution } : {}), ...(result.correction ? { correction: result.correction } : {}), ...(result.isError ? { is_error: true } : {}),
         };
         if (child === target && !target.killed) writeJsonl(target, response);
       })();
