@@ -158,10 +158,14 @@ describe('KSTAR evolution card', () => {
       blockedDetails: [{ code: 'invalid_ontology_proposal', message: 'evidence: too_small' }],
     });
     const { requirementId } = await seed('rule_gap');
+    const settings = await import('../../../../src/main/features/recall/capture-settings');
+    await settings.updateRecallCaptureSettings(UID, { enabled: true });
     const cards = await import('../../../../src/main/features/kstar/evolution-card');
     await cards.notifyRequirementSettled(UID, requirementId, 'manual');
     const evaluate = await import('../../../../src/main/features/kstar/evolution-evaluate');
-    const result = await evaluate.runKstarEvolutionForRequirement(UID, requirementId, { trigger: 'manual' });
+    const result = await evaluate.runKstarEvolutionForRequirement(UID, requirementId, {
+      trigger: 'manual', runModel: async () => 'unused',
+    });
     expect(result?.status).toBe('blocked');
     expect(result?.targets.find((row) => row.kind === 'ontology')).toMatchObject({
       kind: 'ontology',
