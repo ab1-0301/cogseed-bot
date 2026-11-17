@@ -65,7 +65,8 @@
   function activityModel(runFilter) {
     const attention = [], done = [];
     const candidates = (S.candidates || []).filter(c => !runFilter || runFilter.candidates.has(String(c.id)));
-    const excluded = new Set(candidates.filter(c => c.activityExclusionReason || NS.isKstarCandidate?.(c)).map(c => c.id));
+    const excluded = new Set(candidates.filter(c => c.activityExclusionReason
+      || (NS.isKstarCandidate?.(c) && !NS.isKstarDraftCandidate?.(c))).map(c => c.id));
     // Related suggestions only point at content a person can still open.
     const readableAssetIds = new Set((S.assets || [])
       .filter(asset => asset.status === 'active')
@@ -197,7 +198,10 @@
     const actor = original.processingActor;
     const reason = original.processingReason || original.decisionNote;
     const processing = processed ? `<div class="ca-activity-processing ca-detail-kv" role="status"><div class="ca-detail-kv-row"><span class="ca-detail-kv-label">${esc(T('cognition.activity_actor', '处理者'))}</span><div class="ca-detail-kv-value">${esc(actor || T('cognition.activity_actor_unknown', '历史记录未提供'))}</div></div><div class="ca-detail-kv-row"><span class="ca-detail-kv-label">${esc(T('cognition.activity_reason', '处理依据'))}</span><div class="ca-detail-kv-value">${esc(reason || T('cognition.activity_reason_unknown', '历史记录未提供处理依据'))}</div></div></div>` : '';
-    return NS.candidate.formCard(candidate, { compact: true, editing: activityEditors.has(String(candidate.id)), processing }) + (row.candidateIds.length > 1 ? `<p class="note">${esc(T('cognition.activity_related_proposals', '相同建议已在列表合并，原始建议和来源仍分别保留。'))} ${esc(String(row.candidateIds.length))}</p>` : '');
+    const draftHint = original.capabilities?.kstarDraftApproval === true
+      ? `<p class="note" role="status">${esc(T('cognition.activity_draft_review_hint', '批准此改动会同时确认对应的任务复盘。'))}</p>`
+      : '';
+    return draftHint + NS.candidate.formCard(candidate, { compact: true, editing: activityEditors.has(String(candidate.id)), processing }) + (row.candidateIds.length > 1 ? `<p class="note">${esc(T('cognition.activity_related_proposals', '相同建议已在列表合并，原始建议和来源仍分别保留。'))} ${esc(String(row.candidateIds.length))}</p>` : '');
   }
   const approvalFields = ['value', 'statement', 'scope', 'applicableWhen', 'forbiddenWhen', 'tags'];
   function readableApproval(proposal) {

@@ -19,7 +19,7 @@ import {
 } from './episode-store';
 import { buildGroupKstarEpisode, buildRuntimeKstarEpisode, type GroupKstarEpisodeInput, type GroupKstarMessageInput, type RuntimeKstarEpisodeInput } from './episode-builder';
 import { proposeKstarCandidates } from './extraction-service';
-import { createInitialKstarReview, readKstarReview, saveKstarReview, saveKstarReviewRecord } from './review-service';
+import { createInitialKstarReview, isKstarReviewEvolutionReady, readKstarReview, saveKstarReview, saveKstarReviewRecord } from './review-service';
 import { inferKstarReview, type KstarReviewInferenceOptions, type KstarReviewInferenceResult } from './review-inference';
 import { postKstarReviewCard } from './review-card';
 import { recordKstarImprovementOutcome } from './improvement-outcome';
@@ -35,8 +35,8 @@ import { queryKstarEpisodeSkillSignals } from './knowledge-audit';
 import { reconcileCognitionSkillVersions } from '../cognition/skill-version-reconcile';
 
 const log = createLogger('kstar.task-closure');
-const closureLocks = new Map<string, Promise<KstarClosureResult>>();
-const confirmationLocks = new Map<string, Promise<KstarClosureResult>>();
+const closureLocks = new Map<string, Promise<unknown>>();
+const confirmationLocks = new Map<string, Promise<unknown>>();
 
 export interface KstarClosureResult {
   episode: KstarEpisodeRecord;
@@ -84,13 +84,13 @@ function validExtractionRun(userId: string, episodeId: string, reviewId: string,
   return raw as KstarExtractionRunRecord;
 }
 
-function serializeClosure(
-  locks: Map<string, Promise<KstarClosureResult>>,
+function serializeClosure<T>(
+  locks: Map<string, Promise<unknown>>,
   key: string,
-  task: () => Promise<KstarClosureResult>,
-): Promise<KstarClosureResult> {
-  const previous = locks.get(key) || Promise.resolve(undefined as unknown as KstarClosureResult);
-  const current = previous.catch(() => undefined as unknown as KstarClosureResult).then(task);
+  task: () => Promise<T>,
+): Promise<T> {
+  const previous = locks.get(key);
+  const current = (previous ? previous.catch(() => undefined) : Promise.resolve(undefined)).then(task);
   locks.set(key, current);
   void current.then(
     () => { if (locks.get(key) === current) locks.delete(key); },
@@ -624,6 +624,8 @@ export async function confirmKstarReview(
     const current = await readKstarReview(userId, episodeId);
     if (!current) throw new Error('kstar review not found');
     const review = await saveKstarReview(userId, episode, confirmationReviewInput(episode, current, input));
+    const { notifyCognitionWrite } = await import('../recall/store-events');
+    notifyCognitionWrite(userId, 'kstar-reviews', 'update', review.id);
     const result = await reconcileKstarExtraction(userId, episode, review);
     // 用户判定是需求验收的权威来源（R04）：回写需求收口。skip 不算判定，
     // 不能拿它抹掉已有推断；收口失败只降级，不影响已落盘的评审终态。
@@ -650,6 +652,73 @@ export async function confirmKstarReview(
     });
     return result;
   });
+}
+
+/**
+ * Draft candidates are the user's decision unit: accepting the concrete change
+ * confirms the evidence review, rejecting it retires the review. Neither path
+ * closes the requirement or schedules another evolution pass.
+ */
+async function transitionDraftReview(
+  userId: string,
+  episodeId: string,
+  candidateId: string,
+  target: 'confirmed' | 'skipped',
+): Promise<KstarReviewRecord> {
+  return serializeClosure(confirmationLocks, `${userId}:${episodeId}`, async () => {
+    const episode = await readKstarEpisode(userId, episodeId);
+    if (!episode) throw new Error('kstar episode not found');
+    const current = await readKstarReview(userId, episodeId);
+    if (!current) throw new Error('kstar review not found');
+    if (target === 'confirmed' && isKstarReviewEvolutionReady(current)) return current;
+    if (target === 'skipped' && current.reviewStatus === 'skipped') return current;
+    if (target === 'confirmed' && (current.reviewStatus === 'skipped' || current.reviewState === 'unknown'))
+      throw new Error('draft review is retired');
+    if (target === 'skipped' && isKstarReviewEvolutionReady(current))
+      throw new Error('draft review is already accepted');
+    const now = new Date().toISOString();
+    const next = await saveKstarReviewRecord(userId, {
+      ...current,
+      ...(target === 'confirmed'
+        ? {
+          reviewState: 'confirmed',
+          reviewStatus: 'confirmed',
+          needsConfirmation: false,
+          confirmedAt: now,
+          inferenceMethod: 'user',
+        }
+        : {
+          reviewState: 'unknown',
+          reviewStatus: 'skipped',
+          needsConfirmation: false,
+          deltaR: 'unknown',
+          deltaA: 'unknown',
+          outcome: 'unclear',
+          attribution: 'unclear',
+          confidence: 0,
+        }),
+    }, episode.evidenceRefs);
+    const { notifyCognitionWrite } = await import('../recall/store-events');
+    notifyCognitionWrite(userId, 'kstar-reviews', 'update', next.id);
+    log.info('kstar draft review transitioned', { userId, episodeId, candidateId, target });
+    return next;
+  });
+}
+
+export function confirmKstarReviewForDraftApproval(
+  userId: string,
+  episodeId: string,
+  candidateId: string,
+): Promise<KstarReviewRecord> {
+  return transitionDraftReview(userId, episodeId, candidateId, 'confirmed');
+}
+
+export function skipKstarReviewForDraftRejection(
+  userId: string,
+  episodeId: string,
+  candidateId: string,
+): Promise<KstarReviewRecord> {
+  return transitionDraftReview(userId, episodeId, candidateId, 'skipped');
 }
 
 /** Merge Commander-submitted completion evidence (kstar_control.finish) into

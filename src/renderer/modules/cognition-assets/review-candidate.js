@@ -59,11 +59,13 @@
   function attentionReady(candidate) {
     if (candidate.contentPurgedAt) return false;
     const caps = candidate.capabilities || {};
+    const draftApproval = caps.kstarDraftApproval === true;
     const saveUncertain = candidateSaveUncertain(candidate);
     if ((!['pending_review', 'deferred'].includes(candidate.status) && !saveUncertain) || !caps.countsAsPending
       || caps.isTerminal || caps.needsUserAction === false || candidate.activityExclusionReason
-      || candidate.ontologyHandoff || candidate.learningSignal || candidate.learningProvenance
-      || ['manual', 'teaching', 'kstar'].includes(candidate.origin)) return false;
+      || candidate.ontologyHandoff
+      || (!draftApproval && (candidate.learningSignal || candidate.learningProvenance
+        || ['manual', 'teaching', 'kstar'].includes(candidate.origin)))) return false;
     if (!['cognition', 'personal', 'rule', 'template', 'skill_method', 'fact'].includes(candidate.suggestedType)
       || !String(candidate.judgment || '').trim() || !String(candidate.value || '').trim()
       || !String(candidate.summary || '').trim() || !String(candidate.suggestedScope || '').trim()
@@ -71,6 +73,7 @@
     if (caps.eligibility === 'ineligible' || (caps.ineligibleReasons || []).length
       || ['weak_evidence', 'unknown', 'ontology_in_progress'].includes(caps.displayState)
       || (candidate.statementIssues || []).length || (!saveUncertain && (caps.displayState === 'failed' || caps.canRetry))) return false;
+    if (draftApproval) return true;
     const provenance = candidate.captureProvenance;
     const judgment = provenance?.valueJudgment;
     if (provenance?.pipeline !== 'nightly_conversation' || !String(provenance.captureId || '').trim()

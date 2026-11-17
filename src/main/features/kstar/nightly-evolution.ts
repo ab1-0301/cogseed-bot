@@ -20,6 +20,7 @@ import {
   readRecallCaptureSettings,
   type RecallCaptureSettingsRecord,
 } from '../recall/capture-settings';
+import { isCaptureModelFailureHeld } from '../recall/capture-model-budget';
 import { resolveRecallCaptureModelCandidates } from '../recall/capture-model-selection';
 import { listRecallCandidates } from '../recall/candidate-service';
 import { notifyCognitionWrite } from '../recall/store-events';
@@ -180,6 +181,10 @@ export interface NightlyLastRunRecord extends KstarJsonRecord, EvolutionRunProgr
   schemaVersion: 1;
   lastRunAt?: string;
   windowKey?: string;
+  /** Last window where an automatic pass ran to any terminal state. */
+  attemptedWindowKey?: string;
+  /** Requirements still waiting after this pass filled the batch limit. */
+  pendingRemaining?: number;
   trigger: NightlyTrigger;
   scanned: number;
   evaluated: number;
@@ -558,7 +563,7 @@ async function finalizeNightlyRun(
   userId: string,
   context: ActiveRun,
   record: NightlyRunRecord,
-  options: { aborted?: boolean; interrupted?: boolean; maintenance?: { closed: number; failed: number } },
+  options: { aborted?: boolean; interrupted?: boolean; pendingRemaining?: number; maintenance?: { closed: number; failed: number } },
 ): Promise<NightlyRunSummary> {
   const finishedAt = new Date().toISOString();
   const items = Array.isArray(record.items) ? record.items : [];
@@ -567,7 +572,8 @@ async function finalizeNightlyRun(
     || item.outcome === 'skipped' && item.reasons.some(reason => ['no_review', 'no_episode', 'review_confirmation_pending'].includes(reason)));
   const reason = record.reason || heldItem?.reasons[0];
   const status = options.aborted || context.controller.signal.aborted ? 'cancelled' : options.interrupted || counts.failed ? 'failed' : reason ? 'held' : 'completed';
-  const completeWindow = status === 'completed' && context.fullWindow;
+  const completeWindow = status === 'completed' && context.fullWindow && context.trigger !== 'manual';
+  const attemptWindow = context.trigger !== 'manual' && context.fullWindow && !options.interrupted;
   const finalRecord: NightlyRunRecord = {
     ...record, status, processed: context.processed,
     ...(reason ? { reason } : {}),
@@ -596,6 +602,8 @@ async function finalizeNightlyRun(
     ownerId: userId,
     id: LAST_RUN_ID,
     ...(completeWindow ? { lastRunAt: finishedAt, windowKey: context.windowKey } : {}),
+    ...(attemptWindow ? { attemptedWindowKey: context.windowKey } : {}),
+    ...(options.pendingRemaining ? { pendingRemaining: options.pendingRemaining } : {}),
     status, processed: context.processed, ...(reason ? { reason } : {}),
     trigger: context.trigger,
     scanned: counts.scanned,
@@ -669,6 +677,7 @@ async function runNightlyEvolutionPass(
 ): Promise<NightlyRunSummary> {
   let record = initialRecord;
   const maintenance = { closed: 0, failed: 0 };
+  let pendingRemaining = 0;
   let aborted = false;
   let lastNotifyAt = 0;
   let lastPartialWriteAt = 0;
@@ -697,7 +706,7 @@ async function runNightlyEvolutionPass(
       : undefined;
     if (!settings.enabled || context.trigger === 'catchup' && !settings.catchUpMissed) {
       record.reason = !settings.enabled ? 'background_learning_disabled' : 'catchup_disabled';
-      return await finalizeNightlyRun(userId, context, record, { maintenance });
+      return await finalizeNightlyRun(userId, context, record, { maintenance, pendingRemaining });
     }
     const requirements = (await listKstarRequirements(userId)).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     const pending: Array<{ requirement: KstarRequirementRecord; attempts: number }> = [];
@@ -711,6 +720,13 @@ async function runNightlyEvolutionPass(
       if (!['closed', 'abandoned'].includes(requirement.status)) continue;
       let card = await notifyRequirementSettled(userId, requirement.id, 'nightly_catchup');
       if (card) card = await reconcileEvolutionReceipts(userId, card, { signal: context.controller.signal });
+      if (card && await isEvolutionAwaitingReviewConfirmation(userId, card)) {
+        record.items.push({ stage: 'evolution', requirementId: requirement.id, conversationId: requirement.conversationId,
+          title: boundedTitle(requirement.title || requirement.goalText), cardId: card.id,
+          outcome: 'skipped', reasons: ['review_not_draftable'],
+          targets: mapTargets(card.targets), at: new Date().toISOString() });
+        continue;
+      }
       if (card && !isEvolutionPending(card)) {
         const exhausted = card.evaluatedFingerprint !== card.fingerprint;
         const reasons = exhausted ? ['retry_exhausted', ...lastReasons(card)] : ['already_evaluated'];
@@ -720,17 +736,12 @@ async function runNightlyEvolutionPass(
           outcome: exhausted ? 'blocked' : 'skipped', reasons, targets: mapTargets(card.targets), at: new Date().toISOString() });
         continue;
       }
-      if (card && await isEvolutionAwaitingReviewConfirmation(userId, card)) {
-        record.items.push({ stage: 'evolution', requirementId: requirement.id, conversationId: requirement.conversationId,
-          title: boundedTitle(requirement.title || requirement.goalText), cardId: card.id,
-          outcome: 'deferred', reasons: ['review_confirmation_pending'], targets: mapTargets(card.targets), at: new Date().toISOString() });
-        continue;
-      }
       pending.push({ requirement, attempts: card?.attempts.filter(attempt => attempt.fingerprint === card.fingerprint).length || 0 });
     }
     pending.sort((a, b) => a.attempts - b.attempts);
     const limit = Number.isSafeInteger(options.limit) && options.limit! > 0 ? options.limit! : 20;
     const candidates = pending.slice(0, limit).map(item => item.requirement);
+    pendingRemaining = pending.length - candidates.length;
     if (pending.length > candidates.length) record.reason ||= 'backlog_remaining';
 
     // Stage 1: conversations + existing ontology/skill inspection.
@@ -827,10 +838,15 @@ async function runNightlyEvolutionPass(
       running: true, total: context.total, done: evolutionBase, phase: 'evolution', currentTitle: '正在补跑演进卡',
     })).catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
     let done = evolutionBase;
+    const draftAllowance = { remaining: 5 };
     if (!context.abortRequested) {
       for (const requirement of candidates) {
         if (context.abortRequested) {
           aborted = true;
+          break;
+        }
+        if (await isCaptureModelFailureHeld(userId)) {
+          record.reason ||= 'capture_model_failure_hold';
           break;
         }
         await writeRuntime(userId, runtimeRecord(userId, context, {
@@ -843,6 +859,7 @@ async function runNightlyEvolutionPass(
         })).catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
         const item: NightlyRunItem = {
           ...(await evaluateNightlyRequirement(userId, requirement, { ...options, signal: context.controller.signal,
+            draftAllowance,
             ...(modelCandidates?.length ? { modelCandidates } : {}) })),
           stage: 'evolution',
         };
@@ -867,7 +884,7 @@ async function runNightlyEvolutionPass(
   await writeChain;
   if (extraction) record = { ...record, sweep: record.sweep || sweepSummaryOf(extraction) };
   try {
-    return await finalizeNightlyRun(userId, context, record, { aborted, maintenance });
+    return await finalizeNightlyRun(userId, context, record, { aborted, maintenance, pendingRemaining });
   } catch (error) {
     log.error('kstar nightly finalize failed', { userId, runId: context.runId, error: (error as Error).message });
     await writeRuntime(userId, runtimeRecord(userId, context, {
@@ -1130,7 +1147,10 @@ export async function readNightlyStatus(userId: string): Promise<NightlyStatus> 
   };
 }
 
-export function startKstarNightlyEvolutionLoop(userId: string): KstarNightlyEvolutionHandle {
+export function startKstarNightlyEvolutionLoop(
+  userId: string,
+  optionsProvider?: () => Promise<NightlyEvolutionOptions>,
+): KstarNightlyEvolutionHandle {
   if (!safeId(userId)) throw new Error('invalid kstar nightly user');
   let scheduled: ScheduledBootBackgroundTask | null = null;
   let stopped = false;
@@ -1147,10 +1167,17 @@ export function startKstarNightlyEvolutionLoop(userId: string): KstarNightlyEvol
         const settings = await readRecallCaptureSettings(userId), record = await readKstarEvolutionRun(userId), now = new Date();
         if (!settings.enabled) return;
         const inWindow = isWithinNightlyWindow(now, settings.nightlyStart, settings.nightlyEnd);
-        const due = inWindow ? record?.windowKey !== windowKeyOf(now, settings)
+        const windowKey = windowKeyOf(now, settings);
+        // One automatic pass per window; keep going only while that pass left backlog.
+        const due = inWindow ? record?.windowKey !== windowKey
+          && (record?.attemptedWindowKey !== windowKey || Number(record?.pendingRemaining) > 0)
           : settings.catchUpMissed && (!record?.lastRunAt || now.getTime() - Date.parse(record.lastRunAt) >= 86_400_000);
         // Queue work after this read-only tick releases its existing admission slot.
-        if (due) void runNightlyEvolution(userId, inWindow ? 'nightly' : 'catchup').catch(() => log.warn('kstar nightly queue failed', { userId }));
+        if (due) {
+          const options = optionsProvider ? await optionsProvider().catch(() => ({})) : {};
+          void runNightlyEvolution(userId, inWindow ? 'nightly' : 'catchup', options)
+            .catch(() => log.warn('kstar nightly queue failed', { userId }));
+        }
       } catch { log.warn('kstar nightly tick failed', { userId }); }
     }, delayMs, { resourceClass: 'disk', preferIdle: true });
     void scheduled.promise.finally(() => { scheduled = null; if (!stopped) scheduleNext(TICK_MS); });

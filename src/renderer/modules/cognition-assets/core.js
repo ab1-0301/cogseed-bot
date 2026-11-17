@@ -295,7 +295,9 @@
     const s = store;
     const confirmed = s.assets.filter((a) => !['archived', 'deleted', 'purged', 'revoked'].includes(String(a.status || 'active'))).length;
     // 需要关注与活动列表共用口径；稍后不是完成，仍保留在关注清单中。
-    const pending = NS.activityModel ? NS.activityModel().attention.length : s.candidates.filter((c) => !c.activityExclusionReason && !(NS.isKstarCandidate && NS.isKstarCandidate(c)) && (c.capabilities && c.capabilities.countsAsPending)).length;
+    const pending = NS.activityModel ? NS.activityModel().attention.length : s.candidates.filter((c) => !c.activityExclusionReason
+      && !((NS.isKstarCandidate && NS.isKstarCandidate(c)) && !(NS.isKstarDraftCandidate && NS.isKstarDraftCandidate(c)))
+      && (c.capabilities && c.capabilities.countsAsPending)).length;
     const validated = s.assets.filter((a) => a.maturity === 'effectiveness_validated').length;
     const transferOk = s.assets.filter((a) => a.maturity === 'transfer_validated' || a.maturity === 'effectiveness_validated').length;
     const sourceIssues = s.sources
@@ -1642,24 +1644,15 @@
     async reloadNightlySettings() { await loadBlocks(['nightly'], true); },
     async updateNightlySettings(patch, options = {}) {
       const result = await api.call('kstar.nightly.settings.update', patch);
-      const kstarFields = ['kstarDraftsEnabled', 'kstarDraftDailyLimit']
-        .filter(key => Object.prototype.hasOwnProperty.call(patch, key));
-      if (kstarFields.some(key => result?.settings?.[key] !== patch[key])) {
-        throw new Error(T('cognition.settings_kstar_save_failed', 'Save was not confirmed. Your input is kept; retry to confirm the saved setting.'));
-      }
       if (Array.isArray(patch.modelCandidates) && JSON.stringify(result?.settings?.modelCandidates) !== JSON.stringify(patch.modelCandidates)) {
         throw new Error(T('cognition.settings_nightly_model_save_error', '未能保存模型列表，请重试。'));
       }
-      // A confirmed draft save supersedes status reads already in flight, including late failures.
-      if (kstarFields.length) beginBlockRead('nightly');
       if (store.nightly) store.nightly = {
         ...store.nightly,
         settings: { ...store.nightly.settings, ...result.settings },
         ...(result.modelSelection === undefined ? {} : { modelSelection: result.modelSelection }),
       };
       if (!options?.silent) toast(T('common.saved', '已保存'));
-      // Draft-only saves use their validated receipt without reloading unrelated state.
-      if (kstarFields.length && kstarFields.length === Object.keys(patch).length) { NS.notify(); return; }
       await loadBlocks(['nightly'], true);
     },
     async stopNightlyRun() {

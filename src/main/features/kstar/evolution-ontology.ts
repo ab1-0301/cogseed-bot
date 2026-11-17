@@ -43,6 +43,8 @@ export interface OntologyEvolutionInput {
   expectedFingerprint?: string;
   review: KstarReviewRecord;
   episode: KstarEpisodeRecord;
+  /** Evidence-only draft: the review is pending and promotion must confirm it. */
+  draftPendingReviewConfirmation?: true;
 }
 
 export interface OntologyEvolutionOptions {
@@ -89,7 +91,7 @@ export async function evolveOntologyFromReview(
   const capture = () => captureKstarFormationSource(userId, {
     cardId: input.card.id, episodeId: input.episode.id, reviewId: input.review.id, target: 'ontology',
     expectedAttempt: input.attempt, expectedFingerprint: input.expectedFingerprint ?? input.card.fingerprint,
-  });
+  }, input.draftPendingReviewConfirmation === true ? { draftPendingReviewConfirmation: true } : {});
   let source: Awaited<ReturnType<typeof capture>>;
   try {
     assertActive();

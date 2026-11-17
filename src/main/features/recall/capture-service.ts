@@ -3487,7 +3487,9 @@ async function scheduleKnownRecallCapture(userId: string, capture: RecallCapture
   const task = scheduleBootBackground(`recall:capture:${capture.id}`, signal => {
     execution = runRecallCapture(userId, capture.id, signal).then(() => undefined);
     return execution;
-  }, 0, { resourceClass: 'model', preferIdle: !manualAdmitted });
+  }, 0, sweepControls.get(userId)?.parentHoldsModelLane === true
+    ? { preferIdle: false }
+    : { resourceClass: 'model', preferIdle: !manualAdmitted });
   // The scheduler cancellation promise may settle before the model unwinds.
   // Keep the scan running until both admission and actual execution settle.
   const tracked = { cancel: () => task.cancel(), promise: task.promise.then(async () => { await execution; }) };
@@ -4149,7 +4151,7 @@ async function reconcileNightlySuggestions(
   };
 }
 
-interface SweepControl { controller: AbortController; tasks: Set<ScheduledBootBackgroundTask>; captureTasks: Map<string, ScheduledBootBackgroundTask>; window: string; nightlyStart: string; nightlyEnd: string; manual: boolean }
+interface SweepControl { controller: AbortController; tasks: Set<ScheduledBootBackgroundTask>; captureTasks: Map<string, ScheduledBootBackgroundTask>; window: string; nightlyStart: string; nightlyEnd: string; manual: boolean; parentHoldsModelLane: boolean }
 const sweepControls = new Map<string, SweepControl>();
 export async function stopRecallCaptureSweep(userId: string): Promise<{ stopped: boolean }> {
   const run = sweepControls.get(userId);
@@ -4172,6 +4174,9 @@ export async function runNightlyCaptureSweep(
   userId: string, ranForWindow: string, settings: RecallCaptureSettingsRecord, signal?: AbortSignal,
   options: {
     manual?: boolean;
+    /** The caller already runs inside the boot model lane and awaits this
+     * sweep; re-acquiring that lane for each capture would deadlock. */
+    parentHoldsModelLane?: boolean;
     reviewDay?: { key: string; start: Date; end: Date };
     onProgress?: (progress: RecallNightlySweepProgress) => void;
   } = {},
@@ -4184,7 +4189,8 @@ export async function runNightlyCaptureSweep(
   nightlySweepsInFlight.add(userId);
   const externalSignal = signal;
   const control: SweepControl = { controller: new AbortController(), tasks: new Set(), captureTasks: new Map(),
-    window: captureBudgetWindowKey(new Date(), settings.nightlyStart), nightlyStart: settings.nightlyStart, nightlyEnd: settings.nightlyEnd, manual: Boolean(options.manual) };
+    window: captureBudgetWindowKey(new Date(), settings.nightlyStart), nightlyStart: settings.nightlyStart, nightlyEnd: settings.nightlyEnd,
+    manual: Boolean(options.manual), parentHoldsModelLane: options.parentHoldsModelLane === true };
   const cancel = () => { control.controller.abort(); for (const task of control.tasks) task.cancel(); };
   externalSignal?.addEventListener('abort', cancel, { once: true });
   signal = control.controller.signal;

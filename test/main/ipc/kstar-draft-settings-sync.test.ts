@@ -23,7 +23,7 @@ vi.mock('../../../src/main/ipc/local_agents', () => ({ invokeHandlers: {} }));
 
 afterEach(() => vi.resetModules());
 
-it('advertises independent drafts without restoring autoApproval through the registered settings IPC', async () => {
+it('syncs nightly settings without advertising the retired independent-drafts capability', async () => {
   // test/setup-env.ts provides a disposable workspace; no app boot or model call.
   const users = await import('../../../src/main/features/users');
   users.activateUser('uKstarDraftSettingsSync');
@@ -35,15 +35,16 @@ it('advertises independent drafts without restoring autoApproval through the reg
   const initial = await call('kstar.nightly.status');
   expect(initial).toMatchObject({
     ok: true,
-    capabilities: { autoApproval: false, kstarDrafts: true },
+    capabilities: { autoApproval: false },
     settings: { autoApproval: false, kstarDraftsEnabled: false, kstarDraftDailyLimit: 20 },
   });
+  expect((initial.capabilities as Record<string, unknown>).kstarDrafts).toBeUndefined();
   expect(await call('kstar.nightly.settings.update', { kstarDraftsEnabled: true })).toMatchObject({
     ok: true, settings: { autoApproval: false, kstarDraftsEnabled: true, kstarDraftDailyLimit: 20 },
   });
   expect(await call('kstar.nightly.status')).toMatchObject({
     ok: true,
-    capabilities: { autoApproval: false, kstarDrafts: true },
+    capabilities: { autoApproval: false },
     settings: { autoApproval: false, kstarDraftsEnabled: true, kstarDraftDailyLimit: 20 },
   });
   for (const limit of [0, 17, 1000]) {

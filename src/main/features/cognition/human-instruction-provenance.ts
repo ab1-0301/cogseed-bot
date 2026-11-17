@@ -96,9 +96,13 @@ export async function withHumanInstructionCreation<T>(userId: string, proof: Hum
   const permit = { uid: userId, proof, active: true };
   try { return await permits.run(permit, work); } finally { permit.active = false; }
 }
-export async function verifyCandidateFormationForPromotion(userId: string, candidate: RecallCandidateRecord): Promise<void> {
+export async function verifyCandidateFormationForPromotion(
+  userId: string,
+  candidate: RecallCandidateRecord,
+  options: { pendingDraftReview?: boolean } = {},
+): Promise<void> {
   if (candidate.humanInstructionProvenance) await verifyHumanInstructionCandidate(userId, candidate);
-  else if (candidate.kstarProvenance) await verifyKstarFormationCandidate(userId, candidate);
+  else if (candidate.kstarProvenance) await verifyKstarFormationCandidate(userId, candidate, options);
   else await verifyCaptureProvenanceForPromotion(userId, candidate);
 }
 export async function verifyCandidateFormationForCommittedRead(userId: string, candidate: RecallCandidateRecord): Promise<void> {

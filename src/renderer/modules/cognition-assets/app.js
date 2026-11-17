@@ -363,10 +363,6 @@
             }
             break;
           }
-          case 'kstar-drafts-toggle': case 'kstar-drafts-save':
-          case 'kstar-drafts-retry': case 'kstar-drafts-reload':
-            await NS.assetSettings.kstarDraftAction(act);
-            break;
           case 'nightly-model-add': case 'nightly-model-remove': case 'nightly-model-up':
           case 'nightly-model-down': case 'nightly-model-reset': case 'nightly-model-retry':
             await NS.assetSettings.modelAction(act, el, root);
@@ -515,7 +511,6 @@
     // div[role=button] 控件（行、chip 单选、tab、折叠头）不含原生 button 的
     // 键盘激活，Enter/Space 在委托层统一转成 click，保持键盘可达。
     root.addEventListener('input', event => {
-      if (event.target?.matches?.('[data-kstar-draft-limit]')) { NS.assetSettings.kstarDraftLimitInput(event); return; }
       if (event.target?.matches?.('[data-window-field]')) { NS.assetSettings.windowInput(event); return; }
       if (NS.activityController?.handleInput(event)) return;
       if (event.isComposing || event.target?.id !== 'ca-activity-search') return;

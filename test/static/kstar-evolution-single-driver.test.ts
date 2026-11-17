@@ -29,11 +29,20 @@ describe('KSTAR evolution single driver', () => {
   it('manual run goes through the KSTAR nightly console channel and automatic confirmation is off', () => {
     const ipc = read('src/main/ipc/index.ts');
     expect(ipc).toContain("'kstar.nightly.run'");
-    expect(ipc).toContain("startNightlyEvolution(ctx.userId, 'manual')");
+    expect(ipc).toContain("startNightlyEvolution(ctx.userId, 'manual'");
+    expect(ipc).toContain('createNightlyRunOptions(ctx.userId)');
     expect(ipc).not.toContain('runManualCaptureSweep(ctx.userId)');
     expect(ipc).not.toContain("'recall.captures.sweep.run'");
     expect(read('src/main/features/recall/capture-settings.ts'))
       .toContain('automatic ontology confirmation is retired');
+  });
+
+  it('runs capture tasks inside the already-admitted nightly model lane', () => {
+    const extraction = read('src/main/features/kstar/nightly-extraction.ts');
+    const capture = read('src/main/features/recall/capture-service.ts');
+    expect(extraction).toContain('parentHoldsModelLane: true');
+    expect(capture).toContain('parentHoldsModelLane: options.parentHoldsModelLane === true');
+    expect(capture).toContain('{ preferIdle: false }');
   });
 
   it('has no production import of deleted nightly scan or crystallization modules', () => {

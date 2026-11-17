@@ -33,7 +33,7 @@ it('canonical nightly status/read/stop share the real evaluator owner and isolat
  try {
   const status = await call('kstar.nightly.status');
   expect(status).toMatchObject({ ok: true, runtime: { running: true, phase: 'evolution', currentRequirementId: f.requirement.id },
-   window: { state: 'running' }, capabilities: { autoApproval: false, kstarDrafts: true } });
+   window: { state: 'running' }, capabilities: { autoApproval: false } });
   const runId = status.runtime.runId;
   expect(runId).toBe(owner.activeNightlyRunId(UID));
   expect(await call('kstar.nightly.run.read', { runId })).toMatchObject({ ok: true, run: { runId, ownerId: UID, status: 'running' } });

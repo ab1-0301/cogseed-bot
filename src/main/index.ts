@@ -250,6 +250,7 @@ import * as contactsNotifications from './features/contacts/notifications';
 import { shouldHideOnClose, startBackgroundRun, type BackgroundRun, type TrayMenuItemSpec } from './features/background_run';
 import * as cogseedBackend from './features/cogseed_backend';
 import { startKstarNightlyEvolutionLoop } from './features/kstar/nightly-evolution';
+import { createNightlyRunOptions } from './features/kstar/nightly-authorization';
 // Load KSTAR closure orchestration dynamically so its absence does not block
 // main-process startup or cognition workflows.
 type KstarClosureStoppers = Array<() => void>;
@@ -2121,7 +2122,7 @@ if (!gotLock) {
       const uid = users.getActiveUserId();
       // 先停旧循环再按当前账号重起：切号不留上一个账号的整夜演进。
       kstarNightlyHandle?.stop();
-      kstarNightlyHandle = uid ? startKstarNightlyEvolutionLoop(uid) : null;
+      kstarNightlyHandle = uid ? startKstarNightlyEvolutionLoop(uid, () => createNightlyRunOptions(uid)) : null;
     }, 'parallel', BOOT_HEAVY_DISK_DELAY_MS, { resourceClass: 'model', preferIdle: true });
     // 本体整体暂停退役迁移：幂等 no-op 安全，逐版本入历史可恢复。
     registerDeferred('recall:ontology-pause-retirement', async () => {

@@ -185,6 +185,9 @@ export async function runNightlyExtractionStage(
   try {
     const run = await runNightlyCaptureSweep(userId, now.toISOString(), settings, options.signal, {
       manual,
+      // The KSTAR nightly executor already owns the boot model lane and awaits
+      // this sweep; capture tasks must run inside it instead of queueing for it.
+      parentHoldsModelLane: true,
       ...(reviewDay ? { reviewDay } : {}),
       ...(options.onProgress ? { onProgress: options.onProgress } : {}),
     });

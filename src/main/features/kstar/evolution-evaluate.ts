@@ -12,7 +12,9 @@ import { backgroundModelHeldReason } from './review-inference';
 import { readRecallCandidate } from '../recall/candidate-service';
 import { kstarRecordPath } from './paths';
 import { readKstarEpisode } from './episode-store';
-import { readKstarReview } from './review-service';
+import { reserveDraft } from './evolution-draft-ledger';
+import { reviewEvolutionTarget } from './review-target';
+import { isKstarReviewDraftEligible, isKstarReviewEvolutionReady, readKstarReview } from './review-service';
 import {
   evolutionCardId,
   notifyRequirementSettled,
@@ -29,6 +31,9 @@ import { reconcileSkillsFromReview, evolveSkillsFromReview } from './evolution-s
 import type { KstarEpisodeRecord, KstarReviewRecord } from './types';
 
 const log = createLogger('kstar.evolution-evaluate');
+// Nightly candidate drafts keep their own cap; kstarDraftDailyLimit only
+// governs the legacy native formation drafts.
+const NIGHTLY_DRAFT_DAILY_LIMIT = 20;
 
 export interface RunKstarEvolutionOptions {
   trigger?: KstarEvolutionTrigger;
@@ -39,13 +44,8 @@ export interface RunKstarEvolutionOptions {
   scan?: (dir: string) => Promise<{ blocked: boolean; detail?: string }>;
   /** 夜间控制台的模型顺序；空/缺省跟随系统默认组。 */
   modelCandidates?: readonly { provider: string; model: string }[];
-}
-
-function reviewTarget(review: KstarReviewRecord): 'ontology' | 'skill' | 'skip' {
-  if (review.skillTarget?.mode === 'new') return 'skill';
-  if (review.attribution === 'rule_gap' || review.attribution === 'knowledge_gap') return 'ontology';
-  if (review.attribution === 'template_gap' || review.attribution === 'skill_gap') return 'skill';
-  return review.lesson ? 'ontology' : 'skip';
+  /** Per-pass ceiling for newly authored drafts; the daily ledger still caps. */
+  draftAllowance?: { remaining: number };
 }
 
 function targetFromResult(result: OntologyEvolutionResult): KstarEvolutionOntologyTarget {
@@ -90,28 +90,55 @@ async function pickReview(
 ): Promise<{
   pair: { review: KstarReviewRecord; episode: KstarEpisodeRecord } | null;
   awaitingConfirmation: boolean;
+  drafting: boolean;
+  settled: boolean;
 }> {
-  const pairs: Array<{ review: KstarReviewRecord; episode: KstarEpisodeRecord }> = [];
+  const pairs: Array<{ review: KstarReviewRecord; episode: KstarEpisodeRecord; drafting: boolean }> = [];
   let awaitingConfirmation = false;
+  let sawSettledReview = false;
   for (const episodeId of card.evidence.episodeIds) {
     const episode = await readKstarEpisode(userId, episodeId).catch(() => null);
     if (!episode) continue;
     const review = await readKstarReview(userId, episodeId).catch(() => null);
     if (!review || !card.reviewIds.includes(review.id)) continue;
-    if (review.reviewStatus === 'rejected' || review.reviewState === 'unknown') continue;
+    if (review.reviewStatus === 'rejected' || review.reviewStatus === 'skipped' || review.reviewState === 'unknown') {
+      sawSettledReview = true;
+      continue;
+    }
+    const target = reviewEvolutionTarget(review);
+    if (!isKstarReviewEvolutionReady(review) && target === 'ontology') {
+      // A draft-only review is evidence for a concrete candidate; the user
+      // judges the candidate, not the review text. Model fee authorization
+      // stays owned by the nightly dispatch.
+      if (isKstarReviewDraftEligible(review)) {
+        pairs.push({ review, episode, drafting: true });
+      } else {
+        awaitingConfirmation = true;
+      }
+      continue;
+    }
     // 等用户确认的复盘先不参与演进：结果卡还没回答，不能拿系统的猜测去改技能。
     if (review.needsConfirmation === true && review.reviewState !== 'confirmed') {
       awaitingConfirmation = true;
       continue;
     }
-    pairs.push({ review, episode });
+    pairs.push({ review, episode, drafting: false });
   }
-  pairs.sort((a, b) => b.review.confidence - a.review.confidence);
-  return { pair: pairs[0] || null, awaitingConfirmation };
+  pairs.sort((a, b) => Number(a.drafting) - Number(b.drafting) || b.review.confidence - a.review.confidence);
+  const selected = pairs[0] || null;
+  return {
+    pair: selected ? { review: selected.review, episode: selected.episode } : null,
+    awaitingConfirmation,
+    drafting: selected?.drafting === true,
+    settled: !selected && !awaitingConfirmation && sawSettledReview,
+  };
 }
 
 /** Same eligibility as evaluation; a confirmation-only source consumes no batch slot. */
-export async function isEvolutionAwaitingReviewConfirmation(userId: string, card: KstarEvolutionCardRecord): Promise<boolean> {
+export async function isEvolutionAwaitingReviewConfirmation(
+  userId: string,
+  card: KstarEvolutionCardRecord,
+): Promise<boolean> {
   const selected = await pickReview(userId, card);
   return !selected.pair && selected.awaitingConfirmation;
 }
@@ -164,7 +191,7 @@ export async function reconcileEvolutionReceipts(userId: string, card: KstarEvol
   }
   const { pair } = await pickReview(userId, card);
   if (!pair) return card;
-  const kind = reviewTarget(pair.review);
+  const kind = reviewEvolutionTarget(pair.review);
   let targets: KstarEvolutionTarget[], status: KstarEvolutionCardRecord['status'];
   if (kind === 'ontology') {
     const receipt = await evolveOntologyFromReview(userId, { card, ...pair, attempt: card.attempts.length + 1 });
@@ -226,10 +253,36 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
     if (!card) return null;
     card = await reconcileEvolutionReceipts(userId, card, options);
     if (!isEvolutionPending(card)) return card;
-    // A pending user review is not a consumed model/work attempt. Leave the
-    // source collectible so confirmation can re-enter this same card later.
+    // A pending review is evidence-only: it either becomes a concrete draft
+    // candidate or waits without consuming an attempt.
     const selected = await pickReview(userId, card);
+    if (!selected.pair && selected.settled) {
+      // Reviews already rejected/skipped are evidence-only; retire the card
+      // without consuming an attempt or asking the user again.
+      return replaceEvolutionCard(userId, {
+        ...card,
+        status: 'no_change',
+        evaluatedFingerprint: card.fingerprint!,
+        evaluatedInputFingerprint: card.currentInputFingerprint,
+        ...(card.checkpoint ? { checkpoint: { ...card.checkpoint, state: 'complete', reason: 'review_settled' } } : {}),
+      });
+    }
     if (!selected.pair && selected.awaitingConfirmation) return card;
+    // An unauthorized model run is not a failed attempt either: ontology drafting
+    // waits for the nightly/manual dispatch instead of burning retries. Skill
+    // targets keep their owning rollback/receipt checks and authorization rules.
+    if (selected.pair && reviewEvolutionTarget(selected.pair.review) === 'ontology'
+      && await backgroundModelHeldReason(userId, options.runModel)) return card;
+    if (selected.drafting) {
+      if (options.draftAllowance && options.draftAllowance.remaining <= 0) return card;
+      const reserved = await reserveDraft(userId, {
+        reviewId: selected.pair!.review.id,
+        cardId: card.id,
+        limit: NIGHTLY_DRAFT_DAILY_LIMIT,
+      });
+      if (!reserved) return card;
+      if (options.draftAllowance) options.draftAllowance.remaining -= 1;
+    }
     const fingerprint = card.fingerprint!;
     // A process death after STARTED is a consumed finite attempt, never a completed evaluation.
     if (card.checkpoint?.state === 'started' && card.checkpoint.fingerprint === fingerprint) {
@@ -265,7 +318,7 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
       if (await backgroundModelHeldReason(userId) === 'background_learning_disabled') return finish('blocked', 'blocked', ['background_learning_disabled']);
       const pair = selected.pair;
       if (!pair) return finish('blocked', 'blocked', ['no_review']);
-      const target = reviewTarget(pair.review);
+      const target = reviewEvolutionTarget(pair.review);
       if (target === 'skip') return finish('no_change', 'no_change', ['no_evolution_signal'], [], true, pair);
       const held = await backgroundModelHeldReason(userId, options.runModel);
       // Receipt recovery is allowed while model work is held; low-level consumers must never default-dispatch.
@@ -295,7 +348,8 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
         return finish(status, status === 'blocked' ? 'blocked' : status === 'failed' ? 'failed' : status as KstarEvolutionAttempt['outcome'],
           reasons, result.targets, evaluated, pair);
       }
-      const result = await evolveOntologyFromReview(userId, { card, attempt: attemptNumber, expectedFingerprint: fingerprint, ...pair }, { runModel, signal: options.signal });
+      const result = await evolveOntologyFromReview(userId, { card, attempt: attemptNumber, expectedFingerprint: fingerprint, ...pair,
+        ...(selected.drafting ? { draftPendingReviewConfirmation: true as const } : {}) }, { runModel, signal: options.signal });
       const reason = result.reason === 'externally_authorized_model_dispatch_required' ? held || result.reason : result.reason || result.status;
       const targets: KstarEvolutionTarget[] = result.candidateId ? [targetFromResult(result)] : [];
       const evaluated = ['applied', 'awaiting_confirmation'].includes(result.status)

@@ -22,8 +22,8 @@ it('configured model and factual draft quota do not authorize native default rev
  expect(review.review.reason).toContain('background_model_allowance_missing');
  const e = await import('../../../../src/main/features/kstar/evolution-evaluate');
  const card = await e.runKstarEvolutionForRequirement(UID, f.requirement.id);
- expect(card?.status).toBe('blocked');
- expect(card?.attempts.at(-1)?.reasons).toContain('background_model_allowance_missing');
+ expect(card?.status).toBe('collecting');
+ expect(card?.attempts).toHaveLength(0);
  expect(card?.evaluatedFingerprint).toBeUndefined(); expect(provider.build).not.toHaveBeenCalled();
 });
 
@@ -53,15 +53,26 @@ it('durable backlog older than 24h skips completed items before limit1 and advan
  expect((await cards.readEvolutionCard(UID, cards.evolutionCardId('pending-b')))?.attempts).toHaveLength(1);
 });
 
-it.each(['blocked', 'no_review', 'error', 'cancelled'] as const)('caps every %s attempt without claiming unavailable input evaluated', async mode => {
+it.each(['no_review', 'error', 'cancelled'] as const)('caps every %s attempt without claiming unavailable input evaluated', async mode => {
  const f = await seedKstarFormation(); const cards = await import('../../../../src/main/features/kstar/evolution-card');
  if (mode === 'no_review') fs.rmSync((await import('../../../../src/main/features/kstar/paths')).kstarReviewPath(UID, f.review.id));
  const e = await import('../../../../src/main/features/kstar/evolution-evaluate');
  const model = vi.fn(async () => { if (mode === 'cancelled') throw new DOMException('cancelled', 'AbortError'); throw new Error('fake unavailable'); });
- for (let n = 0; n < 5; n++) await e.runKstarEvolutionForRequirement(UID, f.requirement.id, mode === 'blocked' ? {} : { runModel: model });
+ for (let n = 0; n < 5; n++) await e.runKstarEvolutionForRequirement(UID, f.requirement.id, { runModel: model });
  const card = await cards.readEvolutionCard(UID, f.card.id);
  expect(card?.attempts).toHaveLength(3); expect(model.mock.calls.length).toBeLessThanOrEqual(3);
  expect(card?.evaluatedFingerprint).toBeUndefined(); expect(card?.checkpoint?.state).toBe('retry_exhausted');
+});
+
+it('missing model authorization never consumes an attempt', async () => {
+ const f = await seedKstarFormation();
+ const e = await import('../../../../src/main/features/kstar/evolution-evaluate');
+ const cards = await import('../../../../src/main/features/kstar/evolution-card');
+ for (let n = 0; n < 5; n++) await e.runKstarEvolutionForRequirement(UID, f.requirement.id);
+ const card = await cards.readEvolutionCard(UID, f.card.id);
+ expect(card?.status).toBe('collecting');
+ expect(card?.attempts).toHaveLength(0);
+ expect(card?.evaluatedFingerprint).toBeUndefined();
 });
 
 it('writes STARTED before costly work, cancels the same executor, restarts durable unfinished input', async () => {
@@ -136,10 +147,12 @@ it('native finishClosure default retains terminal facts and conservative review 
 });
 
 it('retry-exhausted unavailable backlog never consumes the nightly done window', async () => {
- const f = await seedKstarFormation(); const e = await import('../../../../src/main/features/kstar/evolution-evaluate');
+ const f = await seedKstarFormation();
+ fs.rmSync((await import('../../../../src/main/features/kstar/paths')).kstarReviewPath(UID, f.review.id));
+ const e = await import('../../../../src/main/features/kstar/evolution-evaluate');
  for (let n = 0; n < 3; n++) await e.runKstarEvolutionForRequirement(UID, f.requirement.id);
  const owner = await import('../../../../src/main/features/kstar/nightly-evolution');
  const run = await owner.runNightlyEvolution(UID);
- expect(run).toMatchObject({ status: 'held', evaluated: 0, processed: 0, reason: 'background_model_allowance_missing' });
+ expect(run).toMatchObject({ status: 'held', evaluated: 0, processed: 0, reason: 'no_review' });
  expect(run.windowKey).toBeUndefined(); expect(run.lastRunAt).toBeUndefined();
 });
