@@ -391,10 +391,11 @@ export async function refreshIfStale(
   if (entry.oauth?.provider_id === 'github') {
     return refreshGithubServerManaged(entry, grant, opts);
   }
-  if (!grant.expires_at) return grant;
-  if (grant.expires_at - Date.now() > REFRESH_BUFFER_MS) return grant;
+  // A provider may reject a token before its advertised expiry (or omit the
+  // expiry entirely). The manager's 401 recovery must actually refresh it.
+  if (!opts.force && (!grant.expires_at || grant.expires_at - Date.now() > REFRESH_BUFFER_MS)) return grant;
   if (!grant.refresh_token) {
-    throw new Error('access_token expired and no refresh_token available; reconnect required');
+    throw new Error('access_token expired or rejected and no refresh_token available; reconnect required');
   }
   if (!entry.oauth) throw new Error('no oauth config');
   const res = await postConnectorBridgeJson(
