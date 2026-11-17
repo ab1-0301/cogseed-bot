@@ -2680,7 +2680,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'kstar.nightly.run': async (_input, ctx) => {
     const { startNightlyEvolution } = await import('../features/kstar/nightly-evolution');
-    const started = await startNightlyEvolution(ctx.userId, 'manual');
+    const { createNightlyRunOptions } = await import('../features/kstar/nightly-authorization');
+    const started = await startNightlyEvolution(ctx.userId, 'manual', await createNightlyRunOptions(ctx.userId));
     return { ok: true, accepted: started.accepted, runId: started.runId, reason: started.reason };
   },
 

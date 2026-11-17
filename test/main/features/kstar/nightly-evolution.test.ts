@@ -236,7 +236,7 @@ describe('KSTAR nightly evolution chain', () => {
     const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
     const summary = await nightly.runNightlyEvolution(UID, 'manual');
     expect(summary).toMatchObject({ status: 'held', reason: 'background_model_allowance_missing',
-      counts: { scanned: 1, evaluated: 0, blocked: 1 } });
+      counts: { scanned: 1, evaluated: 0, blocked: 0, skipped: 1 } });
     expect(summary.lastRunAt).toBeUndefined();
     expect(summary.windowKey).toBeUndefined();
     expect(extractionMock.run).not.toHaveBeenCalled();
@@ -490,6 +490,52 @@ describe('KSTAR nightly evolution chain', () => {
     const status = await nightly.readNightlyStatus(UID);
     expect(status.lastRun?.items).toEqual([]);
     expect(status.lastRun?.counts).toMatchObject({ scanned: 15, skipped: 15, blocked: 6, declined: 0 });
+  });
+
+  it('defers ontology reviews until the user confirms and does not burn exhausted retries', async () => {
+    const f = await seedKstarFormation();
+    const reviews = await import('../../../../src/main/features/kstar/review-service');
+    await reviews.saveKstarReviewRecord(UID, {
+      ...f.review, reviewState: 'inferred', reviewStatus: 'pending', needsConfirmation: false,
+      confirmedAt: undefined,
+    } as Parameters<typeof reviews.saveKstarReviewRecord>[1], f.episode.evidenceRefs);
+    const cards = await import('../../../../src/main/features/kstar/evolution-card');
+    const settled = (await cards.notifyRequirementSettled(UID, f.requirement.id, 'manual'))!;
+    const attempt = {
+      attempt: 1, trigger: 'nightly_catchup' as const, at: new Date().toISOString(), fingerprint: settled.fingerprint!,
+      reviewIds: [f.review.id], episodeIds: [f.episode.id], outcome: 'blocked' as const,
+      reasons: ['KSTAR review is not currently accepted and usable'], targets: [],
+    };
+    await cards.replaceEvolutionCard(UID, {
+      ...settled, status: 'blocked',
+      attempts: [attempt, { ...attempt, attempt: 2 }, { ...attempt, attempt: 3 }],
+      checkpoint: { state: 'retry_exhausted', fingerprint: settled.fingerprint!, attempt: 3,
+        at: new Date().toISOString(), reason: 'KSTAR review is not currently accepted and usable' },
+    });
+
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    const summary = await nightly.runNightlyEvolution(UID, 'manual', authorizedOptions());
+    const receipt = await nightly.readNightlyRun(UID, summary.runId);
+    const item = receipt?.items.find(row => row.requirementId === f.requirement.id);
+    expect(item).toMatchObject({ stage: 'evolution', outcome: 'deferred', reasons: ['review_confirmation_pending'] });
+    expect(evaluatorMock.run).not.toHaveBeenCalled();
+    expect((await cards.readEvolutionCard(UID, f.card.id))?.attempts).toHaveLength(3);
+  });
+
+  it('records an automatic window attempt with remaining backlog and leaves manual runs unpinned', async () => {
+    const now = new Date().toISOString();
+    await seedRequirement('gconv-window-a', now);
+    await seedRequirement('gconv-window-b', now);
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    const episodes = await import('../../../../src/main/features/kstar/episode-store');
+    await nightly.runNightlyEvolution(UID, 'nightly', { ...authorizedOptions(), limit: 1 });
+    const lastRun = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-run');
+    expect(lastRun).toMatchObject({ attemptedWindowKey: expect.any(String), pendingRemaining: 1 });
+    expect(lastRun?.windowKey).toBeUndefined();
+
+    await nightly.runNightlyEvolution(UID, 'manual', authorizedOptions());
+    const afterManual = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-run');
+    expect(afterManual?.attemptedWindowKey).toBeUndefined();
   });
 
   it('does not run the scheduled tick when automatic runs are disabled', async () => {

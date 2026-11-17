@@ -29,7 +29,8 @@ describe('KSTAR evolution single driver', () => {
   it('manual run goes through the KSTAR nightly console channel and automatic confirmation is off', () => {
     const ipc = read('src/main/ipc/index.ts');
     expect(ipc).toContain("'kstar.nightly.run'");
-    expect(ipc).toContain("startNightlyEvolution(ctx.userId, 'manual')");
+    expect(ipc).toContain("startNightlyEvolution(ctx.userId, 'manual'");
+    expect(ipc).toContain('createNightlyRunOptions(ctx.userId)');
     expect(ipc).not.toContain('runManualCaptureSweep(ctx.userId)');
     expect(ipc).not.toContain("'recall.captures.sweep.run'");
     expect(read('src/main/features/recall/capture-settings.ts'))

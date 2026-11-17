@@ -20,6 +20,7 @@ import {
   readRecallCaptureSettings,
   type RecallCaptureSettingsRecord,
 } from '../recall/capture-settings';
+import { isCaptureModelFailureHeld } from '../recall/capture-model-budget';
 import { resolveRecallCaptureModelCandidates } from '../recall/capture-model-selection';
 import { listRecallCandidates } from '../recall/candidate-service';
 import { notifyCognitionWrite } from '../recall/store-events';
@@ -840,6 +841,10 @@ async function runNightlyEvolutionPass(
       for (const requirement of candidates) {
         if (context.abortRequested) {
           aborted = true;
+          break;
+        }
+        if (await isCaptureModelFailureHeld(userId)) {
+          record.reason ||= 'capture_model_failure_hold';
           break;
         }
         await writeRuntime(userId, runtimeRecord(userId, context, {

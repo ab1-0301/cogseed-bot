@@ -236,9 +236,10 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
     // source collectible so confirmation can re-enter this same card later.
     const selected = await pickReview(userId, card);
     if (!selected.pair && selected.awaitingConfirmation) return card;
-    // An unauthorized model run is not a failed attempt either: targeted work
-    // waits for the nightly/manual dispatch instead of burning retries.
-    if (selected.pair && reviewTarget(selected.pair.review) !== 'skip'
+    // An unauthorized model run is not a failed attempt either: ontology drafting
+    // waits for the nightly/manual dispatch instead of burning retries. Skill
+    // targets keep their owning rollback/receipt checks and authorization rules.
+    if (selected.pair && reviewTarget(selected.pair.review) === 'ontology'
       && await backgroundModelHeldReason(userId, options.runModel)) return card;
     const fingerprint = card.fingerprint!;
     // A process death after STARTED is a consumed finite attempt, never a completed evaluation.
