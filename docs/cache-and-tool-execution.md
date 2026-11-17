@@ -6,6 +6,8 @@ Cache statistics describe provider-reported input tokens. They do not measure th
 
 When authoritative counts exist, the cache-read ratio is `cacheReadTokens / totalInputTokens`. Total input includes uncached input and cache reads/creation. Missing or invalid provider values stay absent; they are not converted to confirmed cache misses. Repeated cumulative stream usage replaces prior values. Per-run totals measure consumption; `lastCallUsage` describes the last returned request rather than summing repeated history into a context-size estimate.
 
+Native Runtime Chat Completions prefers a valid `prompt_tokens_details.cached_tokens` (including zero), falling back to a valid DeepSeek `prompt_cache_hit_tokens` only when the standard count is missing or invalid. Both counts must be non-negative safe integers; missing, negative, fractional, string or unsafe values remain unknown when neither field is valid. `prompt_tokens` remains total input: `prompt_cache_miss_tokens` is neither added to it nor treated as cache writes. Counts come from response fields, without inference from model names or endpoint URLs, and repeated cumulative usage snapshots are not added together.
+
 Runtime metrics schema version 2 uses `input_tokens` for total input. Older rows with different semantics must not be combined without normalization. Provider totals can include other categories and are not rewritten to force arithmetic equality.
 
 Custom compatible providers use declared transport capabilities for prompt-cache keys, session affinity and 24-hour retention. Model names and generic retention parameters are not proof of support. Optional diagnostics record counts and prefix hashes without prompts, arguments or credentials.

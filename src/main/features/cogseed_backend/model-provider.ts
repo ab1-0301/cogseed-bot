@@ -59,7 +59,8 @@ function usageChunk(value: unknown): RuntimeModelProviderChunk | null {
   const inputTokens = readNumberValue(record, 'prompt_tokens');
   const outputTokens = readNumberValue(record, 'completion_tokens');
   const totalTokens = readNumberValue(record, 'total_tokens');
-  const cacheReadTokens = readNumberValue(asRecord(record.prompt_tokens_details), 'cached_tokens');
+  const cacheReadTokens = readNumberValue(asRecord(record.prompt_tokens_details), 'cached_tokens')
+    ?? readNumberValue(record, 'prompt_cache_hit_tokens');
   if (inputTokens === undefined && outputTokens === undefined && totalTokens === undefined && cacheReadTokens === undefined) return null;
   return { type: 'usage', usage: { inputTokens, outputTokens, totalTokens, ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}) } };
 }

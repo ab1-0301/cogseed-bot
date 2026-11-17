@@ -49,6 +49,64 @@ describe('Runtime cache usage contract', () => {
     else expect(usage && 'usage' in usage ? usage.usage.cacheReadTokens : undefined).toBeUndefined();
   });
 
+  it.each([
+    { cached: undefined, hit: 7, expected: 7 },
+    { cached: undefined, hit: 0, expected: 0 },
+    { cached: 0, hit: 7, expected: 0 },
+    { cached: 4, hit: 7, expected: 4 },
+    { cached: null, hit: 7, expected: 7 },
+    { cached: -1, hit: 7, expected: 7 },
+    { cached: 1.5, hit: 7, expected: 7 },
+    { cached: '4', hit: 7, expected: 7 },
+    { cached: Number.MAX_SAFE_INTEGER + 1, hit: 7, expected: 7 },
+    { cached: undefined, hit: undefined, expected: undefined },
+    { cached: -1, hit: null, expected: undefined },
+    { cached: undefined, hit: -1, expected: undefined },
+    { cached: undefined, hit: 1.5, expected: undefined },
+    { cached: undefined, hit: '7', expected: undefined },
+    { cached: undefined, hit: Number.MAX_SAFE_INTEGER + 1, expected: undefined },
+  ])('reads Chat cache counts with standard precedence: $cached / $hit → $expected', async ({ cached, hit, expected }) => {
+    // A compatible relay can return DeepSeek usage without a DeepSeek URL/model.
+    const provider = createCogSeedOpenAICompatibleProvider({
+      resolveProfile: async () => PROFILE,
+      fetchImpl: async () => sseResponse([
+        `data: ${JSON.stringify({
+          id: 'chatcmpl-cache', object: 'chat.completion.chunk',
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+          usage: {
+            prompt_tokens: 12, completion_tokens: 3, total_tokens: 15,
+            prompt_cache_hit_tokens: hit, prompt_cache_miss_tokens: 5,
+            ...(cached !== undefined ? { prompt_tokens_details: { cached_tokens: cached } } : {}),
+          },
+        })}\n\n`,
+        'data: [DONE]\n\n',
+      ]),
+    });
+    const events = await collect(provider(REQUEST));
+    expect(events).toEqual([{
+      type: 'usage',
+      usage: {
+        inputTokens: 12, outputTokens: 3, totalTokens: 15,
+        ...(expected !== undefined ? { cacheReadTokens: expected } : {}),
+      },
+    }]);
+  });
+
+  it('preserves repeated cumulative DeepSeek usage snapshots without adding counts', async () => {
+    const provider = createCogSeedOpenAICompatibleProvider({
+      resolveProfile: async () => PROFILE,
+      fetchImpl: async () => sseResponse([
+        'data: {"id":"chatcmpl-cache","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15,"prompt_cache_hit_tokens":7,"prompt_cache_miss_tokens":5}}\n\n',
+        'data: {"id":"chatcmpl-cache","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15,"prompt_cache_hit_tokens":7,"prompt_cache_miss_tokens":5}}\n\n',
+        'data: [DONE]\n\n',
+      ]),
+    });
+    expect(await collect(provider(REQUEST))).toEqual([
+      { type: 'usage', usage: { inputTokens: 12, outputTokens: 3, totalTokens: 15, cacheReadTokens: 7 } },
+      { type: 'usage', usage: { inputTokens: 12, outputTokens: 3, totalTokens: 15, cacheReadTokens: 7 } },
+    ]);
+  });
+
   it('includes Anthropic cache reads and writes in total input without double counting cumulative updates', async () => {
     const provider = createCogSeedAnthropicProvider({
       resolveProfile: async () => ({ ...PROFILE, protocol: 'anthropic' }),
