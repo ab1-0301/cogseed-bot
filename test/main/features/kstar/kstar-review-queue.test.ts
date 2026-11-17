@@ -57,6 +57,8 @@ describe('pending kstar review queue', () => {
     await seedReview('confirmed', { reviewState: 'confirmed', reviewStatus: 'confirmed' });
     await seedReview('rejected', { reviewState: 'inferred', reviewStatus: 'rejected' });
     await seedReview('unknown', { reviewState: 'unknown', reviewStatus: 'skipped' });
+    await seedReview('no-lesson', { reviewState: 'inferred', reviewStatus: 'pending', attribution: 'unclear', lesson: '' });
+    await seedReview('skill-target', { reviewState: 'inferred', reviewStatus: 'pending', attribution: 'skill_gap' });
 
     const { listPendingKstarReviews } = await import('../../../../src/main/features/kstar/kstar-review-queue');
     const page = await listPendingKstarReviews(UID, { limit: 1, offset: 0 });

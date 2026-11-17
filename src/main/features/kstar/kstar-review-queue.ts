@@ -1,14 +1,18 @@
 /**
- * Read model for reviews that still wait on the user's result-card confirmation.
+ * Read model for reviews that still wait on the user's result-card confirmation
+ * before they can steer ontology evolution.
  *
- * The approval page renders these rows; confirming one goes through
- * `kstar.review.confirm` (task-closure), which owns the durable transition and
- * the `kstar-reviews` refresh notice. Only display-safe fields leave this module:
- * source bindings, audits and skill pins stay in the stored record.
+ * Reviews without a reusable lesson and without an evolution target stay out of
+ * this queue: the nightly evaluator already treats them as no-change, so asking
+ * the user to answer them would only manufacture busywork. Confirming one goes
+ * through `kstar.review.confirm` (task-closure), which owns the durable
+ * transition and the `kstar-reviews` refresh notice. Only display-safe fields
+ * leave this module: source bindings, audits and skill pins stay stored.
  */
 import { createLogger } from '../../logger';
 import { listKstarJsonRecords } from './episode-store';
 import { listKstarRequirements } from './requirement-store';
+import { reviewEvolutionTarget } from './review-target';
 import { readKstarReview } from './review-service';
 import type { KstarAttribution, KstarOutcome, KstarReviewInferenceMethod, KstarReviewRecord } from './types';
 
@@ -76,6 +80,7 @@ export async function listPendingKstarReviews(
       continue;
     }
     if (!review || isSettledReview(review)) continue;
+    if (reviewEvolutionTarget(review) !== 'ontology') continue;
     const joined = requirementByEpisode.get(review.episodeId);
     pending.push({
       reviewId: review.id,

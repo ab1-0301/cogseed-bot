@@ -12,6 +12,7 @@ import { backgroundModelHeldReason } from './review-inference';
 import { readRecallCandidate } from '../recall/candidate-service';
 import { kstarRecordPath } from './paths';
 import { readKstarEpisode } from './episode-store';
+import { reviewEvolutionTarget } from './review-target';
 import { isKstarReviewEvolutionReady, readKstarReview } from './review-service';
 import {
   evolutionCardId,
@@ -39,13 +40,6 @@ export interface RunKstarEvolutionOptions {
   scan?: (dir: string) => Promise<{ blocked: boolean; detail?: string }>;
   /** 夜间控制台的模型顺序；空/缺省跟随系统默认组。 */
   modelCandidates?: readonly { provider: string; model: string }[];
-}
-
-function reviewTarget(review: KstarReviewRecord): 'ontology' | 'skill' | 'skip' {
-  if (review.skillTarget?.mode === 'new') return 'skill';
-  if (review.attribution === 'rule_gap' || review.attribution === 'knowledge_gap') return 'ontology';
-  if (review.attribution === 'template_gap' || review.attribution === 'skill_gap') return 'skill';
-  return review.lesson ? 'ontology' : 'skip';
 }
 
 function targetFromResult(result: OntologyEvolutionResult): KstarEvolutionOntologyTarget {
@@ -101,7 +95,7 @@ async function pickReview(
     if (review.reviewStatus === 'rejected' || review.reviewState === 'unknown') continue;
     // 未确认的复盘不能用于本体写入：底层形成链要求用户确认过结果卡。
     // 等待确认不占批量名额、不写尝试；确认后指纹变化会自然重进。
-    if (!isKstarReviewEvolutionReady(review) && reviewTarget(review) === 'ontology') {
+    if (!isKstarReviewEvolutionReady(review) && reviewEvolutionTarget(review) === 'ontology') {
       awaitingConfirmation = true;
       continue;
     }
@@ -170,7 +164,7 @@ export async function reconcileEvolutionReceipts(userId: string, card: KstarEvol
   }
   const { pair } = await pickReview(userId, card);
   if (!pair) return card;
-  const kind = reviewTarget(pair.review);
+  const kind = reviewEvolutionTarget(pair.review);
   let targets: KstarEvolutionTarget[], status: KstarEvolutionCardRecord['status'];
   if (kind === 'ontology') {
     const receipt = await evolveOntologyFromReview(userId, { card, ...pair, attempt: card.attempts.length + 1 });
@@ -239,7 +233,7 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
     // An unauthorized model run is not a failed attempt either: ontology drafting
     // waits for the nightly/manual dispatch instead of burning retries. Skill
     // targets keep their owning rollback/receipt checks and authorization rules.
-    if (selected.pair && reviewTarget(selected.pair.review) === 'ontology'
+    if (selected.pair && reviewEvolutionTarget(selected.pair.review) === 'ontology'
       && await backgroundModelHeldReason(userId, options.runModel)) return card;
     const fingerprint = card.fingerprint!;
     // A process death after STARTED is a consumed finite attempt, never a completed evaluation.
@@ -276,7 +270,7 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
       if (await backgroundModelHeldReason(userId) === 'background_learning_disabled') return finish('blocked', 'blocked', ['background_learning_disabled']);
       const pair = selected.pair;
       if (!pair) return finish('blocked', 'blocked', ['no_review']);
-      const target = reviewTarget(pair.review);
+      const target = reviewEvolutionTarget(pair.review);
       if (target === 'skip') return finish('no_change', 'no_change', ['no_evolution_signal'], [], true, pair);
       const held = await backgroundModelHeldReason(userId, options.runModel);
       // Receipt recovery is allowed while model work is held; low-level consumers must never default-dispatch.
