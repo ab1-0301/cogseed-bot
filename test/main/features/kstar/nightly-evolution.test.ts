@@ -494,7 +494,7 @@ describe('KSTAR nightly evolution chain', () => {
     expect(status.lastRun?.counts).toMatchObject({ scanned: 15, skipped: 15, blocked: 6, declined: 0 });
   });
 
-  it('keeps unconfirmed reviews dormant when the draft grant is off', async () => {
+  it('drafts an unconfirmed review even when the legacy native draft switch is off', async () => {
     const f = await seedKstarFormation();
     const reviews = await import('../../../../src/main/features/kstar/review-service');
     await reviews.saveKstarReviewRecord(UID, {
@@ -503,27 +503,13 @@ describe('KSTAR nightly evolution chain', () => {
     } as Parameters<typeof reviews.saveKstarReviewRecord>[1], f.episode.evidenceRefs);
     const settings = await import('../../../../src/main/features/recall/capture-settings');
     await settings.updateRecallCaptureSettings(UID, { kstarDraftsEnabled: false });
-    const cards = await import('../../../../src/main/features/kstar/evolution-card');
-    const settled = (await cards.notifyRequirementSettled(UID, f.requirement.id, 'manual'))!;
-    const attempt = {
-      attempt: 1, trigger: 'nightly_catchup' as const, at: new Date().toISOString(), fingerprint: settled.fingerprint!,
-      reviewIds: [f.review.id], episodeIds: [f.episode.id], outcome: 'blocked' as const,
-      reasons: ['KSTAR review is not currently accepted and usable'], targets: [],
-    };
-    await cards.replaceEvolutionCard(UID, {
-      ...settled, status: 'blocked',
-      attempts: [attempt, { ...attempt, attempt: 2 }, { ...attempt, attempt: 3 }],
-      checkpoint: { state: 'retry_exhausted', fingerprint: settled.fingerprint!, attempt: 3,
-        at: new Date().toISOString(), reason: 'KSTAR review is not currently accepted and usable' },
-    });
 
     const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
     const summary = await nightly.runNightlyEvolution(UID, 'manual', authorizedOptions());
     const receipt = await nightly.readNightlyRun(UID, summary.runId);
     const item = receipt?.items.find(row => row.requirementId === f.requirement.id);
-    expect(item).toMatchObject({ stage: 'evolution', outcome: 'skipped', reasons: ['draft_grant_disabled'] });
-    expect(evaluatorMock.run).not.toHaveBeenCalled();
-    expect((await cards.readEvolutionCard(UID, f.card.id))?.attempts).toHaveLength(3);
+    expect(item).toMatchObject({ stage: 'evolution', outcome: 'awaiting_confirmation' });
+    expect(evaluatorMock.run).toHaveBeenCalledWith(UID, f.requirement.id, expect.any(Object));
   });
 
   it('records an automatic window attempt with remaining backlog and leaves manual runs unpinned', async () => {

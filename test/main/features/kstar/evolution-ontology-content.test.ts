@@ -32,6 +32,8 @@ describe('draft-only KSTAR ontology evolution', () => {
     await reviews.saveKstarReviewRecord(UID, {
       ...f.review, reviewState: 'inferred', reviewStatus: 'pending', confirmedAt: undefined,
     } as Parameters<typeof reviews.saveKstarReviewRecord>[1], f.episode.evidenceRefs);
+    const settings = await import('../../../../src/main/features/recall/capture-settings');
+    await settings.updateRecallCaptureSettings(UID, { kstarDraftsEnabled: false });
     const evaluator = await import('../../../../src/main/features/kstar/evolution-evaluate');
     const service = await import('../../../../src/main/features/recall/candidate-service');
     const model = vi.fn(async () => JSON.stringify(ruleProposal(f.review.id, f.episode.id)));

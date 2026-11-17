@@ -94,10 +94,9 @@ describe('KSTAR draft-only settings: real page, shared controls and delegated IP
   it('shows an independent off switch, default 20 and the draft-only boundary', () => {
     const html = fixture().render();
     const section = card(html);
-    expect(section).toContain('KSTAR 草稿');
-    expect(section).toContain('不会启动模型调用');
-    expect(section).toContain('不授权模型费用');
-    expect(section).toContain('发布永久技能仍需你明确确认');
+    expect(section).toContain('旧版原生 KSTAR 草稿');
+    expect(section).toContain('不由它授权');
+    expect(section).toContain('夜间学习提案');
     expect(control(section, toggle)).toContain('role="switch"');
     expect(control(section, toggle)).toContain('aria-checked="false"');
     expect(control(section, toggle)).not.toContain('disabled');
@@ -289,17 +288,17 @@ describe('KSTAR draft-only settings: real page, shared controls and delegated IP
 
   it('rerenders all four locales with the draft, fee and publication boundaries', () => {
     const f = fixture();
-    expect(card(f.render())).toContain('KSTAR 草稿');
+    expect(card(f.render())).toContain('旧版原生 KSTAR 草稿');
     f.changeLanguage('en');
-    expect(card(f.render())).toContain('KSTAR drafts');
-    expect(card(f.render())).toContain('does not start model calls or authorize model fees');
-    expect(card(f.render())).toContain('Permanent skill publication requires your explicit confirmation');
+    expect(card(f.render())).toContain('Legacy native KSTAR drafts');
+    expect(card(f.render())).toContain('does not authorize model calls');
+    expect(card(f.render())).toContain('Nightly learning proposals');
     f.changeLanguage('ja');
-    expect(card(f.render())).toContain('KSTAR の下書き');
-    expect(card(f.render())).toContain('モデル利用料金を承認するものでもありません');
+    expect(card(f.render())).toContain('旧版ネイティブ KSTAR ドラフト');
+    expect(card(f.render())).toContain('モデル呼び出しも許可しません');
     f.changeLanguage('pt');
-    expect(card(f.render())).toContain('Rascunhos KSTAR');
-    expect(card(f.render())).toContain('nem autoriza custos de modelo');
+    expect(card(f.render())).toContain('Rascunhos KSTAR nativos legados');
+    expect(card(f.render())).toContain('não autoriza chamadas de modelo');
     const keys = Object.keys(locales.en).filter(key => key.startsWith('cognition.settings_kstar_'));
     expect(keys.length).toBeGreaterThan(8);
     for (const key of keys) {

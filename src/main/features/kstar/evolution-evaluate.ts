@@ -10,7 +10,6 @@ import { safeId } from '../../storage';
 import { fileEditLock } from '../../util/locks';
 import { backgroundModelHeldReason } from './review-inference';
 import { readRecallCandidate } from '../recall/candidate-service';
-import { readRecallCaptureSettings } from '../recall/capture-settings';
 import { kstarRecordPath } from './paths';
 import { readKstarEpisode } from './episode-store';
 import { reserveDraft } from './evolution-draft-ledger';
@@ -32,6 +31,7 @@ import { reconcileSkillsFromReview, evolveSkillsFromReview } from './evolution-s
 import type { KstarEpisodeRecord, KstarReviewRecord } from './types';
 
 const log = createLogger('kstar.evolution-evaluate');
+const DRAFT_DAILY_LIMIT = 20;
 
 export interface RunKstarEvolutionOptions {
   trigger?: KstarEvolutionTrigger;
@@ -85,7 +85,6 @@ function attemptOutcome(result: OntologyEvolutionResult): KstarEvolutionAttempt[
 async function pickReview(
   userId: string,
   card: KstarEvolutionCardRecord,
-  options: { draftsEnabled?: boolean } = {},
 ): Promise<{
   pair: { review: KstarReviewRecord; episode: KstarEpisodeRecord } | null;
   awaitingConfirmation: boolean;
@@ -107,8 +106,9 @@ async function pickReview(
     const target = reviewEvolutionTarget(review);
     if (!isKstarReviewEvolutionReady(review) && target === 'ontology') {
       // A draft-only review is evidence for a concrete candidate; the user
-      // judges the candidate, not the review text.
-      if (options.draftsEnabled === true && isKstarReviewDraftEligible(review)) {
+      // judges the candidate, not the review text. Model fee authorization
+      // stays owned by the nightly dispatch.
+      if (isKstarReviewDraftEligible(review)) {
         pairs.push({ review, episode, drafting: true });
       } else {
         awaitingConfirmation = true;
@@ -136,9 +136,8 @@ async function pickReview(
 export async function isEvolutionAwaitingReviewConfirmation(
   userId: string,
   card: KstarEvolutionCardRecord,
-  draftsEnabled = false,
 ): Promise<boolean> {
-  const selected = await pickReview(userId, card, { draftsEnabled });
+  const selected = await pickReview(userId, card);
   return !selected.pair && selected.awaitingConfirmation;
 }
 
@@ -252,11 +251,9 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
     if (!card) return null;
     card = await reconcileEvolutionReceipts(userId, card, options);
     if (!isEvolutionPending(card)) return card;
-    const settings = await readRecallCaptureSettings(userId);
-    const draftsEnabled = settings.kstarDraftsEnabled === true;
     // A pending review is evidence-only: it either becomes a concrete draft
-    // candidate (when enabled) or waits without consuming an attempt.
-    const selected = await pickReview(userId, card, { draftsEnabled });
+    // candidate or waits without consuming an attempt.
+    const selected = await pickReview(userId, card);
     if (!selected.pair && selected.settled) {
       // Reviews already rejected/skipped are evidence-only; retire the card
       // without consuming an attempt or asking the user again.
@@ -279,7 +276,7 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
       const reserved = await reserveDraft(userId, {
         reviewId: selected.pair!.review.id,
         cardId: card.id,
-        limit: settings.kstarDraftDailyLimit ?? 0,
+        limit: DRAFT_DAILY_LIMIT,
       });
       if (!reserved) return card;
       if (options.draftAllowance) options.draftAllowance.remaining -= 1;

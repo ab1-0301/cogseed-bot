@@ -128,7 +128,8 @@ export async function verifyKstarFormationCandidate(
     throw new Error('KSTAR formation episode mismatch');
   }
   if (options.newWrite || options.publication) {
-    if (!provenance.sourceRevision || !provenance.grantEpoch || !provenance.cardFingerprint)
+    if (!provenance.sourceRevision || !provenance.cardFingerprint
+      || (provenance.draftPendingReviewConfirmation !== true && !provenance.grantEpoch))
       throw new Error('legacy KSTAR proof lacks source revision or draft grant');
     const current = await currentFormationSource(userId, provenance, options.publication ? 'receipt_read' : 'new_write');
     if (!current.draftAuthorized) throw new Error('KSTAR explicit draft grant unavailable');
@@ -401,12 +402,14 @@ async function currentFormationSource(userId: string, proof: KstarFormationProve
   }
   const refs = normalizeCognitionSourceRefsForWrite(sourceRefs);
   const settings = await readRecallCaptureSettings(userId);
-  if (mode === 'new_write' && (!settings.kstarDraftsEnabled || !settings.kstarDraftGrantEpoch)) throw new Error('KSTAR explicit draft grant unavailable');
+  const draftMode = proof.draftPendingReviewConfirmation === true;
+  if (mode === 'new_write' && !draftMode && (!settings.kstarDraftsEnabled || !settings.kstarDraftGrantEpoch)) throw new Error('KSTAR explicit draft grant unavailable');
   const sourceRevision = digest({ requirement, task, episodes, reviews, projections,
     conversation: { id: requirement.conversationId, projectId, workspaceId: conversation.space_id, kind: conversation.kind },
     messages: messages.map(row => row.message), parents: [...parents.values()].sort((a, b) => a.id.localeCompare(b.id)), sources });
   return { card, requirement, episode: episodes[0], review: reviews[0], workspaceId, projectId, scopePolicy, sourceRefs: refs,
-    draftAuthorized: settings.kstarDraftsEnabled === true && !!settings.kstarDraftGrantEpoch,
+    draftAuthorized: draftMode ? settings.enabled === true
+      : settings.kstarDraftsEnabled === true && !!settings.kstarDraftGrantEpoch,
     provenance: { ...proof, sourceRevision, grantEpoch: settings.kstarDraftGrantEpoch } };
 }
 
