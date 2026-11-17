@@ -383,6 +383,32 @@ describe('getConnectorPromptBlock', () => {
 // ── list_connector_tools ────────────────────────────────────────────────
 
 describe('list_connector_tools', () => {
+  it.each(['missing permissions', 'missing cache', 'invalid cache'])(
+    'isolates %s on a legacy row while healthy connectors remain usable', async shape => {
+      const legacy = makeInstance({ id: 'notion', tools: NOTION_TOOLS });
+      if (shape === 'missing permissions') delete legacy.enabled_subtools;
+      else if (shape === 'missing cache') delete legacy.tools_cache;
+      else legacy.tools_cache = [null, {}, 'bad'] as unknown as ToolSchema[];
+      fixtures.instances = [legacy, makeInstance({ id: 'github', tools: GITHUB_TOOLS })];
+      const callManager = vi.fn(async () => 'healthy result');
+      fixtures.callTool = callManager;
+      const { createConnectorMetaTools, getConnectorPromptBlock } = await loadModule();
+      const block = await getConnectorPromptBlock(UID, undefined);
+      expect(block).toContain('github');
+      const [list, call] = await createConnectorMetaTools({ userId: UID });
+      const schemas = await runTool(list, { connector_id: 'github' });
+      expect(schemas.isError).toBeFalsy();
+      expect(schemas.content).toContain('list_repos');
+      const denied = await runTool(call, { connector_id: 'notion', tool_name: 'search', args: {} });
+      expect(denied.isError).toBe(true);
+      expect(callManager).not.toHaveBeenCalled();
+      const ok = await runTool(call, { connector_id: 'github', tool_name: 'list_repos', args: {} });
+      expect(ok.isError).toBeFalsy();
+      expect(ok.content).toBe('healthy result');
+      expect(callManager).toHaveBeenCalledOnce();
+    },
+  );
+
   it('discloses only selected schemas without changing constraints or catalog order', async () => {
     fixtures.instances = [makeInstance({ id: 'notion', tools: NOTION_TOOLS })];
     const { createConnectorMetaTools } = await loadModule();

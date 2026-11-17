@@ -36,6 +36,26 @@ export interface ToolSchema {
   input_schema: Record<string, unknown>;
 }
 
+/** Normalize legacy/cache metadata without inventing permission. Only explicit
+ * null enables all tools; missing/invalid subsets expose none, [] stays empty.
+ * An absent cache means no discovered tools. This is a read-time view, not a
+ * migration: the registry does not rewrite user data just for these defaults. */
+export function normalizeConnectorToolMetadata(value: {
+  enabled_subtools?: unknown;
+  tools_cache?: unknown;
+}): { enabled_subtools: string[] | null; tools_cache: ToolSchema[] } {
+  return {
+    enabled_subtools: value.enabled_subtools === null ? null
+      : Array.isArray(value.enabled_subtools)
+        ? value.enabled_subtools.filter((name): name is string => typeof name === 'string' && !!name.trim())
+        : [],
+    tools_cache: Array.isArray(value.tools_cache)
+      ? value.tools_cache.filter((tool): tool is ToolSchema => tool && typeof tool === 'object'
+        && typeof tool.name === 'string' && !!tool.name.trim())
+      : [],
+  };
+}
+
 /** Connector status. Every value records an outcome that actually happened — no state here is
  *  ever synthesized from a cache to keep a card green (that is what made a dead connector render
  *  as "connected" for six days while every tool call failed).
