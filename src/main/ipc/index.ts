@@ -2976,6 +2976,14 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const { listPendingKstarReviews } = await import('../features/kstar/kstar-review-queue');
     return { ok: true, ...(await listPendingKstarReviews(ctx.userId, { limit: pageLimit, offset: pageOffset })) };
   },
+  'kstar.review.pending.skip': async ({ episodeIds } = {}, ctx) => {
+    if (!Array.isArray(episodeIds) || !episodeIds.length || episodeIds.length > 200
+      || episodeIds.some((episodeId) => !safeId(episodeId))) {
+      return { ok: false, error: 'invalid kstar review selection' };
+    }
+    const { skipPendingKstarReviews } = await import('../features/kstar/kstar-review-queue');
+    return { ok: true, ...(await skipPendingKstarReviews(ctx.userId, episodeIds.map(String))) };
+  },
   'kstar.trace.read': async ({ conversationId, taskId } = {}, ctx) => {
     if ((conversationId === undefined && taskId === undefined)
       || (conversationId !== undefined && !safeId(conversationId))

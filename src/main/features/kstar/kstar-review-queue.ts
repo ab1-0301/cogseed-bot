@@ -14,6 +14,7 @@ import { listKstarJsonRecords } from './episode-store';
 import { listKstarRequirements } from './requirement-store';
 import { reviewEvolutionTarget } from './review-target';
 import { readKstarReview } from './review-service';
+import { confirmKstarReview } from './task-closure';
 import type { KstarAttribution, KstarOutcome, KstarReviewInferenceMethod, KstarReviewRecord } from './types';
 
 const log = createLogger('kstar.review-queue');
@@ -104,4 +105,33 @@ export async function listPendingKstarReviews(
   }
   pending.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.reviewId.localeCompare(b.reviewId));
   return { reviews: pending.slice(offset, offset + limit), total: pending.length };
+}
+
+export interface SkipPendingKstarReviewsResult {
+  skipped: number;
+  failed: Array<{ episodeId: string; error: string }>;
+}
+
+/** Batch "do not learn from these": each item still goes through the canonical
+ * skip transition (no requirement closure, no evolution), one at a time. */
+export async function skipPendingKstarReviews(
+  userId: string,
+  episodeIds: string[],
+): Promise<SkipPendingKstarReviewsResult> {
+  const failed: SkipPendingKstarReviewsResult['failed'] = [];
+  let skipped = 0;
+  for (const episodeId of [...new Set(episodeIds)]) {
+    const review = await readKstarReview(userId, episodeId).catch(() => null);
+    if (!review || isSettledReview(review) || reviewEvolutionTarget(review) !== 'ontology') {
+      failed.push({ episodeId, error: 'not_pending' });
+      continue;
+    }
+    try {
+      await confirmKstarReview(userId, episodeId, { verdict: 'skip' });
+      skipped += 1;
+    } catch (error) {
+      failed.push({ episodeId, error: (error as Error).message });
+    }
+  }
+  return { skipped, failed };
 }

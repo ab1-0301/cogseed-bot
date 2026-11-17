@@ -89,4 +89,39 @@ describe('审批页未确认复盘', () => {
     expect(html).toContain('清单没能读取');
     expect(html).toContain('待核对');
   });
+
+  it('batch rejects every pending review after confirmation', async () => {
+    const invoke = vi.fn(async () => ({ ok: true, skipped: 2, failed: [] }));
+    const loaded = loadCognitionAssets({
+      reviews: [pendingReview(), pendingReview({ reviewId: 'ksr-kse-b', episodeId: 'kse-b' })],
+    }, { name: 'activity' }, { cogseed: { invoke } });
+    expect(loaded.render()).toContain('data-act="activity-review-skip-all"');
+    loaded.ns.confirmUser = vi.fn(async () => true);
+    await loaded.ns.activityController.handleClick(button('activity-review-skip-all'));
+    expect(invoke).toHaveBeenCalledWith('kstar.review.pending.skip', { episodeIds: ['kse-a', 'kse-b'] });
+    expect(loaded.store.reviews).toHaveLength(0);
+  });
+
+  it('keeps failed rows after a partial batch reject', async () => {
+    const invoke = vi.fn(async () => ({
+      ok: true, skipped: 1, failed: [{ episodeId: 'kse-b', error: 'not_pending' }],
+    }));
+    const loaded = loadCognitionAssets({
+      reviews: [pendingReview(), pendingReview({ reviewId: 'ksr-kse-b', episodeId: 'kse-b' })],
+    }, { name: 'activity' }, { cogseed: { invoke } });
+    loaded.render();
+    loaded.ns.confirmUser = vi.fn(async () => true);
+    await loaded.ns.activityController.handleClick(button('activity-review-skip-all'));
+    expect(loaded.store.reviews.map((row: { episodeId: string }) => row.episodeId)).toEqual(['kse-b']);
+  });
+
+  it('does not batch reject when the user cancels', async () => {
+    const invoke = vi.fn(async () => ({ ok: true, skipped: 1, failed: [] }));
+    const loaded = loadCognitionAssets({ reviews: [pendingReview()] }, { name: 'activity' }, { cogseed: { invoke } });
+    loaded.render();
+    loaded.ns.confirmUser = vi.fn(async () => false);
+    await loaded.ns.activityController.handleClick(button('activity-review-skip-all'));
+    expect(invoke).not.toHaveBeenCalled();
+    expect(loaded.store.reviews).toHaveLength(1);
+  });
 });

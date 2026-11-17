@@ -138,7 +138,7 @@
   NS.activityModel = activityModel;
 
   const ACTIVITY_PAGE_SIZE = 50;
-  const ACTIVITY_ACTIONS = Object.freeze(['activity-edit', 'activity-edit-cancel', 'activity-select', 'activity-tab', 'activity-clear', 'activity-page-select', 'activity-close', 'activity-expand', 'activity-expand-close', 'activity-next', 'activity-save-draft', 'activity-defer', 'activity-history', 'activity-approval', 'formation-recheck', 'activity-inbox', 'activity-filter', 'activity-review-confirm', 'activity-review-correct']);
+  const ACTIVITY_ACTIONS = Object.freeze(['activity-edit', 'activity-edit-cancel', 'activity-select', 'activity-tab', 'activity-clear', 'activity-page-select', 'activity-close', 'activity-expand', 'activity-expand-close', 'activity-next', 'activity-save-draft', 'activity-defer', 'activity-history', 'activity-approval', 'formation-recheck', 'activity-inbox', 'activity-filter', 'activity-review-confirm', 'activity-review-correct', 'activity-review-skip-all']);
   const ACTIVITY_WRITE_ACTIONS = Object.freeze(['activity-save-draft', 'activity-defer']);
   const activityDrafts = new Map();
   const activityEditors = new Set();
@@ -450,7 +450,7 @@
     return `<section class="ca-activity-page">${expandHtml}
       ${route.activityRunId ? `<p class="note">${esc(T('cognition.activity_run_only', '正在查看本轮建议。'))} ${btn(T('cognition.settings_view_all_suggestions', '查看全部建议'), 'go-review', { small: true })}</p>` : ''}
       <div class="ca-activity-toolbar" ${showDrawer ? 'inert' : ''}><div class="ca-prototype-search">${window.uiIconHtml('cognition-search')}${window.uiInput({ id: 'ca-activity-query', type: 'search', value: route.activityQuery || '', placeholder: T('cognition.activity_search_placeholder', '搜索标题、摘要或适用范围'), attrs: { 'aria-label': T('cognition.activity_search', '搜索变化内容或适用范围') } })}</div>${route.activityQuery ? btn(T('cognition.activity_clear_search', '清空搜索'), 'activity-clear', { small: true }) : ''}</div>
-      <div class="ca-library-filters" data-activity-selects ${showDrawer ? 'inert' : ''}><div class="ca-library-filter">${window.uiSelect({ id: 'ca-activity-view-filter', ariaLabel: T('cognition.activity_views', '活动视角'), value: processed ? 'done' : 'attention', options: viewOptions })}</div><div class="ca-library-filter">${window.uiSelect({ id: 'ca-activity-kind-filter', ariaLabel: T('cognition.activity_filters', '建议类型'), value: activeFilter, options: typeOptions })}</div><div class="ca-library-refresh"><span class="note ca-activity-sync" ${failed ? 'role="alert"' : 'role="status"'}>${esc(S.loading ? T('cognition.activity_loading', '正在读取活动…') : failed ? T('cognition.activity_read_failed', '部分变化未能读取，请重试；不能据此判断没有待处理内容。') : T('cognition.activity_updated', '已更新'))}</span>${btn(T(failed ? 'common.retry' : 'common.refresh', failed ? '重试' : '刷新'), 'refresh', { small: true })}</div></div>
+      <div class="ca-library-filters" data-activity-selects ${showDrawer ? 'inert' : ''}><div class="ca-library-filter">${window.uiSelect({ id: 'ca-activity-view-filter', ariaLabel: T('cognition.activity_views', '活动视角'), value: processed ? 'done' : 'attention', options: viewOptions })}</div><div class="ca-library-filter">${window.uiSelect({ id: 'ca-activity-kind-filter', ariaLabel: T('cognition.activity_filters', '建议类型'), value: activeFilter, options: typeOptions })}</div>${!processed && (S.reviews || []).length ? `<div class="ca-library-filter">${btn(T('cognition.activity_review_skip_all', '全部不采纳'), 'activity-review-skip-all', { small: true })}</div>` : ''}<div class="ca-library-refresh"><span class="note ca-activity-sync" ${failed ? 'role="alert"' : 'role="status"'}>${esc(S.loading ? T('cognition.activity_loading', '正在读取活动…') : failed ? T('cognition.activity_read_failed', '部分变化未能读取，请重试；不能据此判断没有待处理内容。') : T('cognition.activity_updated', '已更新'))}</span>${btn(T(failed ? 'common.retry' : 'common.refresh', failed ? '重试' : '刷新'), 'refresh', { small: true })}</div></div>
       <div class="ca-activity-layout"><div class="ca-activity-list" ${showDrawer ? 'inert' : ''}><div class="ca-activity-table-wrap">${table}</div><div class="ca-activity-pagination"><span>${esc(T('cognition.activity_pagination', '每页 50 条 · 第 {start}–{end} 条 / 共 {total} 条（合并后）', { start: String(all.length ? page * ACTIVITY_PAGE_SIZE + 1 : 0), end: String(Math.min(all.length, (page + 1) * ACTIVITY_PAGE_SIZE)), total: incomplete ? T('cognition.activity_count_unknown', '待核对') : String(all.length) }))}</span><div>${btn(T('common.previous', '上一页'), 'activity-page-select', { id: String(page - 1), small: true, disabled: page === 0 })}<span>${page + 1} / ${pages}</span>${btn(T('common.next', '下一页'), 'activity-page-select', { id: String(page + 1), small: true, disabled: page + 1 >= pages })}</div></div></div>${detailHtml}</div>${showDrawer && !activityExpanded ? window.uiButton({ label: T('common.close', '关闭'), role: 'ghost', className: 'ca-activity-scrim', attrs: { 'data-act': 'activity-close', 'aria-label': T('common.close', '关闭'), tabindex: '-1' } }) : ''}</section>`;
   }
 
@@ -669,6 +669,39 @@
           el.removeAttribute('aria-busy');
           el.removeAttribute('disabled');
           await NS.alertUser(T('cognition.activity_review_failed', '复盘确认没有保存，请重试。'));
+        }
+        return true;
+      }
+      if (act === 'activity-review-skip-all') {
+        if (el.getAttribute('aria-busy') === 'true') return true;
+        const reviews = (S.reviews || []).slice();
+        if (!reviews.length) return true;
+        const confirmed = await NS.confirmUser(T('cognition.activity_review_skip_confirm',
+          '将这 {n} 条复盘标记为不进入演进？它们会从待确认列表移除，之后不再参与认知演进。',
+          { n: String(reviews.length) }));
+        if (!confirmed) return true;
+        el.setAttribute('aria-busy', 'true');
+        el.setAttribute('disabled', 'disabled');
+        try {
+          const result = await NS.api.call('kstar.review.pending.skip', {
+            episodeIds: reviews.map(item => item.episodeId),
+          });
+          const failedIds = new Set((Array.isArray(result?.failed) ? result.failed : [])
+            .map(row => String(row.episodeId)));
+          S.reviews = reviews.filter(item => failedIds.has(String(item.episodeId)));
+          if (activitySelection.startsWith('review:')
+            && !S.reviews.some(item => 'review:' + item.reviewId === activitySelection)) activitySelection = '';
+          const skipped = Number(result?.skipped) || 0;
+          NS.toast(failedIds.size
+            ? T('cognition.activity_review_skip_partial', '已标记 {n} 条不采纳，{m} 条未处理', {
+              n: String(skipped), m: String(failedIds.size),
+            })
+            : T('cognition.activity_review_skip_done', '已标记 {n} 条不采纳', { n: String(skipped) }));
+          NS.notify();
+        } catch (error) {
+          el.removeAttribute('aria-busy');
+          el.removeAttribute('disabled');
+          await NS.alertUser(T('cognition.activity_review_skip_failed', '批量处理没有保存，请重试。'));
         }
         return true;
       }

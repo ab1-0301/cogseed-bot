@@ -85,4 +85,17 @@ describe('pending kstar review queue', () => {
     expect(page.total).toBe(1);
     expect(page.reviews[0].reviewId).toContain('kse-queue-good');
   });
+
+  it('batch skip retires pending reviews and reports invalid ids', async () => {
+    const first = await seedReview('skip-a', { reviewState: 'inferred', reviewStatus: 'pending' });
+    const second = await seedReview('skip-b', { reviewState: 'inferred', reviewStatus: 'pending' });
+    const reviews = await import('../../../../src/main/features/kstar/review-service');
+    const { listPendingKstarReviews, skipPendingKstarReviews } = await import('../../../../src/main/features/kstar/kstar-review-queue');
+    const result = await skipPendingKstarReviews(UID, [first.review.episodeId, second.review.episodeId, 'kse-missing']);
+    expect(result.skipped).toBe(2);
+    expect(result.failed).toEqual([{ episodeId: 'kse-missing', error: 'not_pending' }]);
+    expect((await listPendingKstarReviews(UID)).total).toBe(0);
+    expect(await reviews.readKstarReview(UID, first.review.episodeId))
+      .toMatchObject({ reviewStatus: 'skipped', reviewState: 'unknown' });
+  });
 });
