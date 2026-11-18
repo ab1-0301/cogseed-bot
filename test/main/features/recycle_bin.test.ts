@@ -78,6 +78,59 @@ afterEach(() => {
 });
 
 describe('global recycle bin', () => {
+  it('enriches legacy titles from snapshots without rewriting them or changing restore/delete', async () => {
+    const paths = await import('../../../src/main/paths');
+    const recycle = await import('../../../src/main/features/recycle_bin');
+    const snapshots = new Map<string, string>();
+    async function legacy(id: string, rel: string, body?: string, metadata?: object) {
+      const dir = path.join(paths.userRecycleDir(UID), id);
+      const file = path.join(dir, 'files', rel.slice('cloud/'.length));
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      if (body !== undefined) await fsp.writeFile(file, body);
+      const raw = JSON.stringify({ id, source: 'app', created_at_ms: 1,
+        items: [{ path: rel, size: body?.length || 0 }], metadata });
+      await fsp.writeFile(path.join(dir, 'batch.json'), raw);
+      snapshots.set(id, raw);
+    }
+    const rel = 'cloud/chats/legacy-chat.jsonl';
+    const body = JSON.stringify({ role: 'user', content: 'Plan the autumn release' }) + '\n';
+    await legacy('legacy-chat', rel, body);
+    await legacy('metadata-chat', 'cloud/chats/meta-chat.jsonl', undefined,
+      { chat_index_rows: [{ conversation_id: 'meta-chat', title: 'Saved conversation title' }] });
+    await legacy('task-a', 'cloud/auto_tasks/task-a/config.json', '{"title":"Morning report"}');
+    await legacy('task-b', 'cloud/auto_tasks/task-b/config.json', '{"title":"Weekly review"}');
+    await legacy('missing-task', 'cloud/auto_tasks/missing/config.json');
+    const live = path.join(paths.userCloudRoot(UID), 'auto_tasks/missing/config.json');
+    await fsp.mkdir(path.dirname(live), { recursive: true });
+    await fsp.writeFile(live, '{"title":"UNRELATED new live content"}');
+    await legacy('broken-task', 'cloud/auto_tasks/broken/config.json', '{bad json');
+    if (process.platform !== 'win32') {
+      await legacy('linked-task', 'cloud/auto_tasks/linked/config.json');
+      await fsp.symlink(live, path.join(paths.userRecycleDir(UID), 'linked-task/files/auto_tasks/linked/config.json'));
+    }
+    const batches = await recycle.listRecycleBatches(UID);
+    const title = (id: string) => batches.find((b) => b.id === id)?.display_items?.[0]?.title;
+    expect(title('legacy-chat')).toBe('Plan the autumn release');
+    expect(title('metadata-chat')).toBe('Saved conversation title');
+    expect(title('task-a')).toBe('Morning report');
+    expect(title('task-b')).toBe('Weekly review');
+    expect(title('missing-task')).toBe('missing');
+    expect(title('broken-task')).toBe('broken');
+    if (process.platform !== 'win32') expect(title('linked-task')).toBe('linked');
+    await recycle.listRecycleBatches(UID);
+    for (const [id, raw] of snapshots) {
+      expect(await fsp.readFile(path.join(paths.userRecycleDir(UID), id, 'batch.json'), 'utf8')).toBe(raw);
+    }
+    const restored = await recycle.restoreRecycleBatch(UID, 'legacy-chat');
+    expect(restored.restored_paths).toEqual([rel]);
+    expect(restored.failed_paths).toEqual([]);
+    expect(await fsp.readFile(path.join(paths.userCloudRoot(UID), 'chats/legacy-chat.jsonl'), 'utf8')).toBe(body);
+    await recycle.deleteRecycleBatch(UID, 'task-a');
+    expect(fs.existsSync(path.join(paths.userRecycleDir(UID), 'task-a'))).toBe(false);
+    expect(fs.existsSync(path.join(paths.userRecycleDir(UID), 'task-b'))).toBe(true);
+    expect(await fsp.readFile(live, 'utf8')).toContain('UNRELATED');
+  });
+
   it('archives app-deleted conversations with project membership, attachments, and sessions', async () => {
     const paths = await import('../../../src/main/paths');
     const {
