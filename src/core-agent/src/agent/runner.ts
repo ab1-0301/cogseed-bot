@@ -1,3 +1,4 @@
+import { isToolExecutionUnconfirmed, TOOL_EXECUTION_UNCONFIRMED_CODE, TOOL_EXECUTION_UNCONFIRMED_MESSAGE } from "../shared/tool-execution.js";
 import { createHash } from "node:crypto";
 import type { Message, MessageContent, Usage } from "../shared/types.js";
 import { isValidTokenCount } from "../shared/types.js";
@@ -686,6 +687,7 @@ function completedWorkStatusForOutcome(
   if (outcome.aborted) return "aborted";
   if (outcome.stalled) return "stalled";
   if (outcome.skipped) return "skipped";
+  if (isToolExecutionUnconfirmed(outcome.result.execution)) return "unknown";
   if (outcome.err || outcome.result.isError) return "failed";
   return "succeeded";
 }
@@ -1741,6 +1743,7 @@ export class AgentRunner {
         // tool calls after that terminal call in the same assistant turn, we
         // commit synthetic skipped results for them so the tool_use/tool_result
         // invariant stays valid without executing stale side effects.
+        let unknownOutcome = false;
         let endTurnRequested = false;
         let finalizeRequested = false;
         const budgetSkippedToolNames: string[] = [];
@@ -1754,7 +1757,7 @@ export class AgentRunner {
         const terminalSkipMessage = "A prior terminal tool ended this turn before this tool could run.";
         const deferredToolImages: Array<{ toolUseId: string; images: NonNullable<ToolResult["images"]> }> = [];
         const commitToolResult = (call: ToolUseCall, toolResult: ToolResult) => {
-          this.session.addToolResult(call.id, toolResult.content, undefined, toolResult.isError);
+          this.session.addToolResult(call.id, toolResult.content, undefined, toolResult.isError, toolResult.execution);
           // Keep the producing call id with the deferred images: flushing
           // them bare loses which tool_use they answer, and the session's image
           // externalization needs that attribution to replace exactly these images.
@@ -1835,6 +1838,7 @@ export class AgentRunner {
             }
             timings.toolMs += Math.max(0, Date.now() - sequentialToolStartedAt);
             const toolResult = outcome.result;
+            if (isToolExecutionUnconfirmed(toolResult.execution)) unknownOutcome = true;
             commitToolResult(call, toolResult);
             recordCompletedToolWork(
               this.session,
@@ -1866,11 +1870,11 @@ export class AgentRunner {
               log.error(`Tool ${call.name} failed (${isTransient ? 'transient' : 'permanent'}): ${errMsg}`);
               if (isTransient) transientToolErrors++;
               else permanentToolErrors++;
-            } else if (toolResult.isError && !outcome.recoverable && !outcome.skipped) {
+            } else if (toolResult.isError && !isToolExecutionUnconfirmed(toolResult.execution) && !outcome.recoverable && !outcome.skipped) {
               permanentToolErrors++;
               log.warn(`Tool ${call.name} returned error: ${toolResult.content.slice(0, 150)}`);
             }
-            if (endTurnRequested || finalizeRequested) {
+            if (unknownOutcome || endTurnRequested || finalizeRequested) {
               terminalBatchIndex = batchIndex;
               break;
             }
@@ -1891,8 +1895,17 @@ export class AgentRunner {
           let pActive = 0;
           let pLaunched = 0;
           let pSettled = 0;
+          let parallelUnknown = false;
           const pPump = () => {
-            while (pActive < parallelCap && pLaunched < batch.length) pStart(batch[pLaunched++]);
+            while (pActive < parallelCap && pLaunched < batch.length) {
+              const call = batch[pLaunched++];
+              if (parallelUnknown) {
+                const result = { content: "A prior action has an unknown outcome. This tool was not executed.", isError: true };
+                pResults.set(call.id, { result, skipped: true });
+                pQueue.push({ type: "tool_end", id: call.id, name: call.name, result: result.content, isError: true, durationMs: 0 });
+                pSettled++;
+              } else pStart(call);
+            }
           };
           const pStart = (call: ToolUseCall) => {
             pActive++;
@@ -1927,6 +1940,7 @@ export class AgentRunner {
             })
               .then((outcome) => {
                 pResults.set(call.id, outcome);
+                if (isToolExecutionUnconfirmed(outcome.result.execution)) parallelUnknown = true;
               })
               .then(() => { pSettled++; pActive--; pBump(); pPump(); });
           };
@@ -1941,6 +1955,7 @@ export class AgentRunner {
           let parallelAborted = false;
           for (const call of batch) {
             const c = pResults.get(call.id)!;
+            if (isToolExecutionUnconfirmed(c.result.execution)) unknownOutcome = true;
             commitToolResult(call, c.result);
             recordCompletedToolWork(
               this.session,
@@ -1970,7 +1985,7 @@ export class AgentRunner {
               log.error(`Tool ${call.name} failed (${isTransient ? 'transient' : 'permanent'}): ${errMsg}`);
               if (isTransient) transientToolErrors++;
               else permanentToolErrors++;
-            } else if (c.result.isError && !c.recoverable && !c.skipped) {
+            } else if (c.result.isError && !isToolExecutionUnconfirmed(c.result.execution) && !c.recoverable && !c.skipped) {
               permanentToolErrors++;
               log.warn(`Tool ${call.name} returned error: ${c.result.content.slice(0, 150)}`);
             }
@@ -1979,14 +1994,16 @@ export class AgentRunner {
             flushDeferredToolImages();
             throw new Error("Run aborted");
           }
-          if (endTurnRequested || finalizeRequested) {
+          if (unknownOutcome || endTurnRequested || finalizeRequested) {
             terminalBatchIndex = batchIndex;
             break;
           }
         }
 
-        if ((endTurnRequested || finalizeRequested) && terminalBatchIndex >= 0) {
-          const skipMessage = finalizeRequested
+        if ((unknownOutcome || endTurnRequested || finalizeRequested) && terminalBatchIndex >= 0) {
+          const skipMessage = unknownOutcome
+            ? "A prior action has an unknown outcome. This tool was not executed; check external state before continuing."
+            : finalizeRequested
             ? "A prior terminal tool closed the execution loop before this tool could run; no further tools are available."
             : terminalSkipMessage;
           for (let i = terminalBatchIndex + 1; i < toolBatches.length; i++) {
@@ -2016,6 +2033,20 @@ export class AgentRunner {
         // contiguous. Providers represent tool-produced images as a later user
         // message, so append them only after every real or synthetic result.
         flushDeferredToolImages();
+
+        // Unknown is an incomplete execution boundary, never endTurn success or
+        // permission for a budget/finalization synthesis. Cancellation still wins.
+        if (unknownOutcome) {
+          params.signal?.throwIfAborted();
+          const final = this.errorResult(startTime, modelId, provider.id, {
+            kind: "tool_execution", code: TOOL_EXECUTION_UNCONFIRMED_CODE,
+            message: TOOL_EXECUTION_UNCONFIRMED_MESSAGE,
+          }, lastUsage, lastCallUsage, toolLoops, compactionCount, false, [...toolNamesSet],
+          [...skillsLoadedSet], transientToolErrors, permanentToolErrors, finalizedRunTimings(startTime, timings));
+          final.meta.terminationReason = "tool_execution_unknown";
+          yield { type: "done", result: final };
+          return;
+        }
 
         // The cap stops actual tool execution. One bounded, tool-free closure
         // may explain the receipts, but must not resume the agent loop.
@@ -3149,6 +3180,7 @@ async function runToolWithWatchdog(opts: {
       result: result.content,
       persistedOutput: result.persistedOutput,
       isError: result.isError,
+      ...(result.execution ? { execution: result.execution } : {}),
       ...(diagnostic || {}),
       durationMs: Math.max(0, Date.now() - startedAt),
     });
@@ -3197,9 +3229,15 @@ async function runToolWithWatchdog(opts: {
   const abortWait = waitForAbort(signal);
   let acceptingProgress = true;
   let atomicCommitStarted = false;
+  let actionDispatched = false;
   const toolCtx: ToolContext = {
     workingDir,
     signal: toolAbort.signal,
+    onDispatched: () => {
+      // A gate that outlives timeout/Stop cannot dispatch on late approval.
+      toolAbort.signal.throwIfAborted();
+      actionDispatched = true;
+    },
     beginAtomicCommit: () => {
       toolAbort.signal.throwIfAborted();
       atomicCommitStarted = true;
@@ -3262,7 +3300,17 @@ async function runToolWithWatchdog(opts: {
     acceptingProgress = false;
 
     if (raced === "tool_idle") {
+      if (signal?.aborted) return abortResult();
       toolAbort.abort();
+      if (actionDispatched) {
+        const result: ToolResult = {
+          content: `[${TOOL_EXECUTION_UNCONFIRMED_CODE}] ${TOOL_EXECUTION_UNCONFIRMED_MESSAGE}`,
+          isError: true,
+          execution: { outcome: "unknown", reasonCode: "runtime_tool_timeout" },
+        };
+        emitToolEnd(result, { errorCode: TOOL_EXECUTION_UNCONFIRMED_CODE, errorSeverity: "error" });
+        return { result };
+      }
       const result = { content: stalledToolMessage, isError: true };
       emitToolEnd(result, {
         errorCode: "tool_execution_stalled",
@@ -3294,6 +3342,17 @@ async function runToolWithWatchdog(opts: {
     // Cancellation wins even when a tool resolves/rejects in the same microtask,
     // except for an irreversible commit whose actual receipt must be retained.
     if (signal?.aborted && !atomicCommitStarted) return abortResult();
+    // Preserve machine-owned uncertainty before any ordinary failure breaker or
+    // result transformer can replace it, infer success, or request finalization.
+    if (isToolExecutionUnconfirmed(raced.result.execution)) {
+      const result: ToolResult = {
+        content: `[${TOOL_EXECUTION_UNCONFIRMED_CODE}] ${TOOL_EXECUTION_UNCONFIRMED_MESSAGE}`,
+        isError: true,
+        execution: { ...raced.result.execution },
+      };
+      emitToolEnd(result, { errorCode: TOOL_EXECUTION_UNCONFIRMED_CODE, errorSeverity: "error" });
+      return { result };
+    }
     let finalResult = executed && opts.afterExecute
       ? opts.afterExecute(tool, call.input, raced.result, toolCtx) : raced.result;
     if (transformResult) {

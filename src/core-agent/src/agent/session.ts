@@ -1,3 +1,4 @@
+import type { ToolExecutionUnconfirmed } from "../shared/tool-execution.js";
 import { createHash } from "node:crypto";
 import type { ImageContent, Message, MessageContent, Usage } from "../shared/types.js";
 import { isValidTokenCount } from "../shared/types.js";
@@ -127,7 +128,7 @@ export type ExecutionPlanUpdate = {
   replaceObjective?: boolean;
 };
 
-export type CompletedWorkStatus = "succeeded" | "failed" | "aborted" | "stalled" | "skipped";
+export type CompletedWorkStatus = "succeeded" | "failed" | "aborted" | "stalled" | "skipped" | "unknown";
 
 export type CompletedWorkInput = {
   toolCallId?: string;
@@ -622,8 +623,9 @@ export class Session {
     result: string,
     images?: ToolResultImage[],
     isError?: boolean,
+    execution?: ToolExecutionUnconfirmed,
   ): void {
-    this.addMessage("user", [{ type: "tool_result", toolUseId, content: result, isError }]);
+    this.addMessage("user", [{ type: "tool_result", toolUseId, content: result, isError, ...(execution ? { execution } : {}) }]);
     this.addToolImages(images, toolUseId);
   }
 
@@ -2187,6 +2189,7 @@ const COMPLETED_WORK_STATUSES = new Set<CompletedWorkStatus>([
   "aborted",
   "stalled",
   "skipped",
+  "unknown",
 ]);
 
 function normalizeCompletedWorkInput(raw: CompletedWorkInput): CompletedWorkInput | undefined {
@@ -2545,7 +2548,12 @@ function stripOldImages(messages: Message[]): Message[] {
     const content = includeImages
       ? [...msg.content]
       : msg.content.filter((c) => c.type !== "image");
-    if (content.length > 0) result.push({ role: msg.role, content });
+    const modelContent = content.map((block) => {
+      if (block.type !== "tool_result" || !block.execution) return block;
+      const { execution: _execution, ...providerBlock } = block;
+      return providerBlock;
+    });
+    if (modelContent.length > 0) result.push({ role: msg.role, content: modelContent });
   }
   return result;
 }

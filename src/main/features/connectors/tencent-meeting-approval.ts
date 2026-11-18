@@ -34,7 +34,7 @@ function unwrap(raw: unknown): { token?: string; preview?: Record<string, string
 
 export async function callApprovedTencentMeetingChange(
   userId: string, connection: Connection, name: string, input: Record<string, unknown>, signal?: AbortSignal,
-  beforeDispatch?: () => Promise<void>,
+  beforeDispatch?: () => Promise<void>, onDispatched?: () => void,
 ): Promise<unknown> {
   const { args } = normalizeAction(name, input);
   if (signal?.aborted) throw new Error('E_ACTION_APPROVAL_CANCELLED');
@@ -75,7 +75,7 @@ export async function callApprovedTencentMeetingChange(
     await beforeDispatch?.();
     if (signal?.aborted) throw new Error('E_ACTION_APPROVAL_CANCELLED');
     if (connection.isConnected === false) throw new Error('connector not connected');
-    const result = await dispatchWithUnconfirmedOutcome(() => connection.callTool('commit_meeting_change', { token: prepared.token }, { signal }));
+    const result = await dispatchWithUnconfirmedOutcome(() => connection.callTool('commit_meeting_change', { token: prepared.token }, { signal }), onDispatched);
     await record(approvalId, (result as { isError?: boolean })?.isError ? 'failed' : 'succeeded');
     return result;
   } catch (error) {

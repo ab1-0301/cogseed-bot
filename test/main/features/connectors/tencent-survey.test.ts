@@ -63,12 +63,15 @@ describe('Tencent Survey lifecycle', () => {
 it('keeps the survey early branch inside the final gate and preserves uncertainty without replay', async () => {
   m.list.mockResolvedValue([{ ...business, name: 'create_survey' }]);
   await connectTencentSurvey('alice');
+  const onDispatched = vi.fn(() => { expect(m.call).not.toHaveBeenCalled(); });
   const beforeDispatch = vi.fn(async () => { throw new Error('pre-dispatch denied'); });
-  await expect(callTencentSurvey('alice', 'create_survey', {}, undefined, beforeDispatch)).rejects.toThrow('pre-dispatch denied');
+  await expect(callTencentSurvey('alice', 'create_survey', {}, undefined, beforeDispatch, onDispatched)).rejects.toThrow('pre-dispatch denied');
   expect(m.call).not.toHaveBeenCalled();
+  expect(onDispatched).not.toHaveBeenCalled();
   m.call.mockRejectedValue(new Error('response lost after submission'));
-  await expect(callTencentSurvey('alice', 'create_survey', {})).rejects.toMatchObject({ name: 'ToolExecutionUnconfirmedError' });
+  await expect(callTencentSurvey('alice', 'create_survey', {}, undefined, undefined, onDispatched)).rejects.toMatchObject({ name: 'ToolExecutionUnconfirmedError' });
   expect(m.call).toHaveBeenCalledTimes(1);
+  expect(onDispatched).toHaveBeenCalledOnce();
 });
 
 it('preserves unknown even if post-dispatch status repair fails', async () => {

@@ -6,6 +6,8 @@
 export { loadConfig, createConfig, CoreAgentConfigSchema } from "./config/index.js";
 export type { CoreAgentConfig, AgentConfig, MemoryConfig, ProviderConfig, ModelConfig, EvolutionConfig } from "./config/index.js";
 
+export type { ToolExecutionUnconfirmed } from "./shared/tool-execution.js";
+
 // Shared types & utilities
 export type { Message, MessageContent, Usage, StopReason, StreamEvent } from "./shared/types.js";
 export {

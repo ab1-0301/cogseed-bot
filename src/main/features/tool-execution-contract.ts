@@ -24,6 +24,8 @@ export function isToolExecutionUnconfirmed(value: unknown): value is ToolExecuti
 /** Only wrap the actual dispatch, after authorization, connection and abort checks.
  * Resolved business errors are authoritative results and pass through unchanged.
  * Keep the original message/cause for existing provider status repair logic.
+ * The synchronous host acknowledgement runs immediately before the actual call.
+ * It may refuse a late dispatch; that refusal is still known not-executed.
  */
 export class ToolExecutionUnconfirmedError extends Error {
   constructor(cause: unknown) {
@@ -31,7 +33,8 @@ export class ToolExecutionUnconfirmedError extends Error {
     this.name = 'ToolExecutionUnconfirmedError';
   }
 }
-export async function dispatchWithUnconfirmedOutcome<T>(dispatch: () => Promise<T>): Promise<T> {
+export async function dispatchWithUnconfirmedOutcome<T>(dispatch: () => Promise<T>, onDispatched?: () => void): Promise<T> {
+  onDispatched?.();
   try { return await dispatch(); }
   catch (error) { throw new ToolExecutionUnconfirmedError(error); }
 }

@@ -102,7 +102,7 @@ export async function removeTencentSurvey(uid: string): Promise<boolean> {
   cancelTencentSurveyAuth(uid);
   return lock(uid).runExclusive(async () => { await close(uid); return registry.remove(uid, ID); });
 }
-export async function callTencentSurvey(uid: string, name: string, args: Record<string, unknown>, signal?: AbortSignal, beforeDispatch?: () => Promise<void>): Promise<unknown> {
+export async function callTencentSurvey(uid: string, name: string, args: Record<string, unknown>, signal?: AbortSignal, beforeDispatch?: () => Promise<void>, onDispatched?: () => void): Promise<unknown> {
   return lock(uid).runExclusive(async () => {
     signal?.throwIfAborted();
     let inst = registry.load(uid).connections[ID];
@@ -117,7 +117,7 @@ export async function callTencentSurvey(uid: string, name: string, args: Record<
     signal?.throwIfAborted();
     if (!conn.isConnected) throw surveyError('survey_not_connected');
     try {
-      const result = await dispatchWithUnconfirmedOutcome(() => conn.callTool(name, args, { signal })) as { isError?: boolean; content?: Array<{ text?: string }> };
+      const result = await dispatchWithUnconfirmedOutcome(() => conn.callTool(name, args, { signal }), onDispatched) as { isError?: boolean; content?: Array<{ text?: string }> };
       if (result.isError && errorCode(result.content?.map(c => c.text || '').join('\n')) === 'survey_reauthorize') throw surveyError('survey_reauthorize');
       return result; // Business errors keep their schema guidance; never retry non-idempotent writes.
     } catch (err) {

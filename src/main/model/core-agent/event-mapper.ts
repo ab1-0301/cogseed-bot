@@ -64,7 +64,7 @@ export interface AgentReadEventMetadata {
 }
 
 type AgentErrorMeta = {
-  kind: 'auth' | 'rate_limit' | 'context_overflow' | 'timeout' | 'provider_error';
+  kind: 'auth' | 'rate_limit' | 'context_overflow' | 'timeout' | 'provider_error' | 'tool_execution';
   code?: string;
 };
 
@@ -72,6 +72,9 @@ function modelFailureDetails(
   error: AgentErrorMeta,
   hasVisibleText: boolean,
 ): Pick<StreamEvent, 'failureKind' | 'failureCode' | 'failurePhase'> {
+  if (error.kind === 'tool_execution' && error.code === 'E_TOOL_EXECUTION_UNCONFIRMED') {
+    return { failureKind: 'runtime', failureCode: 'tool_execution_unknown', failurePhase: 'tool' };
+  }
   const code = String(error.code || '').trim().toUpperCase();
   let failureCode = 'provider_error';
   let failurePhase: NonNullable<StreamEvent['failurePhase']> = hasVisibleText ? 'model_text' : 'provider_wait';
@@ -512,6 +515,7 @@ export async function* mapCoreAgentEvents(
           id: ev.id,
           name: ev.name,
           isError: !!ev.isError,
+          ...(ev.execution ? { execution: ev.execution } : {}),
           result_preview: preview,
           ...(Number.isFinite(ev.durationMs) ? { duration_ms: Math.max(0, Math.round(ev.durationMs!)) } : {}),
           ...(ev.errorCode ? { errorCode: ev.errorCode } : {}),
@@ -627,7 +631,9 @@ export async function* mapCoreAgentEvents(
           };
         }
         if (result.meta.error) {
-          error = localizeKnownRunnerText(result.meta.error.message || 'unknown error');
+          error = result.meta.error.kind === 'tool_execution' && result.meta.error.code === 'E_TOOL_EXECUTION_UNCONFIRMED'
+            ? t('model.tool_execution_unknown')
+            : localizeKnownRunnerText(result.meta.error.message || 'unknown error');
           failureDetails = modelFailureDetails(result.meta.error, finalText.length > 0);
           // meta.error is `{kind, message}` — cause/stack live on the
           // ProviderError that runner.ts already logged via `log.warn(...)`

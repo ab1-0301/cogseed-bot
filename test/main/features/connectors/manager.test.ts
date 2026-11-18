@@ -393,6 +393,42 @@ describe('features/connectors/manager authorization recovery', () => {
     );
   });
 
+  it('acknowledges actual dispatch after discovery and a held final gate, immediately before transport', async () => {
+    const registry = await import('../../../../src/main/features/connectors/registry');
+    const manager = await import('../../../../src/main/features/connectors/manager');
+    await registry.upsert(TEST_UID, githubInstance());
+    let release!: () => void, entered!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const entry = new Promise<void>(resolve => { entered = resolve; });
+    const onDispatched = vi.fn(() => { expect(mocks.mcp.callTool).not.toHaveBeenCalled(); });
+    mocks.mcp.callTool = vi.fn(async () => { expect(onDispatched).toHaveBeenCalledOnce(); return { isError: true, content: 'known business denial' }; });
+    const pending = manager.callTool(TEST_UID, 'github', 'github_search_repositories', {}, {
+      beforeDispatch: async () => { entered(); await gate; }, onDispatched,
+    });
+    await entry;
+    expect(mocks.mcp.listTools).toHaveBeenCalledOnce();
+    expect(onDispatched).not.toHaveBeenCalled();
+    expect(mocks.mcp.callTool).not.toHaveBeenCalled();
+    release();
+    expect(await pending).toMatchObject({ isError: true });
+    expect(onDispatched).toHaveBeenCalledOnce();
+    expect(mocks.mcp.callTool).toHaveBeenCalledOnce();
+  });
+
+  it.each(['denied', 'aborted'])('does not acknowledge dispatch when the final gate is %s', async mode => {
+    const registry = await import('../../../../src/main/features/connectors/registry');
+    const manager = await import('../../../../src/main/features/connectors/manager');
+    await registry.upsert(TEST_UID, githubInstance());
+    const controller = new AbortController();
+    const onDispatched = vi.fn();
+    await expect(manager.callTool(TEST_UID, 'github', 'github_search_repositories', {}, {
+      signal: controller.signal, onDispatched,
+      beforeDispatch: async () => { if (mode === 'aborted') controller.abort(); else throw new Error('known denial'); },
+    })).rejects.toThrow();
+    expect(onDispatched).not.toHaveBeenCalled();
+    expect(mocks.mcp.callTool).not.toHaveBeenCalled();
+  });
+
   it('invalidates and degrades a live connection after a tool-call timeout', async () => {
     const registry = await import('../../../../src/main/features/connectors/registry');
     const manager = await import('../../../../src/main/features/connectors/manager');

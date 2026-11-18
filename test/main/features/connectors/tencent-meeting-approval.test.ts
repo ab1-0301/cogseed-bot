@@ -28,9 +28,11 @@ describe('Tencent Meeting human approval boundary', () => {
     let answer!: (value: unknown) => void;
     gate.request.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
     const args = { subject: '项目评审', start: '2026-10-10T10:00+08:00', end: '2026-10-10T11:00+08:00' };
-    const pending = callApprovedTencentMeetingChange('user', connection, 'create_meeting', args);
+    const onDispatched = vi.fn(() => { expect(execute).not.toHaveBeenCalled(); });
+    const pending = callApprovedTencentMeetingChange('user', connection, 'create_meeting', args, undefined, undefined, onDispatched);
     await vi.waitFor(() => expect(gate.request).toHaveBeenCalledOnce());
     expect(execute).not.toHaveBeenCalled();
+    expect(onDispatched).not.toHaveBeenCalled();
     const request = gate.request.mock.calls[0][0];
     expect(request.target).toContain('项目评审');
     expect(request.target).toContain(args.start);
@@ -39,6 +41,7 @@ describe('Tencent Meeting human approval boundary', () => {
     answer({ approved: true, requestId: 'approval-1' });
     await pending;
     expect(execute).toHaveBeenCalledOnce();
+    expect(onDispatched).toHaveBeenCalledOnce();
     expect(execute.mock.calls[0][0]).toContain('--subject=项目评审');
     expect(gate.record.mock.calls.map(([input]) => input.phase)).toEqual(['started', 'succeeded']);
     expect(connection.callTool.mock.calls.at(-1)?.[0]).toBe('discard_meeting_change');

@@ -1,3 +1,4 @@
+import type { ToolExecutionUnconfirmed } from "../shared/tool-execution.js";
 import type { ToolDefinition } from "../providers/base.js";
 import { createLogger } from "../shared/logger.js";
 
@@ -7,6 +8,11 @@ const log = createLogger("tool-definitions");
 export type ToolContext = {
   workingDir?: string;
   signal?: AbortSignal;
+  /** Host-only synchronous acknowledgement at the actual dispatch boundary,
+   * after approval/authorization and abort checks. Marks that an action may have
+   * begun, so idle timeout has an unknown outcome. Does not defer cancellation
+   * or wait for a receipt. Never call for preparation, discovery or approval. */
+  onDispatched?: () => void;
   /** Host-only handshake immediately before an irreversible atomic save.
    * Once called, cancellation waits for this tool's real result/receipt.
    * Preparation, approval and lock waits must remain cancellable. */
@@ -63,6 +69,8 @@ export type ToolResult = {
    *  even when the provider's tool_result channel doesn't accept images). */
   images?: ToolResultImage[];
   isError?: boolean;
+  /** Host-owned evidence, never copied from raw provider output. Stops incomplete. */
+  execution?: ToolExecutionUnconfirmed;
   /** Terminal tool: end the run after committing this result, WITHOUT a
    *  follow-up inference. The model's text streamed in the same round becomes
    *  the final reply; no synthesis call is made. Used for actions that are the

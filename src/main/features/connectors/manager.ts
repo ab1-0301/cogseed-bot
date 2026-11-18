@@ -1325,13 +1325,13 @@ export async function callTool(
   id: string,
   name: string,
   args: Record<string, unknown>,
-  opts: { signal?: AbortSignal; beforeDispatch?: () => Promise<void> } = {},
+  opts: { signal?: AbortSignal; beforeDispatch?: () => Promise<void>; onDispatched?: () => void } = {},
 ): Promise<unknown> {
   if (!uid) throw new Error('uid required');
   if (opts.signal?.aborted) throw _connectorCancelledError(opts.signal.reason);
   assertConnectorRuntimeEnabled(uid, id);
-  if (isEmailConnector(id)) return callEmail(uid, id, name, args, opts.signal, opts.beforeDispatch);
-  if (id === 'tencent-survey') return callTencentSurvey(uid, name, args, opts.signal, opts.beforeDispatch);
+  if (isEmailConnector(id)) return callEmail(uid, id, name, args, opts.signal, opts.beforeDispatch, opts.onDispatched);
+  if (id === 'tencent-survey') return callTencentSurvey(uid, name, args, opts.signal, opts.beforeDispatch, opts.onDispatched);
   if (id === 'tencent-meeting' && isTencentMeetingInternal(name)) throw new Error('Host-only meeting action');
   const inst = getInstance(uid, id);
   if (!inst) throw new Error('instance not found');
@@ -1393,10 +1393,10 @@ export async function callTool(
     if (opts.signal?.aborted) throw _connectorCancelledError(opts.signal.reason);
     if (!conn.isConnected) throw new Error('connector not connected');
     const result = id === 'tencent-meeting' && isTencentMeetingWrite(name)
-      ? await callApprovedTencentMeetingChange(uid, conn, name, args, opts.signal, opts.beforeDispatch)
+      ? await callApprovedTencentMeetingChange(uid, conn, name, args, opts.signal, opts.beforeDispatch, opts.onDispatched)
       : await dispatchWithUnconfirmedOutcome(() => opts.signal
         ? conn!.callTool(name, args, { signal: opts.signal })
-        : conn!.callTool(name, args));
+        : conn!.callTool(name, args), opts.onDispatched);
     log.info('connector tool call completed', {
       id,
       tool: name,

@@ -96,10 +96,13 @@ describe('mailbox credential lifecycle', () => {
 it('keeps the email early branch inside the final gate and preserves post-dispatch uncertainty', async () => {
   const auth = await import('../../../../src/main/features/connectors/email-auth');
   await auth.connectEmail('u', 'email-qq', 'p@qq.com', 'fixture');
+  const onDispatched = vi.fn(() => { expect(state.calls).toEqual([]); });
   const beforeDispatch = vi.fn(async () => { throw new Error('pre-dispatch denied'); });
-  await expect(auth.callEmail('u', 'email-qq', 'search_messages', {}, undefined, beforeDispatch)).rejects.toThrow('pre-dispatch denied');
+  await expect(auth.callEmail('u', 'email-qq', 'search_messages', {}, undefined, beforeDispatch, onDispatched)).rejects.toThrow('pre-dispatch denied');
   expect(state.calls).toEqual([]);
+  expect(onDispatched).not.toHaveBeenCalled();
   state.loseResponse = true;
-  await expect(auth.callEmail('u', 'email-qq', 'search_messages', {})).rejects.toMatchObject({ name: 'ToolExecutionUnconfirmedError' });
+  await expect(auth.callEmail('u', 'email-qq', 'search_messages', {}, undefined, undefined, onDispatched)).rejects.toMatchObject({ name: 'ToolExecutionUnconfirmedError' });
   expect(state.calls).toHaveLength(1);
+  expect(onDispatched).toHaveBeenCalledOnce();
 });

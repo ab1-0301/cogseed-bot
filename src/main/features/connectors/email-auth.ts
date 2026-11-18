@@ -117,7 +117,7 @@ export async function refreshEmail(uid: string, id: string): Promise<ConnectorIn
 export async function removeEmail(uid: string, id: string): Promise<boolean> {
   return mutex(uid, id).runExclusive(async () => { await close(uid, id); return registry.remove(uid, id); });
 }
-export async function callEmail(uid: string, id: string, name: string, args: Record<string, unknown>, signal?: AbortSignal, beforeDispatch?: () => Promise<void>): Promise<unknown> {
+export async function callEmail(uid: string, id: string, name: string, args: Record<string, unknown>, signal?: AbortSignal, beforeDispatch?: () => Promise<void>, onDispatched?: () => void): Promise<unknown> {
   return mutex(uid, id).runExclusive(async () => {
     if (signal?.aborted) throw new Error('email_cancelled');
     let inst = registry.load(uid).connections[id];
@@ -131,7 +131,7 @@ export async function callEmail(uid: string, id: string, name: string, args: Rec
     signal?.throwIfAborted();
     if (!conn.isConnected) throw new Error('email_not_connected');
     try {
-      const result = await dispatchWithUnconfirmedOutcome(() => conn.callTool(name, args, { signal })) as { isError?: boolean; content?: Array<{ text?: string }> };
+      const result = await dispatchWithUnconfirmedOutcome(() => conn.callTool(name, args, { signal }), onDispatched) as { isError?: boolean; content?: Array<{ text?: string }> };
       if (result.isError) {
         const code = emailErrorCode(result.content?.[0]?.text);
         if (['email_connection_failed', 'email_auth_failed', 'email_tls_failed'].includes(code)) throw new Error(code);

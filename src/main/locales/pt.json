@@ -189,6 +189,7 @@
   "model.retrying_n": "Tentativa de repetição {attempt}",
   "model.run_aborted": "Execução abortada",
   "model.timeout_fallback": "O modelo {provider} não começou a responder a tempo. Alternando para um modelo de fallback para que a tarefa continue.",
+  "model.tool_execution_unknown": "O resultado da ação não foi confirmado. Verifique o estado externo antes de repetir a ação; não tente novamente automaticamente.",
   "model.tool_loop_limit_reached": "(Limite de rodadas do loop de ferramentas atingido)",
   "notification.task.completed.body": "Abra o aplicativo para ver os detalhes.",
   "notification.task.completed.title": "Status da tarefa atualizado",
