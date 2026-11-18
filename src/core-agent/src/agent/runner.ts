@@ -1,3 +1,4 @@
+import { FileReadProgress } from "./file-read-progress.js";
 import { isToolExecutionUnconfirmed, TOOL_EXECUTION_UNCONFIRMED_CODE, TOOL_EXECUTION_UNCONFIRMED_MESSAGE } from "../shared/tool-execution.js";
 import { createHash } from "node:crypto";
 import type { Message, MessageContent, Usage } from "../shared/types.js";
@@ -271,7 +272,7 @@ export const NEAR_DUP_LOOP_HARD = 12;
  *  call repeated. A model that searches with a different tool each time never
  *  repeats a signature, so it can spin until `max_tool_rounds` with nothing
  *  produced — the observed P2-1 failure (55–61 calls, zero `write_file`). This
- *  tier counts CONSECUTIVE read-only calls and resets on any producing call. */
+ *  tier counts reads without verified new file coverage; producing calls remain barriers. */
 export const READ_ONLY_STREAK_WARN = 12;
 export const READ_ONLY_STREAK_HARD = 20;
 
@@ -1031,6 +1032,7 @@ export class AgentRunner {
     let loopSig: string | null = null;
     let loopRepeat = 0;
     let loopWarnedForStreak = false;
+    const fileReadProgress = new FileReadProgress();
     let readOnlyStreak = 0;
     let readOnlyWarnedForStreak = false;
     let pendingLoopNudge: string | null = null;
@@ -1559,26 +1561,6 @@ export class AgentRunner {
         const streakCalls = toolCallBudget
           ? toolCalls.slice(0, Math.max(0, toolCallBudget.limit - toolCallBudget.executed)) : toolCalls;
         for (const call of streakCalls as ReadonlyArray<{ name: string; input: unknown }>) {
-          // Cross-tool thrash tier: unknown/write calls are barriers.
-          if (READ_ONLY_TOOLS.has(call.name) || (call.name === "bash" && isConservativeShellRead(call.input))) {
-            readOnlyStreak += 1;
-          } else {
-            readOnlyStreak = 0;
-            readOnlyWarnedForStreak = false;
-          }
-          if (readOnlyStreak >= READ_ONLY_STREAK_HARD) {
-            loopHardTripped = true;
-            break;
-          }
-          if (readOnlyStreak >= READ_ONLY_STREAK_WARN && !readOnlyWarnedForStreak) {
-            readOnlyWarnedForStreak = true;
-            if (!pendingLoopNudge) {
-              pendingLoopNudge =
-                `You have made ${readOnlyStreak} consecutive read/search calls without producing anything. `
-                + `This is not making progress. Produce the result now from what you already have `
-                + `(write the file or answer), or stop and say exactly what is missing.`;
-            }
-          }
           const sig = toolCallSignature(call);
           if (sig === loopSig) {
             loopRepeat += 1;
@@ -1624,44 +1606,21 @@ export class AgentRunner {
           }
         }
         if (loopHardTripped) {
-          const readOnlyHardStop = readOnlyStreak >= READ_ONLY_STREAK_HARD;
           const nearDuplicateHardStop = normRepeat >= NEAR_DUP_LOOP_HARD && loopRepeat < LOOP_HARD;
-          log.warn(readOnlyHardStop
-            ? `loop_detection: ${readOnlyStreak} consecutive read/search calls — stopping run`
-            : nearDuplicateHardStop
+          log.warn(nearDuplicateHardStop
             ? `loop_detection: effectively identical tool call repeated ${NEAR_DUP_LOOP_HARD}x — stopping run`
             : `loop_detection: identical tool call repeated ${LOOP_HARD}x — stopping run`);
-          let readOnlyBoundary: string | undefined;
-          if (readOnlyHardStop) {
-            const skippedMessage = "Read/search streak limit reached before this call could run. No execution occurred.";
-            for (const call of toolCalls as ReadonlyArray<ToolUseCall>) {
-              yield { type: "tool_start", id: call.id, name: call.name, input: call.input };
-              this.session.addToolResult(call.id, skippedMessage, undefined, true);
-              recordCompletedToolWork(this.session, call, { content: skippedMessage, isError: true }, "skipped", compactionCount);
-              yield { type: "tool_end", id: call.id, name: call.name, result: skippedMessage, isError: true, errorCode: "E_READ_ONLY_STREAK_LIMIT", durationMs: 0 };
-            }
-            readOnlyBoundary = buildToolLoopLimitFallback({
-              maxToolLoops, toolLoops,
-              stopMessage: `Stopped before executing this batch: ${readOnlyStreak} consecutive read/search calls were proposed without producing a result.`,
-              toolNames: [...toolNamesSet], recentObservations: recentToolObservations,
-              skippedToolNames: (toolCalls as ReadonlyArray<ToolUseCall>).map((call) => call.name),
-              turnText,
-            });
-            this.session.addAssistantMessage([{ type: "text", text: readOnlyBoundary }]);
-            yield { type: "text_delta", text: readOnlyBoundary };
-          }
           const final: AgentRunResult = {
-            text: readOnlyBoundary || turnText || (nearDuplicateHardStop
+            text: turnText || (nearDuplicateHardStop
               ? "(Stopped: effectively the same tool call was repeated too many times without progress.)"
               : "(Stopped: the same tool call was repeated too many times without progress.)"),
-            content: readOnlyBoundary ? [{ type: "text", text: readOnlyBoundary }] : result.content,
+            content: result.content,
             meta: {
               durationMs: Date.now() - startTime,
               model: result.model,
               ...(result.reportedModel ? { reportedModel: result.reportedModel } : {}),
               provider: provider.id,
-              stopReason: readOnlyBoundary ? "end_turn" : result.stopReason,
-              ...(readOnlyHardStop ? { terminationReason: "read_only_limit" as const } : {}),
+              stopReason: result.stopReason,
               usage: lastUsage,
               ...(lastCallUsage ? { lastCallUsage } : {}),
               toolLoops,
@@ -1747,6 +1706,9 @@ export class AgentRunner {
         let endTurnRequested = false;
         let finalizeRequested = false;
         const budgetSkippedToolNames: string[] = [];
+        const readOnlySkippedToolNames: string[] = [];
+        const isReadOnlyCall = (call: ToolUseCall) => READ_ONLY_TOOLS.has(call.name)
+          || (call.name === "bash" && isConservativeShellRead(call.input));
         const recordCappedToolEntry = (call: ToolUseCall) => {
           toolNamesSet.add(call.name);
           if (call.name === "skill_manage" && call.input?.action === "read" && typeof call.input.id === "string") {
@@ -1758,6 +1720,19 @@ export class AgentRunner {
         const deferredToolImages: Array<{ toolUseId: string; images: NonNullable<ToolResult["images"]> }> = [];
         const commitToolResult = (call: ToolUseCall, toolResult: ToolResult) => {
           this.session.addToolResult(call.id, toolResult.content, undefined, toolResult.isError, toolResult.execution);
+          // Only actual intact host-observed ranges buy progress, after all
+          // result policies. Commit in declared order, never completion order.
+          if (!isReadOnlyCall(call) || (call.name === "read_file" && fileReadProgress.observe(toolResult))) {
+            readOnlyStreak = 0;
+            readOnlyWarnedForStreak = false;
+          } else {
+            readOnlyStreak++;
+            if (readOnlyStreak >= READ_ONLY_STREAK_WARN && !readOnlyWarnedForStreak) {
+              readOnlyWarnedForStreak = true;
+              pendingLoopNudge ??= `You have made ${readOnlyStreak} consecutive read/search calls without verified new file coverage. `
+                + "Produce the result from what you have (write the file or answer), or stop and say exactly what is missing.";
+            }
+          }
           // Keep the producing call id with the deferred images: flushing
           // them bare loses which tool_use they answer, and the session's image
           // externalization needs that attribution to replace exactly these images.
@@ -1771,6 +1746,26 @@ export class AgentRunner {
 
         for (let batchIndex = 0; batchIndex < toolBatches.length; batchIndex++) {
           const batch = toolBatches[batchIndex];
+          // Reserve only the remaining no-progress allowance. A large parallel
+          // batch must first deliver evidence before more reads are admitted.
+          // Keep the existing 20th-call pre-execution boundary and barriers.
+          if (readOnlyStreak + 1 >= READ_ONLY_STREAK_HARD && isReadOnlyCall(batch[0])
+              && (!toolCallBudget || toolCallBudget.executed < toolCallBudget.limit)) {
+            const skippedMessage = "Read/search streak limit reached before this call could run. No execution occurred.";
+            for (const skippedBatch of toolBatches.slice(batchIndex)) {
+              for (const call of skippedBatch) {
+                readOnlySkippedToolNames.push(call.name);
+                yield { type: "tool_start", id: call.id, name: call.name, input: call.input };
+                this.session.addToolResult(call.id, skippedMessage, undefined, true);
+                recordCompletedToolWork(this.session, call, { content: skippedMessage, isError: true }, "skipped", compactionCount);
+                yield { type: "tool_end", id: call.id, name: call.name, result: skippedMessage, isError: true,
+                  errorCode: "E_READ_ONLY_STREAK_LIMIT", durationMs: 0 };
+              }
+            }
+            break;
+          }
+          const allowance = Math.max(1, READ_ONLY_STREAK_HARD - 1 - readOnlyStreak);
+          if (batch.length > allowance) toolBatches.splice(batchIndex + 1, 0, batch.splice(allowance));
           if (batch.length === 1) {
             // ── Sequential: one tool (unchanged per-call behavior) ──
             const call = batch[0];
@@ -2045,6 +2040,33 @@ export class AgentRunner {
           [...skillsLoadedSet], transientToolErrors, permanentToolErrors, finalizedRunTimings(startTime, timings));
           final.meta.terminationReason = "tool_execution_unknown";
           yield { type: "done", result: final };
+          return;
+        }
+
+        if (readOnlySkippedToolNames.length) {
+          params.signal?.throwIfAborted();
+          const text = buildToolLoopLimitFallback({
+            maxToolLoops, toolLoops,
+            stopMessage: `Stopped before executing further calls: ${readOnlyStreak + 1} consecutive read/search calls without verified new file coverage.`,
+            toolNames: [...toolNamesSet], recentObservations: recentToolObservations,
+            skippedToolNames: readOnlySkippedToolNames, turnText,
+          });
+          this.session.addAssistantMessage([{ type: "text", text }]);
+          this.session.completeActiveTurn();
+          yield { type: "text_delta", text };
+          yield { type: "done", result: {
+            text, content: [{ type: "text", text }],
+            meta: {
+              durationMs: Date.now() - startTime, model: result.model, provider: provider.id,
+              ...(result.reportedModel ? { reportedModel: result.reportedModel } : {}),
+              stopReason: "end_turn", terminationReason: "read_only_limit",
+              usage: lastUsage, ...(lastCallUsage ? { lastCallUsage } : {}),
+              toolLoops, compactionCount, timings: finalizedRunTimings(startTime, timings),
+              toolNames: [...toolNamesSet], skillsLoaded: [...skillsLoadedSet],
+              transientToolErrors: transientToolErrors || undefined,
+              permanentToolErrors: permanentToolErrors || undefined,
+            },
+          } };
           return;
         }
 
@@ -3353,6 +3375,12 @@ async function runToolWithWatchdog(opts: {
       emitToolEnd(result, { errorCode: TOOL_EXECUTION_UNCONFIRMED_CODE, errorSeverity: "error" });
       return { result };
     }
+    // Snapshot primitives BEFORE either result policy, including in-place
+    // mutations. A persisted preview or rewritten body proves no full range.
+    const readContent = raced.result.content;
+    const readEvidence = !raced.result.isError && !raced.result.persistedOutput
+      && !raced.result.streamedOutput && !raced.result.execution && raced.result.fileRead
+      ? { ...raced.result.fileRead } : undefined;
     let finalResult = executed && opts.afterExecute
       ? opts.afterExecute(tool, call.input, raced.result, toolCtx) : raced.result;
     if (transformResult) {
@@ -3370,6 +3398,12 @@ async function runToolWithWatchdog(opts: {
         return { result, err: transformError };
       }
     }
+    finalResult = {
+      ...finalResult,
+      fileRead: executed && !finalResult.isError
+        && !finalResult.persistedOutput && !finalResult.streamedOutput && !finalResult.execution
+        && finalResult.content === readContent ? readEvidence : undefined,
+    };
     emitToolEnd(finalResult);
     return { result: finalResult };
   } catch (err) {

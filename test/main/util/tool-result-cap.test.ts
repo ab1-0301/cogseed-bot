@@ -62,6 +62,24 @@ describe('wrapToolWithCap', () => {
   beforeEach(() => { dir = makeTmpDir(); });
   afterEach(() => cleanup(dir));
 
+  it.each(['per-result', 'round', 'failure'] as const)('marks %s previews as incomplete delivery despite producer whole-file headers', mode => {
+    const content = '<file covered="0-10000" eof="true" complete="true">\n' + 'x'.repeat(10_000) + '\n</file>';
+    const original: ToolResult = { content, fileRead: {
+      sourceId: '/source', sourceHash: `sha256:${'a'.repeat(64)}`, totalChars: 10000, charStart: 0, charEnd: 10000,
+    } };
+    const toolResultsDir = mode === 'failure' ? path.join(dir, 'blocked') : dir;
+    if (mode === 'failure') fs.writeFileSync(toolResultsDir, 'not a directory');
+    const state = mode === 'round' ? { [TOOL_RESULT_INLINE_LEDGER_STATE_KEY]: { initialTokens: 1, remainingTokens: 0 } } : {};
+    const capped = capToolResult('read_file', original, { state }, { maxInlineTokens: mode === 'round' ? 8000 : 1000, toolResultsDir });
+    expect(capped.fileRead).toBeUndefined();
+    expect(capped.content).toContain('Preview only: embedded ranges, EOF and completeness describe the producer output, not delivered coverage.');
+    if (mode !== 'failure') {
+      expect(capped.content).toContain('delivery="preview" complete="false"');
+      expect(fs.readFileSync(capped.persistedOutput!.path, 'utf8')).toBe(content);
+    }
+    expect(original.fileRead).toBeDefined();
+  });
+
   it('passes through a result within budget', async () => {
     const tool = wrapToolWithCap(stubTool('bash', { content: 'short output' }), {
       maxInlineTokens: 100,

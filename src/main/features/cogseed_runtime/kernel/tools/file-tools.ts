@@ -214,7 +214,7 @@ async function runReadFile(input: { path: string; charStart?: number; charEnd?: 
     const totalChars = slice.meta.totalChars ?? slice.content.length;
     const endLine = slice.startLine + Math.max(0, slice.content.split(/\r?\n/).length - 1);
     const content = [
-      `<runtime-file path="${escapeAttr(abs)}" kind="${escapeAttr(slice.meta.kind)}" total_chars="${totalChars}" covered="${slice.range.charStart}-${slice.range.charEnd}" lines="${slice.startLine}-${endLine}" freshness="${input.freshness === 'verify' ? 'verified' : 'snapshot_allowed'}">`,
+      `<runtime-file path="${escapeAttr(abs)}" kind="${escapeAttr(slice.meta.kind)}" total_chars="${totalChars}" covered="${slice.range.charStart}-${slice.range.charEnd}" lines="${slice.startLine}-${endLine}" eof="${slice.range.charEnd === totalChars}" complete="${slice.range.charStart === 0 && slice.range.charEnd === totalChars}"${slice.range.charEnd < totalChars ? ` next_char="${slice.range.charEnd}"` : ''} freshness="${input.freshness === 'verify' ? 'verified' : 'snapshot_allowed'}">`,
       lines,
       `</runtime-file>`,
     ].join('\n');

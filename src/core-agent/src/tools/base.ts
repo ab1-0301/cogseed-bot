@@ -48,9 +48,22 @@ export type ToolResultImage = {
   readonlyPath?: string;
 };
 
+/** Host-observed text snapshot, never derived from proposed offsets or model text.
+ * Offsets use JS UTF-16 characters, matching the file reader's slice operation.
+ * Candidate evidence only: policies must discard it if the body is not intact. */
+export type FileReadEvidence = {
+  sourceId: string;
+  sourceHash: string;
+  totalChars: number;
+  charStart: number;
+  charEnd: number;
+};
+
 /** Result returned from a tool execution. */
 export type ToolResult = {
   content: string;
+  /** Host-only actual read coverage; never serialized into model messages. */
+  fileRead?: FileReadEvidence;
   /** Host-only handoff for process output that was streamed to a session temp
    * file instead of being truncated at the in-memory capture threshold. The
    * final host result transformer must content-address/adopt this file before

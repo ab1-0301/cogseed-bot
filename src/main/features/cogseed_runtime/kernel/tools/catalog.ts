@@ -23,7 +23,7 @@ export const TOOL_CATALOG = Object.freeze<readonly RuntimeToolCatalogEntry[]>([
   },
   {
     name: 'read_file',
-    summary: 'Read a visible file or character slice from an explicit runtime root.',
+    summary: 'Read a visible file. Omit ranges for ordinary small text/Markdown (default: whole file). For large slices use next_char as the next start. eof means end reached; complete means whole file in this result.',
     kind: 'file',
     parameters: {
       type: 'object',

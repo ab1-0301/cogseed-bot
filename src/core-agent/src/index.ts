@@ -58,7 +58,7 @@ export type {
 export type { AgentRunParams, AgentRunResult, AgentRunMeta, AgentRunTimings, AgentRunEvent } from "./agent/index.js";
 
 // Tools
-export type { AgentTool, ToolContext, ToolResult, ToolResultImage } from "./tools/index.js";
+export type { AgentTool, ToolContext, ToolResult, ToolResultImage, FileReadEvidence } from "./tools/index.js";
 export { defineTool, toToolDefinition, getBuiltinTools, createExecutionPlanTool, runBuiltinWebSearch, WEB_SEARCH_DEFAULT_COUNT, WEB_SEARCH_MAX_COUNT } from "./tools/index.js";
 
 // Sandbox

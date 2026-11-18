@@ -59,6 +59,7 @@ export type ToolResultInlineLedger = {
 export const PERSIST_THRESHOLD = DEFAULT_INLINE_RESULT_TOKENS * 4;
 
 export const PERSISTED_PREVIEW_TOKENS = 600;
+const PREVIEW_DELIVERY_NOTICE = '[Preview only: embedded ranges, EOF and completeness describe the producer output, not delivered coverage.]';
 /** New refs retain the full SHA-256 digest. The reader still accepts legacy
  *  16-hex refs so existing persisted markers remain usable. */
 export const TOOL_RESULT_REF_HASH_HEX = 64;
@@ -109,6 +110,7 @@ export function capToolResult(
       });
       return {
         ...resultWithoutStreamPath,
+        fileRead: undefined,
         content: buildPersistedOutputMarkerFromPreview(
           persisted.path,
           toolName,
@@ -135,8 +137,9 @@ export function capToolResult(
       });
       return {
         ...resultWithoutStreamPath,
+        fileRead: undefined,
         content:
-          buildBoundedPreview(result.content, PERSISTED_PREVIEW_TOKENS) +
+          PREVIEW_DELIVERY_NOTICE + '\n' + buildBoundedPreview(result.content, PERSISTED_PREVIEW_TOKENS) +
           '\n\n[ERROR: streamed output adoption failed; the full output was not preserved. Retry with a narrower command or query.]',
         isError: true,
       };
@@ -166,6 +169,7 @@ export function capToolResult(
     });
     return {
       ...result,
+      fileRead: undefined,
       content: buildPersistedOutputMarker(absPath, toolName, content, result.isError),
       persistedOutput: {
         path: absPath,
@@ -182,8 +186,9 @@ export function capToolResult(
     });
     return {
       ...result,
+      fileRead: undefined,
       content:
-        buildBoundedPreview(content, PERSISTED_PREVIEW_TOKENS) +
+        PREVIEW_DELIVERY_NOTICE + '\n' + buildBoundedPreview(content, PERSISTED_PREVIEW_TOKENS) +
         '\n\n[ERROR: oversized output persistence failed; the full output was not preserved. Retry with a narrower command or query.]',
       isError: true,
     };
@@ -410,7 +415,7 @@ export function maybeSpillToolResult(opts: {
       error: logErrorRef(err),
     });
     return {
-      output: `${buildBoundedPreview(output, PERSISTED_PREVIEW_TOKENS)}\n\n[ERROR: oversized output spill failed; the full output was not preserved.]`,
+      output: `${PREVIEW_DELIVERY_NOTICE}\n${buildBoundedPreview(output, PERSISTED_PREVIEW_TOKENS)}\n\n[ERROR: oversized output spill failed; the full output was not preserved.]`,
     };
   }
 }
@@ -446,7 +451,8 @@ export function buildPersistedOutputMarkerFromPreview(
     ? '[WARNING: The producer exceeded its hard safety limit. The stored file is an incomplete prefix; do not treat it as a lossless full result.]\n'
     : '';
   return (
-    `<persisted-output ref="${escapeAttr(ref)}" tool="${escapeAttr(toolName)}" size="${meta.sizeChars}" estimated_tokens="${meta.estimatedTokens}" status="${meta.isError ? 'error' : 'success'}" source_truncated="${meta.sourceTruncated ? 'true' : 'false'}">\n` +
+    `<persisted-output ref="${escapeAttr(ref)}" tool="${escapeAttr(toolName)}" size="${meta.sizeChars}" estimated_tokens="${meta.estimatedTokens}" status="${meta.isError ? 'error' : 'success'}" source_truncated="${meta.sourceTruncated ? 'true' : 'false'}" delivery="preview" complete="false">\n` +
+    `${PREVIEW_DELIVERY_NOTICE}\n` +
     sourceWarning +
     `${body}\n` +
     `[Full content is stored under result ref ${ref}. Use tool_result_search(ref, query) first, or tool_result_read_chunk(ref, cursor, maxTokens) for an exact bounded slice. Do not use read_file on the stored path.]\n` +
