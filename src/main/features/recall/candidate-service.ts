@@ -481,8 +481,8 @@ export interface RecallOntologyKstarBinding {
  * candidate completion and all T/R/A changes are one authoritative commit. */
 export async function confirmRecallOntologyCandidate(userId: string, candidateId: string,
   options: { riskAcknowledged?: boolean; actor?: 'user' | 'system'; signal?: AbortSignal; kstar?: RecallOntologyKstarBinding } = {}): Promise<RecallOntologyCandidateConfirmation> {
-  if (options.actor === 'system' || options.kstar) {
-    throw new Error('KSTAR draft requires user confirmation; automatic ontology confirmation is retired');
+  if (options.actor === 'system' && !options.kstar) {
+    throw new Error('automatic ontology confirmation requires a bound task-time evolution source');
   }
   return confirmRecallOntologyCandidateWithGrant(userId, candidateId, options);
 }
@@ -493,8 +493,20 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
     let saved: RecallCandidateRecord | undefined;
     const preliminary = await readRecallCandidate(userId, candidateId);
     if (preliminary.proposalTarget !== 'ontology') throw new Error('candidate is not an ontology-only proposal');
+    if (options.actor === 'system' || options.kstar) {
+      const provenance = preliminary.kstarProvenance;
+      if (!provenance || provenance.approvalMode !== 'auto' || !options.kstar
+        || options.kstar.cardId !== provenance.cardId
+        || options.kstar.requirementId !== provenance.requirementId
+        || options.kstar.attempt !== provenance.attempt
+        || !preliminary.ontologyFormation
+        || options.kstar.commandId !== preliminary.ontologyFormation.commandId) {
+        throw new Error('KSTAR draft requires user confirmation; automatic approval is limited to task-time evolution');
+      }
+    }
     const draftProvenance = preliminary.kstarProvenance?.draftPendingReviewConfirmation === true
       ? preliminary.kstarProvenance : null;
+    const reviewActor = options.actor === 'system' ? 'system' : 'user';
     const stampDraftCard = async (status: 'applied' | 'no_change', failureCode?: string) => {
       if (!draftProvenance) return;
       try {
@@ -510,7 +522,7 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
       if (draftProvenance) {
         const { confirmKstarReviewForDraftApproval } = await import('../kstar/task-closure');
         for (const episodeId of draftProvenance.episodeIds) {
-          await confirmKstarReviewForDraftApproval(userId, episodeId, candidateId);
+          await confirmKstarReviewForDraftApproval(userId, episodeId, candidateId, reviewActor);
         }
       }
       await stampDraftCard('applied');
@@ -529,7 +541,7 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
       await verifyCandidateFormationForPromotion(userId, preliminary, { pendingDraftReview: true });
       const { confirmKstarReviewForDraftApproval } = await import('../kstar/task-closure');
       for (const episodeId of draftProvenance.episodeIds) {
-        await confirmKstarReviewForDraftApproval(userId, episodeId, candidateId);
+        await confirmKstarReviewForDraftApproval(userId, episodeId, candidateId, reviewActor);
       }
     }
     await verifyCandidateFormationForPromotion(userId, preliminary);
@@ -2826,7 +2838,9 @@ export async function assertSkillCandidatePublication(
 ): Promise<void> {
   assertCognitionCommitActive(userId);
   if (options.signal?.aborted) throw new Error('skill publication aborted');
-  if (options.actor !== 'user') throw new Error('SKILL publication requires exact user confirmation');
+  if (options.actor !== 'user'
+    && !(options.actor === 'system' && candidate.kstarProvenance?.approvalMode === 'auto'))
+    throw new Error('SKILL publication requires exact user confirmation');
   if (candidate.ownerId !== userId || !safeId(candidate.id)) throw new Error('invalid skill candidate owner');
   if (!['pending_review', 'observed', 'weak_observation'].includes(candidate.status)) throw new Error('skill candidate is terminal or paused');
   if (!Number.isFinite(Date.parse(candidate.expiresAt)) || Date.parse(candidate.expiresAt) <= Date.now()) throw new Error('skill candidate expired');

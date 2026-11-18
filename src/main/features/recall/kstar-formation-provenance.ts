@@ -45,6 +45,15 @@ export interface KstarFormationProvenance {
   /** Draft-mode evidence: the review is still pending, and promotion must
    * confirm it before any ontology commit. Never set for skill targets. */
   draftPendingReviewConfirmation?: true;
+  /** Task-time evolution commits without a user approval step; nightly never sets it. */
+  approvalMode?: 'auto';
+}
+
+/** Stable authorization epoch for task-time automatic evolution. Revocation is
+ * controlled by the background-learning switch, not by the nightly draft toggle. */
+export function kstarAutoGrantEpoch(userId: string): string {
+  const hash = createHash('sha256').update(`kstar-auto:${userId}`).digest('hex');
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`;
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -79,6 +88,8 @@ export function normalizeKstarFormationProvenance(value: unknown): KstarFormatio
   if (record.draftPendingReviewConfirmation !== undefined
     && (record.draftPendingReviewConfirmation !== true || record.target !== 'ontology'))
     throw new Error('malformed kstar provenance draft');
+  if (record.approvalMode !== undefined && record.approvalMode !== 'auto')
+    throw new Error('malformed kstar provenance approval mode');
   return {
     schemaVersion: 1,
     cardId: String(record.cardId),
@@ -92,6 +103,7 @@ export function normalizeKstarFormationProvenance(value: unknown): KstarFormatio
     ...(record.grantEpoch !== undefined ? { grantEpoch: record.grantEpoch as string } : {}),
     ...(record.cardFingerprint !== undefined ? { cardFingerprint: record.cardFingerprint as string } : {}),
     ...(record.draftPendingReviewConfirmation === true ? { draftPendingReviewConfirmation: true as const } : {}),
+    ...(record.approvalMode === 'auto' ? { approvalMode: 'auto' as const } : {}),
   };
 }
 
@@ -341,7 +353,8 @@ async function currentFormationSource(userId: string, proof: KstarFormationProve
     const review = await readKstarReview(userId, id);
     if (!review || review.episodeId !== id || !proof.reviewIds.includes(review.id) || !card.reviewIds.includes(review.id)
       || (!isKstarReviewEvolutionReady(review)
-        && !(proof.draftPendingReviewConfirmation === true && isKstarReviewDraftEligible(review))))
+        && !(proof.draftPendingReviewConfirmation === true && isKstarReviewDraftEligible(review))
+        && !(proof.approvalMode === 'auto' && isKstarReviewDraftEligible(review))))
       throw new Error('KSTAR review is not currently accepted and usable');
     foundReviews.add(review.id);
     episodes.push(episode); reviews.push(review); projections.push(projection);
@@ -406,24 +419,30 @@ async function currentFormationSource(userId: string, proof: KstarFormationProve
   const refs = normalizeCognitionSourceRefsForWrite(sourceRefs);
   const settings = await readRecallCaptureSettings(userId);
   const draftMode = proof.draftPendingReviewConfirmation === true;
-  if (mode === 'new_write' && !draftMode && (!settings.kstarDraftsEnabled || !settings.kstarDraftGrantEpoch)) throw new Error('KSTAR explicit draft grant unavailable');
+  const autoMode = proof.approvalMode === 'auto';
+  if (mode === 'new_write' && !draftMode && !autoMode && (!settings.kstarDraftsEnabled || !settings.kstarDraftGrantEpoch)) throw new Error('KSTAR explicit draft grant unavailable');
   const sourceRevision = digest({ requirement, task, episodes, reviews, projections,
     conversation: { id: requirement.conversationId, projectId, workspaceId: conversation.space_id, kind: conversation.kind },
     messages: messages.map(row => row.message), parents: [...parents.values()].sort((a, b) => a.id.localeCompare(b.id)), sources });
   return { card, requirement, episode: episodes[0], review: reviews[0], workspaceId, projectId, scopePolicy, sourceRefs: refs,
-    draftAuthorized: draftMode ? settings.enabled === true
-      : settings.kstarDraftsEnabled === true && !!settings.kstarDraftGrantEpoch,
-    provenance: { ...proof, sourceRevision, grantEpoch: settings.kstarDraftGrantEpoch } };
+    draftAuthorized: autoMode ? settings.enabled === true
+      : draftMode ? settings.enabled === true
+        : settings.kstarDraftsEnabled === true && !!settings.kstarDraftGrantEpoch,
+    provenance: { ...proof, sourceRevision,
+      grantEpoch: autoMode ? proof.grantEpoch || kstarAutoGrantEpoch(userId) : settings.kstarDraftGrantEpoch } };
 }
 
 /** Reuse the exact source/grant read under already-held source owners. This
  * verifies a Skill evolution's origin; it never grants permanent publication. */
 export async function assertKstarSkillEvolutionSourceCurrent(userId: string, proof: KstarFormationProvenance): Promise<void> {
   const normalized = normalizeKstarFormationProvenance(proof);
-  if (!normalized || normalized.target !== 'skill' || !normalized.sourceRevision || !normalized.grantEpoch)
+  if (!normalized || normalized.target !== 'skill'
+    || !normalized.sourceRevision || (!normalized.grantEpoch && normalized.approvalMode !== 'auto'))
     throw new Error('KSTAR evolution source binding missing');
   const current = await currentFormationSource(userId, normalized, 'receipt_read');
-  if (!current.draftAuthorized || current.provenance.grantEpoch !== normalized.grantEpoch)
+  const expectedEpoch = normalized.grantEpoch
+    || (normalized.approvalMode === 'auto' ? kstarAutoGrantEpoch(userId) : undefined);
+  if (!current.draftAuthorized || current.provenance.grantEpoch !== expectedEpoch)
     throw new Error('KSTAR draft grant changed or revoked');
   if (current.provenance.sourceRevision !== normalized.sourceRevision) throw new Error('KSTAR source revision changed');
   if (['blocked', 'superseded'].includes(current.card.status)) throw new Error('KSTAR evolution source is paused or blocked');
@@ -434,13 +453,14 @@ export async function assertKstarSkillEvolutionSourceCurrent(userId: string, pro
 export async function captureKstarFormationSource(userId: string, input: {
   cardId: string; episodeId: string; reviewId: string; target: KstarFormationProvenance['target'];
   expectedAttempt: number; expectedFingerprint?: string;
-}, options: { draftPendingReviewConfirmation?: true } = {}) {
+}, options: { draftPendingReviewConfirmation?: true; approvalMode?: 'auto' } = {}) {
   const card = await readEvolutionCard(userId, input.cardId);
   if (!card) throw new Error('KSTAR card unavailable');
   const proof = normalizeKstarFormationProvenance({ schemaVersion: 1, cardId: card.id, requirementId: card.requirementId,
     episodeIds: [input.episodeId], reviewIds: [input.reviewId], attempt: input.expectedAttempt, target: input.target,
     createdAt: new Date().toISOString(), cardFingerprint: input.expectedFingerprint,
-    ...(options.draftPendingReviewConfirmation === true ? { draftPendingReviewConfirmation: true } : {}) })!;
+    ...(options.draftPendingReviewConfirmation === true ? { draftPendingReviewConfirmation: true } : {}),
+    ...(options.approvalMode === 'auto' ? { approvalMode: 'auto' } : {}) })!;
   return withKstarFormationSourceLocks(userId, proof, () => currentFormationSource(userId, proof));
 }
 

@@ -119,7 +119,10 @@ export async function writeSkillFromCandidate(
   userId: string, candidate: RecallCandidateRecord,
   options: PromoteRecallCandidateOptions & { skillId?: string } = {},
 ): Promise<SkillFormationResult> {
-  if (options.actor !== 'user') throw new Error('SKILL publication requires exact user confirmation');
+  const autoEvolution = options.actor === 'system'
+    && candidate.kstarProvenance?.approvalMode === 'auto';
+  if (options.actor !== 'user' && !autoEvolution)
+    throw new Error('SKILL publication requires exact user confirmation');
   return withCognitionTransition(userId, async () => {
     const recovered = await withRecallCandidatePromotionLock(userId, () => recoverPublication(userId, candidate.id));
     if (recovered) return recovered;

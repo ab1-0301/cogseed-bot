@@ -44,6 +44,8 @@ export interface SkillEvolutionSignalOptions {
   selectedSource?: { episodeId: string; reviewId: string };
   /** Recovery can read existing proposals, never prepare, dispatch or stage. */
   receiptsOnly?: boolean;
+  /** Task-time evolution commits immediately; nightly drafts stay manual. */
+  approvalMode?: 'auto' | 'manual';
 }
 
 export function skillEvolutionInputId(card: KstarEvolutionCardRecord, skillId: string): string {
@@ -187,7 +189,8 @@ export async function proposeSkillEvolutionFromRetrospective(
         if (!receipt?.draft) {
           const review = selected;
           const captured = await captureKstarFormationSource(userId, { cardId: card.id, episodeId: review.episodeId,
-            reviewId: review.id, target: 'skill', expectedAttempt: card.attempts.length + 1, expectedFingerprint: card.fingerprint });
+            reviewId: review.id, target: 'skill', expectedAttempt: card.attempts.length + 1, expectedFingerprint: card.fingerprint },
+          { ...(options.approvalMode === 'auto' ? { approvalMode: 'auto' as const } : {}) });
           const prepared = await prepareSkillEvolution(userId, skillId, { kind: 'kstar', provenance: captured.provenance });
           await save({ preparedId: prepared.id, sourceRevision: captured.provenance.sourceRevision });
           const body = prepared.baseline.files.find(file => file.path === 'SKILL.md')!.content;
