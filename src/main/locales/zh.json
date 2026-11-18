@@ -129,6 +129,8 @@
   "dialog.choose_directory": "选择目录",
   "dialog.choose_skill_source_directory": "选择要导入的技能源目录",
   "dialogs.export_text.title": "保存到本地文件夹",
+  "dialogs.security_export.title": "导出安全检查记录",
+  "dialogs.security_export.filter": "安全检查报告",
   "dialogs.export_text.filter_text": "文本文件",
   "errors.agent_disabled": "本对话绑定的智能体已被禁用，请重新启用或换一个对话",
   "errors.builtin_agent_not_editable": "平台智能体不可通过对话编辑",

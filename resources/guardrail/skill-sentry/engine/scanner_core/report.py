@@ -35,7 +35,21 @@ from .rule_loader import DEFAULT_RULESET_VERSION, load_rules, ruleset_dir
 from .scoring import (classify_risk, compute_score_details, deployment_recommendation,
                       is_confirmed_critical, worst_recommendation)
 
-SCANNER_VERSION = "2.3.0"
+def _read_scanner_version() -> str:
+    """Read the version from ``engine/VERSION`` instead of a second literal.
+
+    The literal drifted through 2.4.0–2.4.2 (reports kept saying 2.3.0 while the
+    shipped VERSION, the pin and the UI all said otherwise), and a stale
+    ``scanner_version`` is a false statement about which build produced a
+    verdict. Falls back to the current release when the file is unreadable.
+    """
+    try:
+        return (Path(__file__).resolve().parent.parent / "VERSION").read_text("utf-8").strip() or "2.4.3"
+    except OSError:
+        return "2.4.3"
+
+
+SCANNER_VERSION = _read_scanner_version()
 SCHEMA_VERSION = "2.0.0"
 
 #: 类别 → 是否属于「攻击面」三分类之一（供 UI 的分布图使用）。

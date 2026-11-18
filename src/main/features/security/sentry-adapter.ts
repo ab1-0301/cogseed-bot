@@ -695,6 +695,20 @@ function readVersion(file: string, root: string = enginePath()): string {
 }
 
 /**
+ * The scanner build that would produce a verdict today (`engine/VERSION`).
+ *
+ * Used by receipt staleness: only a `blocked` receipt is re-examined when this
+ * changes, because a fixed false positive would otherwise keep the skill refused
+ * forever — the receipt hash still matches, so "re-check" reports "already
+ * current" while the engine that refuses it has moved on.
+ *
+ * Empty when unreadable; callers must read that as "unknown", never as "changed".
+ */
+export function currentScannerVersion(root: string = enginePath()): string {
+  return readVersion(path.join('engine', 'VERSION'), root);
+}
+
+/**
  * The ruleset the engine loads by default.
  *
  * Read from `engine/rulesets/CURRENT` rather than hardcoded. Before this, the

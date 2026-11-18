@@ -129,6 +129,8 @@
   "dialog.choose_directory": "Choose a directory",
   "dialog.choose_skill_source_directory": "Choose the skill source directory to import",
   "dialogs.export_text.title": "Save to local folder",
+  "dialogs.security_export.title": "Export security check",
+  "dialogs.security_export.filter": "Security report",
   "dialogs.export_text.filter_text": "Text file",
   "errors.agent_disabled": "The agent bound to this conversation is disabled — re-enable it or switch conversation.",
   "errors.builtin_agent_not_editable": "Marketplace agents cannot be edited through chat",
