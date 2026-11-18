@@ -100,15 +100,25 @@ describe('selectApplicableRulePointers', () => {
     expect(selectApplicableRulePointers('u1', '做工作量统计只要大纲').pointers).toHaveLength(0);
   });
 
-  it('falls back to a strong rule-name match when no conditions were recorded', () => {
+  it('falls back to rule name and body when no conditions were recorded', () => {
     store.doc = docOf(moduleRecord(), ruleRecord('name-rule', { name: '工作量统计口径' }));
     const selection = selectApplicableRulePointers('u1', WORKLOAD_TEXT);
     expect(selection.pointers).toHaveLength(1);
-    expect(selection.pointers[0].match).toBe('name');
+    expect(selection.pointers[0].match).toBe('content');
+  });
+
+  it('matches a conditionless rule whose body carries the applicability wording', () => {
+    store.doc = docOf(moduleRecord(), ruleRecord('body-rule', {
+      name: '外部口径',
+      requirement: '做工作量统计时，工时按「有效工作小时」计算。该规则适用于此后一切工作量与工时统计。',
+    }));
+    const selection = selectApplicableRulePointers('u1', WORKLOAD_TEXT);
+    expect(selection.pointers).toHaveLength(1);
+    expect(selection.pointers[0].match).toBe('content');
   });
 
   it('does not inject unconditioned rules whose name is unrelated', () => {
-    store.doc = docOf(moduleRecord(), ruleRecord('weekly-rule', { name: '周报规则' }));
+    store.doc = docOf(moduleRecord(), ruleRecord('weekly-rule', { name: '周报规则', requirement: '周报发给负责人' }));
     expect(selectApplicableRulePointers('u1', '随便聊聊').pointers).toHaveLength(0);
   });
 

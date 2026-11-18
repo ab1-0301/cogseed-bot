@@ -32,7 +32,7 @@ export interface RulePointer {
   moduleId: string;
   title: string;
   strength: OntologyRule['strength'];
-  match: 'condition' | 'name';
+  match: 'condition' | 'content';
   score: number;
   applicableWhen: string[];
   forbiddenWhen: string[];
@@ -77,10 +77,12 @@ function matchRule(
     }
     return best > 0 ? { match: 'condition', score: best } : undefined;
   }
-  const name = cleanText(rule.name);
-  if (normalizeOntologySearchText(name).length < MIN_TEXT_CHARS) return undefined;
-  const score = ontologySearchScore([turnText], name);
-  return score > 0 ? { match: 'name', score } : undefined;
+  // 真实创建链路可能只把适用范围写进正文，没有单独的条件字段；此时用
+  // 名称+正文做同口径匹配，避免规则在普通回合永远拿不到指针。
+  const content = cleanText(`${rule.name}\n${rule.conversationGuidance?.trim() || rule.requirement || ''}`, 4_000);
+  if (normalizeOntologySearchText(content).length < MIN_TEXT_CHARS) return undefined;
+  const score = ontologySearchScore([content], turnText);
+  return score > 0 ? { match: 'content', score } : undefined;
 }
 
 /** 纯同步选择：同步缓存读 + O(规则数) 字符串运算，不阻塞模型首派发。 */
