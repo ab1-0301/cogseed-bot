@@ -126,7 +126,9 @@ describe('IPC 通道登记一致性', () => {
       'skills.security.acceptances',
       'skills.security.accept',
       'skills.security.revoke',
-      'skills.security.export',
+      'skills.security.saveExport',
+      'skills.security.grantOverride',
+      'skills.security.revokeOverride',
       // Agent 安装前的依赖预览。
       // 与 installAgent 共用同一份依赖规划，不写本机。
       'marketplace.agentInstallPlan',

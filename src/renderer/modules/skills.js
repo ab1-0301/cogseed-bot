@@ -92,7 +92,7 @@ function _skillCardChipsHtml(s) {
   // has to be readable before the version/category chips.
   if (_isSkillWithheld(s)) {
     parts.unshift(
-      `<span class="skill-card-chip is-withheld" title="${escapeHtml(t('skills.security_withheld_hint'))}">`
+      `<span class="skill-card-chip is-withheld" title="${escapeHtml(_withheldHint(s))}">`
       + `${escapeHtml(t('skills.security_withheld'))}</span>`,
     );
   }
@@ -107,6 +107,36 @@ function _isHubSkillDisabled(s) {
  *  security-receipt check. Absent field = nothing to report (NOT "verified"). */
 function _isSkillWithheld(s) {
   return !!(s && s.security && s.security.status === 'withheld');
+}
+
+/**
+ * Why a withheld skill cannot be used, in the user's terms.
+ *
+ * `reason` separates two situations that used to render the same sentence:
+ * the bytes moved after install (reinstalling fixes it) and a current scan
+ * refused the content (reinstalling restores the exact bytes that were
+ * refused, so the advice was both wrong and expensive). Each case names the
+ * next action, and the unknown case says where to look instead of guessing.
+ */
+function _withheldHint(s) {
+  const reason = String((s && s.security && s.security.reason) || '');
+  switch (reason) {
+    case 'blocked_by_findings':
+      return t('skills.security_withheld_scan_hint');
+    case 'payload_changed':
+    case 'payload_unreadable':
+      return t('skills.security_withheld_hint');
+    // 检查标准/引擎变了：旧结论不再适用，重新检查就会重判。这几种都要说清
+    // 「不是文件被改」，否则用户会去重装一个装不出区别的包。
+    case 'validator_upgraded':
+    case 'ruleset_changed':
+    case 'scanner_ruleset_changed':
+    case 'scanner_upgraded':
+    case 'blocked_source_missing':
+      return t('skills.security_withheld_stale_hint');
+    default:
+      return t('skills.security_withheld_hint_generic');
+  }
 }
 
 /** "3 天前" for a scan timestamp. '' when absent, so callers can omit the clause
@@ -216,7 +246,7 @@ function _skillSecurityPanelText(s) {
   }
   // Why a previously-good verdict stopped applying, e.g. the payload changed
   // after install. Only withheld receipts carry it.
-  if (sec.status === 'withheld') L.push(t('skills.security_withheld_hint'));
+  if (sec.status === 'withheld') L.push(_withheldHint(s));
   L.push('');
 
   if (sec.scanner === 'deep') L.push(`${t('skills.secpanel_method')}: ${t('skills.security_scanner_deep')}`);
@@ -929,7 +959,7 @@ function _openSkillCatalogPopup(id, source, catalogRow) {
     installing: !skill && installing,
     failed,
     updateAvailable: !!updateRow && !installing,
-    blockedReason: hubDisabled ? t('marketplace.disabled_hint') : withheld ? t('skills.security_withheld_hint') : '',
+    blockedReason: hubDisabled ? t('marketplace.disabled_hint') : withheld ? _withheldHint(skill) : '',
   }, {
     use: () => useSkill(sid, name),
     sendExample: async (text) => {
@@ -1129,7 +1159,7 @@ function renderSkillsGrid(skills) {
     const userDisabledChip = !enabled && !hubDisabled
       ? `<span class="skill-card-chip">${escapeHtml(t('component.disabled'))}</span>`
       : '';
-    const thisUseTitle = hubDisabled ? t('marketplace.disabled_hint') : withheld ? t('skills.security_withheld_hint') : useTitle;
+    const thisUseTitle = hubDisabled ? t('marketplace.disabled_hint') : withheld ? _withheldHint(s) : useTitle;
     const useBtn = _skillUiButton({
       label: hubDisabled ? t('marketplace.state_disabled') : t('skills.use'),
       role: 'primary',

@@ -4362,20 +4362,66 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { acceptances: listAcceptances(ctx.userId, skillId) };
   },
 
-  /** Serialize one skill's report for download (json / sarif / csv / markdown).
+  /** Export a security report through the real save dialog, then write it.
    *
-   *  Returns text rather than writing a file: the renderer already downloads
-   *  via a Blob, and adding a second file-writing surface in main for an
-   *  export button would widen the paths that can write to disk for no gain.
+   *  Returns the chosen path because the previous implementation returned text
+   *  and let the renderer download it through a blob `<a download>` anchor.
+   *  Electron cancels that silently without a `will-download` handler: the
+   *  toast said "exported" and no file existed. Writing from main is the same
+   *  path every other export in this app already takes, and it is the only one
+   *  that can report where the bytes went.
+   *
+   *  `skillId` absent = the library-wide receipts summary.
    */
-  'skills.security.export': async ({ skillId, format } = {}, ctx) => {
+  'skills.security.saveExport': async ({ skillId, format } = {}, ctx) => {
+    const { reportForSkill, serializeReport, serializeReceiptsReport } =
+      await import('../features/security/security-report');
+    let artifact: { content: string; filename: string; mime: string };
+    if (skillId) {
+      if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
+      const wanted = String(format || 'json');
+      if (!['json', 'sarif', 'csv', 'markdown'].includes(wanted)) throw new Error('invalid format');
+      const result = await reportForSkill(ctx.userId, skillId);
+      if (!result.ok || !result.evidence) return { ok: false, reason: result.reason || 'scan_failed' };
+      artifact = serializeReport(result.evidence, wanted as 'json');
+    } else {
+      artifact = await serializeReceiptsReport(ctx.userId);
+    }
+    const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    const options = {
+      title: t('dialogs.security_export.title'),
+      defaultPath: path.join(app.getPath('downloads'), artifact.filename),
+      filters: [{ name: t('dialogs.security_export.filter'), extensions: [artifact.filename.split('.').pop() || 'json'] }],
+    };
+    const { canceled, filePath } = parent
+      ? await dialog.showSaveDialog(parent, options)
+      : await dialog.showSaveDialog(options);
+    if (canceled || !filePath) return { ok: true, canceled: true };
+    try {
+      await fs.promises.writeFile(filePath, artifact.content, 'utf8');
+    } catch (err) {
+      log.warn('security export write failed', { error: (err as Error).message });
+      return { ok: false, reason: 'write_failed' };
+    }
+    return { ok: true, canceled: false, path: filePath };
+  },
+
+  /** 事后人工放行（技能级、有到期日、写明理由）。
+   *
+   *  与逐条「接受风险」分开：那条通道对 critical/high 关闭，因为逐条消音会把
+   *  发现本身变成噪声。这里不改判定、不隐藏发现，只让加载闸门承认「用户看过
+   *  并且选择继续」，到期自动重新生效。
+   */
+  'skills.security.grantOverride': async ({ skillId, reason, days } = {}, ctx) => {
     if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
-    const wanted = String(format || 'json');
-    if (!['json', 'sarif', 'csv', 'markdown'].includes(wanted)) throw new Error('invalid format');
-    const { reportForSkill, serializeReport } = await import('../features/security/security-report');
-    const result = await reportForSkill(ctx.userId, skillId);
-    if (!result.ok || !result.evidence) return { ok: false, reason: result.reason || 'scan_failed' };
-    return { ok: true, ...serializeReport(result.evidence, wanted as 'json') };
+    const { grantLoadOverride } = await import('../features/skill_reverify');
+    return grantLoadOverride(ctx.userId, skillId, { reason, days });
+  },
+
+  'skills.security.revokeOverride': async ({ skillId } = {}, ctx) => {
+    if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
+    const { revokeLoadOverride } = await import('../features/skill_reverify');
+    return revokeLoadOverride(ctx.userId, skillId);
   },
 
   'skills.writeFile': async ({ id, file, content }, ctx) => {

@@ -78,6 +78,18 @@ export interface SecurityEvidence {
   confirmedCritical: boolean;
   scannerVersion: string;
   rulesetVersion: string;
+  /**
+   * 事后人工放行记录，仅在技能被拒且用户选择继续时出现。
+   *
+   * 放行**不改判定**：`outcome` 仍然是 `blocked`，发现项照旧全部展示。它只说明
+   * 加载闸门承认这次选择，以及这份选择什么时候失效。
+   */
+  override?: {
+    outcome: string;
+    at: number;
+    expiresAt?: number;
+    reason?: string;
+  };
   isolated: boolean;
   /**
    * True for an external agent skill (`claude:` / `codex:`).

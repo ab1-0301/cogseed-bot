@@ -52,7 +52,7 @@ import {
 import { invalidateSkills as invalidateCoreAgentSkills } from '../model/core-agent/skill-registry';
 import { isSkillEnabled, readDisabledSets, setSkillEnabled } from './component_enabled';
 import { recordSkillEnabled } from './marketplace/engagement-event';
-import { partitionSkillsByTrustDeep, topViolationOf } from './skill_reverify';
+import { overrideIsActive, partitionSkillsByTrustDeep, topViolationOf } from './skill_reverify';
 import { securityNotableOf } from './skill_verdict';
 import { listReceipts, skillPayloadHash, writeInstallReceipt, type SecurityReceipt } from './skill_trust';
 import { scanVerdictBlocksInstall } from './security/sentry-adapter';
@@ -1197,8 +1197,17 @@ async function _overlaySkillSecurity(list: SkillListing[], userId = getActiveUse
     // A `blocked` receipt without a withheld verdict cannot normally happen (the
     // gate would have withheld it); treat it as withheld rather than inventing a
     // fourth state, so the two never disagree in the UI.
-    if (receipt.decision === 'blocked') {
-      return { ...s, security: { status: 'withheld' as const, reason: 'blocked', ...common } };
+    // 一条被拒的回执，只有在**没有有效放行**时才算 withheld。
+    //
+    // 这个兜底分支原本假设「被拒就一定进了 withheld 列表」，用户放行之后不再
+    // 成立：`partitionSkillsByTrustDeep` 会因为 `userOverride` 把技能判成可用，
+    // 而这里仍按 blocked 打上「已拦截」——放行写成功了，界面却照旧锁着。
+    if (receipt.decision === 'blocked' && !overrideIsActive(receipt.userOverride)) {
+      // Same vocabulary as `_withheldReasonOf`: the receipt refused these
+      // bytes, the bytes themselves are not stale. A distinct value here would
+      // make the renderer's reason switch fall through to the tamper hint for
+      // exactly the skills that were refused on content.
+      return { ...s, security: { status: 'withheld' as const, reason: 'blocked_by_findings', ...common } };
     }
     // `decision: 'risk'` means "the scan recorded at least one violation of any
     // level" — including LOW/MEDIUM metadata nits like a missing `_meta.json`
@@ -2195,6 +2204,16 @@ export interface ImportResult {
    */
   securityPass?: SentryScanResult;
   /**
+   * Why the deep scan never ran, when the import was refused before it.
+   *
+   * Third red-team round V3-08: a quality-gate refusal returned `ok: false` with
+   * `securityScan` / `securityBlocked` / receipt all empty — the same shape as
+   * "the scanner was not consulted". Fail-closed is the right behaviour, but an
+   * auditor could not tell the two apart. Additive on purpose: consumers that
+   * read `securityScan` are unaffected.
+   */
+  securitySkipped?: { stage: 'quality_gate'; rule?: string };
+  /**
    * What the import filter removed before the scan ran (red-team F-10).
    *
    * `securityRelevant` non-empty means the verdict covers a subset of what the
@@ -2609,6 +2628,13 @@ function _sourceSkillInstallMeta(sourceRoot: string, sourceSkillMd: string): Ski
  * with its original level), it just cannot be the reason an install is refused.
  * A docstring counts as `comment` too — see `quality/rules/context.ts`.
  */
+/** The rule that refused the import before the deep scan, when one exists. */
+function _qualityGateSkip(report: QualityReport): { stage: 'quality_gate'; rule?: string } {
+  const blocking = installBlockingViolations(report)[0]?.rule;
+  const first = blocking || report.violations[0]?.rule;
+  return first ? { stage: 'quality_gate', rule: first } : { stage: 'quality_gate' };
+}
+
 function _isQualityBlockedImport(
   report: QualityReport, acceptRedFlagRisk = false,
 ): boolean {
@@ -2705,6 +2731,7 @@ async function _installSourceSkillRoots(
       error: t('skills.errors.validation_blocked'),
       report: firstReport,
       skillId: firstReportSkillId,
+      securitySkipped: _qualityGateSkip(firstReport),
     };
   }
 
@@ -2827,6 +2854,7 @@ async function _createEditableDraftFromImportDir(
       error: t('skills.errors.validation_blocked'),
       report,
       skillId: created.id,
+      securitySkipped: _qualityGateSkip(report),
     };
   }
 
