@@ -72,6 +72,7 @@ import {
 } from '../../features/permissions';
 import { classifyConfiguredBashCommand, sensitivePathReasons, type LocalAccessRiskCategory } from '../../features/local_access_policy';
 import { classifyBashCommand } from './bash-risk';
+import { literalMarkdownLoopBase, markdownCatCommand } from './bash-read-guidance';
 import { requestBashDecision } from './bash-permissions';
 import { markdownToPdf, htmlToPdf } from '../../util/md-to-pdf';
 import { uniquifyPath, renderRenameSignal } from '../../util/uniquify-path';
@@ -2374,6 +2375,7 @@ async function guardBashPathCandidates(
   workingDir: string,
   candidates: BashPathCandidate[],
   access: 'read' | 'write',
+  readGuidance?: string,
 ): Promise<BashFilesystemGuardResult> {
   const approvedReasons: LocalAccessRiskCategory[] = [];
   const seen = new Set<string>();
@@ -2389,9 +2391,9 @@ async function guardBashPathCandidates(
             `bash ${c.reason} target "${c.raw}" uses an unresolved variable, command substitution, or glob that the application cannot verify. `
             + (access === 'write'
               ? 'Use an explicit path inside the workspace, or use write_file/edit_file/delete_file for file changes. '
-              : 'Rewrite it one of these ways: give a literal path; use a glob with a literal base directory (dir/*.md); '
+              : readGuidance ?? 'Rewrite it one of these ways: give a literal path; use a glob with a literal base directory (dir/*.md); '
                 + 'pin the variable in the same command (DIR=<literal path>; cat "$DIR/name"); or `cd <literal dir>` first and use '
-                + 'a plain relative name. Otherwise ask the user to switch to an all-files access mode. '),
+                + 'a plain relative name. '),
           ),
           isError: true,
         },
@@ -2421,6 +2423,15 @@ async function guardBashPathCandidates(
   return { result: null, approvedReasons };
 }
 
+/** Optional guidance must not probe or recommend sensitive reads that require
+ * approval. Apply the existing policy to both lexical and symlink targets,
+ * without opening a permission prompt just to build a hint. */
+function bashReadGuidanceNeedsSensitiveApproval(abs: string): boolean {
+  return localAccessRequiresSensitiveApproval()
+    && (sensitivePathReasons(abs, 'read').length > 0
+      || sensitivePathReasons(canonicalizePath(abs), 'read').length > 0);
+}
+
 async function guardBashFilesystemTargets(
   opts: LocalToolsOpts,
   input: Record<string, unknown>,
@@ -2445,12 +2456,30 @@ async function guardBashFilesystemTargets(
   mergeRiskReasons(approvedReasons, mutation.approvedReasons);
   if (mutation.result) return { result: mutation.result, approvedReasons };
 
+  let readGuidance: string | undefined;
+  const base = ctx.workingDir && (opts.hostPlatform ?? process.platform) !== 'win32'
+    ? literalMarkdownLoopBase(command, workingDir) : null;
+  if (base && !bashReadGuidanceNeedsSensitiveApproval(base) && !guardBashScopedPath(opts, base, workingDir, 'read')) {
+    try {
+      // Checking only a glob's base would miss a matching symlink escape.
+      // Guidance must not recommend that route around the dynamic refusal.
+      const matches = fs.readdirSync(base).filter(name => !name.startsWith('.') && name.endsWith('.md'));
+      if (matches.length && matches.every(name => {
+        const abs = path.join(base, name);
+        return !guardBashScopedPath(opts, abs, workingDir, 'read') && !bashReadGuidanceNeedsSensitiveApproval(abs);
+      })) {
+        readGuidance = 'To read the same top-level Markdown files without the per-file echo headers, run:\n'
+          + markdownCatCommand(base) + '\n';
+      }
+    } catch { /* No provable readable base: retain the ordinary refusal. */ }
+  }
   const read = await guardBashPathCandidates(
     opts,
     ctx,
     workingDir,
     collectBashReadCandidates(command, workingDir, env),
     'read',
+    readGuidance,
   );
   mergeRiskReasons(approvedReasons, read.approvedReasons);
   if (read.result) return { result: read.result, approvedReasons };
