@@ -7,7 +7,7 @@
 // 4. delta 聚合到同一 text item，final 时置 completed；
 // 5. usage / compaction 投影；未知形状返回空数组。
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { StreamEvent } from '../../../../src/main/model/client';
 import {
@@ -202,6 +202,31 @@ describe('projectUpstreamEvent', () => {
     const end = projectUpstreamEvent(state, toolEvent('end', { id: 't', name: 'Bash', output: 'x'.repeat(5000) }));
     const endItem = end[0] as { payload: { output?: string } };
     expect(endItem.payload.output!.length).toBeLessThanOrEqual(4000);
+  });
+
+  // 早启动（tool_delta 只解析出部分 path）+ 完整入参的更正事件会各发一条
+  // start：同一个 itemId 复用同一张卡，耗时起点仍锚在第一次。
+  it('入参更正复用同一工具卡，且不重新锚定耗时起点', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000);
+      const state = newState();
+      const early: any[] = projectUpstreamEvent(state, toolEvent('start', {
+        id: 'tool-write', name: 'write_file', arguments: { path: '/' },
+      }));
+      vi.setSystemTime(6_000);
+      const correction: any[] = projectUpstreamEvent(state, toolEvent('start', {
+        id: 'tool-write', name: 'write_file', arguments: { path: '/work/ux-walkthrough.md' },
+      }));
+
+      const earlyItem = early.find(e => e.type === 'chat.item');
+      const fixedItem = correction.find(e => e.type === 'chat.item');
+      expect(fixedItem.itemId).toBe(earlyItem.itemId);
+      expect(fixedItem.payload.timing.startedAtMs).toBe(earlyItem.payload.timing.startedAtMs);
+      expect(fixedItem.payload.argsSummary).toContain('ux-walkthrough.md');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

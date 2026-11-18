@@ -16761,15 +16761,31 @@ function _activityDurationMs(msg) {
   return Number.isFinite(started) && started > 0 ? Math.max(0, Date.now() - started) : 0;
 }
 
+/** 读写类动作的目标在摘要里只留基名。摘要是一行结论，完整路径属于过程行和
+ *  回执卡：把 /Users/…/userWorkSpace/<会话>/ux-walkthrough.md 整段塞进这一行，
+ *  既挤掉「用时」，也不是用户认得的对象名。命令类目标（run）不走这里——命令
+ *  串里的 "/" 是参数，不是路径。 */
+function _activityTargetLabel(value) {
+  const raw = String(value == null ? '' : value).trim();
+  if (!raw) return '';
+  const normalized = raw.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!normalized) return '';
+  if (!normalized.includes('/')) return raw;
+  return normalized.slice(normalized.lastIndexOf('/') + 1) || raw;
+}
+
 function _activityTerminalText(msg, state, errorDetail = '') {
   if (state === 'waiting_input') return t('chat.stream_waiting_input');
   const summary = msg && msg._activitySummary && typeof msg._activitySummary === 'object'
     ? msg._activitySummary
     : null;
   const duration = _formatProcessDuration(_activityDurationMs(msg));
-  const target = summary && summary.detail ? summary.detail : '';
   const tool = summary && summary.toolName ? summary.toolName : '';
   const action = summary && summary.action ? summary.action : 'use';
+  const rawTarget = summary && summary.detail ? String(summary.detail) : '';
+  const target = (action === 'read' || action === 'write')
+    ? _activityTargetLabel(rawTarget)
+    : rawTarget;
   if (state === 'completed') {
     if (action === 'read' && target) return t('chat.activity_read_done', { target, duration });
     if (action === 'write' && target) return t('chat.activity_write_done', { target, duration });
@@ -17968,6 +17984,8 @@ function _handleStreamEvent(cid, msg, ev, { archive = false, actorIdentity = fal
       _mountCreatedAgentChip(msg, inner.data);
       return;
     }
+    // 入参更正只更新动作摘要（见 _handleGroupBusEvent 同一标记），不重画过程行。
+    if (ev.event && ev.event.data && ev.event.data.correction === true) return;
     _renderAgentEvent(msg, ev.event);
   } else if (ev.type === 'delta') {
     // conv-core：时间线接管时正文不重复写（同上 group 分支）。
@@ -18937,18 +18955,22 @@ function _handleGroupBusEvent(cid, streamingMsg, evData, { archive = false } = {
           _setPlaceholderExecMeta(target, data.event.data);
           return;
         }
+        const evt = data.event || {};
+        // 工具入参更正（早启动只带截断 path，真正入参稍后补发）：只更新
+        // 动作摘要，不再画一条过程行——同一条工具行已经画过了，重复渲染
+        // 会在过程轨迹里出现两行同名工具。
+        const _evtCorrection = !!(evt.data && evt.data.correction === true);
         const before = _processLineCount(target);
         const _chatPanelOwnsEvt = typeof window.chatStreamHasPanel === 'function'
           && window.chatStreamHasPanel(cid);
-        if (!_chatPanelOwnsEvt) _renderAgentEvent(target, data.event);
-        const evt = data.event || {};
+        if (!_chatPanelOwnsEvt && !_evtCorrection) _renderAgentEvent(target, data.event);
         // 9.1 会话区域统一框架：把 plan 事件实时转发给顶部执行计划轨道
         // （plan-rail.js）。消息流内的 plan-announce 标签保持不变。
         if (evt.stream === 'plan' && typeof window.planRail !== 'undefined'
             && typeof window.planRail.onPlanEvent === 'function') {
           window.planRail.onPlanEvent(cid, evt);
         }
-        if (!_chatPanelOwnsEvt) {
+        if (!_chatPanelOwnsEvt && !_evtCorrection) {
           const line = evt.stream === 'tool' ? _formatEventLine(evt) : null;
           if (line && _processLineCount(target) <= before) {
             _streamingAppendProgress(target, line, _eventProcessKind(evt, line), _processEventName(evt));

@@ -260,7 +260,9 @@ export function projectUpstreamEvent(
       if (phase === 'start') {
         // 上游工具 id 直接复用为 itemId：同工具的 progress/end 覆盖同一卡片。
         const itemId = `${state.turnId}:tool:${toolId || nextItemId(state, 'tool')}`;
-        if (toolId) state.toolStarts.set(toolId, Date.now());
+        // 早启动 + 完整入参的更正事件会各发一条 start：时间起点只认第一次，
+        // 否则更正会把卡片耗时重新从 0 开始算。
+        if (toolId && !state.toolStarts.has(toolId)) state.toolStarts.set(toolId, Date.now());
         const payload: { toolName: string; argsSummary?: string; timing: { startedAtMs: number } } = {
           toolName,
           timing: { startedAtMs: toolId ? state.toolStarts.get(toolId)! : Date.now() },
