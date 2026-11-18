@@ -47,6 +47,7 @@ import * as crypto from 'node:crypto';
 import { createBackgroundRunTools } from './background-run-tools.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { withSourceEvidence } from '../../util/source-evidence';
 import { spawn } from 'node:child_process';
 
 import type { AgentTool, ToolContext, ToolResult } from '#core-agent';
@@ -2942,6 +2943,8 @@ function createBashTool(opts: LocalToolsOpts): AgentTool {
           isError: true,
         } as ToolResult;
       };
+      const finalizeBashResult = (result: ToolResult): ToolResult =>
+        withSourceEvidence(command, withSkillRefs(finalizeBrowserResult(result)));
       const protectedMention = protectedRootMentionedByCommand(opts, command);
       if (protectedMention && !bashProtectedRootMentionIsProvablyReadOnly(command)) {
         log.warn('bash protected root reject', {
@@ -3097,17 +3100,17 @@ function createBashTool(opts: LocalToolsOpts): AgentTool {
           if (ctx.signal?.aborted) {
             return { content: errText('E_ACTION_APPROVAL_CANCELLED', 'The shell action was cancelled before execution.'), isError: true };
           }
-          return withSkillRefs(finalizeBrowserResult(translateFixedBashError(await coreBashTool.execute(input, ctx))));
+          return finalizeBashResult(translateFixedBashError(await coreBashTool.execute(input, ctx)));
         }, ctx);
       }
       const workingDir = path.resolve(ctx.workingDir);
       if (fs.existsSync(workingDir)) {
-        return runWithShellGrant(shellApproval.grant, async () => withSkillRefs(finalizeBrowserResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir))), ctx);
+        return runWithShellGrant(shellApproval.grant, async () => finalizeBashResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir)), ctx);
       }
       try { fs.mkdirSync(ctx.workingDir, { recursive: true }); }
       catch { /* let spawn produce the canonical error */ }
       try {
-        return await runWithShellGrant(shellApproval.grant, async () => withSkillRefs(finalizeBrowserResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir))), ctx);
+        return await runWithShellGrant(shellApproval.grant, async () => finalizeBashResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir)), ctx);
       } finally {
         try {
           if (fs.readdirSync(ctx.workingDir).length === 0) {
