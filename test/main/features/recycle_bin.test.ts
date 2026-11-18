@@ -78,6 +78,35 @@ afterEach(() => {
 });
 
 describe('global recycle bin', () => {
+  it('refreshes persisted filename placeholders and reads a bounded prefix of large archived conversations', async () => {
+    const paths = await import('../../../src/main/paths');
+    const recycle = await import('../../../src/main/features/recycle_bin');
+    const cases = [
+      { id: 'legacy', title: 'legacy.jsonl', body: JSON.stringify({ from: 'user', text: 'Autumn planning' }) + '\n', expected: 'Autumn planning' },
+      { id: 'large', title: 'large', body: JSON.stringify({ role: 'user', content: [{ type: 'text', text: 'Large conversation title' }] }) + '\n' + JSON.stringify({ role: 'assistant', content: 'x'.repeat(600_000) }) + '\n', expected: 'Large conversation title' },
+      { id: 'named', title: 'Saved original title', body: JSON.stringify({ role: 'user', content: 'Different first message' }) + '\n', expected: 'Saved original title' },
+      { id: 'metadata', title: 'metadata.jsonl', body: '{broken json}\n', expected: 'Archived metadata title', metadata: { chat_index_rows: [{ conversation_id: 'metadata', title: 'Archived metadata title' }] } },
+    ];
+    for (const item of cases) {
+      const dir = path.join(paths.userRecycleDir(UID), item.id);
+      await fsp.mkdir(path.join(dir, 'files/chats'), { recursive: true });
+      await fsp.writeFile(path.join(dir, `files/chats/${item.id}.jsonl`), item.body);
+      const rel = `cloud/chats/${item.id}.jsonl`;
+      const raw = JSON.stringify({ id: item.id, kind: 'conversation', source: 'app',
+        items: [{ path: rel, size: Buffer.byteLength(item.body) }], metadata: item.metadata,
+        display_title: item.id === 'legacy' ? 'legacy.jsonl' : undefined,
+        display_items: [{ category: 'conversation', id: item.id, path: rel, title: item.title }] });
+      await fsp.writeFile(path.join(dir, 'batch.json'), raw);
+      const listed = (await recycle.listRecycleBatches(UID)).find((b) => b.id === item.id)!;
+      expect(listed.display_items?.[0].title).toBe(item.expected);
+      if (item.id === 'legacy') expect(listed.display_title).toBeUndefined();
+      expect(await fsp.readFile(path.join(dir, 'batch.json'), 'utf8')).toBe(raw);
+      const restored = await recycle.restoreRecycleBatch(UID, item.id);
+      expect(restored.failed_paths).toEqual([]);
+      expect(await fsp.readFile(path.join(paths.userCloudRoot(UID), `chats/${item.id}.jsonl`), 'utf8')).toBe(item.body);
+    }
+  });
+
   it('enriches legacy titles from snapshots without rewriting them or changing restore/delete', async () => {
     const paths = await import('../../../src/main/paths');
     const recycle = await import('../../../src/main/features/recycle_bin');

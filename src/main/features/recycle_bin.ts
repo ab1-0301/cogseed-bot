@@ -542,11 +542,22 @@ function compactDetail(parts: Array<string | undefined | null>): string | undefi
   return text || undefined;
 }
 
-async function readTextIfSmall(file: string): Promise<string | null> {
+async function readTextIfSmall(file: string, allowPrefix = false): Promise<string | null> {
   try {
     const st = await fsp.stat(file);
-    if (!st.isFile() || st.size > MAX_DISPLAY_TEXT_BYTES) return null;
-    return await fsp.readFile(file, 'utf-8');
+    if (!st.isFile()) return null;
+    if (st.size <= MAX_DISPLAY_TEXT_BYTES) return await fsp.readFile(file, 'utf-8');
+    if (!allowPrefix) return null;
+    // A large conversation can still have a title in its first few records.
+    // Bound the read; the JSONL parser below ignores an incomplete final line.
+    const handle = await fsp.open(file, 'r');
+    try {
+      const buffer = Buffer.alloc(MAX_DISPLAY_TEXT_BYTES);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      return buffer.subarray(0, bytesRead).toString('utf8');
+    } finally {
+      await handle.close();
+    }
   } catch {
     return null;
   }
@@ -566,7 +577,7 @@ function parseJsonText(text: string | null): Record<string, any> | null {
 // delete previews retain the existing live-file fallback for related resources.
 type DisplaySource = string | { archiveId: string } | undefined;
 
-async function readRecycleText(uid: string, batchId: DisplaySource, relPath: string): Promise<string | null> {
+async function readRecycleText(uid: string, batchId: DisplaySource, relPath: string, allowPrefix = false): Promise<string | null> {
   if (!batchId || !isSafeCloudRelPath(relPath)) return null;
   try {
     const id = typeof batchId === 'string' ? batchId : batchId.archiveId;
@@ -576,25 +587,25 @@ async function readRecycleText(uid: string, batchId: DisplaySource, relPath: str
       const relative = path.relative(root, await fsp.realpath(file));
       if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
     }
-    return await readTextIfSmall(file);
+    return await readTextIfSmall(file, allowPrefix);
   } catch {
     return null;
   }
 }
 
-async function readCloudText(uid: string, relPath: string): Promise<string | null> {
+async function readCloudText(uid: string, relPath: string, allowPrefix = false): Promise<string | null> {
   if (!isSafeCloudRelPath(relPath)) return null;
   try {
-    return await readTextIfSmall(resolveCloudRelPath(userCloudRoot(uid), relPath));
+    return await readTextIfSmall(resolveCloudRelPath(userCloudRoot(uid), relPath), allowPrefix);
   } catch {
     return null;
   }
 }
 
-async function readDisplayText(uid: string, batchId: DisplaySource, relPath: string): Promise<string | null> {
-  const archived = await readRecycleText(uid, batchId, relPath);
+async function readDisplayText(uid: string, batchId: DisplaySource, relPath: string, allowPrefix = false): Promise<string | null> {
+  const archived = await readRecycleText(uid, batchId, relPath, allowPrefix);
   if (archived !== null || typeof batchId === 'object') return archived;
-  return readCloudText(uid, relPath);
+  return readCloudText(uid, relPath, allowPrefix);
 }
 
 async function readDisplayJson(uid: string, batchId: DisplaySource, relPath: string): Promise<Record<string, any> | null> {
@@ -634,6 +645,7 @@ async function chatJsonlTitle(uid: string, batchId: DisplaySource, cid: string, 
     uid,
     batchId,
     pid ? `cloud/projects/${pid}/chats/${cid}.jsonl` : `cloud/chats/${cid}.jsonl`,
+    true,
   );
   if (!text) return '';
   let firstUserText = '';
@@ -1538,6 +1550,14 @@ function normalizeBatch(raw: any): SyncRecycleBatch | null {
   };
 }
 
+// Older batches sometimes persisted a filename/id as though it were a title.
+// Refresh only those placeholders; keep genuine saved display titles intact.
+function isLegacyDisplayPlaceholder(item: RecycleDisplayItem): boolean {
+  if (item.category !== 'conversation' && item.category !== 'auto_task') return false;
+  return item.title === item.id
+    || Boolean(item.path && item.title === basenameFromRelPath(item.path));
+}
+
 async function readBatch(uid: string, batchId: string): Promise<SyncRecycleBatch | null> {
   try {
     const raw = JSON.parse(await fsp.readFile(batchMetaFile(uid, batchId), 'utf-8'));
@@ -1550,7 +1570,8 @@ async function readBatch(uid: string, batchId: string): Promise<SyncRecycleBatch
       });
       return null;
     }
-    if (batch.kind === 'project' || !batch.display_items?.length) {
+    if (batch.kind === 'project' || !batch.display_items?.length
+        || batch.display_items.some(isLegacyDisplayPlaceholder)) {
       // Response-only enrichment from the saved snapshot. A deleted path may
       // have been reused in cloud storage, so live content is not historical evidence.
       const displayItems = await buildRecycleDisplayItems(
@@ -1561,7 +1582,24 @@ async function readBatch(uid: string, batchId: string): Promise<SyncRecycleBatch
         batch.kind,
         batch.label,
       );
-      if (displayItems.length) batch.display_items = displayItems;
+      if (displayItems.length) {
+        batch.display_items = batch.kind === 'project' || !batch.display_items?.length
+          ? displayItems
+          : batch.display_items.map((item) => {
+            if (!isLegacyDisplayPlaceholder(item)) return item;
+            return displayItems.find((candidate) => (
+              (item.path && candidate.path === item.path)
+              || (item.id && candidate.id === item.id && candidate.category === item.category)
+            )) || item;
+          });
+      }
+    }
+    // A legacy derived batch heading must not hide a now-resolved item title.
+    // Explicit labels are user-owned and retain their existing precedence.
+    if (batch.display_title
+        && batch.items.some((item) => basenameFromRelPath(item.path) === batch.display_title)
+        && batch.display_items?.some((item) => item.title !== batch.display_title && !isLegacyDisplayPlaceholder(item))) {
+      delete batch.display_title;
     }
     return batch;
   } catch (err: any) {
