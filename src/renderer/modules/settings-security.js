@@ -656,6 +656,11 @@
    * 能解释它为什么分低。扫描方式/隔离状态每行都一样，逐行重复是噪音，移入详情抽屉。
    */
   function receiptRow(r) {
+    // `violationCount` is the declaration validator's count (`validateSkillDir`),
+    // not the deep scanner's finding count — the receipt has no field for the
+    // latter because a re-verify scan deliberately runs without `--detail`.
+    // Labelling it 「提示数」 made a 14-critical skill show "8 提示数" in the table
+    // and "全部 28" in its own drawer, with nothing explaining the gap.
     const findings = typeof r.violationCount === 'number' && r.violationCount > 0
       ? `${r.violationCount} ${t('settings.security.col_findings')}` : '';
     const busy = state.checking.has(r.skillId);
@@ -1655,6 +1660,44 @@
     });
   }
 
+  /**
+   * 「人工放行」这一块。
+   *
+   * 只在技能被判 blocked 时出现，而且是**技能级**的：逐条「接受风险」对
+   * critical/high 关闭（引擎的 `UNSUPPRESSIBLE_SEVERITIES`），因为让用户逐条
+   * 消音高危发现等于把发现本身变成噪声。这里不改判定、不隐藏发现，只记录
+   * 「这个人看过并且选择继续」，并给出到期日。
+   */
+  function overrideBlockHtml(e, receipt) {
+    // 判定有两处会给出 blocked：抽屉里的**新扫**（深扫引擎）和库里的**回执**
+    // （可能是本地红线/声明检查拒绝的，此时新扫是 100 分）。只认新扫会让
+    // 「本机红线拦住、深扫通过」这类技能看不到任何出口，所以两处都算。
+    const receiptBlocked = !!(receipt && receipt.decision === 'blocked');
+    if (!e || e.externalSkill) return '';
+    if (e.outcome !== 'blocked' && !receiptBlocked) return '';
+    const ov = e.override;
+    if (ov && ov.expiresAt) {
+      return `<div class="sec-override is-active">
+        ${ui('uiStatusPill', {
+    label: t('settings.security.override_active_until', { time: fmtTime(new Date(ov.expiresAt).toISOString()) }),
+    tone: TONE_ATTENTION,
+  })}
+        ${ov.reason ? `<p class="sec-override-reason">${esc(t('settings.security.override_reason', { reason: ov.reason }))}</p>` : ''}
+        ${ui('uiButton', {
+    label: t('settings.security.override_revoke'), role: 'ghost', size: 'sm', className: 'sec-link',
+    attrs: { 'data-action': 'revoke-override' },
+  })}
+      </div>`;
+    }
+    return `<div class="sec-override">
+      <p class="sec-row-note">${esc(t('settings.security.override_hint'))}</p>
+      ${ui('uiButton', {
+    label: t('settings.security.override_grant'), role: 'secondary', size: 'sm',
+    attrs: { 'data-action': 'grant-override' },
+  })}
+    </div>`;
+  }
+
   function drawerBodyHtml() {
     const d = state.drawer;
     if (!d) return '';
@@ -1802,6 +1845,7 @@
         }))}</div>` : ''}
       ${notices.length ? `<ul class="sec-drawer-notices">${notices.map((n) =>
         `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
+      ${overrideBlockHtml(e, drawerReceipt)}
       <div class="sec-sevbar" role="group" aria-label="${esc(t('settings.security.sev_filter_aria'))}">
         ${ui('uiSegmentedControl', {
           ariaLabel: t('settings.security.sev_filter_aria'),
@@ -2029,6 +2073,10 @@
         await revokeRisk(el.dataset.fingerprint);
       } else if (action === 'export-report') {
         await exportReport(el.dataset.format);
+      } else if (action === 'grant-override') {
+        await grantOverride();
+      } else if (action === 'revoke-override') {
+        await revokeOverride();
       } else if (action === 'retry-drawer') {
         await loadDrawer(el.dataset.skill || (state.drawer && state.drawer.skillId));
       }
@@ -2092,6 +2140,68 @@
     await refreshReceipts();
   }
 
+  /**
+   * 事后人工放行：理由 + 天数 + 一次显式确认。
+   *
+   * 三个字段一个都不能省：理由是给人看的（下次谁放的、为什么），天数是给规则
+   * 升级留的退场时间，确认框是唯一一次「你确定要带病上岗」的正面选择。
+   */
+  async function grantOverride() {
+    const d = state.drawer;
+    if (!d) return;
+    const input = await ui('uiPrompt', t('settings.security.override_reason_prompt'));
+    if (input === null) return;
+    const reason = String(input || '').trim();
+    if (reason.length < 4) {
+      ui('uiToast', t('settings.security.override_reason_required'), { variant: 'warning' });
+      return;
+    }
+    const daysInput = await ui('uiPrompt', t('settings.security.override_days_prompt'));
+    if (daysInput === null) return;
+    const days = Math.floor(Number(daysInput));
+    if (!Number.isFinite(days) || days < 1 || days > 365) {
+      ui('uiToast', t('settings.security.override_days_invalid'), { variant: 'warning' });
+      return;
+    }
+    const ok = await ui('uiConfirmDanger', {
+      title: t('settings.security.override_confirm_title'),
+      message: t('settings.security.override_confirm_body', { days }),
+      dangerLabel: t('settings.security.override_grant'),
+      cancelLabel: t('common.cancel'),
+    });
+    if (ok !== true) return;
+    const res = await window.cogseed.invoke('skills.security.grantOverride', {
+      skillId: d.skillId, reason, days,
+    });
+    if (!res || res.ok === false) {
+      ui('uiToast', t('settings.security.override_failed'), { variant: 'warning' });
+      return;
+    }
+    ui('uiToast', t('settings.security.override_granted', { days }), { variant: 'success' });
+    await loadDrawer(d.skillId);
+    await refreshReceipts();
+  }
+
+  async function revokeOverride() {
+    const d = state.drawer;
+    if (!d) return;
+    const ok = await ui('uiConfirm', {
+      title: t('settings.security.override_revoke_confirm_title'),
+      message: t('settings.security.override_revoke_confirm_body'),
+      confirmLabel: t('settings.security.override_revoke'),
+      cancelLabel: t('common.cancel'),
+    });
+    if (ok !== true) return;
+    const res = await window.cogseed.invoke('skills.security.revokeOverride', { skillId: d.skillId });
+    if (!res || res.ok === false) {
+      ui('uiToast', t('settings.security.override_failed'), { variant: 'warning' });
+      return;
+    }
+    ui('uiToast', t('settings.security.override_revoked'), { variant: 'success' });
+    await loadDrawer(d.skillId);
+    await refreshReceipts();
+  }
+
   async function revokeRisk(fingerprint) {
     const d = state.drawer;
     if (!d || !fingerprint) return;
@@ -2107,33 +2217,37 @@
     await refreshReceipts();
   }
 
-  async function exportReport(format) {
-    const d = state.drawer;
-    if (!d) return;
+  /**
+   * 导出走主进程的保存对话框。
+   *
+   * 之前这里用 Blob + `<a download>` 落盘：渲染进程会弹「已导出」，而 Electron
+   * 在没有 `will-download` 处理时静默取消这次下载，磁盘上什么都没有。假成功比
+   * 报错更伤信任，所以保存动作和「保存到哪」都由主进程给出。
+   *
+   * `skillId` 为空表示导出安全检查记录汇总。
+   */
+  async function saveExport({ skillId, format } = {}) {
     try {
-      const res = await window.cogseed.invoke('skills.security.export', {
-        skillId: d.skillId, format: format || 'json',
+      const res = await window.cogseed.invoke('skills.security.saveExport', {
+        ...(skillId ? { skillId } : {}),
+        ...(format ? { format } : {}),
       });
       if (!res || res.ok === false) {
         ui('uiToast', t('settings.security.export_failed'), { variant: 'warning' });
         return;
       }
-      downloadText(res.content, res.filename, res.mime);
-      ui('uiToast', t('settings.security.export_done', { name: res.filename }), { variant: 'success' });
+      // 用户取消保存不是错误，也不该弹「导出失败」。
+      if (res.canceled) return;
+      ui('uiToast', t('settings.security.export_saved_to', { path: res.path }), { variant: 'success' });
     } catch (_) {
       ui('uiToast', t('settings.security.export_failed'), { variant: 'warning' });
     }
   }
 
-  function downloadText(content, filename, mime) {
-    const blob = new Blob([content], { type: mime || 'text/plain' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = filename || 'cogseed-security.txt';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  async function exportReport(format) {
+    const d = state.drawer;
+    if (!d) return;
+    await saveExport({ skillId: d.skillId, format: format || 'json' });
   }
 
   // ── 数据加载与动作 ────────────────────────────────────────────────────────
@@ -2375,27 +2489,9 @@
   }
 
   function exportReceipts() {
-    const payload = state.receipts.map((r) => ({
-      skillId: r.skillId,
-      decision: r.decision,
-      verdictSource: r.verdictSource,
-      scannedAt: r.scannedAt,
-      securityScore: r.securityScore,
-      scanner: r.scanner,
-      scannerVersion: r.scannerVersion,
-      rulesetVersion: r.rulesetVersion,
-      isolated: r.isolated,
-      rulesDegraded: r.rulesDegraded,
-      attackSurface: r.attackSurface,
-      dependencyHash: r.dependencyHash,
-      permissionHash: r.permissionHash,
-      violationCount: r.violationCount,
-      topRule: r.topRule,
-      topLevel: r.topLevel,
-    }));
-    downloadText(JSON.stringify(payload, null, 2), 'cogseed-security-receipts.json', 'application/json');
-    ui('uiToast', t('settings.security.export_done', { name: 'cogseed-security-receipts.json' }),
-      { variant: 'success' });
+    // 投影与落盘都在主进程（`serializeReceiptsReport`），这里不再自己拼 payload：
+    // 两处各写一份字段表，迟早会出现导出的内容与页面显示的不是同一份。
+    return saveExport();
   }
 
   async function runComposition() {

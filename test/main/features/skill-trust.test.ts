@@ -148,6 +148,27 @@ describe('skill_trust › staleness detection', () => {
     expect(isReceiptStale(UID, 's1', dir)).toEqual({ stale: false, reason: null });
   });
 
+  it('an old scanner build re-examines a refusal, but not a pass', () => {
+    // 修掉一个误报之后，旧回执的哈希仍然有效：不重判就等于修复永远追不上它自己
+    // 写下的判定（实测 forge-agent-methodology 卡在「已拦截」）。只对 blocked 生效，
+    // 否则每次引擎升级都要把整个技能库重扫一遍。
+    const blocked = mkSkill('old-blocked', CLEAN);
+    writeReceipt(UID, 'old-blocked', {
+      payloadHash: skillPayloadHash(blocked), decision: 'blocked', violationCount: 2,
+      scanner: 'deep', verdictSource: 'deep', scannerVersion: '0.0.1',
+    });
+    expect(isReceiptStale(UID, 'old-blocked', blocked)).toEqual({
+      stale: true, reason: 'scanner_upgraded',
+    });
+
+    const passed = mkSkill('old-pass', CLEAN);
+    writeReceipt(UID, 'old-pass', {
+      payloadHash: skillPayloadHash(passed), decision: 'pass', violationCount: 0,
+      scanner: 'deep', scannerVersion: '0.0.1',
+    });
+    expect(isReceiptStale(UID, 'old-pass', passed)).toEqual({ stale: false, reason: null });
+  });
+
   it('missing receipt is stale', () => {
     const dir = mkSkill('s1', CLEAN);
     expect(isReceiptStale(UID, 's1', dir)).toEqual({ stale: true, reason: 'no_receipt' });

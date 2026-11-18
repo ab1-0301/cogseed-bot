@@ -587,6 +587,22 @@ export function reverifySkills(uid: string, skillIds: readonly string[]): Reveri
 }
 
 /**
+ * 放行记录此刻是否仍然有效。
+ *
+ * 单独成函数是为了让「到期」这条不变量可直接被测试：它决定一个被拒的技能
+ * 能否进入对话上下文，藏在 `_trustedOf` 里就只能靠一次真实扫描去验证。
+ * 没有 `expiresAt` 的安装期放行保持永久（用户当时就接受了那份内容）。
+ */
+export function overrideIsActive(
+  override: { expiresAt?: number } | undefined | null,
+  now = Date.now(),
+): boolean {
+  if (!override) return false;
+  if (typeof override.expiresAt !== 'number') return true;
+  return now < override.expiresAt;
+}
+
+/**
  * Does this re-verification result allow the skill to be loaded?
  *
  * Two ways to be allowed, and the second one is a deliberate policy that was
@@ -606,7 +622,63 @@ export function reverifySkills(uid: string, skillIds: readonly string[]): Reveri
  */
 function _trustedOf(result: ReverifyResult): boolean {
   if (result.decision !== 'blocked') return true;
-  return result.receipt?.userOverride !== undefined;
+  // 到期即重新生效：放行是「对这次判定的临时豁免」，不是永久白名单。
+  return overrideIsActive(result.receipt?.userOverride);
+}
+
+// ── 事后人工放行 ─────────────────────────────────────────────────────────
+//
+// 安装路径早就允许「仍然安装」（`userOverride` 由安装时的 consent 写入），但
+// 一个**已在库里**的技能被拒后没有对应动作：规则包升级、或内容检查改判，都会
+// 把一个装好的技能挂起来，而界面上唯一的建议是「修复文本」。误报不可能短期
+// 归零，没有这条通道，用户只能改官方技能的源码，或者学会无视这个页面。
+//
+// 与逐条「接受风险」刻意分开：那条通道对 critical/high 是关闭的（引擎的
+// `UNSUPPRESSIBLE_SEVERITIES`），因为让用户逐条消音高危发现，等于把发现本身
+// 变成噪声。这里是**技能级**的、有到期日、写明理由、并且不改判定的一次放行：
+// 回执仍然记录 `blocked`，发现项照旧全部展示，只是加载闸门承认这个人看过并
+// 选择了继续。
+
+const OVERRIDE_MAX_DAYS = 365;
+const OVERRIDE_MIN_REASON = 4;
+
+export function grantLoadOverride(
+  uid: string,
+  skillId: string,
+  input: { reason?: string; days?: number },
+): { ok: boolean; error?: string } {
+  const reason = String(input.reason || '').trim();
+  if (reason.length < OVERRIDE_MIN_REASON) return { ok: false, error: 'reason_required' };
+  const days = Math.floor(Number(input.days));
+  if (!Number.isFinite(days) || days < 1 || days > OVERRIDE_MAX_DAYS) {
+    return { ok: false, error: 'days_invalid' };
+  }
+  const receipt = readReceipt(uid, skillId);
+  if (!receipt) return { ok: false, error: 'no_receipt' };
+  if (receipt.decision !== 'blocked') return { ok: false, error: 'not_blocked' };
+  const now = Date.now();
+  writeReceipt(uid, skillId, {
+    ...receipt,
+    userOverride: {
+      outcome: receipt.verdictSource === 'deep' ? 'do_not_install' : 'blocked',
+      at: now,
+      expiresAt: now + days * 24 * 60 * 60 * 1000,
+      reason,
+    },
+  });
+  log.info('security override granted', { skillId, days, reasonLength: reason.length });
+  return { ok: true };
+}
+
+export function revokeLoadOverride(uid: string, skillId: string): { ok: boolean; error?: string } {
+  const receipt = readReceipt(uid, skillId);
+  if (!receipt) return { ok: false, error: 'no_receipt' };
+  if (!receipt.userOverride) return { ok: true };
+  // 显式删掉字段：`writeReceipt` 的展开会把旧值带回来。
+  const { userOverride: _dropped, ...rest } = receipt;
+  writeReceipt(uid, skillId, rest);
+  log.info('security override revoked', { skillId });
+  return { ok: true };
 }
 
 /**
@@ -658,6 +730,28 @@ export function isSkillTrustedForLoad(uid: string, skillId: string): {
 }
 
 /**
+ * Why an installed skill is withheld.
+ *
+ * `StaleReason` answers one question — "the receipt no longer describes these
+ * bytes" — and it was the only answer this module could give. The common case
+ * is the other one: the receipt is current and correct, and its own verdict is
+ * `blocked`. There `staleReason` is `null`, the renderer received `unknown`,
+ * and every surface fell back to its single hard-coded hint ("files changed
+ * after install; reinstall to recover"). That told users to reinstall a skill
+ * a reinstall cannot fix, while the security page said "fix the text".
+ *
+ * `blocked_by_findings` is that missing answer: withheld because a current
+ * scan refused the content, not because the bytes moved.
+ */
+export type WithheldReason = StaleReason | 'blocked_by_findings';
+
+/** Withheld because a current receipt says `blocked`, not because it went stale. */
+function _withheldReasonOf(verdict: { decision: string; staleReason: StaleReason | null }): WithheldReason | null {
+  if (verdict.staleReason) return verdict.staleReason;
+  return verdict.decision === 'blocked' ? 'blocked_by_findings' : null;
+}
+
+/**
  * Partition marketplace skill ids into loadable and withheld.
  *
  * Returns ids rather than mutating a listing so the caller keeps control over
@@ -683,9 +777,9 @@ export function isSkillTrustedForLoad(uid: string, skillId: string): {
 export function partitionSkillsByTrust(
   uid: string,
   skillIds: readonly string[],
-): { loadable: string[]; withheld: Array<{ skillId: string; reason: StaleReason | null }> } {
+): { loadable: string[]; withheld: Array<{ skillId: string; reason: WithheldReason | null }> } {
   const loadable: string[] = [];
-  const withheld: Array<{ skillId: string; reason: StaleReason | null }> = [];
+  const withheld: Array<{ skillId: string; reason: WithheldReason | null }> = [];
   for (const skillId of skillIds) {
     let verdict: ReturnType<typeof isSkillTrustedForLoad>;
     try {
@@ -703,10 +797,11 @@ export function partitionSkillsByTrust(
     if (verdict.trusted) {
       loadable.push(skillId);
     } else {
-      log.warn('withholding tampered skill from agent', {
+      log.warn('withholding skill from agent', {
         skillId, decision: verdict.decision, staleReason: verdict.staleReason,
+        reason: _withheldReasonOf(verdict),
       });
-      withheld.push({ skillId, reason: verdict.staleReason });
+      withheld.push({ skillId, reason: _withheldReasonOf(verdict) });
     }
   }
   return { loadable, withheld };
@@ -745,9 +840,9 @@ export async function isSkillTrustedForLoadDeep(uid: string, skillId: string): P
 export async function partitionSkillsByTrustDeep(
   uid: string,
   skillIds: readonly string[],
-): Promise<{ loadable: string[]; withheld: Array<{ skillId: string; reason: StaleReason | null }> }> {
+): Promise<{ loadable: string[]; withheld: Array<{ skillId: string; reason: WithheldReason | null }> }> {
   const loadable: string[] = [];
-  const withheld: Array<{ skillId: string; reason: StaleReason | null }> = [];
+  const withheld: Array<{ skillId: string; reason: WithheldReason | null }> = [];
   for (const skillId of skillIds) {
     let verdict: Awaited<ReturnType<typeof isSkillTrustedForLoadDeep>>;
     try {
@@ -764,10 +859,11 @@ export async function partitionSkillsByTrustDeep(
     if (verdict.trusted) {
       loadable.push(skillId);
     } else {
-      log.warn('withholding tampered skill from agent', {
+      log.warn('withholding skill from agent', {
         skillId, decision: verdict.decision, staleReason: verdict.staleReason,
+        reason: _withheldReasonOf(verdict),
       });
-      withheld.push({ skillId, reason: verdict.staleReason });
+      withheld.push({ skillId, reason: _withheldReasonOf(verdict) });
     }
   }
   return { loadable, withheld };
@@ -836,18 +932,22 @@ export async function partitionAgentPrivateSkillsByTrustDeep(
   uid: string,
   agentId: string,
   skillIds: readonly string[],
-): Promise<{ loadable: string[]; withheld: Array<{ skillId: string; reason: StaleReason | null }> }> {
+): Promise<{ loadable: string[]; withheld: Array<{ skillId: string; reason: WithheldReason | null }> }> {
   const loadable: string[] = [];
-  const withheld: Array<{ skillId: string; reason: StaleReason | null }> = [];
+  const withheld: Array<{ skillId: string; reason: WithheldReason | null }> = [];
   for (const skillId of skillIds) {
     try {
       const verdict = await isAgentPrivateSkillTrustedForLoadDeep(uid, agentId, skillId);
       if (verdict.trusted) loadable.push(skillId);
       else {
-        log.warn('withholding tampered agent-private skill', {
-          agentId, skillId, decision: verdict.decision, staleReason: verdict.staleReason,
+        log.warn('withholding agent-private skill', {
+          agentId,
+          skillId,
+          decision: verdict.decision,
+          staleReason: verdict.staleReason,
+          reason: _withheldReasonOf(verdict),
         });
-        withheld.push({ skillId, reason: verdict.staleReason });
+        withheld.push({ skillId, reason: _withheldReasonOf(verdict) });
       }
     } catch (err) {
       log.warn('agent-private deep trust check failed; allowing load', {

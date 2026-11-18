@@ -1360,7 +1360,7 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   overflow: hidden;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-2);
 }
 .project-detail-tabs {
   flex: 0 0 auto;
@@ -1523,7 +1523,7 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   overflow: hidden;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-2);
 }
 
 /* Instructions are user-authored rules injected into every conversation in
@@ -2107,7 +2107,7 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
 .project-detail-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-2);
   padding: 14px 16px;
   margin-bottom: 12px;
 }
@@ -13301,7 +13301,7 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
 .agent-card {
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-2);
   padding: 16px;
   transition: box-shadow 0.15s;
 }
@@ -15543,7 +15543,7 @@ body:has(#panel-settings.active) .main-top-actions {
 .hub-hero {
   background: linear-gradient(160deg, #F0FAF5 0%, var(--surface) 58%);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-2);
   padding: 24px 24px 22px;
   margin-bottom: 6px;
 }
@@ -15745,7 +15745,7 @@ body:has(#panel-settings.active) .main-top-actions {
 .hub-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-2);
   padding: 6px 18px;
 }
 .hub-card-row {
@@ -15788,7 +15788,7 @@ body:has(#panel-settings.active) .main-top-actions {
 .hub-feature-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-2);
   padding: 16px 16px 14px;
   display: flex;
   flex-direction: column;
@@ -16840,7 +16840,7 @@ body:has(#panel-settings.active) .main-top-actions {
 .settings-group {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-2);
   padding: 16px 20px;
   margin-bottom: 14px;
 }
@@ -26277,7 +26277,7 @@ body.is-terminal-resizing {
 .spaces-view .agents-detail-section {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-2);
   padding: 16px 18px;
   gap: 10px;
 }
@@ -27681,6 +27681,20 @@ body.is-terminal-resizing {
 }
 .sec-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 
+/* 人工放行块：判定旁边的一条「带病上岗」通道，视觉上必须能看见但不抢戏。 */
+.sec-override {
+  display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2);
+  margin-top: var(--space-3); padding: var(--space-3);
+  border: 1px dashed var(--line-default); border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+.sec-override.is-active {
+  flex-direction: row; align-items: center; flex-wrap: wrap;
+  border-style: solid; border-color: var(--line-default);
+}
+.sec-override .sec-row-note { margin: 0; }
+.sec-override-reason { margin: 0; color: var(--text-secondary); font-size: var(--font-size-2); }
+
 /* ── Hero ───────────────────────────────────────────────────────────── */
 .sec-hero {
   display: flex; gap: var(--space-5); align-items: flex-start; flex-wrap: wrap;
@@ -28424,7 +28438,7 @@ tr[data-checking="0"] [data-role="row-cancel"] { display: none; }
   padding: 10px 14px;
   background: var(--surface);
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-2);
   box-shadow: 0 6px 24px rgba(20, 40, 30, 0.14);
 }
 .updater-banner[hidden] { display: none; }
