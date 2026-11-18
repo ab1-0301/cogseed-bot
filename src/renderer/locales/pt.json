@@ -9241,6 +9241,7 @@
   "cognition.nightly_title": "Organização noturna",
   "cognition.nightly_hint": "Todas as noites, revisa conversas recentes, compara com a ontologia e as habilidades de cognição existentes e cria novos itens para revisão.",
   "cognition.nightly_done_toast": "Organização noturna concluída: {conversations} conversas revisadas, {candidates} sugestões formadas, {findings} achados de inspeção, {awaiting} aguardando revisão.",
+  "cognition.nightly_done_empty_toast": "Organização noturna concluída: nenhuma conversa nova para revisar e nenhuma sugestão nova formada.",
   "cognition.nightly_enable_confirm": "Ativar execuções automáticas? Na janela diária, revisará conversas recentes e inspecionará a ontologia e as habilidades existentes. Sugestões e achados aguardam sua confirmação e consomem cota do modelo.",
   "cognition.nightly_empty_hint": "Após a primeira execução, aqui aparecem as conversas revisadas, as sugestões formadas e cada resultado e motivo.",
   "cognition.nightly_progress": "Organizando",
