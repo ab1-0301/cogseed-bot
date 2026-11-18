@@ -19,6 +19,8 @@ import { emptyOntologyDocument, type OntologyRecord } from './ontology/model';
 
 export const SKILLS_MODULE_ID = 'mod-skills';
 export const SKILL_REFERENCE_PREFIX = 'ref-skill-';
+/** 只承载技能指针的系统结构模块，不进入用户的「本体」目录。 */
+export const SYSTEM_ONTOLOGY_MODULE_IDS: readonly string[] = [SKILLS_MODULE_ID];
 
 export interface SkillReferenceInput {
   skillId: string;

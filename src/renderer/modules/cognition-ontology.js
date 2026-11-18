@@ -72,12 +72,14 @@
     if (state !== current || request !== current.snapshotRequest) return;
     current.doc = result.ontology;
     current.graphSnapshots = result.graphSnapshots || {};
+    current.systemModuleIds = new Set(result.systemModuleIds || current.systemModuleIds || []);
     current.lastLoadedAt = Date.now();
     void loadPending(current);
     render();
   }
   function modules(includeInactive = false) {
-    return Object.values(state.doc.records).filter(r => r.kind === 'module' && (includeInactive || r.status === 'active'))
+    return Object.values(state.doc.records).filter(r => r.kind === 'module' && (includeInactive || r.status === 'active')
+      && !state.systemModuleIds?.has(r.id))
       .sort((a, b) => (String(b.updatedAt || '') > String(a.updatedAt || '') ? 1 : String(b.updatedAt || '') < String(a.updatedAt || '') ? -1 : 0)
         || a.name.localeCompare(b.name));
   }
@@ -379,7 +381,7 @@
   }
   function modulePage() {
     const module = state.doc.records[state.moduleId];
-    if (!module || module.kind !== 'module') { state.page = 'list'; return listPage(); }
+    if (!module || module.kind !== 'module' || state.systemModuleIds?.has(module.id)) { state.page = 'list'; return listPage(); }
     const readOnly = module.source.kind === 'legacy' || module.status !== 'active';
     const isGraph = state.tab === 'graph';
     const backControl = isGraph
@@ -1307,6 +1309,7 @@
     if (state !== current || request !== current.snapshotRequest) return;
     state.doc = result.ontology;
     state.graphSnapshots = result.graphSnapshots || {};
+    state.systemModuleIds = new Set(result.systemModuleIds || state.systemModuleIds || []);
     state.lastLoadedAt = Date.now();
     ensureDocumentEditor(state);
     try { state.recentIds = JSON.parse(root.localStorage?.getItem(`ontology-recent:${state.doc.ownerId}`) || '[]'); if (!Array.isArray(state.recentIds)) state.recentIds = []; } catch (_) { state.recentIds = []; }
@@ -1322,7 +1325,7 @@
       render(); return;
     }
     const moduleId = String(options.moduleId || '');
-    if (!options.resetToOverview && moduleId && state.doc.records[moduleId]?.kind === 'module') {
+    if (!options.resetToOverview && moduleId && !state.systemModuleIds.has(moduleId) && state.doc.records[moduleId]?.kind === 'module') {
       rememberRecentModule(moduleId);
       state.moduleId = moduleId; state.page = 'module'; state.tab = 'document';
       if (options.recordId) { await openRecord(String(options.recordId), options.recordVersion ? Number(options.recordVersion) : undefined); return; }
@@ -1336,7 +1339,7 @@
     // and controllers alive; each i18n change would then render every old tree.
     if (state) unmountCognitionOntology();
     state = { snapshotRequest: 0, graphRequest: 0, recordRequest: 0, root: container, page: 'list', mode: 'list', moduleId: '', tab: 'document', box: 'T', modulePage: 0, recordPage: 0, lastLoadedAt: 0, recentModuleIds: [],
-      selectedId: '', selectedEdgeId: '', listGraphSelection: null, graphFocusId: '', graphSearchQuery: '', graphSearchResults: [], graphZoom: 1, graphLayout: 'radial', graphScale: 'instances', graphRules: true, graphSnapshots: {}, graphPending: {}, graph: null, history: [], documentDetails: {} };
+      selectedId: '', selectedEdgeId: '', listGraphSelection: null, graphFocusId: '', graphSearchQuery: '', graphSearchResults: [], graphZoom: 1, graphLayout: 'radial', graphScale: 'instances', graphRules: true, graphSnapshots: {}, graphPending: {}, graph: null, history: [], documentDetails: {}, systemModuleIds: new Set() };
     state.selectionController = root.CogOntologySelection?.mount(container, { getDocument: () => state?.doc, text, esc, save: async (id, field, value, options = {}) => {
       const current = state;
       if (!current?.editor) throw new Error(text('documentEditorUnavailable', '文档编辑器尚未就绪。'));
