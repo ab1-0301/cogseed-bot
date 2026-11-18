@@ -24,6 +24,7 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('../../../src/main/features/cognition/skill-home', () => ({
+  SYSTEM_ONTOLOGY_MODULE_IDS: ['mod-skills'],
   markSkillCognitionForUser: vi.fn(async () => true),
   unmarkSkillCognitionForUser: vi.fn(async () => true),
 }));

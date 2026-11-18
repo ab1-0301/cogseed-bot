@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
-function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults?: Array<Record<string, unknown>>, candidateFixture?: Record<string, any>, options: { holdSnapshot?: boolean; graphSnapshots?: Record<string, any> } = {}) {
+function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults?: Array<Record<string, unknown>>, candidateFixture?: Record<string, any>, options: { holdSnapshot?: boolean; graphSnapshots?: Record<string, any>; systemModuleIds?: string[] } = {}) {
   let releaseSnapshot: (() => void) | null = null;
   const snapshotGate = options.holdSnapshot ? new Promise<void>(resolve => { releaseSnapshot = resolve; }) : null;
   const file = path.join(__dirname, '../../src/renderer/modules/cognition-ontology.js');
@@ -67,8 +67,8 @@ function pageHarness(extraRecords: Record<string, any> = {}, customSearchResults
     cogseed: { async invoke(channel: string, payload: Record<string, unknown> = {}) {
       calls.push({ channel, payload });
       if (channel === 'cognition.ontology.snapshot') {
-        if (!snapshotGate) return { ok: true, ontology: doc, graphSnapshots: options.graphSnapshots || {} };
-        return snapshotGate.then(() => ({ ok: true, ontology: doc, graphSnapshots: options.graphSnapshots || {} }));
+        if (!snapshotGate) return { ok: true, ontology: doc, graphSnapshots: options.graphSnapshots || {}, systemModuleIds: options.systemModuleIds || [] };
+        return snapshotGate.then(() => ({ ok: true, ontology: doc, graphSnapshots: options.graphSnapshots || {}, systemModuleIds: options.systemModuleIds || [] }));
       }
       if (channel === 'cognition.ontology.document.edit') {
         const record = (doc.records as Record<string, any>)[String(payload.recordId)];
@@ -604,7 +604,25 @@ describe('本体工作台页面层级与接线', () => {
     expect(f.graphUpdates.at(-1)?.doc.records['personal-module']).toBeUndefined();
     expect(f.graphUpdates.at(-1)?.doc.records[f.module.id]).toBeDefined();
   });
-
+  it('技能指针容器属于系统结构模块，不进入本体目录、搜索和关系图', async () => {
+    const skills = { id: 'mod-skills', kind: 'module', version: 1, status: 'active', access: 'task', createdAt: null, updatedAt: null,
+      source: { kind: 'legacy', label: 'skill-home' }, name: '技能', description: 'SKILL 正文的描述与指针。', scope: { kind: 'personal' } };
+    const ref = { id: 'ref-skill-demo', kind: 'reference', version: 1, status: 'active', access: 'task', createdAt: null, updatedAt: null,
+      source: { kind: 'legacy', label: 'skill-home' }, moduleId: 'mod-skills', targetModuleId: 'mod-skills', targetRecordId: 'demo-skill',
+      versionPolicy: 'current', description: '演示技能' };
+    const f = pageHarness({ [skills.id]: skills, [ref.id]: ref },
+      [{ id: 'ref-skill-demo', kind: 'reference', name: '演示技能', moduleId: 'mod-skills' }], undefined, { systemModuleIds: ['mod-skills'] });
+    await f.context.window.mountCognitionOntology(f.container);
+    expect(f.container.innerHTML).not.toContain('data-card-module="mod-skills"');
+    expect(f.container.innerHTML).not.toContain('SKILL 正文的描述与指针');
+    input(f.container, 'search', '演示');
+    await new Promise(resolve => setTimeout(resolve, 260));
+    expect(f.container.innerHTML).not.toContain('演示技能');
+    click(f.container, 'directory-view', '', { view: 'graph' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(f.graphMounts.at(-1)?.records['mod-skills']).toBeUndefined();
+    expect(f.graphMounts.at(-1)?.records['ref-skill-demo']).toBeUndefined();
+  });
   it('外层详情卡进入本体内关系图并在返回时恢复选中', async () => {
     const f = pageHarness();
     await f.context.window.mountCognitionOntology(f.container);

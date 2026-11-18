@@ -632,6 +632,36 @@ describe('prompts › KSTAR knowledge check', () => {
   });
 });
 
+describe('prompts › stored user knowledge', () => {
+  const readPrompt = (rel: string) => fs.readFileSync(path.join(PROJECT_ROOT, rel), 'utf-8');
+
+  it('applies the retrieval duty to ordinary Commander turns, not only KStar tasks', () => {
+    const prompt = readPrompt('src/main/prompts/chat_commander.md');
+    expect(prompt).toContain('### Stored user knowledge');
+    expect(prompt).toContain('quick questions that need no KStar task');
+    expect(prompt).toContain('call `cognition_ontology_query` with a short topic');
+    expect(prompt).toContain('not in the conversation directory or the working directory');
+    expect(prompt).toContain('no `kstar_task` and no forecast `knowledge` basis');
+  });
+
+  it('keeps the section ahead of the runtime tail, ordered with the other knowledge sources', () => {
+    const prompt = readPrompt('src/main/prompts/chat_commander.md');
+    const library = prompt.indexOf('### Library');
+    const stored = prompt.indexOf('### Stored user knowledge');
+    const history = prompt.indexOf('### Conversation history');
+    const runtime = prompt.indexOf('## Runtime injection');
+    expect(library).toBeGreaterThan(-1);
+    expect(stored).toBeGreaterThan(library);
+    expect(history).toBeGreaterThan(stored);
+    expect(runtime).toBeGreaterThan(history);
+  });
+
+  it('stays Commander-only instead of widening shared or group-agent prompts', () => {
+    expect(readPrompt('src/main/prompts/chat_shared_rules.md')).not.toContain('Stored user knowledge');
+    expect(readPrompt('src/main/prompts/chat_agent_in_group.md')).not.toContain('Stored user knowledge');
+  });
+});
+
 describe('prompts › cache prefix stability', () => {
   const render = async (template: 'chat_commander' | 'chat_agent_in_group' | 'chat_cli_agent', args: Record<string, string | number | boolean>, general: boolean) => {
     const bus = await import('../../../src/main/features/group_chat/bus');

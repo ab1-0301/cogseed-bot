@@ -6309,6 +6309,32 @@ async function runActorTurnBody(
         log.warn(`Recall prompt injection failed cid=${cid}: ${(error as Error).message}`);
       }
 
+      // 判断 7 的普通回合补充：只给本轮适用规则的指针，正文与读取回执仍由
+      // cognition_ontology_query 产生；自动投影被 joint-v1 跳过时同样可用。
+      let rulePointerBlock = '';
+      if (item.fromActorId === USER_ID) {
+        try {
+          const { selectApplicableRulePointers, renderRulePointerLines } =
+            await import('../cognition/ontology/rule-pointers');
+          const selection = selectApplicableRulePointers(
+            uid,
+            String(item.sourceMessageText || item.llmPayload || ''),
+            {
+              ...(turnProjectId ? { projectId: turnProjectId } : {}),
+              ...(turnSpaceId ? { workspaceId: turnSpaceId } : {}),
+            },
+          );
+          rulePointerBlock = renderRulePointerLines(selection);
+          if (rulePointerBlock) {
+            log.debug('commander rule pointers injected', {
+              cid: maskId(cid), rules: selection.pointers.length, truncated: selection.truncated,
+            });
+          }
+        } catch (error) {
+          log.warn(`rule pointer injection failed cid=${cid}: ${(error as Error).message}`);
+        }
+      }
+
       // 判断 7：知识检索不预注入。授权资产只留指针（确认投影的 id/标题/版本），
       // 正文由模型思考后用环内工具取；旧库发现目录、本体切片与经验清单一并退役。
       const knowledgePointers = recallCitations.length
@@ -6318,6 +6344,7 @@ async function runActorTurnBody(
         const { composeAssetContextBlock } = await import('../recall/prompt-injection');
         const assetContext = composeAssetContextBlock({
           ...(knowledgePointers ? { pointers: knowledgePointers } : {}),
+          ...(rulePointerBlock ? { rulePointers: rulePointerBlock } : {}),
           ...(recallProfileBlock ? { profile: recallProfileBlock } : {}),
         });
         if (assetContext) systemPrompt = `${systemPrompt}\n\n${assetContext}`;
@@ -6326,6 +6353,7 @@ async function runActorTurnBody(
         log.warn(`asset context compose failed cid=${cid}: ${(error as Error).message}`);
         if (recallProfileBlock) systemPrompt = `${systemPrompt}\n\n${recallProfileBlock}`;
         if (knowledgePointers) systemPrompt = `${systemPrompt}\n\n${knowledgePointers}`;
+        if (rulePointerBlock) systemPrompt = `${systemPrompt}\n\n${rulePointerBlock}`;
       }
 
       // 本体背景与经验清单预注入已退役（判断 7）：知识取数一律走环内工具，
