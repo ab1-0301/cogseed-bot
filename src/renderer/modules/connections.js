@@ -15,11 +15,14 @@ function _connectionsEl(id) {
 
 // 一级页面 header：统一由 uiPageHeader() 渲染（页面骨架规格 PH-01..PH-06）。
 // 能力页是五个 tab 的容器，页级没有单一主操作（操作落在各 tab 内），故只渲染
-// 语义 h1 标题，不设操作（PH-05：无操作页面保持同一标题骨架）。
+// 当前 tab 的语义 h1 标题，不设操作（PH-05：无操作页面保持同一标题骨架）。
 function _renderConnectionsPageHeader() {
   const root = _connectionsEl('connections-page-header');
   if (!root || typeof uiPageHeader !== 'function') return;
-  root.innerHTML = uiPageHeader({ title: _connectionsText('sidebar.connections', '智能体 / 技能 / 连接') });
+  const activeTab = document.querySelector('.connections-tab.is-active');
+  const titleKey = activeTab?.dataset.i18n || 'sidebar.connections';
+  const fallbackTitle = activeTab?.textContent.trim() || '智能体 / 技能 / 连接';
+  root.innerHTML = uiPageHeader({ title: _connectionsText(titleKey, fallbackTitle) });
 }
 
 function _connectionsText(key, fallback) {
@@ -129,7 +132,6 @@ function initConnections() {
   const requestedTab = window.__connectionsPendingTab || '';
   window.__connectionsPendingTab = '';
   const lastTab = requestedTab || _connectionsLastTab || document.querySelector('.connections-tab.is-active')?.dataset.connectionsTab || tabs[0].dataset.connectionsTab;
-  _renderConnectionsPageHeader();
   _renderConnectionsToolsSwitcher();
   activateConnectionsTab(lastTab);
 }
@@ -226,6 +228,7 @@ function activateConnectionsTab(name) {
   panes.forEach((pane) => {
     pane.hidden = pane.dataset.connectionsPane !== target;
   });
+  _renderConnectionsPageHeader();
 
   // The MCP pane hosts both connectors and plugins behind a secondary switch.
   if (target === 'mcp') {
