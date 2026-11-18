@@ -164,16 +164,23 @@ const ASSET_CONTEXT_PREAMBLE_LINES = [
   TASK_GUIDANCE_CONTRACT,
 ];
 
-/** 纯组合：把指针块与画像块合成单一 <asset-context>（空子区省略，全空得空串）。
- *  判断 7：知识正文不预注入——指针只是宿主为任务确认过的选择，正文由模型
+/** 纯组合：把指针块、本体规则指针与画像块合成单一 <asset-context>（空子区省略，全空得空串）。
+ *  判断 7：知识正文不预注入——指针只是宿主确认或按适用条件匹配的选择，正文由模型
  *  思考后用环内工具（cognition_ontology_query；技能走原有 SKILL.md）读取。 */
-export function composeAssetContextBlock(parts: { pointers?: string; profile?: string }): string {
+export function composeAssetContextBlock(parts: { pointers?: string; rulePointers?: string; profile?: string }): string {
   const sections: string[] = [];
   if (parts.pointers) {
     sections.push([
       '### Task-confirmed knowledge pointers',
       'The host confirmed this knowledge for the current task. Full text is NOT included here: read ontology records with cognition_ontology_query (recordId or topic); read SKILL pointers through the original SKILL.md mechanism before relying on them.',
       parts.pointers,
+    ].join('\n'));
+  }
+  if (parts.rulePointers) {
+    sections.push([
+      '### Applicable stored rules (not read yet)',
+      'The host matched these ontology rules to this request from their recorded applicability. Full text is NOT included here. Read each rule with cognition_ontology_query (recordId) before relying on it, apply it only under its applicable and forbidden conditions, and let an explicit current request take precedence. These pointers do not prove any rule was read, used, or executed.',
+      parts.rulePointers,
     ].join('\n'));
   }
   if (parts.profile) {
