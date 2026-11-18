@@ -1115,7 +1115,7 @@
 
   /** 本体页只有一个入口：模块与记录由工作台呈现，迁移知识按模块归位。 */
   function viewOntology() {
-    return '<div><div id="ca-ontology-mount" class="ca-ontology-mount"></div></div>';
+    return '<div id="ca-ontology-mount" class="ca-ontology-mount"></div>';
   }
 
   /* 认知技能：只呈现 cognition_owned=true 的自建技能；正文与版本仍在技能库。 */

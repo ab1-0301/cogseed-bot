@@ -1270,7 +1270,11 @@
     else if (state.page === 'record') content = recordPage();
     else if (state.page === 'candidate-organize') content = candidateOrganizePage();
     else content = listPage();
-    state.root.innerHTML = `<main class="ontology-workspace ont-prototype${state.page === 'module' ? ' ontology-workspace--document' : ''}">${content}</main>`;
+    // Record and candidate pages have no workspace of their own; wrap them in
+    // the same scrolling viewport as a module document so long histories and
+    // source evidence cannot be clipped by the stage's overflow:hidden.
+    const pageScroll = state.page === 'record' || state.page === 'candidate-organize';
+    state.root.innerHTML = `<main class="ontology-workspace ont-prototype${state.page === 'module' ? ' ontology-workspace--document' : ''}${pageScroll ? ' ont-is-document' : ''}">${pageScroll ? `<div class="ont-document-scroll" data-ontology-scroll>${content}</div>` : content}</main>`;
     const nextWorkspace = state.root.querySelector?.('[data-ontology-scroll]') || state.root.querySelector?.('.ontology-workspace');
     // Restoration is immediate; only explicit chapter navigation should animate.
     if (nextWorkspace?.scrollTo) nextWorkspace.scrollTo({ top: scrollTop, left: scrollLeft, behavior: 'instant' });

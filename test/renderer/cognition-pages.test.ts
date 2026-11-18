@@ -63,6 +63,11 @@ describe('cognition-assets 页签结构(认知树灰色占位 + 五个并列入�
     expect(core2).not.toContain('refreshPersonalOntology');
   });
 
+  it('本体挂载点直接作为整页高度容器的子项，避免多包一层无高度约束的 div', () => {
+    expect(views2).toContain(`return '<div id="ca-ontology-mount" class="ca-ontology-mount"></div>';`);
+    expect(views2).not.toContain(`'<div><div id="ca-ontology-mount"`);
+  });
+
   it('页签标题四语齐全', () => {
     for (const locale of ['zh', 'en', 'ja', 'pt'] as const) {
       const table = JSON.parse(readFileSync(resolve(__dirname, `../../src/renderer/locales/${locale}.json`), 'utf8'));
