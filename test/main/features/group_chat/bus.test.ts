@@ -1245,6 +1245,46 @@ describe('group_chat bus › enqueue routing + persistence', () => {
     expect(ontologyReadReceiptProbe.calls).toHaveLength(0);
   });
 
+  it('injects applicable rule pointers for an ordinary Commander turn without pre-injecting rule text', async () => {
+    const { commitOntologyCommand } = await import('../../../../src/main/features/cognition/ontology/service');
+    await commitOntologyCommand(TEST_UID, {
+      commandId: 'rule-pointer-seed',
+      expectedRevision: 0,
+      actions: [
+        {
+          intent: 'create', recordId: 'workload-metrics-module', sourceLabel: '用户确认',
+          record: { kind: 'module', name: '工作量统计', description: '', scope: { kind: 'personal' } },
+        },
+        {
+          intent: 'create', recordId: 'workload-rule', sourceLabel: '用户确认',
+          record: {
+            kind: 'rule', moduleId: 'workload-metrics-module', name: '工作量统计口径',
+            requirement: 'RULE_BODY_MARKER_RULE_POINTERS', strength: 'default', condition: null,
+            effect: { kind: 'note' }, exception: '', applicableWhen: ['一切工作量与工时统计'],
+          },
+        },
+      ],
+    });
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const cid = 'cidbus-rule-pointers';
+    await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user', text: '做工作量统计时工时怎么算' });
+    await waitForQuiescent(TEST_UID, cid);
+
+    const prompt = streamProbe.systemPrompts.find(value => value.includes('### Applicable stored rules (not read yet)'));
+    expect(prompt).toBeTruthy();
+    expect(prompt!.match(/<asset-context>/g)).toHaveLength(1);
+    expect(prompt!).toContain('工作量统计口径');
+    expect(prompt!).toContain('recordId: workload-rule');
+    // 指针通道只给标题、ID 与适用条件，正文仍由环内工具读取。
+    expect(prompt!).not.toContain('RULE_BODY_MARKER_RULE_POINTERS');
+
+    streamProbe.systemPrompts.length = 0;
+    const greetingCid = 'cidbus-rule-pointers-greeting';
+    await bus.enqueue({ uid: TEST_UID, cid: greetingCid, fromActorId: 'user', text: '你好' });
+    await waitForQuiescent(TEST_UID, greetingCid);
+    expect(streamProbe.systemPrompts.some(value => value.includes('### Applicable stored rules'))).toBe(false);
+  });
+
   it('finalizes ontology citations only for persisted replies carrying the marker and survives receipt failure', async () => {
     const bus = await import('../../../../src/main/features/group_chat/bus');
     const paths = await import('../../../../src/main/paths');
