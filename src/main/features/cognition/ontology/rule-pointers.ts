@@ -43,6 +43,8 @@ export interface RulePointerSelection {
   /** false = 本体读失败；调用方不得据此断言「用户没有存过」 */
   complete: boolean;
   scanned: number;
+  /** true = 达到扫描上限，可能还有未检查的规则；不能当作完整覆盖 */
+  truncated: boolean;
 }
 
 interface RankedPointer extends RulePointer {
@@ -92,16 +94,17 @@ export function selectApplicableRulePointers(
   scope: RulePointerScope = {},
 ): RulePointerSelection {
   const text = normalizeOntologySearchText(String(turnText || ''));
-  if (text.length < MIN_TEXT_CHARS) return { pointers: [], complete: true, scanned: 0 };
+  if (text.length < MIN_TEXT_CHARS) return { pointers: [], complete: true, scanned: 0, truncated: false };
   try {
     const doc = readOntologyDocument(userId);
+    const rules = Object.values(doc.records)
+      .filter((record): record is OntologyRule => record.kind === 'rule');
     const ranked: RankedPointer[] = [];
     let scanned = 0;
-    for (const record of Object.values(doc.records)) {
-      if (record.kind !== 'rule') continue;
-      if (scanned >= MAX_SCAN_RULES) break;
+    let truncated = false;
+    for (const rule of rules) {
+      if (scanned >= MAX_SCAN_RULES) { truncated = true; break; }
       scanned += 1;
-      const rule = record;
       if (rule.status !== 'active' || rule.access !== 'task' || rule.condition !== null) continue;
       const module = doc.records[rule.moduleId];
       if (!module || module.kind !== 'module' || module.status !== 'active'
@@ -140,10 +143,11 @@ export function selectApplicableRulePointers(
       })),
       complete: true,
       scanned,
+      truncated,
     };
   } catch (error) {
     log.warn('rule pointer selection failed', { userId: maskId(userId), error: logErrorRef(error as Error) });
-    return { pointers: [], complete: false, scanned: 0 };
+    return { pointers: [], complete: false, scanned: 0, truncated: false };
   }
 }
 

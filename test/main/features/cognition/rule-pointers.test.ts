@@ -187,6 +187,17 @@ describe('selectApplicableRulePointers', () => {
     expect(block).not.toContain('RULE_BODY_MARKER');
   });
 
+  it('marks the selection truncated when the scan cap is reached', () => {
+    store.doc = docOf(
+      moduleRecord(),
+      ...Array.from({ length: 501 }, (_, index) => ruleRecord(`rule-${index}`, WORKLOAD_RULE)),
+    );
+    const selection = selectApplicableRulePointers('u1', WORKLOAD_TEXT);
+    expect(selection.scanned).toBe(500);
+    expect(selection.truncated).toBe(true);
+    expect(selection.complete).toBe(true);
+  });
+
   it('returns no pointers for empty, greeting, or single-character text', () => {
     for (const text of ['', '你好', '工']) {
       const selection = selectApplicableRulePointers('u1', text);

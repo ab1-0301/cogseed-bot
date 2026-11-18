@@ -6326,7 +6326,9 @@ async function runActorTurnBody(
           );
           rulePointerBlock = renderRulePointerLines(selection);
           if (rulePointerBlock) {
-            log.debug('commander rule pointers injected', { cid: maskId(cid), rules: selection.pointers.length });
+            log.debug('commander rule pointers injected', {
+              cid: maskId(cid), rules: selection.pointers.length, truncated: selection.truncated,
+            });
           }
         } catch (error) {
           log.warn(`rule pointer injection failed cid=${cid}: ${(error as Error).message}`);
