@@ -102,15 +102,25 @@
    随折叠区一起被隐藏，界面上没有任何运行迹象）。旋转指示常显在徽章上。 */
 .cs-badge-live { display: inline-flex; align-items: center; flex: none; }
 .cs-badge-live .cs-loading-spinner svg { width: 11px; height: 11px; }
+/* 状态段是徽章唯一的结论（已完成 / 失败 / 等待输入 / 运行中），必须完整
+   可见：不参与收缩。此前这里可收缩又带 ellipsis，窗口收到 ~1199px 或右栏
+   「任务详情」展开时，被压缩的正是这段文本，徽章退化成「已…」——等于不再
+   给出结论。收缩优先级让给归属名与工具数（见下两条）。 */
 .cs-badge-label {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .cs-badge::after { content: '▾'; font-size: var(--font-size-1); line-height: 1; flex: none; }
 .cs-badge[data-cs-collapsed="1"]::after { content: '▸'; }
 .cs-badge-elapsed { flex: none; font-variant-numeric: tabular-nums; }
 /* 工具数与状态拆开展示（交互设计 2026-09-08）：独立小分段，前置间隔点，
-   与「已完成」文本在徽章内自然分组；无工具行时元素为空不占位。 */
-.cs-badge-tools { flex: none; opacity: .72; }
+   与「已完成」文本在徽章内自然分组；无工具行时元素为空不占位。
+   工具数是徽章里可让位的信息：空间不足时先截断它，而不是截断状态。 */
+.cs-badge-tools {
+  flex: 0 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  opacity: .72;
+}
 .cs-badge-tools:not(:empty)::before { content: '·'; padding: 0 4px 0 2px; opacity: .55; }
 .cs-flow.failed .cs-badge { color: var(--color-stream-fail); }
 .cs-flow.failed .cs-badge:hover { color: var(--color-stream-fail-3); }
