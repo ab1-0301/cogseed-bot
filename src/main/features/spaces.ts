@@ -692,8 +692,9 @@ export async function listSpaces(uid: string): Promise<SpaceWithMeta[]> {
     return {
       ...s,
       template_name: res.template?.name,
-      template_names: [res.template?.name, ...res.secondary_templates.map((t) => t.name)]
-        .filter(Boolean).join(' ') || undefined,
+      // Keep the primary role first; distinct template ids can share a display name.
+      template_names: [...new Set([res.template?.name, ...res.secondary_templates.map((t) => t.name)]
+        .filter(Boolean))].join(' ') || undefined,
       skill_count: res.effective_skills.length + res.invalid_refs.skills.length,
       agent_count: usableAgents.length,
       usable_agents: usableAgents,
