@@ -31,7 +31,7 @@ export class FileReadProgress {
     }
     if (this.rangeCount - snapshot.ranges.length + keep.length + 1 > 2048) return false;
     this.rangeCount += keep.length + 1 - snapshot.ranges.length;
-    snapshot.ranges = [...keep, [start, end]].sort((a, b) => a[0] - b[0]);
+    snapshot.ranges = [...keep, [start, end] as [number, number]].sort((a, b) => a[0] - b[0]);
     return true;
   }
 }
