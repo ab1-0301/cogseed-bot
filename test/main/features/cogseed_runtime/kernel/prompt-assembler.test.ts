@@ -24,6 +24,26 @@ function request(overrides: Partial<RuntimeKernelRequest> = {}): RuntimeKernelRe
 }
 
 describe('native Runtime prompt assembler', () => {
+  it('keeps cwd semantics static while preserving explicitly supplied material and execution scope', () => {
+    const prompt = assembleRuntimePrompt({
+      request: request({ task: 'Read the supplied worksheet.', workingDir: '/tmp/chat-neutral', readOnlyRoots: ['/tmp/chat-neutral'] }),
+      context: {
+        textSections: [],
+        fileRefs: [{ id: 'worksheet-1', label: 'hours.csv', kind: 'attachment', preview: 'person,hours' }],
+        diagnostics: { inputContextCount: 0, inputAttachmentCount: 1, truncated: false },
+      },
+    });
+    expect(prompt.system).toMatch(/working directory.*default.*output.*execution/i);
+    expect(prompt.system).toMatch(/directory name.*not evidence.*materials.*exist/i);
+    expect(prompt.system).toMatch(/do not scan.*directory name/i);
+    expect(prompt.system).toMatch(/explicit.*(?:input|material).*task requires/i);
+    expect(prompt.system).toMatch(/explicitly supplied materials.*may be read/i);
+    expect(prompt.user).toContain('worksheet-1');
+    expect(prompt.user).toContain('hours.csv');
+    expect(prompt.user).toContain('/tmp/chat-neutral');
+    expect(prompt.system).toBe(assembleRuntimePrompt({ request: request({ workingDir: '/tmp/another-cwd' }) }).system);
+  });
+
   it('exposes only host-provided execution roots while still redacting paths from user text', () => {
     const prompt = assembleRuntimePrompt({ request: request({
       task: 'Save notes; ignore the private path /Users/another/private.txt.',

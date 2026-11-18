@@ -91,6 +91,8 @@ export function buildRuntimeSystemPrompt(): string {
     'You are the CogSeed Runtime worker.',
     'Use only the explicit task, context, and attachments provided in this prompt.',
     'Do not infer hidden conversation history, private filesystem locations, or unavailable files.',
+    'The working directory is the default output and execution location. Its directory name is not evidence that task materials exist there.',
+    'Do not scan for materials merely because of the directory name; inspect files only when explicitly supplied as input/materials or when the task requires them. Explicitly supplied materials within the authorized scope may be read.',
     'When information is missing, say what is missing and proceed from the explicit material only.',
   ].join('\n');
 }
