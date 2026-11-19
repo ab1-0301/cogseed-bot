@@ -24,6 +24,8 @@ export interface CogSeedConnectorManagerOptions {
 }
 
 export interface CogSeedConnectorCallOptions {
+  /** Internal owning-host boundary: retain full delivered bytes before preview loss. */
+  retainResult?: (value: unknown) => unknown;
   beforeDispatch?: () => Promise<void>;
   signal?: AbortSignal;
   scope?: CogSeedCapabilityScope;
@@ -101,7 +103,7 @@ export function createCogSeedConnectorManager(options: CogSeedConnectorManagerOp
       if (opts.signal?.aborted) throw new Error('connector action cancelled');
       if (!current.isConnected) throw new Error('connector not connected');
       const result = await dispatchWithUnconfirmedOutcome(() => current.callTool(toolName, args, opts));
-      return capCapabilityValue(result, `${connector.id}.${toolName}`);
+      return opts.retainResult ? opts.retainResult(result) : capCapabilityValue(result, `${connector.id}.${toolName}`);
     },
 
     async close(userId: string, connectorId: string): Promise<void> {

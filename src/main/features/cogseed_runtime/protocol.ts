@@ -1,3 +1,4 @@
+import type { PersistedOutput } from '../../util/persisted-output';
 import type { ToolExecutionUnconfirmed } from '../tool-execution-contract';
 import { TRANSCRIPT_TOOL_DEFINITIONS, type TranscriptCorrectionEvidence } from '../transcript-tool-contract';
 import * as fs from 'node:fs';
@@ -177,6 +178,7 @@ export interface RuntimeHostToolCall {
 }
 
 export interface RuntimeHostToolResult {
+  persistedOutput?: PersistedOutput;
   execution?: ToolExecutionUnconfirmed;
   type: 'host_tool_result';
   request_id: string;

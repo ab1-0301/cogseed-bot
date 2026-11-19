@@ -95,3 +95,17 @@ it.each(['abort', 'cancel'] as const)('returns conservative unknown for a delega
     name: 'desktop_connector_call_tool', input: {}, signal: pre.signal })).rejects.toThrow(/aborted/);
   expect(frames).toHaveLength(2);
 });
+
+
+it('preserves persisted source receipts with correction/error/unknown after identity validation', async () => {
+  const frames: any[] = [];
+  const client = createRuntimeHostToolClient(frame => frames.push(frame));
+  const pending = client.call({ requestId: 'req-receipt', runtimeSessionId: 'session-receipt', name: 'office_read', input: {} });
+  const persistedOutput = { path: '/host/session/result.txt', size: 99, ref: 'result', sourceVersion: 'a'.repeat(64), sourceStatus: 'incomplete' };
+  const execution = { outcome: 'unknown', reasonCode: 'runtime_tool_timeout' };
+  const correction = { state: 'needs_confirmation', docId: 'meeting', sourceHash: 'abc' };
+  const frame: any = { ...frames[0], type: 'host_tool_result', content: 'preview', is_error: true, persistedOutput, execution, correction };
+  expect(client.resolve({ ...frame, runtime_session_id: 'foreign' })).toBe(false);
+  expect(client.resolve(JSON.parse(JSON.stringify(frame)))).toBe(true);
+  expect(await pending).toMatchObject({ persistedOutput, execution, correction, isError: true });
+});

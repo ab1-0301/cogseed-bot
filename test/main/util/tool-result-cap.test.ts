@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { createToolResultReader } from '../../../src/main/util/tool-result-reader';
 import type { AgentTool, ToolContext, ToolResult } from '#core-agent';
 import {
   capToolResult,
@@ -410,4 +412,130 @@ describe('sweepToolResults', () => {
     expect(fs.existsSync(newest)).toBe(true);
     expect(stats).toMatchObject({ removedStale: 0, removedForQuota: 1, retainedBytes: 24 });
   });
+});
+
+
+describe('source integrity receipts', () => {
+  let dir: string;
+  beforeEach(() => { dir = makeTmpDir(); });
+  afterEach(() => cleanup(dir));
+  const hash = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+  it('hashes stored UTF-8 bytes independently of the salted ref and preserves unknown execution/error', () => {
+    const content = '完整😀 failure\n'.repeat(3000);
+    const execution = { outcome: 'unknown', reasonCode: 'runtime_tool_timeout' } as const;
+    const result = capToolResult('tool', { content, isError: true, execution }, ctx, { maxInlineTokens: 10, toolResultsDir: dir });
+    expect(result.persistedOutput).toMatchObject({ sourceVersion: hash(content), sourceStatus: 'complete' });
+    expect(result.persistedOutput!.ref).not.toContain(hash(content));
+    expect(result.execution).toEqual(execution);
+    expect(result.isError).toBe(true);
+    expect(result.content).toContain('source_status="complete"');
+    expect(result.content).toContain('status="unknown"');
+  });
+  it.each([
+    [{ sourceTruncated: true, sourceStatus: 'complete' }, 'incomplete'],
+    [{}, 'unknown'],
+    [{ sourceTruncated: false }, 'unknown'],
+    [{ sourceStatus: 'complete' }, 'complete'],
+  ] as const)('records stream proof conservatively: %j', (proof, status) => {
+    const content = 'stream😀\n'.repeat(100);
+    const source = path.join(dir, '.source.spool'); fs.writeFileSync(source, content);
+    const result = capToolResult('stream', { content: 'preview', streamedOutput: { path: source, size: Buffer.byteLength(content), ...proof } }, ctx, { maxInlineTokens: 10, toolResultsDir: dir });
+    expect(result.persistedOutput).toMatchObject({ sourceVersion: hash(content), sourceStatus: status });
+    expect(result.content).toContain(`source_status="${status}"`);
+    expect(result.content).toContain(`source_truncated="${status === 'incomplete'}"`);
+  });
+  it('reuses its trusted same-session receipt even under a smaller inline budget', () => {
+    const opts = { maxInlineTokens: 10, toolResultsDir: dir };
+    const first = capToolResult('tool', { content: 'source body '.repeat(1000), isError: true }, ctx, opts);
+    const second = capToolResult('tool', first, ctx, { ...opts, maxInlineTokens: 1 });
+    expect(second.persistedOutput).toEqual(first.persistedOutput);
+    expect(fs.readdirSync(dir)).toHaveLength(1);
+    expect(second.isError).toBe(true);
+  });
+  it('strips untrusted receipts, including a copied genuine receipt and external paths', () => {
+    const genuine = capToolResult('tool', { content: 'real '.repeat(1000) }, ctx, { maxInlineTokens: 10, toolResultsDir: dir });
+    for (const persistedOutput of [genuine.persistedOutput, { path: '/untrusted/outside', ref: 'fake', size: 1, sourceStatus: 'complete' }]) {
+      const result = capToolResult('tool', { content: 'provider text', persistedOutput } as any, ctx, { maxInlineTokens: 100, toolResultsDir: dir });
+      expect(result.persistedOutput).toBeUndefined();
+    }
+  });
+  it('does not bless a changed stored source or reuse a receipt in another session', () => {
+    const first = capToolResult('tool', { content: 'real '.repeat(1000) }, ctx, { maxInlineTokens: 10, toolResultsDir: dir });
+    fs.writeFileSync(first.persistedOutput!.path, 'changed');
+    const result = capToolResult('tool', first, ctx, { maxInlineTokens: 10000, toolResultsDir: dir });
+    expect(result.persistedOutput).toBeUndefined();
+    expect(result.isError).toBe(true); expect(result.content).toContain('E_RESULT_SOURCE_UNAVAILABLE');
+    expect(fs.readdirSync(dir)).toHaveLength(1);
+    const other = capToolResult('tool', first, ctx, { maxInlineTokens: 10000, toolResultsDir: path.join(dir, 'other-session') });
+    expect(other.persistedOutput).toBeUndefined();
+  });
+  it('does not return a successful receipt when persistence fails', () => {
+    const blocked = path.join(dir, 'file'); fs.writeFileSync(blocked, 'blocking directory');
+    const result = capToolResult('tool', { content: 'body '.repeat(10000), execution: { outcome: 'unknown', reasonCode: 'runtime_tool_timeout' } }, ctx, { maxInlineTokens: 10, toolResultsDir: blocked });
+    expect(result.persistedOutput).toBeUndefined(); expect(result.isError).toBe(true);
+    expect(result.execution?.outcome).toBe('unknown'); expect(result.content).toContain('persistence failed');
+  });
+});
+
+
+it.each([0, 10, 300, 999])('receipt reuse obeys inline budget %s and an exhausted round ledger', budget => {
+  const dir = makeTmpDir();
+  try {
+    const original = capToolResult('tool', { content: 'source '.repeat(10000) }, ctx, { maxInlineTokens: 10, toolResultsDir: dir });
+    const result = capToolResult('tool', original, ctx, { maxInlineTokens: budget, toolResultsDir: dir });
+    expect(result.persistedOutput).toEqual(original.persistedOutput);
+    expect(esticogseedToolResultTokens(result.content)).toBeLessThanOrEqual(budget);
+    const ledger = { initialTokens: 1000, remainingTokens: 0 };
+    const exhausted = capToolResult('tool', original, { state: { [TOOL_RESULT_INLINE_LEDGER_STATE_KEY]: ledger } }, { maxInlineTokens: 1000, toolResultsDir: dir });
+    expect(esticogseedToolResultTokens(exhausted.content)).toBe(0);
+    expect(exhausted.persistedOutput).toEqual(original.persistedOutput);
+    expect(fs.readdirSync(dir)).toHaveLength(1);
+  } finally { cleanup(dir); }
+});
+
+it('fails a deleted trusted source without persisting the old marker under a new ref', () => {
+  const dir = makeTmpDir();
+  try {
+    const result = capToolResult('tool', { content: 'body '.repeat(10000) }, ctx, { maxInlineTokens: 10, toolResultsDir: dir });
+    fs.unlinkSync(result.persistedOutput!.path);
+    const invalid = capToolResult('tool', result, ctx, { maxInlineTokens: 10, toolResultsDir: dir });
+    expect(invalid.isError).toBe(true); expect(invalid.content).toContain('E_RESULT_SOURCE_UNAVAILABLE');
+    expect(invalid.persistedOutput).toBeUndefined(); expect(fs.readdirSync(dir)).toHaveLength(0);
+  } finally { cleanup(dir); }
+});
+
+
+it('charges reused previews to the remaining round allowance', () => {
+  const dir = makeTmpDir();
+  try {
+    const original = capToolResult('tool', { content: 'body '.repeat(10000) }, ctx, { maxInlineTokens: 10, toolResultsDir: dir });
+    const ledger = { initialTokens: 300, remainingTokens: 300 };
+    const result = capToolResult('tool', original, { state: { [TOOL_RESULT_INLINE_LEDGER_STATE_KEY]: ledger } }, { maxInlineTokens: 500, toolResultsDir: dir });
+    expect(result.persistedOutput).toEqual(original.persistedOutput);
+    expect(result.content).toContain(original.persistedOutput!.ref);
+    expect(ledger.remainingTokens).toBe(300 - esticogseedToolResultTokens(result.content));
+    expect(ledger.remainingTokens).toBeLessThan(300);
+  } finally { cleanup(dir); }
+});
+
+
+it('keeps original source restrictions when a successful bounded reader reaches stored EOF', async () => {
+  const dir = makeTmpDir();
+  try {
+    const body = 'incomplete error prefix'; const source = path.join(dir, '.source'); fs.writeFileSync(source, body);
+    const original = capToolResult('tool', { content: body, isError: true,
+      execution: { outcome: 'unknown', reasonCode: 'runtime_tool_timeout' },
+      streamedOutput: { path: source, size: Buffer.byteLength(body), sourceTruncated: true } }, ctx, { maxInlineTokens: 10, toolResultsDir: dir });
+    const receipt = original.persistedOutput!;
+    // Fixture-only admission: A3 owns the real session authorization lifecycle.
+    const reader = createToolResultReader({ toolResultsDir: dir,
+      ledger: { epoch: 1, remainingTokens: 4000, readKeys: new Set() },
+      authorize: ref => ref === receipt.ref ? { sourceVersion: receipt.sourceVersion,
+        sourceStatus: receipt.sourceStatus!, sourceIsError: original.isError === true,
+        sourceUnconfirmed: original.execution?.outcome === 'unknown' } : null });
+    const result = await reader.readChunk({ ref: receipt.ref, cursor: 0 });
+    expect(result.isError).toBeFalsy();
+    expect(result.retrieval).toMatchObject({ nextCursor: 'done', sourceStatus: 'incomplete', sourceIsError: true, sourceUnconfirmed: true });
+    expect(original.isError).toBe(true); expect(original.execution?.outcome).toBe('unknown');
+  } finally { cleanup(dir); }
 });

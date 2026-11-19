@@ -1,3 +1,4 @@
+import type { PersistedOutput } from '../../../../util/persisted-output';
 import type { ToolExecutionResult } from '../../../tool-execution-contract';
 import type { TranscriptCorrectionEvidence } from '../../../transcript-tool-contract';
 import * as fs from 'node:fs';
@@ -16,11 +17,7 @@ import type { createReadReuseCache } from '../read-reuse';
 
 export interface RuntimeToolResult extends ToolExecutionResult {
   correction?: TranscriptCorrectionEvidence;
-  persistedOutput?: {
-    path: string;
-    size: number;
-    ref: string;
-  };
+  persistedOutput?: PersistedOutput;
 }
 
 export interface RuntimeToolCallContext {
@@ -137,7 +134,7 @@ async function extractSearchableText(userId: string, absPath: string): Promise<s
   }
 }
 
-function toRuntimeResult(result: { content: string; isError?: boolean; persistedOutput?: { path: string; size: number; ref: string } }): RuntimeToolResult {
+function toRuntimeResult(result: { content: string; isError?: boolean; persistedOutput?: PersistedOutput }): RuntimeToolResult {
   return result;
 }
 

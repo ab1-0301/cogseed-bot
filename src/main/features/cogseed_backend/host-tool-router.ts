@@ -1,4 +1,5 @@
-import { buildBoundedPreview } from '../../util/tool-result-cap';
+import * as paths from '../../paths';
+import { capToolResult } from '../../util/tool-result-cap';
 import { t } from '../../i18n';
 import { isRuntimeHostToolName, type RuntimeHostToolCall } from '../cogseed_runtime/protocol';
 import type { RuntimeHostToolHandlerContext } from '../cogseed_runtime/worker-process';
@@ -23,11 +24,6 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
     cancelTask: async (userId, taskId) => (await import('./runtime-controller')).cogseedRuntimeController.cancelCogSeedTask(userId, taskId),
   });
 
-  function cap(result: CogSeedHostToolResult): CogSeedHostToolResult {
-    if (result.content.length <= 24_000) return result;
-    return { ...result, content: `${buildBoundedPreview(result.content, 5_500)}\n[host tool result truncated]` };
-  }
-
   return {
     async handle(call: RuntimeHostToolCall, context: RuntimeHostToolHandlerContext): Promise<CogSeedHostToolResult> {
       const request = context.request;
@@ -42,6 +38,13 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
         readOnlyRoots: request.read_only_roots ?? [], writableRoots: request.writable_roots ?? [],
         ...(request.working_dir ? { workingDir: request.working_dir } : {}),
       };
+      // Bound to this validated invocation, never shared across requests/tools.
+      const cap = (result: CogSeedHostToolResult): CogSeedHostToolResult => capToolResult(
+        call.name, result, { state: {} }, {
+          maxInlineTokens: 6_000,
+          toolResultsDir: paths.cogseedRuntimeSessionToolResultsDir(request.user_id, request.runtime_session_id),
+        },
+      );
       const ontologyPreflight = async (toolName: string, input: Record<string, unknown>, finalPayload = false): Promise<CogSeedHostToolResult | undefined> => {
         const { readCogSeedTaskByRequestId } = await import('./task-store');
         const { readCogSeedSession } = await import('./session-store');
@@ -129,7 +132,7 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
             if (denied) throw new Error(denied.content);
           };
           const result = await runDesktopConnectorTool(request.user_id, call.name, call.input, request, context.signal,
-            call.name === 'desktop_connector_call_tool' ? beforeDispatch : undefined);
+            call.name === 'desktop_connector_call_tool' ? beforeDispatch : undefined, cap);
           if (call.name !== 'desktop_connector_call_tool') return cap(result);
           const { spillConnectorTranscript } = await import('./connector-transcript-spill');
           return cap(spillConnectorTranscript(result, scope));

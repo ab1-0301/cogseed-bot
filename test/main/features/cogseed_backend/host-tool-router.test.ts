@@ -443,3 +443,34 @@ describe('authoritative join milestone receipts', () => {
     } finally { apply.mockRestore(); }
   });
 });
+
+
+it('retains the full host payload before the 24K boundary with per-request identity', async () => {
+  const content = 'host middle 完整 '.repeat(5000);
+  const office = { run: vi.fn(async () => ({ content, isError: true, execution: { outcome: 'unknown', reasonCode: 'runtime_tool_timeout' } })) };
+  const router = createCogSeedHostToolRouter({ office: office as any });
+  const call: any = { type: 'host_tool_call', request_id: 'req-parent', runtime_session_id: 'mruntime-parent', call_id: 'retention', name: 'office_read', input: {} };
+  const result = await router.handle(call, context);
+  expect(result.persistedOutput?.sourceStatus).toBe('complete');
+  expect(fs.readFileSync(result.persistedOutput!.path, 'utf8')).toBe(content);
+  expect(result.persistedOutput!.path).toContain(paths.cogseedRuntimeSessionToolResultsDir('router-user', 'mruntime-parent'));
+  expect(result.execution?.outcome).toBe('unknown'); expect(result.isError).toBe(true);
+  expect(await router.handle({ ...call, runtime_session_id: 'foreign' }, context)).toMatchObject({ isError: true, content: expect.stringContaining('E_RUNTIME_HOST_TOOL_SCOPE') });
+  expect(office.run).toHaveBeenCalledTimes(1);
+});
+
+
+it('keeps the full normalized connector transcript available to the specialized host spill', async () => {
+  const root = path.join(paths.userRoot('router-user'), 'local', 'transcript-fixture'); fs.mkdirSync(root, { recursive: true });
+  const text = 'full middle transcript '.repeat(5000);
+  runDesktopConnectorTool.mockResolvedValue({ content: JSON.stringify({ record_file_id: '71', paragraphs: [{ pid: '0', text }], text, more: true }) });
+  const router = createCogSeedHostToolRouter();
+  const result = await router.handle({ type: 'host_tool_call', request_id: 'req-parent', runtime_session_id: 'mruntime-parent',
+    call_id: 'transcript-retention', name: 'desktop_connector_call_tool', input: {} }, {
+    ...context, request: { ...context.request, working_dir: root, writable_roots: [root] },
+  });
+  const payload = JSON.parse(result.content);
+  expect(payload.more).toBe(true); expect(payload.transcript_path).toBe(path.join(root, 'transcript_71.txt'));
+  expect(fs.readFileSync(payload.transcript_path, 'utf8')).toBe(text);
+  expect(result.content).toContain('transcript_glossary_scan'); expect(result.persistedOutput).toBeUndefined();
+});

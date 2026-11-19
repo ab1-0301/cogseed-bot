@@ -33,7 +33,7 @@ function meetingResultText(result: unknown, toolName: string): string {
 }
 
 export async function runDesktopConnectorTool(userId: string, name: string, input: Record<string, unknown>,
-  request: RuntimeRunRequest, signal?: AbortSignal | null, beforeDispatch?: () => Promise<void>): Promise<CogSeedHostToolResult> {
+  request: RuntimeRunRequest, signal?: AbortSignal | null, beforeDispatch?: () => Promise<void>, retainResult?: (result: CogSeedHostToolResult) => CogSeedHostToolResult): Promise<CogSeedHostToolResult> {
   if (request.user_id !== userId || request.tool_policy?.connectors !== 'enabled') {
     return { content: '[E_RUNTIME_CONNECTOR_DISABLED] Connectors are disabled', isError: true };
   }
@@ -67,6 +67,18 @@ export async function runDesktopConnectorTool(userId: string, name: string, inpu
     return { content: '[E_RUNTIME_CONNECTOR_INPUT] Invalid connector call', isError: true };
   }
   const args = input.arguments as Record<string, unknown>;
+  // Keep ownership separately from provider fields. Even a provider-supplied
+  // persistedOutput/path/ref must remain ordinary serialized data.
+  let retained: CogSeedHostToolResult | undefined;
+  const serialize = (value: unknown): CogSeedHostToolResult => {
+    if (retained && value === retained) return retained;
+    const result: CogSeedHostToolResult = { content: meetingResultText(value, toolName),
+      ...((value as { isError?: unknown })?.isError === true ? { isError: true } : {}) };
+    // Transcript spill needs the whole normalized payload as its correction
+    // input. The host applies generic retention after that specialized flow.
+    const meeting = ['get_transcript', 'get_transcript_paragraphs'].includes(toolName);
+    return retainResult && !meeting ? retainResult(result) : result;
+  };
   try {
     if (isDesktop(id)) {
       const connector = visible.find(v => v.instance.id === id);
@@ -80,17 +92,18 @@ export async function runDesktopConnectorTool(userId: string, name: string, inpu
         ...(beforeDispatch ? { beforeDispatch } : {}),
       });
       if (id !== 'tencent-meeting' || (!isTencentMeetingRead(toolName) && !isTencentMeetingWrite(toolName))) {
-        return await callWithConnectorApproval(userId, id, toolName, args, request, signal, execute);
+        return await callWithConnectorApproval(userId, id, toolName, args, request, signal, execute, serialize);
       }
       const result = await execute();
-      return { content: meetingResultText(result, toolName), ...((result as { isError?: boolean })?.isError ? { isError: true } : {}) };
+      return serialize(result);
     }
     if (request.agent_id) return { content: '[E_RUNTIME_CONNECTOR_SCOPE] Connector tool is unavailable', isError: true };
     return await callWithConnectorApproval(userId, id, toolName, args, request, signal, () =>
       cogseedConnectorManager.callTool(userId, id, toolName, args, {
         signal: signal ?? undefined,
         ...(beforeDispatch ? { beforeDispatch } : {}),
-      }));
+        ...(retainResult ? { retainResult: (value: unknown) => (retained = serialize(value)) } : {}),
+      }), serialize);
   } catch (error) {
     const unknown = unconfirmedConnectorResult(error);
     if (unknown) return unknown;
@@ -99,7 +112,7 @@ export async function runDesktopConnectorTool(userId: string, name: string, inpu
 }
 
 async function callWithConnectorApproval(userId: string, id: string, toolName: string, args: Record<string, unknown>,
-  request: RuntimeRunRequest, signal: AbortSignal | null | undefined, execute: () => Promise<unknown>): Promise<CogSeedHostToolResult> {
+  request: RuntimeRunRequest, signal: AbortSignal | null | undefined, execute: () => Promise<unknown>, serialize: (value: unknown) => CogSeedHostToolResult): Promise<CogSeedHostToolResult> {
   // Unknown connector actions keep the generic gate. Only the host-owned
   // meeting read/mutation contract may omit this additional Runtime gate.
   const intent = {
@@ -120,7 +133,7 @@ async function callWithConnectorApproval(userId: string, id: string, toolName: s
     const result = await execute();
     const isError = !!(result as { isError?: boolean })?.isError;
     await recordActionApprovalExecution({ ...execution, phase: isError ? 'failed' : 'succeeded' });
-    return { content: stringifyMcpResult(result), ...(isError ? { isError: true } : {}) };
+    return serialize(result);
   } catch (error) {
     if (!(error instanceof ToolExecutionUnconfirmedError)) {
       await recordActionApprovalExecution({ ...execution, phase: 'failed', resultCode: 'E_RUNTIME_CONNECTOR_FAILED' });

@@ -72,11 +72,13 @@ export type ToolResult = {
     path: string;
     size: number;
     sourceTruncated?: boolean;
+    /** Producer proof for the captured source; absence is unknown. */
+    sourceStatus?: 'complete' | 'incomplete' | 'unknown';
   };
   /** Host-only metadata for an oversized result persisted outside model
    *  context. The runner forwards it to UI events, but only `content` enters
    *  the conversation, so the model never learns the backing path. */
-  persistedOutput?: { path: string; size: number; ref: string };
+  persistedOutput?: { path: string; size: number; ref: string; sourceVersion?: string; sourceStatus?: 'complete' | 'incomplete' | 'unknown' };
   /** Optional image payload. Delivered to the model as a user message
    *  immediately following the tool_result message (works across providers
    *  even when the provider's tool_result channel doesn't accept images). */

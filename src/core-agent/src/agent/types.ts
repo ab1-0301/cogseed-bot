@@ -172,7 +172,7 @@ export type AgentRunEvent =
       name: string;
       id: string;
       result: string;
-      persistedOutput?: { path: string; size: number; ref: string };
+      persistedOutput?: { path: string; size: number; ref: string; sourceVersion?: string; sourceStatus?: 'complete' | 'incomplete' | 'unknown' };
       isError?: boolean;
       execution?: ToolExecutionUnconfirmed;
       errorCode?: string;

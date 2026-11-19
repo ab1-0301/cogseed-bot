@@ -1,3 +1,4 @@
+import { trustHostToolResult } from '../../../../util/tool-result-cap';
 import { isToolExecutionUnconfirmed, unconfirmedToolCancellationResult } from '../../../tool-execution-contract';
 import type {
   RuntimeHostToolCall,
@@ -92,7 +93,7 @@ export function createRuntimeHostToolClient(
       const expected = pending.get(result.call_id);
       if (!expected || result.request_id !== expected.requestId || result.runtime_session_id !== expected.runtimeSessionId) return false;
       const item = settle(result.call_id)!;
-      item.resolve({ ...(isToolExecutionUnconfirmed(result.execution) ? { execution: result.execution } : {}), content: result.content, isError: result.is_error === true, ...(result.correction ? { correction: result.correction } : {}) });
+      item.resolve(trustHostToolResult({ ...(isToolExecutionUnconfirmed(result.execution) ? { execution: result.execution } : {}), content: result.content, ...(result.persistedOutput ? { persistedOutput: result.persistedOutput } : {}), isError: result.is_error === true, ...(result.correction ? { correction: result.correction } : {}) }));
       return true;
     },
     rejectAll(error) {

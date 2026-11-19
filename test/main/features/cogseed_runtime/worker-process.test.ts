@@ -277,6 +277,7 @@ it('validates host call/cancel identity and executes duplicate calls only once',
 it('preserves host-owned unknown execution evidence in the actual JSONL response', async () => {
   const req = request('req-b3a-wire');
   const execution = { outcome: 'unknown', reasonCode: 'connector_dispatch_unconfirmed' };
+  const persistedOutput = { path: '/host/session/result.txt', size: 99, ref: 'result', sourceVersion: 'a'.repeat(64), sourceStatus: 'unknown' };
   let response: any;
   const service = createRuntimeWorkerService({
     spawnWorker: () => makeChild((msg, child) => {
@@ -288,8 +289,8 @@ it('preserves host-owned unknown execution evidence in the actual JSONL response
         write(child, { type: 'error', request_id: req.request_id, runtime_session_id: req.runtime_session_id, status: 'failed' });
       }
     }),
-    hostToolHandler: async () => ({ content: 'unconfirmed', isError: true, execution } as any),
+    hostToolHandler: async () => ({ content: 'unconfirmed', isError: true, execution, persistedOutput } as any),
   });
-  try { await collect(service.run(req)); expect(response).toMatchObject({ execution, is_error: true }); }
+  try { await collect(service.run(req)); expect(response).toMatchObject({ execution, is_error: true, persistedOutput }); }
   finally { await service.shutdown(); }
 });

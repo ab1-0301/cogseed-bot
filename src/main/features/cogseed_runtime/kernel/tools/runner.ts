@@ -183,20 +183,20 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
           execution: { connector_id: connectorId, tool_name: toolName, arguments: args },
         }, async () => {
           try {
-            const raw = await options.connectorManager!.callTool(options.userId, connectorId, toolName, args, _opts);
-            // Meeting transcripts arrive twice (paragraph objects + flat text) and
-            // quickly exceed the inline cap. Persist the flat text in the task
-            // workspace and return transcript_path so the correction tools can
-            // read it by path instead of the model re-reading spilled chunks.
+            // Retain at the manager's first loss boundary, while preserving the
+            // specialized transcript spill before any generic marker is built.
             const { spillConnectorTranscript } = await import('../../../cogseed_backend/connector-transcript-spill');
-            const spilled = spillConnectorTranscript(
-              { content: JSON.stringify(raw), ...((raw as { isError?: boolean })?.isError ? { isError: true } : {}) },
+            let retained: RuntimeToolResult | undefined;
+            const retainResult = (raw: unknown): RuntimeToolResult => capRuntimeResult('call_connector_tool', spillConnectorTranscript(
+              { content: typeof raw === 'string' ? raw : JSON.stringify(raw), ...((raw as { isError?: unknown })?.isError === true ? { isError: true } : {}) },
               {
                 workingDir: options.workspaceRoot ?? options.allowedRoots[0] ?? '',
                 writableRoots: options.writableRoots ?? options.allowedRoots,
               },
-            );
-            return capRuntimeResult('call_connector_tool', spilled);
+            ));
+            const raw = await options.connectorManager!.callTool(options.userId, connectorId, toolName, args,
+              { ..._opts, retainResult: (value: unknown) => (retained = retainResult(value)) });
+            return retained && raw === retained ? retained : retainResult(raw);
           } catch (error) {
             return unconfirmedConnectorResult(error) ?? { content: toolExceptionContent(error, name), isError: true };
           }
