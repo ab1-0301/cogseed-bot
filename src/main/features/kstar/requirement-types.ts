@@ -151,29 +151,17 @@ export interface KstarProjectionDecisionMarker {
  * Routing-decision kinds — the single source of truth.
  *
  * The type below is derived from this array and `normalizeRoutingDecisions`
- * filters against it, so a kind can no longer exist in the type while being
- * dropped by the store. That divergence is exactly how `answer_confirmation`
- * silently failed to persist when it was added: the array is checked on both
- * write and read.
+ * filters against it on both write and read: a kind absent from the array is
+ * dropped on the way to disk and never reaches the trace.
  *
- * `trivial` and `dispatch_auto` were removed rather than kept as legacy: no
- * commit in this repository's history ever wrote them, so no persisted record
- * can contain them. (`obviously_trivial` below is the live gate, named after
- * `isObviouslyTrivial`; it is not a revival of that dead `trivial` string.)
- *
- * The two silent gates were added last: `obviously_trivial` short-circuited
- * with no record and no log at all, and `routing_unavailable` (no configured
- * model) was logged but never persisted. Without them the gate distribution
- * was not countable — only the gates that happened to log could be seen.
+ * Only the live model-tool kinds remain. The retired host gates
+ * (`closing_intent` / `obviously_trivial` / `answer_confirmation` /
+ * `explicit_continuation`) and the removed host judge kinds (`model_judged` /
+ * `routing_failed` / `routing_unavailable`) have no writer left in this
+ * repository, so historical records carrying them are dropped on read
+ * instead of being kept parseable forever.
  */
 export const KSTAR_ROUTING_KINDS = [
-  'closing_intent',
-  'obviously_trivial',
-  'answer_confirmation',
-  'explicit_continuation',
-  'model_judged',
-  'routing_failed',
-  'routing_unavailable',
   'model_tool_open',
   'model_tool_finish',
   'model_tool_abandon',

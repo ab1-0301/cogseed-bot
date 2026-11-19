@@ -6875,13 +6875,14 @@ describe("group_chat bus integration › model-judged task routing (kstar_task i
     await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "审查一下 bus.ts 的守卫实现" });
     await waitForQuiescent(TEST_UID, cid);
     const opened = await store.readConversationTaskState(TEST_UID, cid);
-    // 显式延续：确定性层零成本放行，模型无需再调 kstar_task。
+    // 入口零宿主判断：「继续处理这个任务」直接交给模型；脚本不调工具，
+    // 模型延续当前任务，不再有任何确定性 explicit_continuation 路由记录。
     _setScript(state.buildGconvSessionId(cid), [{ type: "final", text: "Continuing." }]);
     await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "继续处理这个任务" });
     await waitForQuiescent(TEST_UID, cid);
     const after = await store.readConversationTaskState(TEST_UID, cid);
     expect(after?.currentTaskId).toBe(opened?.currentTaskId);
-    expect(after?.routingDecisions?.some((d) => d.kind === 'explicit_continuation')).toBe(true);
+    expect(after?.routingDecisions?.some((d) => d.kind === 'explicit_continuation')).toBe(false);
     // 模型自判不开新任务（脚本不调工具）：状态纹丝不动。
     _setScript(state.buildGconvSessionId(cid), [{ type: "final", text: "New task." }]);
     await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "继续开发另一个系统" });
@@ -6926,17 +6927,16 @@ describe("group_chat bus integration › model-judged task routing (kstar_task i
     const opened = await store.readConversationTaskState(TEST_UID, cid);
     expect(opened?.currentTaskId).toBeTruthy();
 
-    // A greeting mid-task. This gate used to short-circuit with no record and
-    // no log, so its hit count could not be measured at all.
+    // A greeting mid-task. The deterministic gate is gone: the message goes
+    // straight to the model (scripted to just reply), which opens nothing.
     _setScript(state.buildGconvSessionId(cid), [{ type: "final", text: "不客气。" }]);
     await bus.enqueue({ uid: TEST_UID, cid, fromActorId: "user", text: "谢谢" });
     await waitForQuiescent(TEST_UID, cid);
 
     const after = await store.readConversationTaskState(TEST_UID, cid);
     const kinds = (after?.routingDecisions ?? []).map((decision) => decision.kind);
-    expect(kinds).toContain("obviously_trivial");
-    // Recording the gate must not change what the gate does: nothing opens and
-    // the tracked task stays exactly as it was.
+    expect(kinds).not.toContain("obviously_trivial");
+    // The tracked task stays exactly as it was.
     expect(after?.currentTaskId).toBe(opened?.currentTaskId);
   }, BUS_TEST_TIMEOUT_MS);
 

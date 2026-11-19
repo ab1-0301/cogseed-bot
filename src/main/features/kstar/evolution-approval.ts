@@ -7,10 +7,13 @@ import type { KstarEvolutionTrigger } from './evolution-card';
 
 export type KstarEvolutionApprovalMode = 'auto' | 'manual';
 
-const MANUAL_TRIGGERS = new Set<string>(['nightly_catchup', 'manual', 'nightly']);
+/** Only task-time triggers auto-commit. Everything else — nightly, catch-up,
+ *  console/manual runs, and any unrecognized persisted value — stays manual:
+ *  an unknown trigger must fail safe into human confirmation, never auto. */
+const AUTO_TRIGGERS = new Set<KstarEvolutionTrigger>(['requirement_closed', 'review_confirmed', 'requirement_abandoned']);
 
 export function evolutionApprovalMode(trigger: KstarEvolutionTrigger | string | undefined): KstarEvolutionApprovalMode {
-  return trigger && !MANUAL_TRIGGERS.has(trigger) ? 'auto' : 'manual';
+  return trigger && AUTO_TRIGGERS.has(trigger as KstarEvolutionTrigger) ? 'auto' : 'manual';
 }
 
 export function isAutoEvolutionTrigger(trigger: KstarEvolutionTrigger | undefined): boolean {
