@@ -353,6 +353,8 @@ export function activateUser(uid: string): void {
   scheduleBootBackground('migrate:kstar-review-autonomy', async () => {
     const { migrateKstarReviewAutonomy } = await import('../util/migrate-kstar-review-autonomy');
     await migrateKstarReviewAutonomy(uid);
+    const { migrateKstarProceduralRetry } = await import('../util/migrate-kstar-procedural-retry');
+    await migrateKstarProceduralRetry(uid);
   });
 
   // Pin core-agent's auth/state dir to this uid's local/config/.

@@ -130,6 +130,8 @@ export interface KstarEvolutionCardRecord extends KstarJsonRecord {
   attempts: KstarEvolutionAttempt[];
   fingerprint?: string;
   evaluatedFingerprint?: string;
+  /** 程序性失败修复后的重试基线：此前的尝试保留审计，但不再计入重试上限。 */
+  retryBaselineAt?: string;
   /** Exact dispatched prompt identity; separate from the current source invalidation key. */
   currentInputFingerprint?: string;
   evaluatedInputFingerprint?: string;
@@ -149,8 +151,13 @@ export const MAX_EVOLUTION_ATTEMPTS = 3;
 
 export function isEvolutionRetryExhausted(card: KstarEvolutionCardRecord): boolean {
   if (card.status !== 'blocked' && card.status !== 'failed') return false;
+  const baseline = card.retryBaselineAt ? Date.parse(card.retryBaselineAt) : 0;
   const failedAttempts = card.attempts
-    .filter((attempt) => attempt.outcome === 'blocked' || attempt.outcome === 'failed').length;
+    .filter((attempt) => attempt.outcome === 'blocked' || attempt.outcome === 'failed')
+    .filter((attempt) => {
+      const at = Date.parse(attempt.at);
+      return !Number.isFinite(at) || at > baseline;
+    }).length;
   return failedAttempts >= MAX_EVOLUTION_ATTEMPTS;
 }
 

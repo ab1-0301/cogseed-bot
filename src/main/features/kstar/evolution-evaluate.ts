@@ -262,7 +262,12 @@ export async function reconcileEvolutionReceipts(userId: string, card: KstarEvol
 
 export function isEvolutionPending(card: KstarEvolutionCardRecord): boolean {
   if (card.evaluatedFingerprint === card.fingerprint && ['applied', 'no_change', 'awaiting_confirmation'].includes(card.status)) return false;
-  return card.attempts.filter(a => a.fingerprint === card.fingerprint).length < 3;
+  const baseline = card.retryBaselineAt ? Date.parse(card.retryBaselineAt) : 0;
+  return card.attempts.filter((attempt) => attempt.fingerprint === card.fingerprint)
+    .filter((attempt) => {
+      const at = Date.parse(attempt.at);
+      return !Number.isFinite(at) || at > baseline;
+    }).length < 3;
 }
 
 /** Abort a non-cooperative provider without letting its late response cross a write checkpoint. */
