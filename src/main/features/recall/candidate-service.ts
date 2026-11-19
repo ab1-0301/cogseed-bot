@@ -799,7 +799,7 @@ function normalizeCandidateStatus(value: unknown): RecallCandidateStatus {
   throw new Error('malformed recall candidate');
 }
 
-function isTerminalCandidate(status: RecallCandidateStatus): boolean {
+export function isTerminalCandidate(status: RecallCandidateStatus): boolean {
   return status === 'confirmed' || status === 'integrated' || status === 'rejected' || status === 'ignored' || status === 'expired';
 }
 

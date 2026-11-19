@@ -45,7 +45,8 @@ function seed(options: { clean?: boolean } = {}): void {
       records: {
         'ability-assets': { 'aa-ok': { id: 'aa-ok', type: 'cognition', title: 'ok', statement: 'ok', version: '1', activeVersion: '1', status: 'active' } },
         candidates: {
-          'cand-ok': { id: 'cand-ok', status: 'confirmed', ...(options.clean ? {} : { mergedInto: 'cand-gone' }), promotedAssetId: 'aa-ok', suggestedType: 'cognition' },
+          'cand-ok': { id: 'cand-ok', status: 'pending', ...(options.clean ? {} : { mergedInto: 'cand-gone' }), promotedAssetId: 'aa-ok', suggestedType: 'cognition' },
+          'cand-terminal': { id: 'cand-terminal', status: 'ignored', promotedAssetId: 'aa-retired-gone', targetAssetId: 'aa-retired-gone', suggestedType: 'cognition' },
         },
       },
       po: { groups: [], trash: [] }, ontologyCandidates: [], pendingProjection: false, migratedAt: now,
@@ -71,6 +72,16 @@ describe('cognition/two-homes-inspection — 巡检产修正候选', () => {
     const again = await inspectTwoHomes(uid, { createCandidates: true });
     expect(again.issues).toHaveLength(2);
     expect(again.candidates).toEqual([]);
+  });
+
+  it('终态候选的血缘悬空是历史账本，不再上报（旧资产退役后必然悬空且无法修复）', async () => {
+    seed({ clean: true });
+    const { inspectTwoHomes } = await import('../../../../src/main/features/cognition/two-homes-inspection');
+    const result = await inspectTwoHomes(uid, { createCandidates: false });
+    // cand-terminal 的 promoted/target 指向已退役的旧资产 id 且状态 ignored：
+    // 曾每轮重复上报 8 条"晋升/改进对象不存在"，审批面永远清不掉。
+    expect(result.issues.some((issue) => issue.detail.includes('cand-terminal'))).toBe(false);
+    expect(result.issues).toEqual([]);
   });
 
   it('修好之后的问题标为已解决并保留历史', async () => {
