@@ -7581,29 +7581,6 @@ async function runActorTurnBody(
                 flushTextSegmentForPersist();
                 resetResultPhase();
               }
-              // 判断 6：工具落地（end 相位）后与行动前冻结的预期逐步比对；
-              // 异步落账，失败不阻塞流，无预测时 deltaA 记 unknown。
-              if (item.runId && event.data && typeof event.data === "object"
-                && String((event.data as { phase?: unknown }).phase || "") === "end") {
-                const observedName = String(toolName || "").trim();
-                if (observedName) {
-                  const failed = (event.data as { isError?: unknown }).isError === true;
-                  const runId = String(item.runId);
-                  void (async () => {
-                    try {
-                      const { appendStepComparison } = await import("../kstar/step-comparison");
-                      const { groupRunSessionId } = await import("../kstar/episode-builder");
-                      await appendStepComparison(uid, {
-                        runId: groupRunSessionId(runId),
-                        requestId: `${cid}:${runId}${actor.kind === "agent" ? `:${actor.id}` : ""}`,
-                        actualTools: [{ name: observedName, status: failed ? "error" : "ok" }],
-                      });
-                    } catch {
-                      // 学习信号不得阻塞流。
-                    }
-                  })();
-                }
-              }
             }
             if (event && !suppressCliUsage) chatCollector.feed({ type: "event", event });
           }
