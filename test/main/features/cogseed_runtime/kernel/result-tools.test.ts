@@ -79,6 +79,30 @@ describe('Runtime scoped results', () => {
     expect(result.isError).toBe(true); expect(result.content).not.toContain('authorized fixture');
     expect(result.content).toContain('E_RESULT_SOURCE_RECHECK_REQUIRED');
   });
+  it.each(['denied', 'exception', 'abort'] as const)('does not settle an undeliverable read after final host %s', async mode => {
+    const controller = new AbortController();
+    let calls = 0;
+    const r = runner(async () => {
+      if (++calls === 2) {
+        if (mode === 'exception') throw new Error('fixture final authorization failure');
+        if (mode === 'abort') controller.abort();
+        return null;
+      }
+      return evidence;
+    });
+    r.beginModelStep!({ epoch: 0, evidence: [evidence], restoredReads: [] });
+    const failed = await r.run('tool_result_read_chunk', { ref, cursor: 0, maxTokens: 2000 }, { signal: controller.signal });
+    expect(failed.isError).toBe(true);
+    expect(failed.retrieval).toBeUndefined();
+    expect(failed.content).not.toContain('authorized fixture');
+    // Same step and epoch: final failure must leave both key and 4K allowance intact.
+    const retried = await r.run('tool_result_read_chunk', { ref, cursor: 0, maxTokens: 2000 });
+    expect(retried.retrieval).toBeDefined();
+    expect(retried.content).toContain('authorized fixture');
+    const next = await r.run('tool_result_read_chunk', { ref, cursor: 6000, maxTokens: 2000 });
+    expect(next.retrieval).toBeDefined();
+    expect(esticogseedToolResultTokens(retried.content) + esticogseedToolResultTokens(next.content)).toBe(4000);
+  });
   it('allows retrieval while transcript gate is closed without supplying correction evidence', () => {
     const gate = createTranscriptGate({ task: 'transcript', attachments: [{ path: '/tmp/transcript.txt' }], context: [{ type: 'text', label: 'Formal Agent execution context', content: 'transcript_glossary_apply' }] } as never);
     expect(gate.before('tool_result_read_chunk', { ref, cursor: 0 })).toBeUndefined();

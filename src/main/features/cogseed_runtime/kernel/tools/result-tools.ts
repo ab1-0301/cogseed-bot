@@ -59,16 +59,17 @@ export function createRuntimeResultTools(options: { toolResultsDir: string; auth
         const authority = combineResultAuthorities([evidence, live]);
         if (!authority) return fail('E_RESULT_SOURCE_CHANGED');
         const reader = createToolResultReader({ toolResultsDir: options.toolResultsDir, ledger, includeSourceState: true,
-          authorize: () => generation === step && admitted.has(ref) && !signal?.aborted ? authority : null });
+          authorize: () => generation === step && admitted.has(ref) && !signal?.aborted ? authority : null,
+          beforeCommit: async () => {
+            const latest = await abortable(options.authorize!(ref, signal), signal);
+            if (!latest || signal?.aborted || generation !== step) return false;
+            const checked = combineResultAuthorities([evidence, latest]);
+            return !!checked && JSON.stringify(checked) === JSON.stringify(authority);
+          },
+        });
         const result = name === 'tool_result_search'
           ? await reader.search({ ref, query: input.query as string }, signal)
           : await reader.readChunk({ ref, cursor: input.cursor as number, ...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens as number } : {}) }, signal);
-        if (result.retrieval) {
-          const latest = await abortable(options.authorize(ref, signal), signal);
-          if (!latest || signal?.aborted || generation !== step) return fail('E_RESULT_SOURCE_RECHECK_REQUIRED');
-          const checked = combineResultAuthorities([evidence, latest]);
-          if (!checked || JSON.stringify(checked) !== JSON.stringify(authority)) return fail('E_RESULT_SOURCE_RECHECK_REQUIRED');
-        }
         return result.isError ? { ...result, content: result.content.replace('E_RESULT_SOURCE_VERSION', 'E_RESULT_SOURCE_CHANGED') } : result;
       } catch { return fail('E_RESULT_SOURCE_RECHECK_REQUIRED'); }
     },

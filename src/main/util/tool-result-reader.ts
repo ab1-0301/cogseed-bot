@@ -52,6 +52,9 @@ export interface ToolResultReaderOptions {
   toolResultsDir: string;
   ledger: ResultReadLedger;
   includeSourceState?: boolean;
+  /** Async final authority check under the ledger lock, before any settlement.
+   * False/throw/abort withholds content without recording or charging the read. */
+  beforeCommit?: (ref: string, signal?: AbortSignal | null) => Promise<boolean> | boolean;
   authorize: (ref: string) => ResultReadAuthority | null;
 }
 export interface ToolResultReader {
@@ -100,6 +103,18 @@ export function createToolResultReader(options: ToolResultReaderOptions): ToolRe
           if (!budget) throw budgetFailure();
         });
         checkAbort(signal);
+        if (options.beforeCommit) {
+          let accepted = false;
+          try {
+            await abortableWait(Promise.resolve().then(() => options.beforeCommit!(ref, signal))
+              .then(value => { accepted = value === true; }), signal);
+          } catch {
+            checkAbort(signal);
+            return error('E_RESULT_SOURCE_RECHECK_REQUIRED', 'Final result source authorization is unavailable. Retry with current authority.');
+          }
+          checkAbort(signal);
+          if (!accepted) return error('E_RESULT_SOURCE_RECHECK_REQUIRED', 'Final result source authorization was denied. Retry with current authority.');
+        }
         // Authority can be revoked or the epoch reset while asynchronous IO
         // yields. Neither change may deliver an observation under stale scope.
         const current = options.authorize(ref);

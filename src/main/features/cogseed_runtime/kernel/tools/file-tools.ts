@@ -151,7 +151,9 @@ async function capRuntimeResult(
   return toRuntimeResult(capped as RuntimeToolResult);
 }
 
-function normalizeReadableRuntimePath(candidate: unknown, ctx: RuntimeToolCallContext): string {
+export function normalizeReadableRuntimePath(
+  candidate: unknown, ctx: Pick<RuntimeToolCallContext, 'userId' | 'toolPolicy' | 'allowedRoots'>,
+): string {
   if (ctx.toolPolicy.fileRead === 'all') {
     const abs = path.resolve(String(candidate ?? ''));
     if (!path.isAbsolute(abs)) {

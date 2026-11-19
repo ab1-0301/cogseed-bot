@@ -1,4 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { createHash } from 'node:crypto';
+import * as paths from '../../../../src/main/paths';
+import { createRuntimeToolRunner } from '../../../../src/main/features/cogseed_runtime/kernel/tools/runner';
 import { authorizeRuntimeResultSource } from '../../../../src/main/features/cogseed_backend/result-source-authorization';
 import * as sessions from '../../../../src/main/features/cogseed_runtime/kernel/session-store';
 import { promptScopeHash } from '../../../../src/main/features/cogseed_runtime/kernel/prompt-checkpoint';
@@ -54,6 +60,38 @@ describe('host authoritative result source', () => {
   expect(await authorizeRuntimeResultSource('fixture', request, ref)).not.toBeNull();
   expect(await authorizeRuntimeResultSource('fixture', { ...request, readOnlyRoots: [] }, ref)).toBeNull();
   for (const name of ['bash', 'run_skill']) { rows = [origin(name)]; expect(await authorizeRuntimeResultSource('fixture', request, ref)).toBeNull(); }
+ });
+ it('continues an all-policy ordinary file result outside roots while rejecting protected sources', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'a3-all-source-'));
+  try {
+   const allowedRoot = path.join(root, 'allowed');
+   const outside = path.join(root, 'outside.txt');
+   const store = path.join(root, 'results');
+   fs.mkdirSync(store); fs.writeFileSync(outside, 'ordinary source');
+   const body = 'outside authorized result';
+   fs.writeFileSync(path.join(store, ref + '.txt'), body);
+   vi.spyOn(paths, 'cogseedRuntimeSessionToolResultsDir').mockReturnValue(store);
+   vi.spyOn(paths, 'userCognitionDir').mockReturnValue(path.join(root, 'cognition'));
+   vi.spyOn(paths, 'userMemoryDir').mockReturnValue(path.join(root, 'memory'));
+   vi.spyOn(paths, 'userCloudConfigDir').mockReturnValue(path.join(root, 'config'));
+   vi.spyOn(paths, 'userCloudRoot').mockReturnValue(path.join(root, 'cloud'));
+   const current = { ...request, readOnlyRoots: [allowedRoot], toolPolicy: { ...request.toolPolicy, fileRead: 'all' as const } };
+   rows = [origin('read_file', { path: outside })];
+   rows[0].tool!.result.persistedOutput!.sourceVersion = createHash('sha256').update(body).digest('hex');
+   const authority = await authorizeRuntimeResultSource('fixture', current, ref);
+   expect(authority).not.toBeNull();
+   const runner = createRuntimeToolRunner({ userId: 'fixture', requestId: current.requestId, runtimeSessionId: current.runtimeSessionId,
+    allowedRoots: current.readOnlyRoots, toolPolicy: current.toolPolicy,
+    authorizeResultSource: ref => authorizeRuntimeResultSource('fixture', current, ref) });
+   runner.beginModelStep!({ epoch: 0, evidence: [{ ref, ...authority! }], restoredReads: [] });
+   expect((await runner.run('tool_result_read_chunk', { ref, cursor: 0 })).content).toContain(body);
+   expect(await authorizeRuntimeResultSource('fixture', { ...current, toolPolicy: { ...current.toolPolicy, fileRead: 'explicit_roots' } }, ref)).toBeNull();
+   const protectedPaths = ['cognition/secret.txt', 'memory/secret.txt', 'config/secret.json', 'cloud/recall/secret.txt', 'local/cogseed_runtime/sessions/private.jsonl'];
+   for (const target of protectedPaths) {
+    rows[0].tool!.input.path = path.join(root, target);
+    expect(await authorizeRuntimeResultSource('fixture', current, ref)).toBeNull();
+   }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
  });
  it('recursively traces retrieval descendants and denies governed cognition and cycles', async () => {
   const childRef = 'tool_result_read_chunk.' + 'c'.repeat(64);

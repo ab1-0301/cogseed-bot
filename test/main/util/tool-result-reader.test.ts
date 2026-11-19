@@ -66,6 +66,35 @@ describe('shared bounded tool-result reader', () => {
     expect(ledger.readKeys.size).toBe(0);
   });
 
+  it.each(['denied', 'exception', 'abort'] as const)('keeps ledger unchanged until async final authorization succeeds after %s', async mode => {
+    const controller = new AbortController();
+    const keys = ledger.readKeys;
+    let rejectFinal = true;
+    const guarded = createToolResultReader({ toolResultsDir: dir, ledger,
+      authorize: key => admitted.get(key) ?? null,
+      beforeCommit: async () => {
+        // The actual source was scanned, but settlement must still be pending.
+        expect(ledger.readKeys.size).toBe(0);
+        expect(ledger.remainingTokens).toBe(4000);
+        await Promise.resolve();
+        if (!rejectFinal) return true;
+        if (mode === 'exception') throw new Error('fixture final authorization failure');
+        if (mode === 'abort') controller.abort();
+        return false;
+      },
+    });
+    const failed = await guarded.readChunk({ ref, cursor: 0, maxTokens: 2000 }, controller.signal);
+    expect(failed.isError).toBe(true);
+    expect(failed.retrieval).toBeUndefined();
+    expect(failed.content).not.toContain('PRIVATE_BODY');
+    expect(ledger.readKeys).toBe(keys);
+    expect(ledger.readKeys.size).toBe(0);
+    expect(ledger.remainingTokens).toBe(4000);
+    rejectFinal = false;
+    expect((await guarded.readChunk({ ref, cursor: 0, maxTokens: 2000 })).retrieval).toBeDefined();
+    expect(ledger.readKeys.size).toBe(1);
+    expect(ledger.remainingTokens).toBe(2000);
+  });
   it('marks EOF as stored-file coverage, not source completeness', async () => {
     const result = await incompleteReader.readChunk({ ref: shortRef, cursor: 0 });
     expect(payload(result)).toBe('short result');

@@ -9,8 +9,7 @@ import { isToolExecutionUnconfirmed } from '../tool-execution-contract';
 import { readNativeRuntimeSession, type NativeRuntimeTurnRecord } from '../cogseed_runtime/kernel/session-store';
 import type { RuntimeKernelRequest } from '../cogseed_runtime/kernel/types';
 import { promptScopeHash } from '../cogseed_runtime/kernel/prompt-checkpoint';
-import { normalizeRuntimePath } from '../cogseed_runtime/kernel/tools/permissions';
-import { assertRuntimePathAllowed } from '../cogseed_runtime/kernel/tools/protected-paths';
+import { normalizeReadableRuntimePath } from '../cogseed_runtime/kernel/tools/file-tools';
 import { combineResultAuthorities } from '../cogseed_runtime/kernel/tools/result-tools';
 import { assertCogSeedUserId, assertCogSeedRequestId } from './paths';
 import { assertCapabilityScope, canAccessConnector, canAccessConnectorTool, type CogSeedCapabilityScope } from './capability-scope';
@@ -80,8 +79,8 @@ async function authorizeRecord(userId: string, request: RuntimeKernelRequest, ro
     }
     if (['read_file', 'stat_file', 'office_read'].includes(name)) {
       if (request.toolPolicy.fileRead === 'none' || typeof input.path !== 'string') return null;
-      const target = normalizeRuntimePath(input.path, [...request.readOnlyRoots, ...request.writableRoots]);
-      assertRuntimePathAllowed(userId, target, 'read');
+      normalizeReadableRuntimePath(input.path, { userId, toolPolicy: request.toolPolicy,
+        allowedRoots: [...request.readOnlyRoots, ...request.writableRoots] });
       return own;
     }
     if (name === 'call_connector_tool') {
