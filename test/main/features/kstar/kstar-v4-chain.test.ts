@@ -169,7 +169,7 @@ describe('KStar design-v4 chain (candidate pool + semantic dedup + auto-close)',
     const again = await closure.scheduleAutoClose('user-a', cid);
     expect(again.at).toBe(state!.pendingAutoCloseAt);
 
-    // Force expiry, then run the auto-close → finish → taskComplete.
+    // Force expiry, then run the auto-close → finish → 当场 drain 终局。
     await store.replaceConversationTaskState('user-a', {
       ...state!,
       pendingAutoCloseAt: new Date(Date.now() - 1_000).toISOString(),
@@ -178,7 +178,11 @@ describe('KStar design-v4 chain (candidate pool + semantic dedup + auto-close)',
     const outcome = await closure.runAutoClose('user-a', cid);
     expect(outcome.ok).toBe(true);
     const after = await store.readConversationTaskState('user-a', cid);
-    expect(after?.taskComplete).toBe(true);
+    // 静默收口没有后续回合，finish 后必须当场落终局：任务 closed、会话
+    // 状态清空，不再把 taskComplete 挂着等一个不会发生的回合结束 drain。
+    expect(after?.taskComplete).toBe(false);
+    expect(after?.currentTaskId).toBeUndefined();
+    expect(after?.requirementJustClosed).toBeUndefined();
     void requirementId;
   });
 
@@ -281,10 +285,11 @@ describe('KStar design-v4 chain (candidate pool + semantic dedup + auto-close)',
 
     // Wait for the window to expire: the runtime timer must fire finish by
     // itself — the old code only checked at boot (recovery), so expiry never
-    // triggered without a restart.
+    // triggered without a restart. Finish 自带当场 drain：状态直接清空。
     await new Promise((resolve) => setTimeout(resolve, 500));
     const after = await store.readConversationTaskState('user-a', cid);
-    expect(after?.taskComplete).toBe(true);
+    expect(after?.taskComplete).toBe(false);
+    expect(after?.currentTaskId).toBeUndefined();
     expect(after?.pendingAutoCloseAt).toBeUndefined();
   });
 });

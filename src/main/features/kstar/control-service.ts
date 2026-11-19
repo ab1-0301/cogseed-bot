@@ -411,7 +411,7 @@ async function upsertState(
 
     if (requirement && requirement.status === 'open') {
       assertKstarTransition('requirement', requirement.status, 'waiting_review');
-      await replaceKstarRequirement(context.userId, {
+      requirement = await replaceKstarRequirement(context.userId, {
         ...requirement,
         status: 'waiting_review',
         updatedAt: now,
@@ -425,6 +425,31 @@ async function upsertState(
         closeReason: 'topic_switch',
         updatedAt: now,
       });
+      // 话题切换后本会话未必再有回合一一收尾：旧任务/旧需求必须当场终局，
+      // 不能把账挂给"回合结束时的 drain"（该回合可能永远不来——历史 14 个
+      // 任务卡 closing 的根因）。需求按收口路径关闭，演进卡照常生成。
+      if (requirement && (requirement.status === 'waiting_review' || requirement.status === 'open')) {
+        try {
+          const { closeKstarRequirement } = await import('./requirement-closure');
+          await closeKstarRequirement(context.userId, { requirementId: requirement.id });
+        } catch (error) {
+          log.warn('kstar topic-switch requirement settle degraded', {
+            userId: context.userId,
+            requirementId: requirement.id,
+            error: (error as Error).message,
+          });
+        }
+      }
+      try {
+        const { settleKstarTaskRecord } = await import('./task-aggregate');
+        await settleKstarTaskRecord(context.userId, await readKstarTask(context.userId, task.id) ?? task);
+      } catch (error) {
+        log.warn('kstar topic-switch task settle degraded', {
+          userId: context.userId,
+          taskId: task.id,
+          error: (error as Error).message,
+        });
+      }
     }
 
     const nextTask = createKstarTaskRecord(context.userId, {
@@ -448,7 +473,8 @@ async function upsertState(
       ...state,
       currentTaskId: nextTask.id,
       currentRequirementId: nextRequirement.id,
-      requirementJustClosed: requirement ? requirement.id : undefined,
+      // 旧需求已在上面临近关闭，不再挂 requirementJustClosed 等 drain 兜底。
+      requirementJustClosed: undefined,
       taskComplete: false,
       updatedAt: now,
     };

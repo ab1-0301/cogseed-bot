@@ -117,6 +117,29 @@ describe('KStar Commander control service', () => {
     });
   });
 
+  it('topic switch settles the previous task and requirement immediately instead of deferring to a later drain', async () => {
+    const service = await import('../../../../src/main/features/kstar/control-service');
+    const { store, task, requirement } = await seedOpenControlState();
+
+    const result = await service.executeKstarControl(hostContext(), {
+      operation: 'upsert_state',
+      idempotencyKey: 'turn-switch:create',
+      task: { operation: 'create', title: 'New focus' },
+      requirement: { operation: 'create', goalText: 'New focus goal' },
+    });
+
+    expect(result).toMatchObject({ ok: true, status: 'state_committed' });
+    // 旧任务/旧需求当场终局：话题切换后本会话未必还有回合一一收尾，把账
+    // 挂给"回合结束时的 drain"就是历史 14 个任务卡 closing 的根因。
+    await expect(store.readKstarTask('user-a', task.id)).resolves.toMatchObject({ status: 'closed', closeReason: 'topic_switch' });
+    await expect(store.readKstarRequirement('user-a', requirement.id)).resolves.toMatchObject({ status: 'closed' });
+    const state = await store.readConversationTaskState('user-a', 'cid-a');
+    expect(state?.currentTaskId).not.toBe(task.id);
+    expect(state?.currentRequirementId).not.toBe(requirement.id);
+    expect(state?.requirementJustClosed).toBeUndefined();
+    expect(state?.taskComplete).toBe(false);
+  });
+
   it('self-heals an empty upsert_state from the triggering user message (host routing fallback)', async () => {
     const service = await import('../../../../src/main/features/kstar/control-service');
     const result = await service.executeKstarControl({

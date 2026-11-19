@@ -1313,6 +1313,18 @@ export async function runAutoClose(
           closeReason: 'auto_close_quiet',
         },
       }).catch(() => undefined);
+      // 静默收口没有后续模型回合，回合结束时的 drain 不会发生：必须当场补
+      // drain 把需求/任务落终局并清会话状态，否则任务永远停在 closing。
+      try {
+        const { drainKstarTaskState } = await import('./task-aggregate');
+        await drainKstarTaskState(userId, conversationId);
+      } catch (error) {
+        log.warn('kstar auto-close drain degraded', {
+          userId,
+          conversationId,
+          error: (error as Error).message,
+        });
+      }
       clearAutoCloseTimer(autoCloseKey(userId, conversationId));
       return { ok: true };
     }
