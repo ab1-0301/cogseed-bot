@@ -596,6 +596,39 @@ export async function confirmSkillEvolution(
   });
 }
 
+/** Task-time KSTAR evolution: the card grants the approval, so the confirmation
+ * is recorded as a system acknowledgement and never as a user action. */
+export async function confirmSkillEvolutionForKstarAuto(
+  userId: string, skillId: string, proposalId: string,
+): Promise<{ confirmed: boolean; reason?: string }> {
+  const proposal = readSkillEvolutionProposal(userId, skillId, proposalId);
+  if (!proposal || proposal.status !== 'staged' || !proposal.stagedDir) return { confirmed: false, reason: 'proposal is not staged' };
+  const prepared = readProposalPreparation(userId, skillId, proposalId);
+  if (prepared.source.kind !== 'kstar' || prepared.source.provenance.approvalMode !== 'auto')
+    return { confirmed: false, reason: 'automatic confirmation requires task-time auto provenance' };
+  return withProposalOwner(userId, skillId, proposalId, async () => {
+    const stagedDir = path.join(evolutionRoot(userId, skillId), proposalId, 'staged');
+    const latest = readSkillEvolutionProposal(userId, skillId, proposalId);
+    if (digest(latest) !== digest(proposal) || (await captureSkillTree(stagedDir)).manifestHash !== proposal.stagedManifestHash)
+      return { confirmed: false, reason: 'proposal changed before confirmation' };
+    const confirmedDir = path.join(path.dirname(stagedDir), 'confirmed');
+    fs.rmSync(confirmedDir, { recursive: true, force: true });
+    copyDir(stagedDir, confirmedDir);
+    writeJson(path.join(path.dirname(stagedDir), 'confirmation.json'), {
+      version: SKILL_EVOLUTION_VERSION,
+      ownerId: userId, skillId, proposalId, preparedId: prepared.id, manifestHash: proposal.stagedManifestHash,
+      interactionId: `kstar-auto:${proposalId}:${proposal.stagedManifestHash.slice(0, 12)}`,
+      confirmedVia: 'kstar-auto',
+      confirmedAt: new Date().toISOString(),
+      promotionCeiling: 'staged',
+      productionReleaseAllowed: false,
+    });
+    writeJson(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'),
+      { ...proposal, status: 'confirmed', updatedAt: new Date().toISOString() });
+    return { confirmed: true };
+  });
+}
+
 export interface SkillEvolutionPromoteOptions {
   /** 测试/宿主注入；默认走 security/sentry-adapter。 */
   scan?: (dir: string) => Promise<{ blocked: boolean; detail?: string }>;
@@ -605,7 +638,7 @@ export interface SkillEvolutionPromoteOptions {
 }
 
 /** 显式晋升：confirmed 的 staged 补丁经用户再次确认后落 live 正文。
- * 封顶语义不变——自动链路永远到 staged 为止；晋升是独立的用户动作，
+ * 夜间链路止于 staged；任务内即时演进可在同一评估中自动确认并晋升，
  * 落 live 前按 R09 重跑结构与安全复验，只写提案声明的那一个文件。 */
 export async function promoteConfirmedSkillEvolution(
   userId: string, skillId: string, proposalId: string,
@@ -691,7 +724,9 @@ async function finishPromotion(userId: string, prepared: EvolutionPreparation, p
     promotionMode: prepared.source.kind === 'manual' ? 'human' : 'kstar',
     ...(prepared.source.kind === 'kstar' ? { regression: 'watching' } : {}), updatedAt: new Date().toISOString() });
   await writeReviewDecision(userId, { targetRef: `skill_evolution:${skillId}:${proposalId}`, decisionType: 'accept',
-    decision: 'promote_skill_evolution', actor: 'user', modifiedContent: JSON.stringify({ version: record.version, revisionId: record.revisionId }),
+    decision: 'promote_skill_evolution',
+    actor: readJson<Record<string, unknown>>(path.join(root, 'confirmation.json'))?.confirmedVia === 'kstar-auto' ? 'system' : 'user',
+    modifiedContent: JSON.stringify({ version: record.version, revisionId: record.revisionId }),
     idempotencyKey: `skill-evolution-promote:${proposalId}:${record.revisionId}` }).catch(() => log.warn('skill evolution promotion audit degraded', { skillId, proposalId }));
   return { promoted: true, version: record.version, revisionId: record.revisionId, baseRevisionId: prepared.baseRevisionId };
 }

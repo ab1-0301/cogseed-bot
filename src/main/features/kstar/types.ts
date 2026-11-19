@@ -109,7 +109,7 @@ export interface KstarEpisodeRecord extends KstarJsonRecord {
 }
 
 export type KstarReviewState = 'inferred' | 'needs_confirmation' | 'confirmed' | 'unknown';
-export type KstarReviewInferenceMethod = 'deterministic' | 'model' | 'commander' | 'user' | 'unknown';
+export type KstarReviewInferenceMethod = 'deterministic' | 'model' | 'commander' | 'user' | 'auto' | 'unknown';
 export type KstarEvidenceLayer = 'fact' | 'inference' | 'experience';
 export type KstarReviewStatus = 'pending' | 'confirmed' | 'rejected' | 'skipped';
 

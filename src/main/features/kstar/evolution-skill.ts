@@ -13,7 +13,9 @@ import { skillIdForCandidate } from '../cognition/skill-formation';
 import { captureKstarFormationSource, kstarFormationCaptureKey } from '../recall/kstar-formation-provenance';
 import { createLogger } from '../../logger';
 import {
+  confirmSkillEvolutionForKstarAuto,
   listSkillEvolutionProposals,
+  promoteSkillEvolutionForKstar,
   readSkillEvolutionProposal,
   reconcileSkillEvolutionForKstar,
   rollbackSkillEvolutionForKstar,
@@ -30,6 +32,15 @@ import { readKstarReview } from './review-service';
 import type { KstarEpisodeRecord, KstarReviewRecord } from './types';
 
 const log = createLogger('kstar.evolution-skill');
+
+async function confirmReviewAfterAutoSkill(userId: string, episodeId: string): Promise<void> {
+  try {
+    const { confirmKstarReviewForAutoEvolution } = await import('./task-closure');
+    await confirmKstarReviewForAutoEvolution(userId, episodeId);
+  } catch (error) {
+    log.warn('kstar skill review auto-confirm degraded', { userId, episodeId, error: (error as Error).message });
+  }
+}
 
 export interface SkillEvolutionResult {
   status: 'applied' | 'awaiting_confirmation' | 'no_change' | 'rejected' | 'skipped' | 'failed';
@@ -52,6 +63,8 @@ export interface SkillEvolutionOptions {
   receiptsOnly?: boolean;
   scan?: (dir: string) => Promise<{ blocked: boolean; detail?: string }>;
   modelCandidates?: readonly { provider: string; model: string }[];
+  /** Task-time evolution commits immediately; nightly drafts stay manual. */
+  approvalMode?: 'auto' | 'manual';
 }
 
 interface RegressionBinding {
@@ -128,10 +141,12 @@ async function rollbackRegression(userId: string, skillId: string, input: SkillE
  * No independent skill-creation pool, model dispatch or live publication. */
 async function draftNewSkill(userId: string, input: SkillEvolutionInput,
   options: SkillEvolutionOptions): Promise<SkillEvolutionResult> {
+  let autoFailure: string | undefined;
   try {
     const source = await captureKstarFormationSource(userId, { cardId: input.card.id, episodeId: input.episode.id,
       reviewId: input.review.id, target: 'skill', expectedAttempt: input.card.attempts.length + 1,
-      expectedFingerprint: input.card.fingerprint });
+      expectedFingerprint: input.card.fingerprint },
+    { ...(options.approvalMode === 'auto' ? { approvalMode: 'auto' as const } : {}) });
     const captureKey = kstarFormationCaptureKey(source.provenance);
     let candidate = await findCaptureCandidateReceipt(userId, captureKey);
     if (!candidate && options.receiptsOnly) return { status: 'failed', targets: [], reasons: ['skill_creation_receipt_unavailable'] };
@@ -158,11 +173,23 @@ async function draftNewSkill(userId: string, input: SkillEvolutionInput,
           episodeId: source.episode.id, ruleRefs: [], attribution: source.review.attribution },
       });
     }
+    if (options.approvalMode === 'auto'
+      && ['pending_review', 'weak_observation'].includes(candidate.status)) {
+      try {
+        const { writeSkillFromCandidate } = await import('../cognition/skill-formation');
+        const formed = await writeSkillFromCandidate(userId, candidate, { actor: 'system' });
+        // `publishedCandidate` keeps the pre-publication snapshot; the updated
+        // `candidate` carries the confirmed status and publication receipt.
+        candidate = formed.candidate;
+      } catch (error) {
+        autoFailure = (error as Error).message;
+      }
+    }
     let publishedVersion: Awaited<ReturnType<typeof listSkillVersions>>[number] | undefined;
     if (candidate.status === 'confirmed' && candidate.promotedAssetId && candidate.reviewDecisionId) {
       const receipt = await readRecallAssetHandoffReceipt(userId, candidate.id, candidate.reviewDecisionId, { recovery: 'none' });
       const decision = (await listReviewDecisions(userId, `recall_candidate:${candidate.id}`))
-        .find(row => row.decision_id === candidate!.reviewDecisionId && row.actor === 'user' && row.decision_type === 'accept'
+        .find(row => row.decision_id === candidate!.reviewDecisionId && (row.actor === 'user' || row.actor === 'system') && row.decision_type === 'accept'
           && row.decision === 'confirm_skill_formation' && row.antecedent_ref === candidate!.id && row.asset_id === candidate!.promotedAssetId);
       if (receipt?.assetId === candidate.promotedAssetId && decision?.idempotency_key) {
         publishedVersion = (await listSkillVersions(userId, candidate.promotedAssetId)).find(version => version.version === receipt.version
@@ -172,15 +199,19 @@ async function draftNewSkill(userId: string, input: SkillEvolutionInput,
       if (!publishedVersion) return { status: 'failed', targets: [], reasons: ['skill_publication_receipt_unavailable'] };
     }
     const published = Boolean(publishedVersion);
+    if (published) await confirmReviewAfterAutoSkill(userId, input.episode.id);
     const waiting = ['pending_review', 'weak_observation'].includes(candidate.status);
     const target: KstarEvolutionSkillTarget & { candidateId: string } = { kind: 'skill', mode: 'create',
       skillId: candidate.promotedAssetId || skillIdForCandidate(candidate),
       proposalId: candidate.id, candidateId: candidate.id, skillTitle: candidate.summary,
       status: published ? 'applied' : waiting ? 'awaiting_confirmation' : 'rejected',
       ...(publishedVersion ? { promotedVersion: publishedVersion.version, promotedRevisionId: publishedVersion.revisionId } : {}),
-      ...(!published && !waiting ? { failureCode: `candidate_${candidate.status}` } : {}) };
+      ...(!published && autoFailure ? { failureCode: autoFailure } : {}),
+      ...(!published && !waiting && !autoFailure ? { failureCode: `candidate_${candidate.status}` } : {}) };
     return { status: published ? 'applied' : waiting ? 'awaiting_confirmation' : 'rejected', targets: [target],
-      reasons: [published ? 'user_confirmed_skill_formation' : waiting ? 'explicit_user_confirmation_required' : `candidate_${candidate.status}`] };
+      reasons: [published ? 'automatic_task_time_publication' : waiting
+        ? autoFailure ? `auto_publish_failed:${autoFailure}` : 'explicit_user_confirmation_required'
+        : `candidate_${candidate.status}`] };
   } catch (error) {
     return { status: 'failed', targets: [], reasons: [(error as Error).name === 'AbortError' ? 'cancelled' : (error as Error).message] };
   }
@@ -236,15 +267,34 @@ export async function evolveSkillsFromReview(
         targets.push({ kind: 'skill', skillId, proposalId: '', status: declined ? 'skipped' : 'failed', failureCode: failure });
         reasons.push(failure); continue;
       }
+      // Task-time evolution commits automatically; nightly only stages for review.
+      let autoFailure: string | undefined;
+      if (options.approvalMode === 'auto') {
+        const confirmed = await confirmSkillEvolutionForKstarAuto(userId, skillId, staged.proposalId);
+        if (!confirmed.confirmed) autoFailure = confirmed.reason || 'auto_confirmation_failed';
+        else {
+          const promotion = await promoteSkillEvolutionForKstar(userId, skillId, staged.proposalId, {
+            cardId: input.card.id, reviewIds: [input.review.id],
+            acknowledgement: { acknowledgedAt: new Date().toISOString() },
+          }, {
+            ...(options.evalModel ? { evalModel: options.evalModel } : {}),
+            ...(options.scan ? { scan: options.scan } : {}),
+            ...(options.modelCandidates?.length ? { modelCandidates: options.modelCandidates } : {}),
+          });
+          if (!promotion.promoted) autoFailure = promotion.reason || 'auto_promotion_failed';
+        }
+      }
       // Task4A validates actual mutation/source receipts before a card can say applied.
       const actual = await reconcileSkillEvolutionForKstar(userId, skillId, staged.proposalId, { cardId: input.card.id, reviewIds: [input.review.id] });
       const proposal = readSkillEvolutionProposal(userId, skillId, staged.proposalId)!;
+      if (actual?.promoted) await confirmReviewAfterAutoSkill(userId, input.episode.id);
       targets.push({ kind: 'skill', skillId, proposalId: staged.proposalId,
         baseRevisionId: proposal.baseRevisionId, baseManifestHash: proposal.baseManifestHash,
         ...(actual?.promoted ? { promotedVersion: actual.version, promotedRevisionId: actual.revisionId } : {}),
         status: proposal.status === 'rolled_back' ? 'rolled_back' : actual?.promoted ? 'applied' : 'awaiting_confirmation',
+        ...(autoFailure && !actual?.promoted ? { failureCode: autoFailure } : {}),
       });
-      if (!actual?.promoted) reasons.push('explicit_user_confirmation_required');
+      if (!actual?.promoted) reasons.push(autoFailure || 'explicit_user_confirmation_required');
     } catch (error) {
       targets.push({ kind: 'skill', skillId, proposalId: '', status: 'failed', failureCode: (error as Error).message });
       reasons.push((error as Error).message);

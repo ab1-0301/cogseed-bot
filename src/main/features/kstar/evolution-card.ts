@@ -99,6 +99,8 @@ export interface KstarEvolutionCardRecord extends KstarJsonRecord {
   conversationId?: string;
   status: KstarEvolutionCardStatus;
   riskClass: KstarEvolutionRiskClass;
+  /** Task-time cards auto-approve; nightly cards wait for the user. */
+  approvalMode?: 'auto' | 'manual';
   reviewIds: string[];
   evidence: {
     episodeIds: string[];

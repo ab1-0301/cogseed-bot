@@ -9241,6 +9241,7 @@
   "cognition.nightly_title": "夜間整理",
   "cognition.nightly_hint": "毎晩、最近の会話を確認し、既存のオントロジーと認知スキルと照合して、新しい確認待ちを作成します。",
   "cognition.nightly_done_toast": "夜間整理が完了しました：会話 {conversations} 件を確認、提案 {candidates} 件、検査の指摘 {findings} 件、確認待ち {awaiting} 件。",
+  "cognition.nightly_done_empty_toast": "夜間整理が完了しました：確認する新しい会話はなく、新しい提案も形成されていません。",
   "cognition.nightly_enable_confirm": "自動実行を有効にしますか？毎日の時間帯に最近の会話を確認し、既存のオントロジーと認知スキルを検査します。提案と指摘は確認待ちになり、モデル枠を消費します。",
   "cognition.nightly_empty_hint": "初回実行後、確認した会話、作成した提案、各結果と理由がここに表示されます。",
   "cognition.nightly_progress": "整理中",

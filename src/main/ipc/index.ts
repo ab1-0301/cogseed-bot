@@ -4267,8 +4267,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       { rendererAcknowledgement: { acknowledgedAt } }) };
   },
 
-  /** 显式晋升：confirmed 补丁经用户再次确认后落 live 正文（封顶语义不变：
-   *  自动链路永远到 staged 为止，晋升是独立用户动作）。 */
+  /** 显式晋升：confirmed 补丁经用户再次确认后落 live 正文（夜间链路止于 staged；
+   *  任务内即时演进由 KSTAR 自动确认并晋升）。 */
   'skills.evolution.promote': async ({ skillId, proposalId, acknowledgedAt } = {}, ctx) => {
     if (typeof skillId !== 'string' || !skillId) throw new Error('invalid skill id');
     if (typeof proposalId !== 'string' || !proposalId) throw new Error('invalid proposal id');

@@ -132,6 +132,35 @@ describe('merged skill publication contracts', () => {
     expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toContain(laterEdit);
   });
 
+  it('refuses automatic confirmation for a nightly KSTAR proposal', async () => {
+    const f = await trustedPatch();
+    expect(await f.service.confirmSkillEvolutionForKstarAuto(UID, 'alpha-skill', f.staged.proposalId))
+      .toMatchObject({ confirmed: false, reason: 'automatic confirmation requires task-time auto provenance' });
+  });
+
+  it('auto-confirms and promotes a task-time KSTAR proposal with a system audit', async () => {
+    const source = await seedKstarFormation();
+    const live = seedSkill();
+    (await import('../../../../src/main/features/users')).activateUser(UID);
+    const service = await import('../../../../src/main/features/skill_evolution/service');
+    const provenance = await import('../../../../src/main/features/recall/kstar-formation-provenance');
+    const captured = await provenance.captureKstarFormationSource(UID, { cardId: source.card.id, episodeId: source.episode.id,
+      reviewId: source.review.id, target: 'skill', expectedAttempt: 1, expectedFingerprint: source.card.fingerprint },
+    { approvalMode: 'auto' });
+    const prepared = await service.prepareSkillEvolution(UID, 'alpha-skill', { kind: 'kstar', provenance: captured.provenance });
+    const staged = await service.proposeSkillEvolution(UID, { skillId: 'alpha-skill', preparedId: prepared.id,
+      rationale: 'Add the missing verification step', patch: { file: 'SKILL.md', find: '原始正文。', replace: '原始正文。\nVerify before delivery.' } },
+    { scan: okScan });
+    expect(await service.confirmSkillEvolutionForKstarAuto(UID, 'alpha-skill', staged.proposalId)).toEqual({ confirmed: true });
+    const promoted = await service.promoteSkillEvolutionForKstar(UID, 'alpha-skill', staged.proposalId,
+      { cardId: source.card.id, reviewIds: [source.review.id], acknowledgement }, { scan: okScan, evalModel: passingEval });
+    expect(promoted.promoted, promoted.reason).toBe(true);
+    expect(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8')).toContain('Verify before delivery.');
+    const decisions = await (await import('../../../../src/main/features/cognition/review-decision'))
+      .listReviewDecisions(UID, `skill_evolution:alpha-skill:${staged.proposalId}`);
+    expect(decisions.find(row => row.decision === 'promote_skill_evolution')?.actor).toBe('system');
+  });
+
   it.each(['unchanged', 'edited'] as const)('retires only an unchanged created package (%s)', async state => {
     (await import('../../../../src/main/features/users')).activateUser(UID);
     const service = await import('../../../../src/main/features/skill_evolution/service');

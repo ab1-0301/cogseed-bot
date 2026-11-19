@@ -1,13 +1,14 @@
 /**
  * KSTAR review → 本体演进：一次有界模型起草 + 现有 ontology formation 管线。
  *
- * 所有计划仅形成待确认草稿；draft grant 不授权模型费用或永久写入。
+ * 夜间只形成待确认草稿；任务内即时模式在证据、来源与结构校验通过后自动提交并写入。
  * 调用方负责外部模型授权；本单元无默认模型 dispatch。
  */
 import { isDeepStrictEqual } from 'node:util';
 
 import { createLogger } from '../../logger';
 import { submitCognitionCandidate } from '../cognition/candidate-submission';
+import { confirmRecallOntologyCandidate } from '../recall/candidate-service';
 import { readOntologyDocument } from '../cognition/ontology/service';
 import { candidateIdForCaptureKey, findCaptureCandidateReceipt } from '../recall/candidate-service';
 import { captureKstarFormationSource, kstarFormationCaptureKey } from '../recall/kstar-formation-provenance';
@@ -52,6 +53,8 @@ export interface OntologyEvolutionOptions {
   /** Supplied only by an externally authorized dispatch; no source grant implies cost authorization. */
   runModel?: (input: { systemPrompt: string; message: string }) => Promise<string>;
   modelCandidates?: readonly { provider: string; model: string }[];
+  /** Task-time evolution commits immediately; nightly drafts stay manual. */
+  approvalMode?: 'auto' | 'manual';
 }
 
 function reviewLesson(review: KstarReviewRecord): string {
@@ -91,7 +94,10 @@ export async function evolveOntologyFromReview(
   const capture = () => captureKstarFormationSource(userId, {
     cardId: input.card.id, episodeId: input.episode.id, reviewId: input.review.id, target: 'ontology',
     expectedAttempt: input.attempt, expectedFingerprint: input.expectedFingerprint ?? input.card.fingerprint,
-  }, input.draftPendingReviewConfirmation === true ? { draftPendingReviewConfirmation: true } : {});
+  }, {
+    ...(input.draftPendingReviewConfirmation === true ? { draftPendingReviewConfirmation: true as const } : {}),
+    ...(options.approvalMode === 'auto' ? { approvalMode: 'auto' as const } : {}),
+  });
   let source: Awaited<ReturnType<typeof capture>>;
   try {
     assertActive();
@@ -225,6 +231,29 @@ export async function evolveOntologyFromReview(
   if (!['pending_review', 'weak_observation'].includes(candidate.status))
     return { status: 'blocked', candidateId: candidate.id, reason: `candidate_${candidate.status}` };
   const boundPlan = candidate.ontologyFormation || plan;
+  if (options.approvalMode === 'auto') {
+    try {
+      const applied = await confirmRecallOntologyCandidate(userId, candidate.id, {
+        actor: 'system',
+        kstar: { cardId: input.card.id, requirementId: input.card.requirementId, attempt: input.attempt, commandId: boundPlan.commandId },
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      return {
+        status: 'applied', candidateId: applied.candidate.id, commandId: boundPlan.commandId,
+        baselineRevision: boundPlan.baselineRevision,
+        recordIds: applied.candidate.ontologyHandoff?.recordIds || [],
+        appliedRevision: applied.candidate.ontologyHandoff?.ontologyRevision,
+        requiresTReview: boundPlan.requiresTReview,
+      };
+    } catch (error) {
+      log.warn('kstar ontology auto apply deferred', { userId, cardId: input.card.id, error: (error as Error).message });
+      return {
+        status: 'awaiting_confirmation', candidateId: candidate.id, commandId: boundPlan.commandId,
+        baselineRevision: boundPlan.baselineRevision, requiresTReview: boundPlan.requiresTReview,
+        reason: `auto_apply_failed:${(error as Error).message}`,
+      };
+    }
+  }
   return {
     status: 'awaiting_confirmation', candidateId: candidate.id, commandId: boundPlan.commandId,
     baselineRevision: boundPlan.baselineRevision, requiresTReview: boundPlan.requiresTReview,

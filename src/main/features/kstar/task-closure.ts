@@ -664,6 +664,7 @@ async function transitionDraftReview(
   episodeId: string,
   candidateId: string,
   target: 'confirmed' | 'skipped',
+  actor: 'user' | 'system' = 'user',
 ): Promise<KstarReviewRecord> {
   return serializeClosure(confirmationLocks, `${userId}:${episodeId}`, async () => {
     const episode = await readKstarEpisode(userId, episodeId);
@@ -685,7 +686,7 @@ async function transitionDraftReview(
           reviewStatus: 'confirmed',
           needsConfirmation: false,
           confirmedAt: now,
-          inferenceMethod: 'user',
+          inferenceMethod: actor === 'system' ? 'auto' : 'user',
         }
         : {
           reviewState: 'unknown',
@@ -709,8 +710,17 @@ export function confirmKstarReviewForDraftApproval(
   userId: string,
   episodeId: string,
   candidateId: string,
+  actor: 'user' | 'system' = 'user',
 ): Promise<KstarReviewRecord> {
-  return transitionDraftReview(userId, episodeId, candidateId, 'confirmed');
+  return transitionDraftReview(userId, episodeId, candidateId, 'confirmed', actor);
+}
+
+/** Task-time automatic evolution accepted the review's concrete change. */
+export function confirmKstarReviewForAutoEvolution(
+  userId: string,
+  episodeId: string,
+): Promise<KstarReviewRecord> {
+  return transitionDraftReview(userId, episodeId, 'auto-evolution', 'confirmed', 'system');
 }
 
 export function skipKstarReviewForDraftRejection(
