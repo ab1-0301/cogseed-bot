@@ -1,6 +1,9 @@
 /** SDK declarations preserve the public tool contract; retrieval lives in util. */
 import type { AgentTool, ToolContext } from '#core-agent';
-import { createToolResultReader, TOOL_RESULT_ROUND_MAX_TOKENS, type ResultReadLedger } from '../../util/tool-result-reader';
+import {
+  createToolResultReader, TOOL_RESULT_CHUNK_DEFAULT_TOKENS, TOOL_RESULT_CHUNK_MAX_TOKENS,
+  TOOL_RESULT_ROUND_MAX_TOKENS, type ResultReadLedger,
+} from '../../util/tool-result-reader';
 export {
   resolveToolResultRef, TOOL_RESULT_CHUNK_DEFAULT_TOKENS, TOOL_RESULT_CHUNK_MAX_TOKENS,
   TOOL_RESULT_SEARCH_MAX_TOKENS, TOOL_RESULT_ROUND_MAX_TOKENS,
@@ -47,9 +50,13 @@ function createReadChunkTool(opts: ToolResultToolsOpts): AgentTool {
       required: ['ref', 'cursor'],
     },
     async execute(input, ctx) {
+      // The SDK number schema historically accepts fractions and falls back
+      // for non-finite values; normalize here before the strict shared reader.
+      const value = Number(input.maxTokens);
+      const requested = Number.isFinite(value) ? Math.trunc(value) : TOOL_RESULT_CHUNK_DEFAULT_TOKENS;
       return readerFor(opts, ctx).readChunk({
         ref: String(input.ref || '').trim(), cursor: Number(input.cursor),
-        maxTokens: input.maxTokens === undefined ? undefined : Number(input.maxTokens),
+        maxTokens: Math.max(256, Math.min(requested, TOOL_RESULT_CHUNK_MAX_TOKENS)),
       }, ctx.signal);
     },
   };

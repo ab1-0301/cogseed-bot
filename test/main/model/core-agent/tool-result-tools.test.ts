@@ -24,12 +24,13 @@ function getTool(tools: AgentTool[], name: string): AgentTool {
 describe('persisted tool-result retrieval', () => {
   let dir: string;
   let ref: string;
+  let content: string;
   let tools: AgentTool[];
   let ctx: ToolContext;
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-result-tools-'));
-    const content = [
+    content = [
       'alpha preface',
       'needle first important observation',
       'x'.repeat(12_000),
@@ -96,6 +97,40 @@ describe('persisted tool-result retrieval', () => {
     expect(result.content).toMatch(/next_cursor="\d+"/);
     expect(result.content).toContain('</tool-result-chunk>');
     expect(esticogseedToolResultTokens(result.content)).toBeLessThanOrEqual(2_000);
+  });
+
+  it.each([
+    { label: 'fractional 256.5', input: { maxTokens: 256.5 }, normalized: 256 },
+    { label: 'omitted default', input: {}, normalized: 1_000 },
+    { label: 'NaN default', input: { maxTokens: NaN }, normalized: 1_000 },
+    { label: 'positive infinity default', input: { maxTokens: Infinity }, normalized: 1_000 },
+    { label: 'negative infinity default', input: { maxTokens: -Infinity }, normalized: 1_000 },
+    { label: 'negative finite floor', input: { maxTokens: -25.5 }, normalized: 256 },
+    { label: 'zero floor', input: { maxTokens: 0 }, normalized: 256 },
+    { label: 'finite ceiling', input: { maxTokens: 9_000.5 }, normalized: 2_000 },
+  ])('preserves SDK maxTokens normalization: $label', async ({ input, normalized }) => {
+    const tool = getTool(tools, 'tool_result_read_chunk');
+    const result = await tool.execute({ ref, cursor: 0, ...input }, ctx);
+    expect(result.isError).toBeFalsy();
+    const chunk = /^<tool-result-chunk[^>]*covered="0-(\d+)"[^>]*>\n([\s\S]*)\n<\/tool-result-chunk>$/.exec(result.content);
+    expect(chunk).not.toBeNull();
+    expect(chunk![2]).toBe(content.slice(0, Number(chunk![1])));
+    expect(chunk![2].length).toBeGreaterThan(0);
+    expect(chunk![2].length).toBeLessThan(content.length);
+    const used = esticogseedToolResultTokens(result.content);
+    expect(used).toBeLessThanOrEqual(normalized);
+    expect(used).toBeGreaterThanOrEqual(normalized - 1);
+    const ledger = ctx.state.toolResultReadLedger as { remainingTokens: number; readKeys: Set<string> };
+    expect(ledger.remainingTokens).toBe(TOOL_RESULT_ROUND_MAX_TOKENS - used);
+    expect(ledger.readKeys.size).toBe(1);
+
+    // Equivalent integer input uses a separate ledger, so deduplication cannot
+    // mask a difference in the actual returned body or continuation cursor.
+    const expectedCtx: ToolContext = { state: { toolResultReadLedger: {
+      epoch: 0, remainingTokens: TOOL_RESULT_ROUND_MAX_TOKENS, readKeys: new Set<string>(),
+    } } };
+    const integer = await tool.execute({ ref, cursor: 0, maxTokens: normalized }, expectedCtx);
+    expect(result.content).toBe(integer.content);
   });
 
   it('searches and reads correctly across a 64KB UTF-8 scan boundary', async () => {
