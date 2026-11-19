@@ -45,6 +45,15 @@ beforeEach(async () => {
 });
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(root, { recursive: true, force: true }); });
 
+function legacyCanonicalScopeHash(): string {
+  // Frozen pre-P2 wire shape. Fixture cwd/roots were realpathed at setup;
+  // this intentionally omits the new lexical identity, rather than mocking it.
+  return createHash('sha256').update(stablePromptJson({
+    userId: uid, runtimeSessionId: sid, readOnlyRoots: [workspace], writableRoots: [], workingDir: workspace,
+    toolPolicy: req.toolPolicy, capabilities: [], allowedSkillIds: [], skillVersionPins: [], attachments: [], contextFiles: [],
+  })).digest('hex');
+}
+
 async function capture(rawPath = 'large.docx', request = req, code = 0) {
   const runOfficeCli = vi.fn(async () => ({ code, stdout: body, stderr: '' }));
   const closeOfficeFile = vi.fn(async () => {});
@@ -149,12 +158,7 @@ describe('Office persisted-result source authorization', () => {
 
   it('rejects a legacy canonical-only cwd hash and accepts the rebuilt lexical cwd checkpoint', async () => {
     const h = await capture();
-    // Frozen pre-P2 wire shape. Fixture cwd/roots were realpathed at setup;
-    // this intentionally omits the new lexical identity, rather than mocking it.
-    const legacyHash = createHash('sha256').update(stablePromptJson({
-      userId: uid, runtimeSessionId: sid, readOnlyRoots: [workspace], writableRoots: [], workingDir: workspace,
-      toolPolicy: req.toolPolicy, capabilities: [], allowedSkillIds: [], skillVersionPins: [], attachments: [], contextFiles: [],
-    })).digest('hex');
+    const legacyHash = legacyCanonicalScopeHash();
     h.row.prompt_scope_hash = legacyHash;
     await appendNativeSessionRecord(uid, sid, h.row);
     expect.soft(await authorizeRuntimeResultSource(uid, req, h.ref)).toBeNull();
@@ -273,6 +277,35 @@ describe('Office persisted-result source authorization', () => {
     expect((await runner(current, h.row).run('tool_result_read_chunk', { ref: h.ref, cursor: prefix.length })).isError).toBe(true);
     expect(h.runOfficeCli).toHaveBeenCalledTimes(1);
   });
+
+  it.each((['legacy-hash', 'changed-current-scope'] as const).flatMap(proof =>
+    (['valid', 'task', 'actor', 'owner', 'capability-scope'] as const).map(mode => ({ proof, mode }))))(
+    'requires the owning gate for absolute Office history across $proof with $mode authority', async ({ proof, mode }) => {
+      const h = await capture(path.join(workspace, 'large.docx'));
+      if (proof === 'legacy-hash') h.row.prompt_scope_hash = legacyCanonicalScopeHash();
+      await appendNativeSessionRecord(uid, sid, h.row);
+      const current = { ...req, requestId: 'req-next', workingDir: proof === 'changed-current-scope' ? root : workspace };
+      expect(h.row.prompt_scope_hash).not.toBe(promptScopeHash(current));
+      const sources = [{ rawIndex: 0, sourceDigest: promptRecordDigest(h.row) }];
+      const rawFile = paths.cogseedRuntimeSessionFile(uid, sid), before = fs.readFileSync(rawFile, 'utf8');
+      // First prove that this historical source has valid current path/owner permissions.
+      expect(await authorizeRuntimeHistorySources(uid, current, sources, { userId: uid })).toEqual({ allowed: [0], denied: [] });
+      if (mode === 'task') owner.live = false;
+      if (mode === 'actor') owner.agentId = 'other-actor';
+      if (mode === 'owner') owner.ownerId = 'other-owner';
+      const scope = { userId: mode === 'capability-scope' ? 'other-user' : uid };
+      expect.soft(await authorizeRuntimeHistorySources(uid, current, sources, scope)).toEqual(mode === 'valid'
+        ? { allowed: [0], denied: [] }
+        : { allowed: [], denied: [{ rawIndex: 0, reason: 'source_unavailable' }] });
+      // Ordinary ref retrieval is a separate, current-path permission contract.
+      expect(await authorizeRuntimeResultSource(uid, current, h.ref, scope)).toMatchObject({
+        sourceVersion: h.result.persistedOutput!.sourceVersion, sourceStatus: 'complete', sourceIsError: false, sourceUnconfirmed: false,
+      });
+      const read = await runner(current, h.row).run('tool_result_search', { ref: h.ref, query: marker });
+      expect(read.content).toContain(marker);
+      expect(h.runOfficeCli).toHaveBeenCalledTimes(1);
+      expect(fs.readFileSync(rawFile, 'utf8')).toBe(before);
+    });
 
   it.each(['task', 'actor', 'owner', 'capability-scope', 'none'] as const)('retains the same-scope history owning gate after %s revocation', async mode => {
     const h = await capture();

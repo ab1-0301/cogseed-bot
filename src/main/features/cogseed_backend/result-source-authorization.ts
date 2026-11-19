@@ -98,7 +98,7 @@ async function authorizeRecord(userId: string, request: RuntimeKernelRequest, ro
       if (!file || runtimeOfficePathError(file, [...request.readOnlyRoots, ...request.writableRoots], 'read')) return null;
       assertRuntimePathAllowed(userId, file, 'read');
       // History still requires the owning task/actor/capability gate.
-      if (history && sameScope) return await authorizeHistoryReceipt(userId, request, row, rows, scope) ? own : null;
+      if (history) return await authorizeHistoryReceipt(userId, request, row, rows, scope) ? own : null;
       return own;
     }
     if (['read_file', 'stat_file'].includes(name)) {
