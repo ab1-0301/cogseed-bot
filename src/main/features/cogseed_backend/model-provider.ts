@@ -2,10 +2,12 @@ import {
   runtimePromptMessages,
   type RuntimeModelProvider,
   type RuntimeModelProviderChunk,
+  type RuntimeModelProviderInput,
   type RuntimeModelToolCall,
   type RuntimeModelUsage,
 } from '../cogseed_runtime/kernel/model-adapter';
 import { resolveCogSeedApiKeyProfile, type CogSeedProviderProfile } from './provider-profiles';
+import { PromptRequestDiagnosticStore, summarizePromptRequest, type PromptRequestSummary } from '../../util/prompt-request-diagnostic';
 import { anthropicSystemWithCache } from '../../util/prompt-prefix';
 
 export type CogSeedFetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
@@ -13,6 +15,38 @@ export type CogSeedFetch = (input: string | URL, init?: RequestInit) => Promise<
 export interface CogSeedOpenAICompatibleProviderOptions {
   resolveProfile?: (userId: string, profileId?: string) => Promise<CogSeedProviderProfile>;
   fetchImpl?: CogSeedFetch;
+  /** Internal owning state; dispatcher shares it across all wire protocols. */
+  diagnosticStore?: PromptRequestDiagnosticStore;
+}
+
+/** Start fetch before yielding metadata. Capture rejection immediately, including
+ * synchronous test/transport throws, so stopping consumption is always safe. */
+function submitRequest(fetchImpl: CogSeedFetch, store: PromptRequestDiagnosticStore, input: RuntimeModelProviderInput,
+  profile: CogSeedProviderProfile, url: string, payload: Record<string, unknown>, init: RequestInit,
+  wire: { system: unknown; messages: readonly unknown[]; textChars: readonly number[] }) {
+  if (input.signal?.aborted) throw new DOMException('runtime model request aborted', 'AbortError');
+  let summary: PromptRequestSummary | undefined;
+  try { summary = summarizePromptRequest({ model: profile.model,
+    // Gemini embeds model in URL: keep model identity separate from route identity.
+    route: { protocol: profile.protocol ?? 'openai-completions', baseUrl: profile.baseUrl,
+      endpoint: profile.protocol === 'gemini' ? geminiStreamUrl(profile.baseUrl, '<model>') : url },
+    system: wire.system, tools: payload.tools, messages: wire.messages, textChars: wire.textChars,
+    projection: input.promptProjection }); } catch { /* Diagnostics cannot fail a request. */ }
+  const body = JSON.stringify(payload);
+  if (input.signal?.aborted) throw new DOMException('runtime model request aborted', 'AbortError');
+  let pending: Promise<Response>;
+  try { pending = Promise.resolve(fetchImpl(url, { ...init, body })); }
+  catch (error) { pending = Promise.reject(error); }
+  const result = pending.then(response => ({ response, ok: true as const }), error => ({ error, ok: false as const }));
+  let diagnostic;
+  try { if (summary) diagnostic = store.submitted(input.userId, input.runtimeSessionId, summary); }
+  catch { /* Diagnostics cannot fail a submitted attempt. */ }
+  try { if (diagnostic) input.onRequestDiagnostic?.(diagnostic); } catch { /* Best effort receipt. */ }
+  return { result, diagnostic };
+}
+function ownedProvider(provider: RuntimeModelProvider, store: PromptRequestDiagnosticStore): RuntimeModelProvider {
+  return Object.assign(provider, { disposeSession: (userId: string, sessionId: string) => store.disposeSession(userId, sessionId),
+    dispose: () => store.dispose() });
 }
 
 interface PendingToolCall {
@@ -144,8 +178,9 @@ export function createCogSeedOpenAICompatibleProvider(
 ): RuntimeModelProvider {
   const resolveProfile = options.resolveProfile ?? resolveCogSeedApiKeyProfile;
   const fetchImpl = options.fetchImpl ?? fetch;
+  const diagnosticStore = options.diagnosticStore ?? new PromptRequestDiagnosticStore();
 
-  return async function* streamCogSeedOpenAICompatibleProvider(input) {
+  return ownedProvider(async function* streamCogSeedOpenAICompatibleProvider(input) {
     const messages = runtimePromptMessages(input);
     const profile = await resolveProfile(input.userId, input.modelProfile);
     const payload = {
@@ -169,7 +204,7 @@ export function createCogSeedOpenAICompatibleProvider(
         })),
       } : {}),
     };
-    const response = await fetchImpl(endpointFor(profile.baseUrl), {
+    const submitted = submitRequest(fetchImpl, diagnosticStore, input, profile, endpointFor(profile.baseUrl), payload, {
       method: 'POST',
       headers: {
         // OpenCode-fronting endpoints (direct or through a relay) answer
@@ -182,9 +217,12 @@ export function createCogSeedOpenAICompatibleProvider(
         Authorization: `Bearer ${profile.apiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(payload),
       signal: input.signal ?? undefined,
-    });
+    }, { system: payload.messages.filter(m => m.role === 'system'), messages: payload.messages.filter(m => m.role !== 'system'), textChars: messages.map(m => m.content.length) });
+    if (submitted.diagnostic) yield { type: 'request_diagnostic', diagnostic: submitted.diagnostic };
+    const outcome = await submitted.result;
+    if (!outcome.ok) throw outcome.error;
+    const response = outcome.response;
     if (!response.ok) {
       throw providerHttpError(response.status, await response.text().catch(() => ''), profile.apiKey);
     }
@@ -215,7 +253,7 @@ export function createCogSeedOpenAICompatibleProvider(
       }
     }
     for (const call of finalizeToolCalls(pendingToolCalls)) yield call;
-  };
+  }, diagnosticStore);
 }
 
 // ── Anthropic Messages provider ───────────────────────────────────────────
@@ -232,6 +270,8 @@ function readNumberValue(record: Record<string, unknown> | null, key: string): n
 export interface CogSeedAnthropicProviderOptions {
   resolveProfile?: (userId: string, profileId?: string) => Promise<CogSeedProviderProfile>;
   fetchImpl?: CogSeedFetch;
+  /** Internal owning state; dispatcher shares it across all wire protocols. */
+  diagnosticStore?: PromptRequestDiagnosticStore;
 }
 
 /**
@@ -244,8 +284,9 @@ export function createCogSeedAnthropicProvider(
 ): RuntimeModelProvider {
   const resolveProfile = options.resolveProfile ?? resolveCogSeedApiKeyProfile;
   const fetchImpl = options.fetchImpl ?? fetch;
+  const diagnosticStore = options.diagnosticStore ?? new PromptRequestDiagnosticStore();
 
-  return async function* streamCogSeedAnthropicProvider(input) {
+  return ownedProvider(async function* streamCogSeedAnthropicProvider(input) {
     const messages = runtimePromptMessages(input);
     const profile = await resolveProfile(input.userId, input.modelProfile);
     if (profile.protocol !== 'anthropic') {
@@ -285,12 +326,15 @@ export function createCogSeedAnthropicProvider(
     } else {
       headers['x-api-key'] = profile.apiKey;
     }
-    const response = await fetchImpl(endpointForAnthropic(profile.baseUrl), {
+    const submitted = submitRequest(fetchImpl, diagnosticStore, input, profile, endpointForAnthropic(profile.baseUrl), payload, {
       method: 'POST',
       headers,
-      body: JSON.stringify(payload),
       signal: input.signal ?? undefined,
-    });
+    }, { system: payload.system, messages: payload.messages, textChars: messages.map(m => m.content.length) });
+    if (submitted.diagnostic) yield { type: 'request_diagnostic', diagnostic: submitted.diagnostic };
+    const outcome = await submitted.result;
+    if (!outcome.ok) throw outcome.error;
+    const response = outcome.response;
     if (!response.ok) {
       throw providerHttpError(response.status, await response.text().catch(() => ''), profile.apiKey);
     }
@@ -378,7 +422,7 @@ export function createCogSeedAnthropicProvider(
     if (sawMessageStart && !sawMessageStop) {
       throw new Error('CogSeed Anthropic stream ended before message_stop');
     }
-  };
+  }, diagnosticStore);
 }
 
 // ── Google Gemini provider ───────────────────────────────────────────────
@@ -392,6 +436,8 @@ function geminiStreamUrl(baseUrl: string, model: string): string {
 export interface CogSeedGeminiProviderOptions {
   resolveProfile?: (userId: string, profileId?: string) => Promise<CogSeedProviderProfile>;
   fetchImpl?: CogSeedFetch;
+  /** Internal owning state; dispatcher shares it across all wire protocols. */
+  diagnosticStore?: PromptRequestDiagnosticStore;
 }
 
 /**
@@ -404,8 +450,9 @@ export function createCogSeedGeminiProvider(
 ): RuntimeModelProvider {
   const resolveProfile = options.resolveProfile ?? resolveCogSeedApiKeyProfile;
   const fetchImpl = options.fetchImpl ?? fetch;
+  const diagnosticStore = options.diagnosticStore ?? new PromptRequestDiagnosticStore();
 
-  return async function* streamCogSeedGeminiProvider(input) {
+  return ownedProvider(async function* streamCogSeedGeminiProvider(input) {
     const messages = runtimePromptMessages(input);
     const profile = await resolveProfile(input.userId, input.modelProfile);
     if (profile.protocol !== 'gemini') {
@@ -431,7 +478,7 @@ export function createCogSeedGeminiProvider(
       ...(input.maxOutputTokens ?? profile.maxOutputTokens
         ? { generationConfig: { maxOutputTokens: input.maxOutputTokens ?? profile.maxOutputTokens } } : {}),
     };
-    const response = await fetchImpl(geminiStreamUrl(profile.baseUrl, profile.model), {
+    const submitted = submitRequest(fetchImpl, diagnosticStore, input, profile, geminiStreamUrl(profile.baseUrl, profile.model), payload, {
       method: 'POST',
       headers: {
         // OpenCode-fronting endpoints (direct or through a relay) answer
@@ -444,9 +491,12 @@ export function createCogSeedGeminiProvider(
         'Content-Type': 'application/json',
         'x-goog-api-key': profile.apiKey,
       },
-      body: JSON.stringify(payload),
       signal: input.signal ?? undefined,
-    });
+    }, { system: payload.systemInstruction, messages: payload.contents, textChars: payload.contents.map(m => m.parts.reduce((n, p) => n + p.text.length, 0)) });
+    if (submitted.diagnostic) yield { type: 'request_diagnostic', diagnostic: submitted.diagnostic };
+    const outcome = await submitted.result;
+    if (!outcome.ok) throw outcome.error;
+    const response = outcome.response;
     if (!response.ok) {
       throw providerHttpError(response.status, await response.text().catch(() => ''), profile.apiKey);
     }
@@ -490,7 +540,7 @@ export function createCogSeedGeminiProvider(
         }
       }
     }
-  };
+  }, diagnosticStore);
 }
 
 
@@ -503,6 +553,8 @@ function endpointForResponses(baseUrl: string): string {
 export interface CogSeedOpenAIResponsesProviderOptions {
   resolveProfile?: (userId: string, profileId?: string) => Promise<CogSeedProviderProfile>;
   fetchImpl?: CogSeedFetch;
+  /** Internal owning state; dispatcher shares it across all wire protocols. */
+  diagnosticStore?: PromptRequestDiagnosticStore;
 }
 
 /**
@@ -517,8 +569,9 @@ export function createCogSeedOpenAIResponsesProvider(
 ): RuntimeModelProvider {
   const resolveProfile = options.resolveProfile ?? resolveCogSeedApiKeyProfile;
   const fetchImpl = options.fetchImpl ?? fetch;
+  const diagnosticStore = options.diagnosticStore ?? new PromptRequestDiagnosticStore();
 
-  return async function* streamCogSeedOpenAIResponsesProvider(input) {
+  return ownedProvider(async function* streamCogSeedOpenAIResponsesProvider(input) {
     const messages = runtimePromptMessages(input);
     const profile = await resolveProfile(input.userId, input.modelProfile);
     if (profile.protocol !== 'openai-responses') {
@@ -541,7 +594,7 @@ export function createCogSeedOpenAIResponsesProvider(
         })),
       } : {}),
     };
-    const response = await fetchImpl(endpointForResponses(profile.baseUrl), {
+    const submitted = submitRequest(fetchImpl, diagnosticStore, input, profile, endpointForResponses(profile.baseUrl), payload, {
       method: 'POST',
       headers: {
         // OpenCode-fronting endpoints (direct or through a relay) answer
@@ -554,9 +607,12 @@ export function createCogSeedOpenAIResponsesProvider(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${profile.apiKey}`,
       },
-      body: JSON.stringify(payload),
       signal: input.signal ?? undefined,
-    });
+    }, { system: payload.instructions, messages: payload.input, textChars: payload.input.map(m => m.content.length) });
+    if (submitted.diagnostic) yield { type: 'request_diagnostic', diagnostic: submitted.diagnostic };
+    const outcome = await submitted.result;
+    if (!outcome.ok) throw outcome.error;
+    const response = outcome.response;
     if (!response.ok) {
       throw providerHttpError(response.status, await response.text().catch(() => ''), profile.apiKey);
     }
@@ -654,7 +710,7 @@ export function createCogSeedOpenAIResponsesProvider(
     for (const call of finalizeToolCalls(pendingToolCalls)) yield call;
     if (usage) yield { type: 'usage', usage };
     if (!sawCompleted) throw new Error('CogSeed OpenAI Responses stream ended before response.completed');
-  };
+  }, diagnosticStore);
 }
 
 // ── Multi-protocol dispatcher ────────────────────────────────────────────
@@ -662,6 +718,8 @@ export function createCogSeedOpenAIResponsesProvider(
 export interface CogSeedRuntimeProviderOptions {
   resolveProfile?: (userId: string, profileId?: string) => Promise<CogSeedProviderProfile>;
   fetchImpl?: CogSeedFetch;
+  /** Internal owning state; dispatcher shares it across all wire protocols. */
+  diagnosticStore?: PromptRequestDiagnosticStore;
 }
 
 /**
@@ -673,17 +731,18 @@ export function createCogSeedRuntimeProvider(
   options: CogSeedRuntimeProviderOptions = {},
 ): RuntimeModelProvider {
   const resolveProfile = options.resolveProfile ?? resolveCogSeedApiKeyProfile;
-  const shared = { resolveProfile, fetchImpl: options.fetchImpl };
+  const diagnosticStore = options.diagnosticStore ?? new PromptRequestDiagnosticStore();
+  const shared = { resolveProfile, fetchImpl: options.fetchImpl, diagnosticStore };
   const openai = createCogSeedOpenAICompatibleProvider(shared);
   const openaiResponses = createCogSeedOpenAIResponsesProvider(shared);
   const anthropic = createCogSeedAnthropicProvider(shared);
   const gemini = createCogSeedGeminiProvider(shared);
-  return async function* streamCogSeedRuntimeProvider(input) {
+  return ownedProvider(async function* streamCogSeedRuntimeProvider(input) {
     const request = { ...input, messages: runtimePromptMessages(input) };
     const profile = await resolveProfile(input.userId, input.modelProfile);
     if (profile.protocol === 'openai-responses') yield* openaiResponses(request);
     else if (profile.protocol === 'anthropic') yield* anthropic(request);
     else if (profile.protocol === 'gemini') yield* gemini(request);
     else yield* openai(request);
-  };
+  }, diagnosticStore);
 }

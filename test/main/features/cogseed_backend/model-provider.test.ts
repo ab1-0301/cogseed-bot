@@ -167,10 +167,15 @@ function sseResponse(frames: string[]): Response {
   });
 }
 
-async function collect<T>(iterable: AsyncIterable<T>): Promise<T[]> {
+async function collectAll<T>(iterable: AsyncIterable<T>): Promise<T[]> {
   const out: T[] = [];
   for await (const item of iterable) out.push(item);
   return out;
+}
+
+// Existing response/usage contracts exclude the new internal metadata event.
+async function collect<T>(iterable: AsyncIterable<T>): Promise<T[]> {
+  return (await collectAll(iterable)).filter(item => (item as any).type !== 'request_diagnostic');
 }
 
 const CANONICAL_MESSAGES: readonly RuntimePromptMessage[] = [
@@ -802,5 +807,72 @@ describe('Runtime provider cache capability', () => {
     });
     await collect(provider(REQUEST));
     expect(raw, raw.slice(0, 800)).not.toContain('cache_control');
+  });
+});
+
+
+describe('actual submitted request diagnostics', () => {
+  const diagnostic = (events: any[]) => events.find(e => e.type === 'request_diagnostic')?.diagnostic;
+  it.each(PROMPT_PROTOCOLS)('observes the same serialized $protocol body, including role and tool order', async ({ protocol, factory }) => {
+    const bodies: any[] = [];
+    const provider = factory({ resolveProfile: async () => ({ ...PROFILE, protocol, cacheMode: 'explicit' }), fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return sseResponse(protocol === 'openai-responses' ? ['data: {"type":"response.completed"}\n\n'] : ['data: [DONE]\n\n'].filter(() => protocol === 'openai-completions'));
+    } });
+    const messages = [{ role: 'user' as const, content: 'PRIVATE_PROMPT_SENTINEL' }, { role: 'assistant' as const, content: 'same' }];
+    const first = diagnostic(await collectAll(provider({ ...REQUEST, messages })));
+    expect(first?.reasons).toEqual(['initial']);
+    const second = diagnostic(await collectAll(provider({ ...REQUEST, messages: [messages[0], { role: 'user', content: 'same' }] })));
+    expect(second?.reasons).toContain('history_mismatch');
+    expect(second?.firstMismatchIndex).toBe(1);
+    expect(second?.matchedChars).toBe('PRIVATE_PROMPT_SENTINEL'.length);
+    assertPromptBody(bodies[0], protocol, messages);
+    const empty = diagnostic(await collectAll(provider({ ...REQUEST, messages: [messages[0], { role: 'user', content: 'same' }], tools: [] })));
+    expect(empty?.reasons).toEqual(['tool_schema_changed']);
+    expect(bodies[2]).not.toHaveProperty('tools');
+    const reordered = { ...REQUEST.tools[0], parameters: { additionalProperties: false, required: ['path'], properties: { path: { type: 'string' } }, type: 'object' } };
+    expect(diagnostic(await collectAll(provider({ ...REQUEST, messages, tools: [reordered] })))?.reasons).toContain('tool_schema_changed');
+    expect(JSON.stringify(second)).not.toContain('PRIVATE_PROMPT_SENTINEL');
+  });
+
+  it('shares the owning baseline across routes and uses the actual second resolved profile', async () => {
+    let profile: any = PROFILE;
+    let resolutions = 0;
+    const provider = createCogSeedRuntimeProvider({ resolveProfile: async () => { resolutions++; return resolutions % 2 ? { ...profile, model: 'dispatcher-only' } : profile; },
+      fetchImpl: async () => sseResponse(profile.protocol === 'openai-responses' ? ['data: {"type":"response.completed"}\n\n'] : ['data: [DONE]\n\n']) });
+    expect(diagnostic(await collectAll(provider(REQUEST)))?.reasons).toEqual(['initial']);
+    profile = { ...PROFILE, protocol: 'openai-responses', model: 'wire-new-model' };
+    expect(diagnostic(await collectAll(provider(REQUEST)))?.reasons).toEqual(expect.arrayContaining(['model_changed', 'route_changed']));
+    provider.disposeSession?.(REQUEST.userId, REQUEST.runtimeSessionId);
+    expect(diagnostic(await collectAll(provider(REQUEST)))?.reasons).toEqual(['initial']);
+  });
+
+  it('isolates concurrent users and sessions while retaining cross-turn append', async () => {
+    const provider = createCogSeedRuntimeProvider({ resolveProfile: async () => PROFILE, fetchImpl: async () => sseResponse(['data: [DONE]\n\n']) });
+    const initial = await Promise.all(['a', 'b'].map(userId => collectAll(provider({ ...REQUEST, userId }))));
+    expect(initial.map(diagnostic).map(d => d?.reasons)).toEqual([['initial'], ['initial']]);
+    expect(diagnostic(await collectAll(provider({ ...REQUEST, userId: 'a', messages: [{ role: 'user', content: REQUEST.message }, { role: 'assistant', content: 'answer' }, { role: 'user', content: 'next' }] })))?.reasons).toEqual(['append']);
+    expect(diagnostic(await collectAll(provider({ ...REQUEST, userId: 'a', runtimeSessionId: 'other' })))?.reasons).toEqual(['initial']);
+  });
+
+  it.each(['reject', 'http', 'sync'] as const)('records failed submitted %s attempts, handles early return, and skips pre-fetch cancellation', async failure => {
+    let calls = 0;
+    const provider = createCogSeedOpenAICompatibleProvider({ resolveProfile: async () => PROFILE, fetchImpl: () => {
+      calls++;
+      if (calls > 1) return Promise.resolve(sseResponse(['data: [DONE]\n\n']));
+      if (failure === 'sync') throw new Error('network unavailable');
+      return failure === 'reject' ? Promise.reject(new Error('network unavailable')) : Promise.resolve(new Response('', { status: 503 }));
+    } });
+    const iterator = provider(REQUEST)[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    expect(calls).toBe(1); // emission cannot suspend before submission
+    expect(diagnostic([first.value])?.reasons).toEqual(['initial']);
+    if (failure === 'reject') await iterator.return?.(); // rejected promise must already have a handler
+    else await expect(iterator.next()).rejects.toThrow();
+    expect(diagnostic(await collectAll(provider(REQUEST)))?.reasons).toEqual(['append']);
+    const controller = new AbortController(); controller.abort();
+    await expect(collectAll(provider({ ...REQUEST, runtimeSessionId: 'cancelled', signal: controller.signal }))).rejects.toThrow();
+    expect(calls).toBe(2);
+    expect(diagnostic(await collectAll(provider({ ...REQUEST, runtimeSessionId: 'cancelled' })))?.reasons).toEqual(['initial']);
   });
 });

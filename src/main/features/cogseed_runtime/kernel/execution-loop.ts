@@ -1,3 +1,4 @@
+import { sanitizePromptRequestDiagnostic, type PromptRequestDiagnostic, type PromptRequestResetReason } from '../../../util/prompt-request-diagnostic';
 import { finalizePromptBlock, renderRuntimePromptRecord, renderRuntimeToolObservation as renderToolResult, RUNTIME_CONTROL_TEXT, type RuntimeCheckpointReplacement, type RuntimePromptControl, type RuntimeHistoryAuthorizer } from './prompt-transcript';
 import type { RuntimePromptMessage } from './model-adapter';
 import { buildProjectionControl, restorePromptEpoch, hasNewProjectionLoss, type ProjectionControl, type ProjectionLoss, type PromptProjectionReceipt } from './prompt-epoch';
@@ -199,6 +200,9 @@ export async function* runRuntimeExecutionLoop(
   const rawRows = [...(options.priorRecords ?? [])];
   const evidenceRows: NativeRuntimeTurnRecord[] = [];
   let epochState = restorePromptEpoch(rawRows);
+  // Only resets verified during this run; old durable controls are not resets
+  // on every future request. Provider also gates them by the shared epoch.
+  const diagnosticResetReasons = new Set<PromptRequestResetReason>();
   let projectionReceipt: PromptProjectionReceipt | undefined = epochState.projection;
   const scopeHash = promptScopeHash(request);
   let toolObservationCount = 0;
@@ -225,6 +229,11 @@ export async function* runRuntimeExecutionLoop(
   const advanceEpoch = async (reason: string, losses: readonly ProjectionLoss[], replacement?: RuntimeCheckpointReplacement | null) => {
     if (!options.onRecord && !deps.toolRunner.beginModelStep && !replacement) return; // historical mock compatibility
     if (!options.onRecord) throw new Error('E_RESULT_EPOCH_PERSIST_REQUIRED');
+    const diagnosticReason = reason === 'pressure_checkpoint' || reason === 'prune' ? 'checkpoint_compacted'
+      : reason === 'projection_changed' ? 'source_changed' : reason;
+    if (['scope_changed', 'source_changed', 'renderer_changed', 'legacy_projection', 'checkpoint_compacted'].includes(diagnosticReason)) {
+      diagnosticResetReasons.add(diagnosticReason as PromptRequestResetReason);
+    }
     const control = buildProjectionControl(rawRows, epochState, { reason, scopeHash, losses, projection: projectionReceipt, replacement });
     await record('system', '', undefined, undefined, { projectionControl: control });
     if (!lastRecordPersisted && (deps.toolRunner.beginModelStep || replacement)) throw new Error('E_RESULT_EPOCH_PERSIST_REQUIRED');
@@ -649,6 +658,14 @@ export async function* runRuntimeExecutionLoop(
       // request instead of leaving it streaming into the next attempt.
       const roundStartedAt = Date.now();
       const roundUsage: RuntimeModelUsage = {};
+      let requestDiagnostic: PromptRequestDiagnostic | undefined;
+      const acceptRequestDiagnostic = (value: PromptRequestDiagnostic) => {
+        const diagnostic = sanitizePromptRequestDiagnostic(value);
+        if (diagnostic) {
+          requestDiagnostic = diagnostic;
+          diagnosticResetReasons.clear();
+        }
+      };
       const attemptController = new AbortController();
       const attemptSignal = signal
         ? AbortSignal.any([signal, attemptController.signal])
@@ -714,8 +731,15 @@ export async function* runRuntimeExecutionLoop(
         workingDir: request.workingDir,
         readOnlyRoots: request.readOnlyRoots,
         tools: requestTools,
+        promptProjection: { checkpointEpoch: epochState.epoch, scopeDigest: scopeHash,
+          rendererVersion: PROMPT_RENDERER_VERSION, sourceDigest: current.sourceDigest,
+          throughRawRecord: current.rawCursor, resetReasons: [...diagnosticResetReasons] },
         ...(wrappingUp ? { maxOutputTokens: 1200 } : {}),
-      }, { signal: attemptSignal })[Symbol.asyncIterator]();
+      }, { signal: attemptSignal,
+        // Submission can race cancellation before nextModelEvent returns. Keep
+        // the same sanitized receipt even when its iterator event loses the race.
+        onRequestDiagnostic: acceptRequestDiagnostic,
+      })[Symbol.asyncIterator]();
       let interrupted = false;
       let attemptCompleted = false;
       let retryCategory: RetryCategory = 'network';
@@ -761,7 +785,9 @@ export async function* runRuntimeExecutionLoop(
             void iterator.return?.().catch(() => {});
             return;
           }
-          if (modelEvent.type === 'delta') {
+          if (modelEvent.type === 'request_diagnostic') {
+            acceptRequestDiagnostic(modelEvent.diagnostic);
+          } else if (modelEvent.type === 'delta') {
             // The machine block is stripped before it can reach the visible
             // reply, the durable transcript or the turn's final text.
             const chunkText = predictionFilter ? predictionFilter.push(modelEvent.text) : modelEvent.text;
@@ -873,6 +899,7 @@ export async function* runRuntimeExecutionLoop(
           model_ms: Date.now() - roundStartedAt,
           prompt_prefix_digest: prefixDigest,
           prompt_prefix_digest_version: PROMPT_PREFIX_DIGEST_VERSION,
+          ...(requestDiagnostic ? { request_diagnostic: requestDiagnostic } : {}),
           model_attempts: 1,
           attempt: modelAttempt,
           phase: wrappingUp ? 'wrapup' : 'execution',

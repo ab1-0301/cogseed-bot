@@ -1,0 +1,143 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as storage from '../../../../../src/main/storage';
+import * as paths from '../../../../../src/main/paths';
+import { createRuntimeSessionRunner } from '../../../../../src/main/features/cogseed_runtime/kernel/session-runner';
+import { createRuntimeModelAdapter } from '../../../../../src/main/features/cogseed_runtime/kernel/model-adapter';
+import { createCogSeedRuntimeProvider } from '../../../../../src/main/features/cogseed_backend/model-provider';
+import { createDefaultNativeRuntimeExecutor, createNativeRuntimeExecutor } from '../../../../../src/main/features/cogseed_runtime/runtime-executor';
+import { DEFAULT_RUNTIME_TOOL_POLICY } from '../../../../../src/main/features/cogseed_runtime/kernel/config';
+import type { RuntimeKernelRequest } from '../../../../../src/main/features/cogseed_runtime/kernel/types';
+import { createNativeRuntimeSession, appendNativeSessionRecord } from '../../../../../src/main/features/cogseed_runtime/kernel/session-store';
+import { promptScopeHash } from '../../../../../src/main/features/cogseed_runtime/kernel/prompt-checkpoint';
+import { PromptRequestDiagnosticStore } from '../../../../../src/main/util/prompt-request-diagnostic';
+
+const UID = 'b4-diagnostic-fixture';
+const request = (requestId = 'req-one'): RuntimeKernelRequest => ({ userId: UID, requestId, runtimeSessionId: 'mruntime-b4-diagnostic',
+  task: 'PRIVATE_PROMPT_SENTINEL', context: [], attachments: [], readOnlyRoots: [], writableRoots: [], toolPolicy: DEFAULT_RUNTIME_TOOL_POLICY });
+const profile = { profileId: 'fixture', provider: 'openai-compatible' as const, protocol: 'openai-completions' as const,
+  model: 'fixture', baseUrl: 'https://fixture.invalid/v1', apiKey: 'SECRET_KEY_SENTINEL' };
+function response(usage = true) {
+  return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: 'done' } }], ...(usage ? { usage: { prompt_tokens: 10, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 0 } } } : {}) })}\n\ndata: [DONE]\n\n`);
+}
+async function collect<T>(events: AsyncIterable<T>) { const out: T[] = []; for await (const e of events) out.push(e); return out; }
+function rounds() {
+  return fs.readFileSync(path.join(paths.cogseedRuntimeRoot(UID), 'metrics.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.kind === 'round');
+}
+afterEach(() => { vi.restoreAllMocks(); fs.rmSync(paths.userRoot(UID), { recursive: true, force: true }); });
+
+describe('request diagnostics at the real adapter/loop/metrics boundary', () => {
+  it('keeps failed submitted attempts, identical retry, unknown usage, and cross-turn append distinct', async () => {
+    const bodies: string[] = [];
+    const provider = createCogSeedRuntimeProvider({ resolveProfile: async () => profile, fetchImpl: async (_url, init) => {
+      bodies.push(String(init?.body));
+      if (bodies.length === 1) throw new Error('network fetch failed');
+      return response();
+    } });
+    const runner = createRuntimeSessionRunner({ modelAdapter: createRuntimeModelAdapter({ provider }), maxModelRetries: 1,
+      toolRunner: { catalog: [], async run() { return { content: 'unused' }; } } });
+    const events = await collect(runner.run(request()));
+    expect(events.at(-1)).toMatchObject({ type: 'result', text: 'done' });
+    expect(events.some((e: any) => e.type === 'request_diagnostic')).toBe(false);
+    expect(bodies[1]).toBe(bodies[0]);
+    const metrics = rounds();
+    expect(metrics[0]).toMatchObject({ attempt: 0, request_diagnostic: { reasons: ['initial'] } });
+    expect(metrics[0]).not.toHaveProperty('input_tokens');
+    expect(metrics[1]).toMatchObject({ attempt: 1, request_diagnostic: { reasons: ['append'] }, input_tokens: 10, cache_read_tokens: 0 });
+    expect(metrics[1].request_diagnostic.checkpointEpoch).toBe(0);
+    await collect(runner.run({ ...request('req-two'), task: 'next question' }));
+    expect(rounds()[2].request_diagnostic.reasons).toEqual(['append']);
+    expect(rounds()[2].request_diagnostic.matchedMessages).toBeGreaterThan(0);
+    expect(JSON.stringify(rounds())).not.toContain('PRIVATE_PROMPT_SENTINEL');
+    expect(JSON.stringify(rounds())).not.toContain('SECRET_KEY_SENTINEL');
+  });
+  it('retains the submitted diagnostic when fetch synchronously triggers cancellation', async () => {
+    const controller = new AbortController();
+    const provider = createCogSeedRuntimeProvider({ resolveProfile: async () => profile, fetchImpl: async () => {
+      controller.abort();
+      throw new DOMException('aborted', 'AbortError');
+    } });
+    const runner = createRuntimeSessionRunner({ modelAdapter: createRuntimeModelAdapter({ provider }),
+      toolRunner: { catalog: [], async run() { return { content: 'unused' }; } } });
+    const events = await collect(runner.run(request(), { signal: controller.signal }));
+    expect(events.at(-1)).toMatchObject({ type: 'cancelled' });
+    expect(rounds()[0].request_diagnostic.reasons).toEqual(['initial']);
+    expect(rounds()[0]).not.toHaveProperty('input_tokens');
+  });
+  it('consumes a reset at submission before a later pressure epoch in the same run', async () => {
+    const req = request();
+    await createNativeRuntimeSession(UID, req.runtimeSessionId, '2026-11-19T00:00:00Z');
+    await appendNativeSessionRecord(UID, req.runtimeSessionId, { type: 'turn', request_id: 'req-old', role: 'user',
+      content: 'old explicit user text', created_at: new Date().toISOString(), prompt_scope_hash: promptScopeHash(req) });
+    const projections: any[] = [];
+    let calls = 0;
+    const provider = createCogSeedRuntimeProvider({ resolveProfile: async () => profile, fetchImpl: async () => {
+      calls++;
+      if (calls > 1) return response();
+      return new Response('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"r1","function":{"name":"read_file","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n');
+    } });
+    const adapter = createRuntimeModelAdapter({ provider });
+    const runner = createRuntimeSessionRunner({ modelAdapter: { async *stream(input, options) {
+      projections.push(input.promptProjection);
+      yield* adapter.stream(input, options);
+    } }, maxToolRounds: 4, maxPromptContextChars: 200000,
+      toolHistoryBudget: { maxChars: 1, headChars: 4, tailChars: 4, keepRecent: 0 },
+      toolRunner: { catalog: [{ name: 'read_file', summary: 'read', kind: 'file', parameters: { type: 'object' } }] as any,
+        async run() { return { content: 'observation'.repeat(100) }; } } });
+    expect((await collect(runner.run(req))).at(-1)).toMatchObject({ type: 'result', text: 'done' });
+    expect(projections[0].resetReasons).toContain('legacy_projection');
+    expect(projections[1].checkpointEpoch).toBeGreaterThan(projections[0].checkpointEpoch);
+    expect(projections[1].resetReasons).toEqual(['checkpoint_compacted']);
+    expect(rounds()[1].request_diagnostic.reasons).toContain('checkpoint_compacted');
+    expect(rounds()[1].request_diagnostic.reasons).not.toContain('legacy_projection');
+  });
+  it('sanitizes malicious runtime event extra fields again before persistent metrics', async () => {
+    const runner = createRuntimeSessionRunner({ modelAdapter: { async *stream(input) {
+      expect(input.promptProjection).toMatchObject({ checkpointEpoch: 0, rendererVersion: expect.any(Number), scopeDigest: expect.any(String) });
+      yield { type: 'request_diagnostic', diagnostic: { version: 1, checkpointEpoch: 0, matchedMessages: 0, matchedChars: 0,
+        reasons: ['initial', 'PRIVATE_PROMPT_SENTINEL'], body: 'PRIVATE_PROMPT_SENTINEL', key: 'SECRET_KEY_SENTINEL' } } as any;
+      yield { type: 'delta', text: 'done' }; yield { type: 'done' };
+    } }, toolRunner: { catalog: [], async run() { return { content: 'unused' }; } } });
+    await collect(runner.run(request()));
+    expect(rounds()[0].request_diagnostic).toEqual({ version: 1, checkpointEpoch: 0, matchedMessages: 0, matchedChars: 0, reasons: ['initial'] });
+    expect(JSON.stringify(rounds())).not.toContain('PRIVATE_PROMPT_SENTINEL');
+    expect(JSON.stringify(rounds())).not.toContain('SECRET_KEY_SENTINEL');
+  });
+  it('does not change task outcome when diagnostic computation or metric append fails', async () => {
+    const store = new PromptRequestDiagnosticStore();
+    vi.spyOn(store, 'submitted').mockImplementation(() => { throw new Error('diagnostic unavailable'); });
+    const originalAppend = storage.appendJsonl;
+    vi.spyOn(storage, 'appendJsonl').mockImplementation(async (file, value, current) => {
+      if (file.endsWith('metrics.jsonl')) throw new Error('fixture metric append failure');
+      return originalAppend(file, value, current);
+    });
+    const runner = createRuntimeSessionRunner({ modelAdapter: createRuntimeModelAdapter({ provider: createCogSeedRuntimeProvider({
+      diagnosticStore: store, resolveProfile: async () => profile, fetchImpl: async () => response(),
+    }) }), toolRunner: { catalog: [], async run() { return { content: 'unused' }; } } });
+    expect((await collect(runner.run(request()))).at(-1)).toMatchObject({ type: 'result', text: 'done' });
+  });
+  it.each([{ name: 'default', factory: createDefaultNativeRuntimeExecutor }, { name: 'bare', factory: createNativeRuntimeExecutor }])('owns the adapter across tasks and forwards explicit release in $name', async ({ factory }) => {
+    const provider = createCogSeedRuntimeProvider({ resolveProfile: async () => profile, fetchImpl: async () => response() });
+    const reasons: string[][] = [];
+    const executor = factory({ provider, kernelFactory: (deps: any) => ({
+      async *run(req: any) {
+        for await (const event of deps.modelAdapter.stream({ userId: req.userId, runtimeSessionId: req.runtimeSessionId,
+          requestId: req.requestId, message: req.task, tools: [], readOnlyRoots: [] })) {
+          if (event.type === 'request_diagnostic') reasons.push(event.diagnostic.reasons);
+        }
+        yield { type: 'result', requestId: req.requestId, runtimeSessionId: req.runtimeSessionId, text: 'done' };
+      }, async cancel() {}, async getSession() { throw new Error('unused'); },
+    }) });
+    const run = { type: 'run' as const, protocol_version: 1, request_id: 'request', runtime_session_id: 'session', user_id: UID,
+      task: 'fixture', read_only_roots: [], context: [], attachments: [] };
+    await collect(executor(run)); await collect(executor(run));
+    expect(reasons).toEqual([['initial'], ['append']]);
+    executor.disposeSession?.(UID, 'session');
+    await collect(executor(run));
+    expect(reasons.at(-1)).toEqual(['initial']);
+    executor.dispose?.();
+    await collect(executor(run));
+    expect(reasons.at(-1)).toEqual(['initial']);
+  });
+});

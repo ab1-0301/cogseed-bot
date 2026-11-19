@@ -14,12 +14,14 @@ import * as path from 'node:path';
 
 import { cogseedRuntimeRoot } from '../../../paths';
 import { appendJsonl } from '../../../storage';
+import { sanitizePromptRequestDiagnostic, type PromptRequestDiagnostic } from '../../../util/prompt-request-diagnostic';
 import { createLogger } from '../../../logger';
 
 const log = createLogger('cogseed-runtime:metrics');
 
 export interface RuntimeRoundMetric {
   kind: 'round';
+  request_diagnostic?: PromptRequestDiagnostic;
   usage_schema_version?: 2;
   request_id: string;
   runtime_session_id: string;
@@ -66,7 +68,11 @@ export async function appendRuntimeRoundMetric(uid: string, metric: RuntimeRound
   try {
     const file = runtimeMetricsFile(uid);
     await fs.mkdir(path.dirname(file), { recursive: true });
-    await appendJsonl(file, metric);
+    // Never spread an untrusted nested event into durable metrics, even when
+    // callers bypass the canonical adapter (tests / injected implementations).
+    const { request_diagnostic: rawDiagnostic, ...fields } = metric;
+    const diagnostic = sanitizePromptRequestDiagnostic(rawDiagnostic);
+    await appendJsonl(file, { ...fields, ...(diagnostic ? { request_diagnostic: diagnostic } : {}) });
   } catch (error) {
     log.warn('runtime metric append failed', { error: (error as Error)?.message });
   }
