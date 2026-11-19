@@ -88,6 +88,7 @@ describe('CogSeed Runtime tool runtime MVP', () => {
 
   it('has a fixed file catalog without group/chat tools', () => {
     expect(getRuntimeToolCatalog().map((tool) => tool.name)).toEqual([
+      'tool_result_search', 'tool_result_read_chunk',
       'transcript_glossary_scan', 'transcript_glossary_apply', 'transcript_glossary_upsert', 'transcript_glossary_list',
       'stat_file',
       'read_file',

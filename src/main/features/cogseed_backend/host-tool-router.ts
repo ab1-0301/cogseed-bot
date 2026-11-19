@@ -118,6 +118,17 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
           return { content: JSON.stringify({ allowed: true }) };
         } catch { return { content: '[E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE] current required conditions unavailable', isError: true }; }
       }
+      if (call.name === 'runtime_result_source_authorize') {
+        if (context.signal?.aborted || Object.keys(call.input).length !== 1 || typeof call.input.ref !== 'string')
+          return { content: '[E_RESULT_SOURCE_RECHECK_REQUIRED] Invalid result source request.', isError: true };
+        try {
+          const { authorizeRuntimeResultSource } = await import('./result-source-authorization');
+          const { runtimeKernelRequestFromProtocol } = await import('../cogseed_runtime/runtime-executor');
+          const authority = await authorizeRuntimeResultSource(request.user_id, runtimeKernelRequestFromProtocol(request), call.input.ref);
+          return authority && !context.signal?.aborted ? { content: JSON.stringify(authority) }
+            : { content: '[E_RESULT_SOURCE_RECHECK_REQUIRED] Current source authority unavailable.', isError: true };
+        } catch { return { content: '[E_RESULT_SOURCE_RECHECK_REQUIRED] Current source authority unavailable.', isError: true }; }
+      }
       if (isTranscriptToolName(call.name)) {
         const { runTranscriptHostTool } = await import('./transcript-host-adapter');
         // Keep full text until the normal Runtime cap can spill it; the generic

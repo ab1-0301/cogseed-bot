@@ -9,6 +9,7 @@ import type { RuntimeKernelRequest } from './types';
 import type { RuntimeToolResult } from './tools/file-tools';
 
 const READ_TOOLS = new Set([
+  'tool_result_search', 'tool_result_read_chunk',
   'stat_file', 'read_file', 'search_files', 'grep_files', 'list_connector_tools',
   'search_mate_kb', 'read_mate_kb', 'ontology_graph_read', 'office_read',
   'transcript_glossary_list', 'transcript_glossary_upsert',

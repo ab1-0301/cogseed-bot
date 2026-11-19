@@ -1,3 +1,7 @@
+import { buildProjectionControl, restorePromptEpoch, hasNewProjectionLoss, type ProjectionControl, type ProjectionLoss } from './prompt-epoch';
+import { promptScopeHash } from './prompt-checkpoint';
+import type { NativeRuntimeTurnRecord } from './session-store';
+import type { RuntimeResultEvidence } from './tools/runner';
 import { isToolExecutionUnconfirmed, unconfirmedToolCancellationResult } from '../../tool-execution-contract';
 import { createHiddenMetadataFilter, stripHiddenMetadata } from '../../../util/hidden-metadata';
 import { assembleRuntimePrompt, type AssembledRuntimeContext } from './prompt-assembler';
@@ -89,7 +93,7 @@ export interface RuntimeExecutionLoopOptions {
   priorRecords?: import('./session-store').NativeRuntimeTurnRecord[];
   /** Deprecated: partial raw history cannot prove a frozen prefix. Ignored. */
   priorRecordOffset?: number;
-  onRecord?: (role: 'user' | 'assistant' | 'tool' | 'system', content: string, tool?: import('./session-store').NativeRuntimeTurnRecord['tool']) => Promise<void> | void;
+  onRecord?: (role: 'user' | 'assistant' | 'tool' | 'system', content: string, tool?: NativeRuntimeTurnRecord['tool'], draft?: { projectionControl?: ProjectionControl }) => Promise<NativeRuntimeTurnRecord | void> | NativeRuntimeTurnRecord | void;
 }
 
 function eventBase(request: RuntimeKernelRequest): Pick<RuntimeKernelEvent, 'requestId' | 'runtimeSessionId'> {
@@ -236,6 +240,7 @@ interface ToolHistoryEntry {
   text: string;
   /** Set once, then reused: a stable pruned string keeps the prompt prefix stable. */
   pruned?: string;
+  rawIndex?: number;
 }
 
 /**
@@ -295,6 +300,12 @@ export function isParallelSafeRuntimeTool(name: string): boolean {
   return PARALLEL_SAFE_TOOLS.has(name);
 }
 
+/** Read-only effects and parallel scheduling are deliberately separate. Result
+ * reads share a serial token ledger but never acquire mutation intent/unknown. */
+export function isReadOnlyRuntimeTool(name: string): boolean {
+  return isParallelSafeRuntimeTool(name) || name === 'tool_result_search' || name === 'tool_result_read_chunk';
+}
+
 /** Run a bounded pool, preserving input order in the returned array. */
 async function runBounded<T, R>(
   items: readonly T[],
@@ -320,6 +331,34 @@ export async function* runRuntimeExecutionLoop(
   deps: RuntimeExecutionLoopDeps,
   options: RuntimeExecutionLoopOptions = {},
 ): AsyncGenerator<RuntimeKernelEvent, void, unknown> {
+  const rawRows = [...(options.priorRecords ?? [])];
+  const evidenceRows: NativeRuntimeTurnRecord[] = [];
+  let epochState = restorePromptEpoch(rawRows);
+  const scopeHash = promptScopeHash(request);
+  const record: NonNullable<RuntimeExecutionLoopOptions['onRecord']> = async (role, content, tool, draft) => {
+    const stamped = await options.onRecord?.(role, content, tool, draft);
+    if (stamped) {
+      rawRows.push(stamped);
+      if (stamped.tool) evidenceRows.push(stamped);
+    }
+    return stamped;
+  };
+  const advanceEpoch = async (reason: string, losses: readonly ProjectionLoss[]) => {
+    if (!options.onRecord && !deps.toolRunner.beginModelStep) return; // historical mock compatibility
+    if (!options.onRecord) throw new Error('E_RESULT_EPOCH_PERSIST_REQUIRED');
+    const control = buildProjectionControl(rawRows, epochState, { reason, scopeHash, losses });
+    const stamped = await record('system', '', undefined, { projectionControl: control });
+    if (!stamped && deps.toolRunner.beginModelStep) throw new Error('E_RESULT_EPOCH_PERSIST_REQUIRED');
+    epochState = { epoch: control.epoch, losses: control.losses, scopeHash, invalid: false };
+  };
+  const pruneHistory = async (entries: readonly ToolHistoryEntry[], budget: { maxChars: number; headChars: number; tailChars: number; keepRecent: number }) => {
+    const before = entries.map(entry => entry.pruned);
+    const rendered = pruneToolHistory(entries, budget);
+    const changed = entries.filter((entry, index) => entry.pruned !== before[index]);
+    if (changed.length) await advanceEpoch('prune', changed.flatMap(entry => entry.rawIndex !== undefined
+      ? [{ rawIndex: entry.rawIndex, retainedChars: budget.headChars + budget.tailChars }] : []));
+    return rendered;
+  };
   const signal = options.signal ?? null;
   if (isRuntimeAborted(signal)) {
     yield { type: 'cancelled', ...eventBase(request), metadata: { code: 'aborted' } };
@@ -352,8 +391,8 @@ export async function* runRuntimeExecutionLoop(
     ...(deps.prediction?.enabled ? { forecastProtocol: true } : {}),
   });
   timing?.mark('prompt_assembled');
-  await options.onRecord?.('system', prompt.system);
-  await options.onRecord?.('user', request.task);
+  await record('system', prompt.system);
+  await record('user', request.task);
 
   // All consumers use the same current-authority projection, including tool
   // restoration and summaries. Derived frozen bytes never bypass raw proof.
@@ -363,6 +402,7 @@ export async function* runRuntimeExecutionLoop(
     omittedRecords: preparedPrior.omittedCount,
   } : {}) } };
   const priorRecords = preparedPrior.records;
+  evidenceRows.unshift(...priorRecords);
   const contextRecords = priorRecords;
   const writtenPaths = [...new Set(priorRecords.filter(row => row.tool?.name === 'write_file' && !row.tool.result.isError)
     .map(row => row.tool?.input.path).filter((value): value is string => typeof value === 'string'))];
@@ -389,6 +429,24 @@ export async function* runRuntimeExecutionLoop(
     transcriptChars -= removed?.length ?? 0;
     omitted += 1;
   }
+  const priorLosses: ProjectionLoss[] = [];
+  for (let index = 0; index < priorRecords.length; index++) {
+    const row = priorRecords[index];
+    if (!row.tool?.result.retrieval) continue;
+    const rendered = index < omitted ? '' : (renderedRecords[index - omitted] ?? '');
+    if (rendered.includes(row.content)) continue;
+    const label = `[${row.role}] `;
+    const start = rendered.indexOf(label);
+    const body = start < 0 ? '' : rendered.slice(start + label.length);
+    let retainedChars = 0;
+    while (retainedChars < row.content.length && body[retainedChars] === row.content[retainedChars]) retainedChars++;
+    priorLosses.push({ rawIndex: preparedPrior.rawIndices[index], retainedChars });
+  }
+  const reset = epochState.invalid ? 'source_changed'
+    : epochState.scopeHash && epochState.scopeHash !== scopeHash ? 'scope_changed'
+    : !epochState.scopeHash && preparedPrior.resetReasons.includes('scope_changed') ? 'scope_changed'
+    : preparedPrior.resetReasons.find(reason => reason === 'source_changed' || reason === 'renderer_changed');
+  if (reset || hasNewProjectionLoss(epochState, priorLosses)) await advanceEpoch(reset ?? 'legacy_projection_loss', priorLosses);
   const transcriptText = renderedRecords.join('\n');
   const deliveredPaths = [...new Set([...writtenPaths, ...[...transcriptText.matchAll(/written path="([^"]+)"/g)].map(match => match[1])])];
   const transcript = renderedRecords.length ? [
@@ -474,7 +532,7 @@ export async function* runRuntimeExecutionLoop(
   const timeoutResult = (call: RuntimeModelToolCall): RuntimeToolResult => ({
     content: `[E_RUNTIME_TOOL_TIMEOUT] ${call.name} exceeded the ${Math.round(toolTimeoutMs / 1000)}s per-call deadline. The result is unavailable; do not automatically repeat an action with unconfirmed side effects.`,
     isError: true,
-    ...(!isParallelSafeRuntimeTool(call.name) ? { execution: { outcome: 'unknown' as const, reasonCode: 'runtime_tool_timeout' as const } } : {}),
+    ...(!isReadOnlyRuntimeTool(call.name) ? { execution: { outcome: 'unknown' as const, reasonCode: 'runtime_tool_timeout' as const } } : {}),
   });
   // Actual in-flight tool count, shared by the sequential and pooled paths.
   // The pool's configured size is an upper bound, not an observation.
@@ -519,7 +577,7 @@ export async function* runRuntimeExecutionLoop(
     }
     let timedOut = false;
     let handedOff = false;
-    const cancellationResult = (): RuntimeToolResult => handedOff && !isParallelSafeRuntimeTool(call.name)
+    const cancellationResult = (): RuntimeToolResult => handedOff && !isReadOnlyRuntimeTool(call.name)
       ? unconfirmedToolCancellationResult()
       : { content: '[E_RUNTIME_TOOL_CANCELLED] The task was cancelled; this call is incomplete.', isError: true };
     let onToolAbort: (() => void) | undefined;
@@ -602,7 +660,7 @@ export async function* runRuntimeExecutionLoop(
       cancelledDuringBarrier = true;
       return intentRefusal(call, 'the run was cancelled before this action started');
     }
-    if (isParallelSafeRuntimeTool(call.name)) return await runToolCall(call, round);
+    if (isReadOnlyRuntimeTool(call.name)) return await runToolCall(call, round);
     // WP1/D02: a workspace with an orphan whose cleanup is unproven must fail
     // fast for conflicting mutations, not race the orphan.
     let conflict;
@@ -684,8 +742,8 @@ export async function* runRuntimeExecutionLoop(
     noteToolResult(call, result);
     transcriptGate.after(call.name, call.arguments, result);
     const rendered = renderToolResult(call, result);
-    await options.onRecord?.('tool', rendered, { name: call.name, input: call.arguments, result });
-    toolHistory.push({ text: rendered });
+    const stamped = await record('tool', rendered, { name: call.name, input: call.arguments, result });
+    toolHistory.push({ text: rendered, ...(stamped ? { rawIndex: rawRows.length - 1 } : {}) });
     yield { type: 'tool_result', ...eventBase(request), text: result.content, metadata: { id: call.id, name: call.name, isError: !!result.isError, ...(result.execution ? { execution: result.execution } : {}) } };
     if (result.isError && /^\[(?:E_RUNTIME_ISOLATION_UNAVAILABLE|E_EXECUTION_CLEANUP_PENDING|E_RUNTIME_CLEANUP_PENDING)\]/.test(result.content)) {
       yield { type: 'error', ...eventBase(request), error: result.content, metadata: { code: 'execution_cleanup_pending' } };
@@ -718,7 +776,7 @@ export async function* runRuntimeExecutionLoop(
     'End your turn with a short reply in the user\'s language: acknowledge what they said, then ask only about the undecided items.',
     'If their intent is clear, quote back the exact reply that encodes it, naming each item, for example 「ok 不改，其他都改」, and ask them to send exactly that or tick the card. A bare 「确认」 no longer approves anything here.',
   ].join(' ') : '';
-  if (toolHistory.length) message = [userMessage, '## Resumed correction results', ...pruneToolHistory(toolHistory, historyBudget),
+  if (toolHistory.length) message = [userMessage, '## Resumed correction results', ...await pruneHistory(toolHistory, historyBudget),
     awaitingNote || 'Continue from these results. If a result names corrected_path, the corrected transcript is already saved there: read that file when needed and never rewrite it. Otherwise persist the exact corrected text returned above; do not reconstruct replacements with shell substitutions. Do not scan or apply the same corrected source again. Missing optional meeting metadata can remain unknown; do not search unrelated files to fill it.'].join('\n\n');
   if (wrappingUp) message += '\n\n## Tool budget exhausted\nDo not call tools. Summarise completed and remaining work in under 1200 tokens. Completion remains unverified.';
   for (let round = 0; round <= deps.maxToolRounds + 1; round += 1) {
@@ -1020,7 +1078,7 @@ export async function* runRuntimeExecutionLoop(
     }
     if (wrappingUp) {
       const reply = !toolCalls.length && !forecastCalls.length ? finalText.trim() : '';
-      if (reply) await options.onRecord?.('assistant', reply);
+      if (reply) await record('assistant', reply);
       if (isRuntimeAborted(signal)) {
         yield { type: 'cancelled', ...eventBase(request), metadata: { code: 'aborted' } };
         return;
@@ -1043,6 +1101,23 @@ export async function* runRuntimeExecutionLoop(
         finalText = '';
       }
     }
+    if (toolCalls.length || forecastCalls.length) {
+      const evidence: RuntimeResultEvidence[] = [];
+      const restoredReads: NonNullable<RuntimeToolResult['retrieval']>[] = [];
+      for (const row of evidenceRows) {
+        const result = row.tool?.result;
+        if (!result) continue;
+        const receipt = result.persistedOutput;
+        if (receipt) evidence.push({ ref: receipt.ref, ...(receipt.sourceVersion ? { sourceVersion: receipt.sourceVersion } : {}),
+          sourceStatus: receipt.sourceStatus ?? 'unknown', sourceIsError: result.isError === true,
+          sourceUnconfirmed: isToolExecutionUnconfirmed(result.execution) });
+        if (result.retrieval) {
+          evidence.push(result.retrieval);
+          restoredReads.push(result.retrieval);
+        }
+      }
+      deps.toolRunner.beginModelStep?.({ epoch: epochState.epoch, evidence, restoredReads });
+    }
     let forecastHandled = false;
     for (const call of forecastCalls) {
       forecastHandled = true;
@@ -1061,7 +1136,8 @@ export async function* runRuntimeExecutionLoop(
       }
       const rendered = renderToolResult(call, result);
       toolHistory.push({ text: rendered });
-      await options.onRecord?.('tool', rendered, { name: call.name, input: call.arguments, result });
+      const stamped = await record('tool', rendered, { name: call.name, input: call.arguments, result });
+      if (stamped && toolHistory.at(-1)?.text === rendered) toolHistory[toolHistory.length - 1].rawIndex = rawRows.length - 1;
       yield {
         type: 'kstar_forecast',
         ...eventBase(request),
@@ -1081,7 +1157,7 @@ export async function* runRuntimeExecutionLoop(
       }
       if (round >= deps.maxToolRounds) {
         const error = 'runtime exceeded max tool rounds';
-        await options.onRecord?.('assistant', error);
+        await record('assistant', error);
         yield { type: 'error', ...eventBase(request), error,
           metadata: { code: 'max_tool_rounds', maxToolRounds: deps.maxToolRounds } };
         return;
@@ -1089,7 +1165,7 @@ export async function* runRuntimeExecutionLoop(
       message = [
         message,
         '## KSTAR forecast',
-        ...pruneToolHistory(toolHistory, historyBudget),
+        ...await pruneHistory(toolHistory, historyBudget),
         'Continue with the planned actions or give the final answer.',
       ].join('\n\n');
       continue;
@@ -1109,7 +1185,7 @@ export async function* runRuntimeExecutionLoop(
     }
     if (!toolCalls.length) {
       if (transcriptGate.closed() && awaitingConfirmation) {
-        if (finalText.trim()) await options.onRecord?.('assistant', finalText);
+        if (finalText.trim()) await record('assistant', finalText);
         yield { type: 'error', ...eventBase(request), error: awaitingConfirmation,
           metadata: { code: 'transcript_confirmation_required',
             ...(finalText.trim() ? { reply: finalText.trim().slice(0, 4000) } : {}) } };
@@ -1119,7 +1195,7 @@ export async function* runRuntimeExecutionLoop(
         yield { type: 'error', ...eventBase(request), error: 'Transcript correction is incomplete. Resolve correction errors or pending confirmation before generating minutes.', metadata: { code: 'transcript_correction_incomplete' } };
         return;
       }
-      await options.onRecord?.('assistant', finalText);
+      await record('assistant', finalText);
       // Only a non-placeholder terminal reply qualifies as answer text.
       // This metric is structural, not a factual correctness claim: business
       // acceptance remains the host gate's job. Tool-round prose is progress.
@@ -1146,7 +1222,7 @@ export async function* runRuntimeExecutionLoop(
 
     if (round >= deps.maxToolRounds) {
       const error = 'runtime exceeded max tool rounds';
-      await options.onRecord?.('assistant', error);
+      await record('assistant', error);
       yield { type: 'error', ...eventBase(request), error, metadata: { code: 'max_tool_rounds', maxToolRounds: deps.maxToolRounds } };
       return;
     }
@@ -1168,7 +1244,8 @@ export async function* runRuntimeExecutionLoop(
       transcriptGate.after(call.name, call.arguments, result);
       const rendered = renderToolResult(call, result);
       toolHistory.push({ text: rendered });
-      await options.onRecord?.('tool', rendered, { name: call.name, input: call.arguments, result });
+      const stamped = await record('tool', rendered, { name: call.name, input: call.arguments, result });
+      if (stamped && toolHistory.at(-1)?.text === rendered) toolHistory[toolHistory.length - 1].rawIndex = rawRows.length - 1;
       const events: RuntimeKernelEvent[] = [
         { type: 'tool_result', ...eventBase(request), text: result.content, metadata: { id: call.id, name: call.name, isError: !!result.isError, ...(result.execution ? { execution: result.execution } : {}) } },
       ];
@@ -1317,7 +1394,7 @@ export async function* runRuntimeExecutionLoop(
     message = [
       userMessage,
       '## Runtime tool results',
-      ...pruneToolHistory(toolHistory, historyBudget),
+      ...await pruneHistory(toolHistory, historyBudget),
       awaitingNote || 'Continue from all results above. Reuse successful reads instead of fetching identical inputs again. Do not repeat an action whose approval was denied. Produce the final answer or request the next needed tool.',
     ].filter(Boolean).join('\n\n');
     if (budgetNote || (toolCallBudget !== undefined && executedToolCalls >= toolCallBudget)) {

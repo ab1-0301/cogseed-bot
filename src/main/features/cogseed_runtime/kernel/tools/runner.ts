@@ -1,3 +1,5 @@
+import { createRuntimeResultTools } from './result-tools';
+import type { ResultReadAuthority, ResultReadResponse } from '../../../../util/tool-result-reader';
 import { unconfirmedConnectorResult } from '../../../tool-execution-contract';
 import { toolExceptionContent } from '../../../../util/tool-failure-identity';
 import { capToolResult, DEFAULT_INLINE_RESULT_TOKENS } from '../../../../util/tool-result-cap';
@@ -17,7 +19,11 @@ import type { RuntimeHostToolName } from '../../protocol';
 import type { RuntimeSkillVersionPin } from '../../protocol';
 import type { RuntimeHostToolClient } from './host-tools';
 
+export interface RuntimeResultEvidence extends ResultReadAuthority { ref: string }
+export interface RuntimeResultStep { epoch: number; evidence: readonly RuntimeResultEvidence[]; restoredReads?: readonly NonNullable<ResultReadResponse['retrieval']>[] }
+
 export interface RuntimeToolRunnerOptions {
+  authorizeResultSource?: (ref: string, signal?: AbortSignal | null) => Promise<ResultReadAuthority | null>;
   userId: string;
   runtimeSessionId: string;
   requestId?: string;
@@ -39,6 +45,7 @@ export interface RuntimeToolRunnerOptions {
 }
 
 export interface RuntimeToolRunner {
+  beginModelStep?(input: RuntimeResultStep): void;
   readonly catalog: readonly RuntimeToolCatalogEntry[];
   run(name: string, input: Record<string, unknown>, opts?: { signal?: AbortSignal | null }): Promise<RuntimeToolResult>;
 }
@@ -50,10 +57,8 @@ function isRuntimeFileTool(name: string): name is RuntimeToolName {
 export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): RuntimeToolRunner {
   // 目录 = 全局目录 → capability 门控 → 有效策略过滤。第二道过滤保证模型看不到
   // 「策略必然拒绝」的工具（bash / write_file / edit_file / run_skill / 读文件）。
-  const catalog = filterRuntimeToolCatalogByPolicy(
-    filterRuntimeToolCatalogByCapabilities(getRuntimeToolCatalog(), options.capabilities),
-    options.toolPolicy,
-  );
+  const capabilityCatalog = filterRuntimeToolCatalogByCapabilities(getRuntimeToolCatalog(), options.capabilities);
+  const catalog = filterRuntimeToolCatalogByPolicy(capabilityCatalog, options.toolPolicy);
   const allowedRoots = normalizeRuntimeRoots(options.allowedRoots);
   const writableRoots = normalizeRuntimeRoots(options.writableRoots ?? []);
   const actionApproval = createRuntimeActionApprovalClient({
@@ -102,13 +107,28 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
     { maxInlineTokens: capTokens, toolResultsDir },
   ) as RuntimeToolResult;
 
+  const resultTools = createRuntimeResultTools({ toolResultsDir, authorize: options.authorizeResultSource ?? (options.hostToolClient ? async (ref, signal) => {
+    const response = await options.hostToolClient!.call({ requestId: options.requestId ?? `req-${options.runtimeSessionId.replace(/^mruntime-/, '')}`,
+      runtimeSessionId: options.runtimeSessionId, name: 'runtime_result_source_authorize', input: { ref }, signal });
+    if (response.isError) return null;
+    const value = JSON.parse(response.content);
+    return value && ['complete', 'incomplete', 'unknown'].includes(value.sourceStatus)
+      && typeof value.sourceIsError === 'boolean' && typeof value.sourceUnconfirmed === 'boolean'
+      && (value.sourceVersion === undefined || /^[a-f0-9]{64}$/.test(value.sourceVersion)) ? value as ResultReadAuthority : null;
+  } : undefined) });
   return {
+    beginModelStep: resultTools.beginModelStep,
     catalog,
     async run(name: string, input: Record<string, unknown>, _opts: { signal?: AbortSignal | null } = {}): Promise<RuntimeToolResult> {
       // Unknown side effects may happen even when a shell/skill/connector fails.
       // Invalidate before dispatch so a partial mutation cannot leave a snapshot valid.
       if (['bash', 'run_skill', 'call_connector_tool'].includes(name)) readReuse.invalidateScope({ userId: options.userId, scopeHash: options.runtimeSessionId });
       const entry = catalog.find((item) => item.name === name);
+      if (!entry) {
+        const code = capabilityCatalog.some(item => item.name === name) ? 'E_RUNTIME_PERMISSION_DENIED' : 'E_RUNTIME_UNKNOWN_TOOL';
+        return { content: `[${code}] Tool is unavailable in the current catalog.`, isError: true };
+      }
+      if (entry.kind === 'result') return capRuntimeResult(name, await resultTools.run(name, input, _opts.signal));
       if (entry?.kind === 'host') {
         if (!options.hostToolClient) return { content: '[E_RUNTIME_HOST_TOOL_DISABLED] CogSeed host tools are unavailable', isError: true };
         try {

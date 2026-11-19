@@ -1,0 +1,37 @@
+/** One durable observation generation shared with future compaction snapshots.
+ * Raw cursor counts ALL turn records. A control proves the prefix before itself.
+ * losses are cumulative lower bounds on retained observation characters, so a
+ * previously truncated row does not reset the ledger on every ordinary append.
+ */
+import { rawPromptSourceDigest } from './prompt-checkpoint';
+import type { NativeRuntimeTurnRecord } from './session-store';
+export interface ProjectionLoss { rawIndex: number; retainedChars: number }
+export interface ProjectionControl { version: 1; epoch: number; parentEpoch: number; reason: string; scopeHash: string; throughRawRecord: number; sourceDigest: string; losses: ProjectionLoss[] }
+export interface PromptEpochState { epoch: number; losses: ProjectionLoss[]; invalid?: boolean; scopeHash?: string }
+export function restorePromptEpoch(rows: readonly NativeRuntimeTurnRecord[]): PromptEpochState {
+  let state: PromptEpochState = { epoch: 0, losses: [], invalid: false };
+  rows.forEach((row, index) => {
+    const c = row.projection_control;
+    if (!c) return;
+    if (row.role !== 'system' || row.content !== '' || c.version !== 1 || c.parentEpoch !== state.epoch
+      || c.epoch !== state.epoch + 1 || c.throughRawRecord !== index
+      || !/^[a-f0-9]{64}$/.test(c.scopeHash) || typeof c.reason !== 'string'
+      || c.sourceDigest !== rawPromptSourceDigest(rows.slice(0, index))
+      || !Array.isArray(c.losses) || !c.losses.every(loss => Number.isSafeInteger(loss.rawIndex)
+        && loss.rawIndex >= 0 && loss.rawIndex < index && Number.isSafeInteger(loss.retainedChars) && loss.retainedChars >= 0)) {
+      state.invalid = true; return;
+    }
+    state = { epoch: c.epoch, losses: c.losses, scopeHash: c.scopeHash, invalid: false };
+  });
+  return state;
+}
+export function hasNewProjectionLoss(state: PromptEpochState, losses: readonly ProjectionLoss[]): boolean {
+  return losses.some(loss => loss.retainedChars < (state.losses.find(old => old.rawIndex === loss.rawIndex)?.retainedChars ?? Infinity));
+}
+export function buildProjectionControl(rows: readonly NativeRuntimeTurnRecord[], state: PromptEpochState, input: { reason: string; scopeHash: string; losses: readonly ProjectionLoss[] }): ProjectionControl {
+  const losses = new Map(state.losses.map(loss => [loss.rawIndex, loss.retainedChars]));
+  for (const loss of input.losses) losses.set(loss.rawIndex, Math.min(losses.get(loss.rawIndex) ?? Infinity, loss.retainedChars));
+  return { version: 1, epoch: state.epoch + 1, parentEpoch: state.epoch, reason: input.reason,
+    scopeHash: input.scopeHash, throughRawRecord: rows.length, sourceDigest: rawPromptSourceDigest(rows),
+    losses: [...losses].sort(([a], [b]) => a - b).map(([rawIndex, retainedChars]) => ({ rawIndex, retainedChars })) };
+}

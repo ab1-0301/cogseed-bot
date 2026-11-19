@@ -1,19 +1,21 @@
+import { RESULT_TOOL_DEFINITIONS } from '../../../../util/tool-result-definitions';
 import { TRANSCRIPT_TOOL_DEFINITIONS, type TranscriptToolName } from '../../../transcript-tool-contract';
 import { MEETING_RECORD_TEMPLATE } from '../../../meeting-record-contract';
 import { KSTAR_FORECAST_PARAMETERS, KSTAR_FORECAST_TOOL } from '../kstar-forecast';
 import type { RuntimeModelToolDefinition } from '../model-adapter';
 import type { RuntimeToolPolicy } from '../types';
 
-export type RuntimeToolName = TranscriptToolName | 'stat_file' | 'read_file' | 'search_files' | 'grep_files' | 'write_file' | 'edit_file' | 'bash' | 'run_skill' | 'list_connector_tools' | 'call_connector_tool' | 'search_mate_kb' | 'read_mate_kb' | 'office_read' | 'office_create' | 'office_edit' | 'office_render' | 'browser_open' | 'browser_snapshot' | 'browser_click' | 'browser_type' | 'browser_screenshot' | 'cogseed_delegate' | 'cogseed_join' | 'cogseed_tasks' | 'publish_outputs' | 'cogseed_cancel' | 'cogseed_retry_step' | 'cogseed_skip_step' | 'cogseed_resume_workflow' | 'cogseed_workflow' | 'messaging_list_targets' | 'messaging_send' | 'p3394_send' | 'ontology_graph_read' | 'ontology_projection_apply' | 'ontology_task_query' | 'search_ability_assets' | typeof KSTAR_FORECAST_TOOL;
+export type RuntimeToolName = TranscriptToolName | 'tool_result_search' | 'tool_result_read_chunk' | 'stat_file' | 'read_file' | 'search_files' | 'grep_files' | 'write_file' | 'edit_file' | 'bash' | 'run_skill' | 'list_connector_tools' | 'call_connector_tool' | 'search_mate_kb' | 'read_mate_kb' | 'office_read' | 'office_create' | 'office_edit' | 'office_render' | 'browser_open' | 'browser_snapshot' | 'browser_click' | 'browser_type' | 'browser_screenshot' | 'cogseed_delegate' | 'cogseed_join' | 'cogseed_tasks' | 'publish_outputs' | 'cogseed_cancel' | 'cogseed_retry_step' | 'cogseed_skip_step' | 'cogseed_resume_workflow' | 'cogseed_workflow' | 'messaging_list_targets' | 'messaging_send' | 'p3394_send' | 'ontology_graph_read' | 'ontology_projection_apply' | 'ontology_task_query' | 'search_ability_assets' | typeof KSTAR_FORECAST_TOOL;
 
 export interface RuntimeToolCatalogEntry {
   name: RuntimeToolName;
   summary: string;
-  kind: 'file' | 'shell' | 'skill' | 'host';
+  kind: 'file' | 'shell' | 'skill' | 'host' | 'result';
   parameters: RuntimeModelToolDefinition['parameters'];
 }
 
 export const TOOL_CATALOG = Object.freeze<readonly RuntimeToolCatalogEntry[]>([
+  ...RESULT_TOOL_DEFINITIONS.map(tool => ({ name: tool.name, summary: tool.description, kind: 'result' as const, parameters: { ...tool.inputSchema, additionalProperties: false } })),
   ...TRANSCRIPT_TOOL_DEFINITIONS.map((tool) => ({ name: tool.name, summary: tool.description, kind: 'host' as const, parameters: tool.inputSchema })),
   {
     name: 'stat_file',

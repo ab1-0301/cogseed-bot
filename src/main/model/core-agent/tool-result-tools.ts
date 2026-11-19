@@ -1,3 +1,4 @@
+import { RESULT_TOOL_DEFINITIONS } from '../../util/tool-result-definitions';
 /** SDK declarations preserve the public tool contract; retrieval lives in util. */
 import type { AgentTool, ToolContext } from '#core-agent';
 import {
@@ -20,16 +21,7 @@ export function createToolResultTools(opts: ToolResultToolsOpts): AgentTool[] {
 
 function createSearchTool(opts: ToolResultToolsOpts): AgentTool {
   return {
-    name: 'tool_result_search',
-    description: 'Search a persisted oversized tool result by ref. Use before reading exact chunks; returns bounded relevant excerpts, never the whole result.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        ref: { type: 'string', description: 'Opaque ref from <persisted-output ref="...">.' },
-        query: { type: 'string', description: 'Specific text, symbol, error, field, or topic to find.' },
-      },
-      required: ['ref', 'query'],
-    },
+    ...RESULT_TOOL_DEFINITIONS[0],
     async execute(input, ctx) {
       return readerFor(opts, ctx).search({ ref: String(input.ref || '').trim(), query: String(input.query || '').trim() }, ctx.signal);
     },
@@ -38,17 +30,7 @@ function createSearchTool(opts: ToolResultToolsOpts): AgentTool {
 
 function createReadChunkTool(opts: ToolResultToolsOpts): AgentTool {
   return {
-    name: 'tool_result_read_chunk',
-    description: 'Read one exact bounded chunk from a persisted tool result. Requires a cursor; max 2K tokens. The per-step read budget is 4K tokens: issue at most two chunk reads per step, never batch several in one message, and continue with next_cursor from the previous result.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        ref: { type: 'string', description: 'Opaque ref from <persisted-output ref="...">.' },
-        cursor: { type: 'number', description: '0-based character cursor. Start with 0.' },
-        maxTokens: { type: 'number', description: 'Requested chunk size; clamped to 256-2000 tokens.' },
-      },
-      required: ['ref', 'cursor'],
-    },
+    ...RESULT_TOOL_DEFINITIONS[1],
     async execute(input, ctx) {
       // The SDK number schema historically accepts fractions and falls back
       // for non-finite values; normalize here before the strict shared reader.

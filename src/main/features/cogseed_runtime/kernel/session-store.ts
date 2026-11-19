@@ -27,6 +27,7 @@ export interface NativeRuntimeTurnRecord {
   created_at: string;
   /** Host-stamped authority of generated text; missing is legacy/unproven. */
   prompt_scope_hash?: string;
+  projection_control?: import('./prompt-epoch').ProjectionControl;
   tool?: { name: string; input: Record<string, unknown>; result: import('./tools/file-tools').RuntimeToolResult };
 }
 

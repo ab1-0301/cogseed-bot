@@ -32,16 +32,19 @@ export function createRuntimeSessionRunner(deps: RuntimeSessionRunnerDeps): Runt
       }, {
         signal: options.signal ?? null,
         priorRecords: retained,
-        onRecord: async (role, content, tool) => {
-          await appendNativeSessionRecord(request.userId, request.runtimeSessionId, {
+        onRecord: async (role, content, tool, draft) => {
+          const record: import('./session-store').NativeRuntimeTurnRecord = {
             type: 'turn',
             request_id: request.requestId,
             role,
             content,
             ...(tool ? { tool } : {}),
+            ...(draft?.projectionControl ? { projection_control: draft.projectionControl } : {}),
             created_at: nowIso(),
             prompt_scope_hash: scopeHash,
-          });
+          };
+          await appendNativeSessionRecord(request.userId, request.runtimeSessionId, record);
+          return record;
         },
       });
     },

@@ -16,6 +16,7 @@ import type { RuntimeActionApprovalClient } from './action-approval';
 import type { createReadReuseCache } from '../read-reuse';
 
 export interface RuntimeToolResult extends ToolExecutionResult {
+  retrieval?: import('../../../../util/tool-result-reader').ResultReadResponse['retrieval'];
   correction?: TranscriptCorrectionEvidence;
   persistedOutput?: PersistedOutput;
 }

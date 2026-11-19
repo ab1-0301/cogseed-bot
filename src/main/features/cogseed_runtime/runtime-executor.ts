@@ -259,6 +259,12 @@ export function createDefaultNativeRuntimeExecutor(
       connectorManager: cogseedConnectorManager,
       kbManager: cogseedKbManager,
       ...(deps.hostToolClient ? { hostToolClient: deps.hostToolClient } : {}),
+      ...(!deps.hostToolClient ? { authorizeResultSource: async (ref: string, signal?: AbortSignal | null) => {
+        if (signal?.aborted) return null;
+        const { authorizeRuntimeResultSource } = await import('../cogseed_backend/result-source-authorization');
+        const authority = await authorizeRuntimeResultSource(request.userId, request, ref);
+        return signal?.aborted ? null : authority;
+      } } : {}),
       maxInlineToolResultTokens: DEFAULT_RUNTIME_KERNEL_CONFIG.maxInlineToolResultChars,
     }),
   });

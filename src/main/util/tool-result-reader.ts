@@ -1,3 +1,4 @@
+import { resultQueryDigest, resultReadKey } from './tool-result-read-key';
 /**
  * Session-scoped, bounded Result Store retrieval shared by SDK and Runtime.
  * No SDK/model/feature dependency. Cursors and coverage use UTF-16 offsets;
@@ -38,6 +39,8 @@ export interface ResultReadResponse {
     epoch: number;
     readKey: string;
     kind: 'search' | 'chunk';
+    cursor?: number;
+    queryDigest?: string;
     sourceStatus: ResultSourceStatus;
     sourceIsError: boolean;
     sourceUnconfirmed: boolean;
@@ -48,6 +51,7 @@ export interface ResultReadResponse {
 export interface ToolResultReaderOptions {
   toolResultsDir: string;
   ledger: ResultReadLedger;
+  includeSourceState?: boolean;
   authorize: (ref: string) => ResultReadAuthority | null;
 }
 export interface ToolResultReader {
@@ -69,7 +73,7 @@ export function createToolResultReader(options: ToolResultReaderOptions): ToolRe
   const retrieve = async (
     ref: string, kind: 'chunk' | 'search', suffix: string, requested: number,
     signal: AbortSignal | null | undefined,
-    read: (file: string, budget: number, onVersion: (version: string) => void) => Promise<{ content: string; sourceVersion: string; covered?: { start: number; end: number }; nextCursor?: number | 'done' }>,
+    read: (file: string, budget: number, state: string, onVersion: (version: string) => void) => Promise<{ content: string; sourceVersion: string; covered?: { start: number; end: number }; nextCursor?: number | 'done' }>,
   ): Promise<ResultReadResponse> => {
     try {
       checkAbort(signal);
@@ -85,11 +89,12 @@ export function createToolResultReader(options: ToolResultReaderOptions): ToolRe
         const epoch = ledger.epoch;
         const budget = Math.max(0, Math.min(requested, ledger.remainingTokens));
         let key: string;
-        const output = await read(resolved.path, budget, (sourceVersion) => {
+        const state = options.includeSourceState ? ` source_status="${authority.sourceStatus}" source_is_error="${authority.sourceIsError}" source_unconfirmed="${authority.sourceUnconfirmed}"` : '';
+        const output = await read(resolved.path, budget, state, (sourceVersion) => {
           if (authority.sourceVersion !== undefined && authority.sourceVersion !== sourceVersion) throw versionFailure();
           // Even legacy refs without source metadata must identify the bytes
           // actually scanned before checking a durable/recovered read key.
-          key = `${epoch}:${kind}:${ref}:${sourceVersion}:${suffix}`;
+          key = resultReadKey({ epoch, kind, ref, sourceVersion, ...(kind === 'chunk' ? { cursor: Number(suffix) } : { queryDigest: suffix }) });
           if (ledger.readKeys.has(key)) throw new ReadFailure('E_RESULT_CHUNK_ALREADY_READ',
             'This result range/query was already read in the current compaction epoch. Reuse the prior observation or request a different narrow range/query.');
           if (!budget) throw budgetFailure();
@@ -110,6 +115,7 @@ export function createToolResultReader(options: ToolResultReaderOptions): ToolRe
         ledger.remainingTokens -= used;
         return { content: output.content, retrieval: {
           ref, sourceVersion: output.sourceVersion, epoch, readKey: key, kind,
+          ...(kind === 'chunk' ? { cursor: Number(suffix) } : { queryDigest: suffix }),
           sourceStatus: authority.sourceStatus, sourceIsError: authority.sourceIsError,
           sourceUnconfirmed: authority.sourceUnconfirmed,
           ...(output.covered ? { covered: output.covered, nextCursor: output.nextCursor } : {}),
@@ -131,8 +137,8 @@ export function createToolResultReader(options: ToolResultReaderOptions): ToolRe
       const query = String(input.query || '').trim();
       if (!ref || !query) return error('E_BAD_INPUT', '`ref` and `query` are required.');
       if (esticogseedToolResultTokens(query) > 256) return error('E_BAD_INPUT', '`query` must be a narrow search expression under 256 estimated tokens.');
-      return retrieve(ref, 'search', normalizeQuery(query), TOOL_RESULT_SEARCH_MAX_TOKENS, signal,
-        (file, budget, onVersion) => searchResultFile(file, ref, query, budget, onVersion, signal));
+      return retrieve(ref, 'search', resultQueryDigest(query), TOOL_RESULT_SEARCH_MAX_TOKENS, signal,
+        (file, budget, state, onVersion) => searchResultFile(file, ref, query, budget, onVersion, signal, state));
     },
     async readChunk(input, signal) {
       const ref = String(input.ref || '').trim();
@@ -141,12 +147,12 @@ export function createToolResultReader(options: ToolResultReaderOptions): ToolRe
       const requested = input.maxTokens === undefined ? TOOL_RESULT_CHUNK_DEFAULT_TOKENS : Number(input.maxTokens);
       if (!Number.isInteger(requested) || requested < 0) return error('E_BAD_INPUT', '`maxTokens` must be a non-negative integer.');
       return retrieve(ref, 'chunk', String(cursor), Math.max(256, Math.min(requested, TOOL_RESULT_CHUNK_MAX_TOKENS)), signal,
-        (file, budget, onVersion) => readChunkFile(file, ref, cursor, budget, onVersion, signal));
+        (file, budget, state, onVersion) => readChunkFile(file, ref, cursor, budget, onVersion, signal, state));
     },
   };
 }
 
-async function readChunkFile(file: string, ref: string, cursor: number, budget: number, onVersion: (version: string) => void, signal?: AbortSignal | null) {
+async function readChunkFile(file: string, ref: string, cursor: number, budget: number, onVersion: (version: string) => void, signal?: AbortSignal | null, state = '') {
   let candidate = '';
   let full = false;
   const scanned = await scanUtf8File(file, (text, start) => {
@@ -165,7 +171,7 @@ async function readChunkFile(file: string, ref: string, cursor: number, budget: 
   const render = (text: string) => {
     const end = cursor + text.length;
     const next = end < totalChars ? String(end) : 'done';
-    return `<tool-result-chunk ref="${escapeAttr(ref)}" total_chars="${totalChars}" covered="${cursor}-${end}" next_cursor="${next}">\n${text}\n</tool-result-chunk>`;
+    return `<tool-result-chunk ref="${escapeAttr(ref)}" total_chars="${totalChars}" covered="${cursor}-${end}" next_cursor="${next}"${state}>\n${text}\n</tool-result-chunk>`;
   };
   if (esticogseedToolResultTokens(render('')) > budget) throw budgetFailure();
   const selected = fitPrefix(candidate, (text) => esticogseedToolResultTokens(render(text)) <= budget);
@@ -178,7 +184,7 @@ async function readChunkFile(file: string, ref: string, cursor: number, budget: 
 }
 
 
-async function searchResultFile(file: string, ref: string, query: string, budget: number, onVersion: (version: string) => void, signal?: AbortSignal | null) {
+async function searchResultFile(file: string, ref: string, query: string, budget: number, onVersion: (version: string) => void, signal?: AbortSignal | null, state = '') {
   const terms = Array.from(new Set(
     normalizeQuery(query).match(/[\p{L}\p{N}_-]{2,}/gu) || [normalizeQuery(query)],
   )).filter(Boolean).slice(0, 12);
@@ -217,7 +223,7 @@ async function searchResultFile(file: string, ref: string, query: string, budget
     selected.push({ start: range.start, end: range.end });
     if (selected.length >= 3) break;
   }
-  const header = `<tool-result-search ref="${escapeAttr(ref)}" query="${escapeAttr(query)}" total_chars="${scanned.totalChars}" matches="${selected.length}">`;
+  const header = `<tool-result-search ref="${escapeAttr(ref)}" query="${escapeAttr(query)}" total_chars="${scanned.totalChars}" matches="${selected.length}"${state}>`;
   const closing = '</tool-result-search>';
   if (!selected.length) {
     const content = `${header}\nNo matching text found. Refine the query; do not scan the whole result.\n${closing}`;
