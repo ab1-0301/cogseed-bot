@@ -40,9 +40,13 @@ describe('durable result-read lifecycle', () => {
   const events = await collect(first.run(request));
   expect(events.filter(e => e.type === 'tool_result' && e.metadata?.name === 'tool_result_read_chunk').map(e => e.metadata?.isError)).toEqual([false, false]);
   const rows = await rawRows();
-  // B2 migrates the legacy source projection once, then the original prune advances once.
-  expect(rows.flatMap(r => r.projection_control ? [r.projection_control.reason] : [])).toEqual(['legacy_projection', 'prune']);
-  expect(restorePromptEpoch(rows)).toMatchObject({ epoch: 2, invalid: false });
+  // Legacy migration, then source and first chunk leave the recent set in separate rounds.
+  expect(rows.flatMap(r => r.projection_control ? [r.projection_control.reason] : [])).toEqual(['legacy_projection', 'prune', 'prune']);
+  expect(restorePromptEpoch(rows)).toMatchObject({ epoch: 3, invalid: false });
+  const reads = rows.flatMap(row => row.tool?.result.retrieval ?? []);
+  expect(reads.map(read => read.epoch)).toEqual([1, 3]);
+  expect(reads[1].readKey).not.toBe(reads[0].readKey);
+  const beforeRestart = fs.readFileSync(path.join(root, 'session.jsonl'), 'utf8');
   // Derived caches are disposable; losing one must not migrate the same legacy raw row again.
   fs.rmSync(path.join(root, 'prompt-projections'), { recursive: true, force: true });
   const next = { ...request, requestId: 'req-restart' }; let nextRound = 0;
@@ -51,6 +55,7 @@ describe('durable result-read lifecycle', () => {
   });
   const resumed = await collect(restart.run(next));
   expect(resumed.find(e => e.type === 'tool_result')?.text).toContain('E_RESULT_CHUNK_ALREADY_READ');
-  expect(restorePromptEpoch(await rawRows()).epoch).toBe(2);
+  expect(restorePromptEpoch(await rawRows()).epoch).toBe(3);
+  expect(fs.readFileSync(path.join(root, 'session.jsonl'), 'utf8').startsWith(beforeRestart)).toBe(true);
  });
 });

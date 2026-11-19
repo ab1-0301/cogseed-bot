@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { createCogSeedHostToolRouter } from '../../../../src/main/features/cogseed_backend/host-tool-router';
 import { createRuntimeToolRunner } from '../../../../src/main/features/cogseed_runtime/kernel/tools/runner';
 import { createRuntimeSessionRunner } from '../../../../src/main/features/cogseed_runtime/kernel/session-runner';
+import { readNativeRuntimeSession, type NativeRuntimeTurnRecord } from '../../../../src/main/features/cogseed_runtime/kernel/session-store';
 import { COGSEED_RUNTIME_TOOL_POLICY } from '../../../../src/main/features/cogseed_runtime/kernel/config';
 import { TRANSCRIPT_TOOL_DEFINITIONS } from '../../../../src/main/features/transcript-tool-contract';
 import { upsertEntry } from '../../../../src/main/features/transcript_glossary';
@@ -60,6 +61,7 @@ describe('Runtime transcript host bridge and completion gate', () => {
     const source = { ...input, text: '生态健全度不足' };
     const runner = setup();
     const calls: string[] = [];
+    const modelInputs: Array<{ turn: number; message: string }> = [];
     let turn = 0;
     let round = 0;
     const session = createRuntimeSessionRunner({ maxToolRounds: 4, memoryProvider: () => undefined,
@@ -68,16 +70,13 @@ describe('Runtime transcript host bridge and completion gate', () => {
         return name === 'write_file' ? { content: 'File written: minutes.md' } : runner.run(name, args);
       } },
       modelAdapter: { async *stream(modelInput) {
+        modelInputs.push({ turn, message: modelInput.message });
         if (turn === 0) {
           yield { type: 'tool_call' as const, call: { id: 'scan', name: 'transcript_glossary_scan', arguments: source } };
           yield { type: 'tool_call' as const, call: { id: 'apply', name: 'transcript_glossary_apply', arguments: source } };
         } else if (turn === 1 && round++ === 0) {
-          expect(modelInput.message).toContain('status: applied');
-          expect(modelInput.message).toContain(source.text);
-          expect(modelInput.message.match(/Exact correction input:/g)).toHaveLength(1);
           yield { type: 'tool_call' as const, call: { id: 'write', name: 'write_file', arguments: { path: 'minutes.md' } } };
         } else {
-          if (turn === 2) expect(modelInput.message).toContain('File written: minutes.md');
           yield { type: 'delta' as const, text: turn === 2 ? 'Confirmed existing minutes.' : 'Please confirm minutes.' };
         }
       } },
@@ -91,6 +90,20 @@ describe('Runtime transcript host bridge and completion gate', () => {
     expect((await collect('req-confirmed')).at(-1)?.type).toBe('result');
     turn = 2;
     expect((await collect('req-acknowledge')).at(-1)?.text).toBe('Confirmed existing minutes.');
+    // Assert outside the fake stream: model retry must not swallow test failures.
+    const confirmedInput = modelInputs.find(item => item.turn === 1)!.message;
+    expect(confirmedInput).toContain('status: applied');
+    expect(confirmedInput).toContain(source.text);
+    expect(modelInputs.find(item => item.turn === 2)!.message).toContain('File written: minutes.md');
+    const rows = (await readNativeRuntimeSession(uid, runtimeSessionId)).records
+      .filter((row): row is NativeRuntimeTurnRecord => row.type === 'turn');
+    const applied = rows.filter(row => row.tool?.result.correction?.state === 'applied');
+    expect(applied).toHaveLength(1);
+    expect(applied[0].request_id).toBe('req-confirmed');
+    expect(applied[0].tool!.input).toEqual(source);
+    expect(applied[0].tool!.result.correction).toMatchObject({
+      docId: source.docId, sourceHash: createHash('sha256').update(source.text.trim()).digest('hex'), state: 'applied',
+    });
     expect(calls.filter(name => name === 'transcript_glossary_scan')).toHaveLength(1);
     expect(calls.filter(name => name === 'write_file')).toHaveLength(1);
   });

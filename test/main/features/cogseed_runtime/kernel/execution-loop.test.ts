@@ -9,7 +9,7 @@ import { appendRuntimeRoundMetric, type RuntimeRoundMetric } from '../../../../.
 import { DEFAULT_RUNTIME_TOOL_POLICY } from '../../../../../src/main/features/cogseed_runtime/kernel/config';
 import { promptScopeHash } from '../../../../../src/main/features/cogseed_runtime/kernel/prompt-checkpoint';
 import { createRuntimeSessionRunner } from '../../../../../src/main/features/cogseed_runtime/kernel/session-runner';
-import { appendNativeSessionRecord, createNativeRuntimeSession } from '../../../../../src/main/features/cogseed_runtime/kernel/session-store';
+import { appendNativeSessionRecord, createNativeRuntimeSession, readNativeRuntimeSession, type NativeRuntimeTurnRecord } from '../../../../../src/main/features/cogseed_runtime/kernel/session-store';
 import type { RuntimeModelAdapter, RuntimeModelEvent, RuntimeModelRequest } from '../../../../../src/main/features/cogseed_runtime/kernel/model-adapter';
 import type { RuntimeToolResult } from '../../../../../src/main/features/cogseed_runtime/kernel/tools/file-tools';
 import type { RuntimeKernelEvent, RuntimeKernelRequest } from '../../../../../src/main/features/cogseed_runtime/kernel/types';
@@ -454,7 +454,7 @@ describe('CogSeed Runtime native execution loop', () => {
     expect(model.seen[1].message).toContain('E_RUNTIME_TOOL_TIMEOUT');
   });
 
-  it('prunes the middle of old in-turn tool results and keeps the recent working set', async () => {
+  it('prunes tool bodies under pressure without rewriting first snapshots or splitting call pairs', async () => {
     const body = 'x'.repeat(900);
     const calls = Array.from({ length: 4 }, (_, index) => ({
       id: `c${index}`,
@@ -477,16 +477,30 @@ describe('CogSeed Runtime native execution loop', () => {
 
     const events = await collect(runner.run(request()));
 
-    const markers = (text: string) => text.match(/\[\.\.\. tool result middle pruned: \d+ chars \.\.\.\]/g) ?? [];
+    const markers = (text: string) => text.match(/\[tool result middle omitted: \d+ chars\]/g) ?? [];
     const roundTwo = model.seen[1].message;
     const roundThree = model.seen[2].message;
     expect(markers(roundTwo)).toHaveLength(3);
     // Only the newest result still carries its full body.
     expect(roundTwo.split(body)).toHaveLength(2);
-    // Pruning is byte-stable: the next round reuses the same excerpted bytes
-    // (a prefix-cache invalidation happens at most once per prune event).
-    expect(markers(roundThree).slice(0, 3)).toEqual(markers(roundTwo));
+    // Already excerpted call/result pairs retain their exact canonical bytes.
+    for (const call of calls.slice(0, 3)) {
+      const block = model.seen[1].messages!.find(item => item.content.startsWith(`<runtime-tool-call id="${call.id}"`));
+      expect(block?.content).toContain(`<runtime-tool-result id="${call.id}" name="read_file" status="ok">`);
+      expect(model.seen[2].messages).toContainEqual(block);
+    }
     expect(markers(roundThree)).toHaveLength(4);
+    expect(roundThree.split(body)).toHaveLength(2);
+    expect(model.seen.map(input => input.promptProjection?.checkpointEpoch)).toEqual([0, 1, 2]);
+    const rows = (await readNativeRuntimeSession(UID, SESSION)).records
+      .filter((row): row is NativeRuntimeTurnRecord => row.type === 'turn');
+    expect(rows.flatMap(row => row.projection_control?.reason ?? [])).toEqual(['prune', 'prune']);
+    const tools = rows.filter(row => row.tool);
+    expect(tools).toHaveLength(5);
+    for (const row of tools) {
+      expect(row.tool!.result.content).toBe(body);
+      expect(row.prompt_block?.message.content).toContain(body);
+    }
     expect(events.at(-1)).toMatchObject({ type: 'result', text: 'done' });
   });
 
@@ -598,7 +612,7 @@ describe('CogSeed Runtime native execution loop', () => {
   });
 
 
-  it('replays a compact session checkpoint instead of the whole transcript', async () => {
+  it('compacts legacy session tool bodies under explicit pressure while retaining receipts', async () => {
     const uid = 'runtime-loop-checkpoint';
     const sessionId = 'mruntime-checkpoint';
     const req = { ...request(), userId: uid, runtimeSessionId: sessionId, requestId: 'req-followup', readOnlyRoots: ['/w'], writableRoots: ['/w'] };
@@ -639,31 +653,40 @@ describe('CogSeed Runtime native execution loop', () => {
       prompt_scope_hash: scope, created_at: '2026-10-18T00:00:05',
     });
 
+    const before = fs.readFileSync(paths.cogseedRuntimeSessionFile(uid, sessionId), 'utf8');
     const model = adapterFromRuns([[{ type: 'delta', text: 'done' }, { type: 'done' }]]);
     const runner = createRuntimeSessionRunner({
       modelAdapter: model,
       maxToolRounds: 2,
+      // The seeded bodies fit the default 60K soft budget; compaction needs pressure.
+      toolHistoryBudget: { maxChars: 20_000, headChars: 300, tailChars: 100, keepRecent: 2 },
       toolRunner: { catalog: [], async run() { return { content: 'unused' }; } },
     });
-    await collect(runner.run(req));
+    const events = await collect(runner.run(req));
 
-    const message = model.seen[0].message;
-    expect(message).toContain('## Session state');
-    expect(message).toContain('Transcript correction: applied (corrected_path: /w/corrected.md)');
-    expect(message).toContain('Written deliverables: ["/w/minutes.md"]');
-    expect(message).toContain('Last assistant reply: Correction applied');
+    const { message, messages } = model.seen[0];
+    const factsBlock = messages!.find(item => item.content.startsWith('## Runtime checkpoint facts '));
+    expect(factsBlock).toBeDefined();
+    const facts = JSON.parse(factsBlock!.content.slice(factsBlock!.content.indexOf('\n') + 1));
+    expect(facts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool: 'transcript_glossary_apply',
+        correction: { docId: 'doc', sourceHash: 'hash', state: 'applied' },
+        receipt: 'status: applied ... corrected_path: /w/corrected.md' }),
+      expect.objectContaining({ tool: 'write_file', input: { path: '/w/minutes.md' }, receipt: 'ok', status: 'received' }),
+    ]));
+    expect(messages).toContainEqual({ role: 'assistant', content: 'Correction applied; waiting for minutes confirmation.' });
     expect(message).toContain('RECENT-0-FULL');
     expect(message).toContain('RECENT-1-FULL');
-    // Old tool output keeps its head and is explicitly truncated.
-    // Call arguments travel only for the recent working set; old results keep
-    // their tool name inside the result wrapper without replaying payloads.
-    expect(message).toContain('[assistant] tool_call read_file {"path":"/w/recent-0.md"}');
-    expect(message).not.toContain('/w/old-0.md');
+    // Both old and recent observations retain the complete call/result pair.
+    expect(message).toContain('<runtime-tool-call id="legacy" name="read_file">{"path":"/w/recent-0.md"}</runtime-tool-call>');
+    expect(message).toContain('<runtime-tool-call id="legacy" name="read_file">{"path":"/w/old-0.md"}</runtime-tool-call>');
     expect(message).toContain('OLD-0-HEAD');
-    expect(message).not.toContain('OLD-0-TAIL');
-    expect(message).toContain('earlier result truncated');
-    // The compact replay is far below the sum of the seeded records.
+    expect(message).toContain('OLD-0-TAIL');
+    expect(message).not.toContain(oldBody('OLD-0'));
+    expect(message.match(/\[tool result middle omitted: \d+ chars\]/g)).toHaveLength(10);
     expect(message.length).toBeLessThan(40_000);
+    expect(fs.readFileSync(paths.cogseedRuntimeSessionFile(uid, sessionId), 'utf8').startsWith(before)).toBe(true);
+    expect(events.at(-1)).toMatchObject({ type: 'result', text: 'done' });
     fs.rmSync(paths.userRoot(uid), { recursive: true, force: true });
   });
 
