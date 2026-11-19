@@ -436,7 +436,12 @@ export async function* mapCoreAgentEvents(
         if (skillMeta) skillReadByToolId.set(ev.id, skillMeta);
         const agentMeta = agentReadMetadataForToolStart(ev.name, ev.input, opts);
         if (agentMeta) agentReadByToolId.set(ev.id, agentMeta);
-        if (earlyToolStarts.has(ev.id)) break;
+        // 早启动（tool_delta）只带流式解析出来的 path 片段——可能停在 "/" 或
+        // 半个文件名上。完整入参到这里才拿到，所以不能像以前那样整条丢弃：
+        // 丢弃等于让渲染层的动作摘要永远停在截断值（"已修改 /"）。
+        // 复用同一条 start 形状并打 correction 标记：徽章摘要按同工具覆盖，
+        // 过程轨按 tool id 复用同一行，都不新增条目。
+        const corrected = earlyToolStarts.delete(ev.id);
         yield {
           type: 'event',
           event: {
@@ -446,6 +451,7 @@ export async function* mapCoreAgentEvents(
               id: ev.id,
               name: ev.name,
               arguments: ev.input,
+              ...(corrected ? { correction: true } : {}),
               ...skillReadEventFields(skillMeta),
               ...agentReadEventFields(agentMeta),
             },
