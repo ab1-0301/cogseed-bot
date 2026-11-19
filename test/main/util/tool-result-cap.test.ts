@@ -7,6 +7,8 @@ import { createToolResultReader } from '../../../src/main/util/tool-result-reade
 import type { AgentTool, ToolContext, ToolResult } from '#core-agent';
 import {
   capToolResult,
+  trustHostToolResult,
+  toolResultRefForPath,
   DEFAULT_INLINE_RESULT_TOKENS,
   DEFAULT_LOCAL_TOOL_RESULTS_MAX_BYTES,
   PERSIST_THRESHOLD,
@@ -538,4 +540,60 @@ it('keeps original source restrictions when a successful bounded reader reaches 
     expect(result.retrieval).toMatchObject({ nextCursor: 'done', sourceStatus: 'incomplete', sourceIsError: true, sourceUnconfirmed: true });
     expect(original.isError).toBe(true); expect(original.execution?.outcome).toBe('unknown');
   } finally { cleanup(dir); }
+});
+
+
+describe('governed cognition receipt gate', () => {
+  let dir: string;
+  beforeEach(() => { dir = makeTmpDir(); });
+  afterEach(() => cleanup(dir));
+  const ledgerContext = () => ({ state: { [TOOL_RESULT_INLINE_LEDGER_STATE_KEY]: { initialTokens: 1000, remainingTokens: 1000 } } });
+  function expectDeferred(result: ToolResult, context: ReturnType<typeof ledgerContext>) {
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content)).toMatchObject({ code: 'E_SOURCE_READ_OUTPUT_BUDGET', contentDelivered: false, retrySameCursor: true });
+    expect(result.persistedOutput).toBeUndefined();
+    expect(result.content).not.toContain('WITHDRAWN_PRIVATE_BODY');
+    expect(context.state[TOOL_RESULT_INLINE_LEDGER_STATE_KEY].remainingTokens).toBe(1000);
+  }
+  function hostReceipt(ref: string): ToolResult {
+    const file = path.join(dir, `${ref}.txt`);
+    return trustHostToolResult({ content: 'WITHDRAWN_PRIVATE_BODY', persistedOutput: {
+      path: file, ref, size: fs.readFileSync(file, 'utf8').length,
+      sourceVersion: createHash('sha256').update(fs.readFileSync(file)).digest('hex'), sourceStatus: 'complete',
+    } });
+  }
+  it('rejects an ordinary trusted receipt reused as a governed current tool before any budget claim', () => {
+    const original = capToolResult('ordinary', { content: 'WITHDRAWN_PRIVATE_BODY'.repeat(1000) }, ctx, { maxInlineTokens: 10, toolResultsDir: dir });
+    const files = fs.readdirSync(dir); const context = ledgerContext();
+    expectDeferred(capToolResult('cognition_ontology_query', original, context, { maxInlineTokens: 1000, toolResultsDir: dir }), context);
+    expect(fs.readdirSync(dir)).toEqual(files);
+    expect(original.persistedOutput?.sourceStatus).toBe('complete');
+  });
+  it.each([16, 64])('rejects governed refs and chunk/search descendants with %s-hex source refs', length => {
+    const governed = `cognition_ontology_query.${'a'.repeat(length)}`;
+    fs.writeFileSync(path.join(dir, `${governed}.txt`), 'WITHDRAWN_PRIVATE_BODY');
+    const chunk = toolResultRefForPath(persistToolResult(dir, 'tool_result_read_chunk', `<tool-result-chunk ref="${governed}">\nWITHDRAWN_PRIVATE_BODY\n</tool-result-chunk>`));
+    const search = toolResultRefForPath(persistToolResult(dir, 'tool_result_search', `<tool-result-search ref="${chunk}">\nWITHDRAWN_PRIVATE_BODY\n</tool-result-search>`));
+    const files = fs.readdirSync(dir);
+    for (const ref of [governed, chunk, search]) {
+      for (const name of ['ordinary', 'tool_result_read_chunk', 'tool_result_search']) {
+        const context = ledgerContext();
+        expectDeferred(capToolResult(name, hostReceipt(ref), context, { maxInlineTokens: 1000, toolResultsDir: dir }), context);
+      }
+    }
+    expect(fs.readdirSync(dir)).toEqual(files);
+  });
+  it('preserves fresh small governed inline results and ordinary receipt descendants', () => {
+    const context = ledgerContext(); const opts = { maxInlineTokens: 1000, toolResultsDir: dir };
+    const fresh = { content: 'fresh current-source small body' };
+    expect(capToolResult('cognition_ontology_query', fresh, context, opts)).toBe(fresh);
+    expect(fs.readdirSync(dir)).toEqual([]);
+    const parent = toolResultRefForPath(persistToolResult(dir, 'ordinary', 'ordinary source'));
+    const child = toolResultRefForPath(persistToolResult(dir, 'tool_result_read_chunk', `<tool-result-chunk ref="${parent}">\nordinary source\n</tool-result-chunk>`));
+    const original = hostReceipt(child);
+    const reused = capToolResult('tool_result_read_chunk', original, context, opts);
+    expect(reused.persistedOutput).toEqual(original.persistedOutput);
+    expect(reused.isError).toBeFalsy();
+    expect(fs.readdirSync(dir)).toHaveLength(2);
+  });
 });

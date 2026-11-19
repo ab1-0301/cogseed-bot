@@ -15,6 +15,8 @@
  * Pure-function util: Node stdlib only, never imports features/ or model/.
  */
 
+import { isGovernedCognitionResult, resolveToolResultRef } from './tool-result-ref';
+export { isGovernedCognitionResult } from './tool-result-ref';
 import type { PersistedOutput } from './persisted-output';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -34,11 +36,6 @@ const log = createLogger('util/tool-result-cap');
  * retrieval tools retain their own stricter 2K/4K limits. */
 export const DEFAULT_INLINE_RESULT_TOKENS = 8_000;
 
-/** These readers must recheck current domain permissions for every further
- * read. A session Result Store ref is not a lasting source-read capability. */
-export function isGovernedCognitionResult(toolName: string): boolean {
-  return toolName === 'cognition_ontology_query';
-}
 function sourceReadDeferred(toolName: string): ToolResult {
   return { isError: true, content: JSON.stringify({ code: 'E_SOURCE_READ_OUTPUT_BUDGET', tool: toolName,
     contentDelivered: false, retrySameCursor: true,
@@ -124,6 +121,11 @@ export function capToolResult(
   opts: WrapOpts,
 ): ToolResult {
   if (trustedReceipts.has(result)) {
+    // A retained preview never grants fresh domain-read authority, regardless
+    // of the current wrapper tool or historical chunk/search ancestry.
+    if (isGovernedCognitionResult(toolName)) return sourceReadDeferred(toolName);
+    const source = resolveToolResultRef(opts.toolResultsDir, trustedReceipts.get(result)!.ref);
+    if (source.ok === false && source.code === 'E_RESULT_SOURCE_RECHECK_REQUIRED') return sourceReadDeferred(toolName);
     const receipt = reusableReceipt(result, opts.toolResultsDir);
     if (!receipt) {
       const { persistedOutput: _invalid, ...rest } = result;
