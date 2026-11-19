@@ -87,10 +87,21 @@ async function authorizeRecord(userId: string, request: RuntimeKernelRequest, ro
       return combineResultAuthorities([own, { ...parent, sourceVersion: undefined },
         { sourceStatus: retrieval.sourceStatus, sourceIsError: retrieval.sourceIsError, sourceUnconfirmed: retrieval.sourceUnconfirmed }]);
     }
-    if (history && name === 'office_read' && row.prompt_scope_hash === promptScopeHash(request)) {
-      return await authorizeHistoryReceipt(userId, request, row, rows, scope) ? own : null;
+    if (name === 'office_read') {
+      if (request.toolPolicy.fileRead === 'none' || typeof input.path !== 'string') return null;
+      const sameScope = row.prompt_scope_hash === promptScopeHash(request);
+      // A relative origin belongs to its execution cwd, never today's cwd.
+      // Missing cwd leaves the adapter's process.cwd() fallback unproven.
+      if (!path.isAbsolute(input.path) && (!sameScope || !request.workingDir || !path.isAbsolute(request.workingDir))) return null;
+      const { resolveRuntimeOfficePath, runtimeOfficePathError } = await import('./office-adapter');
+      const file = resolveRuntimeOfficePath(input.path, request);
+      if (!file || runtimeOfficePathError(file, [...request.readOnlyRoots, ...request.writableRoots], 'read')) return null;
+      assertRuntimePathAllowed(userId, file, 'read');
+      // History still requires the owning task/actor/capability gate.
+      if (history && sameScope) return await authorizeHistoryReceipt(userId, request, row, rows, scope) ? own : null;
+      return own;
     }
-    if (['read_file', 'stat_file', 'office_read'].includes(name)) {
+    if (['read_file', 'stat_file'].includes(name)) {
       if (request.toolPolicy.fileRead === 'none' || typeof input.path !== 'string') return null;
       normalizeReadableRuntimePath(input.path, { userId, toolPolicy: request.toolPolicy,
         allowedRoots: [...request.readOnlyRoots, ...request.writableRoots] });
