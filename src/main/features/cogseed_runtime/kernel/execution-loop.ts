@@ -1,7 +1,7 @@
-import { finalizePromptBlock, renderRuntimePromptRecord, renderRuntimeToolObservation as renderToolResult, RUNTIME_CONTROL_TEXT, type RuntimePromptControl, type RuntimeHistoryAuthorizer } from './prompt-transcript';
+import { finalizePromptBlock, renderRuntimePromptRecord, renderRuntimeToolObservation as renderToolResult, RUNTIME_CONTROL_TEXT, type RuntimeCheckpointReplacement, type RuntimePromptControl, type RuntimeHistoryAuthorizer } from './prompt-transcript';
 import type { RuntimePromptMessage } from './model-adapter';
 import { buildProjectionControl, restorePromptEpoch, hasNewProjectionLoss, type ProjectionControl, type ProjectionLoss, type PromptProjectionReceipt } from './prompt-epoch';
-import { promptScopeHash, PROMPT_RENDERER_VERSION } from './prompt-checkpoint';
+import { promptScopeHash, PROMPT_RENDERER_VERSION, buildPressureCheckpoint, rawPromptSourceDigest } from './prompt-checkpoint';
 import type { NativeRuntimeTurnRecord } from './session-store';
 import type { RuntimeResultEvidence } from './tools/runner';
 import { isToolExecutionUnconfirmed, unconfirmedToolCancellationResult } from '../../tool-execution-contract';
@@ -141,46 +141,6 @@ function pause(ms: number): Promise<void> {
   });
 }
 
-interface ToolHistoryEntry {
-  text: string;
-  /** Set once, then reused: a stable pruned string keeps the prompt prefix stable. */
-  pruned?: string;
-  rawIndex?: number;
-}
-
-/**
- * Bound the in-turn tool history that every remaining round re-sends. The
- * oldest results lose their middle (head + tail + a fixed marker), the most
- * recent `keepRecent` stay intact because they are the model's working set.
- *
- * This mirrors the replay-safe pruner pattern used by mature runtimes:
- * prune once, keep the pruned bytes byte-stable, and never prune a call pair
- * whose result arrived in this same step. Unlike a newest-wins rewrite, a
- * second pass over the same entry is a no-op, so provider prefix caching is
- * invalidated at most once per prune event, not once per round.
- */
-function pruneToolHistory(
-  entries: readonly ToolHistoryEntry[],
-  budget: { maxChars: number; headChars: number; tailChars: number; keepRecent: number },
-): string[] {
-  const rendered = entries.map((entry) => entry.pruned ?? entry.text);
-  if (budget.maxChars <= 0) return rendered;
-  let total = rendered.reduce((sum, text) => sum + text.length, 0);
-  const protectedFrom = Math.max(0, entries.length - Math.max(0, budget.keepRecent));
-  for (let index = 0; index < protectedFrom && total > budget.maxChars; index += 1) {
-    const entry = entries[index];
-    if (entry.pruned) continue;
-    const kept = budget.headChars + budget.tailChars;
-    if (entry.text.length <= kept + 64) continue;
-    const omitted = entry.text.length - kept;
-    const marker = `\n\n[... tool result middle pruned: ${omitted} chars ...]\n\n`;
-    entry.pruned = `${entry.text.slice(0, budget.headChars)}${marker}${entry.text.slice(entry.text.length - budget.tailChars)}`;
-    total -= entry.text.length - entry.pruned.length;
-    rendered[index] = entry.pruned;
-  }
-  return rendered;
-}
-
 /**
  * Tools that only read state. Everything else — file writes, shell, skill
  * scripts, connector calls, delegation, approval round-trips — is a barrier:
@@ -241,7 +201,7 @@ export async function* runRuntimeExecutionLoop(
   let epochState = restorePromptEpoch(rawRows);
   let projectionReceipt: PromptProjectionReceipt | undefined = epochState.projection;
   const scopeHash = promptScopeHash(request);
-  const liveMessages = new Map<number, RuntimePromptMessage>();
+  let toolObservationCount = 0;
   let activeSources: number[] = [];
   let lastRecordPersisted = false;
   const record: NonNullable<RuntimeExecutionLoopOptions['onRecord']> = async (role, content, tool, draft, metadata) => {
@@ -257,27 +217,18 @@ export async function* runRuntimeExecutionLoop(
     const message = draft?.promptMessage ?? renderRuntimePromptRecord(row);
     if (!stamped && message) row = finalizePromptBlock(row, message, sourceRecordIds);
     rawRows.push(row);
-    if (message) liveMessages.set(rawRows.length - 1, row.prompt_block?.message ?? message);
-    if (row.tool) { evidenceRows.push(row); activeSources.push(rawRows.length - 1); }
+    if (row.tool) { toolObservationCount += 1; evidenceRows.push(row); activeSources.push(rawRows.length - 1); }
     return row;
   };
   const controlRecord = (kind: RuntimePromptControl['kind'], text: string) => record('system', text, undefined,
     { projectionRole: 'control', promptMessage: { role: 'user', content: text } }, { control: { kind, version: 1 } });
-  const advanceEpoch = async (reason: string, losses: readonly ProjectionLoss[]) => {
-    if (!options.onRecord && !deps.toolRunner.beginModelStep) return; // historical mock compatibility
+  const advanceEpoch = async (reason: string, losses: readonly ProjectionLoss[], replacement?: RuntimeCheckpointReplacement | null) => {
+    if (!options.onRecord && !deps.toolRunner.beginModelStep && !replacement) return; // historical mock compatibility
     if (!options.onRecord) throw new Error('E_RESULT_EPOCH_PERSIST_REQUIRED');
-    const control = buildProjectionControl(rawRows, epochState, { reason, scopeHash, losses, projection: projectionReceipt });
+    const control = buildProjectionControl(rawRows, epochState, { reason, scopeHash, losses, projection: projectionReceipt, replacement });
     await record('system', '', undefined, undefined, { projectionControl: control });
-    if (!lastRecordPersisted && deps.toolRunner.beginModelStep) throw new Error('E_RESULT_EPOCH_PERSIST_REQUIRED');
-    epochState = { epoch: control.epoch, losses: control.losses, scopeHash, invalid: false, projection: control.projection };
-  };
-  const pruneHistory = async (entries: readonly ToolHistoryEntry[], budget: { maxChars: number; headChars: number; tailChars: number; keepRecent: number }) => {
-    const before = entries.map(entry => entry.pruned);
-    const rendered = pruneToolHistory(entries, budget);
-    const changed = entries.filter((entry, index) => entry.pruned !== before[index]);
-    if (changed.length) await advanceEpoch('prune', changed.flatMap(entry => entry.rawIndex !== undefined
-      ? [{ rawIndex: entry.rawIndex, retainedChars: budget.headChars + budget.tailChars }] : []));
-    return rendered;
+    if (!lastRecordPersisted && (deps.toolRunner.beginModelStep || replacement)) throw new Error('E_RESULT_EPOCH_PERSIST_REQUIRED');
+    epochState = { epoch: control.epoch, losses: control.losses, scopeHash, invalid: false, projection: control.projection, replacement: control.replacement };
   };
   const signal = options.signal ?? null;
   const authorizeHistory: RuntimeHistoryAuthorizer | undefined = deps.toolRunner.authorizeHistorySources ? async (sources, sourceSignal) => {
@@ -337,7 +288,7 @@ export async function* runRuntimeExecutionLoop(
     code: 'checkpoint_reset', reason: preparedPrior.resetReason, reasons: preparedPrior.resetReasons,
     omittedRecords: preparedPrior.omittedCount,
   } : {}) } };
-  projectionReceipt = { rendererVersion: PROMPT_RENDERER_VERSION, throughRawRecord: preparedPrior.rawCursor, omittedRawIndices: preparedPrior.omittedRawIndices };
+  projectionReceipt = { rendererVersion: PROMPT_RENDERER_VERSION, throughRawRecord: preparedPrior.rawCursor, omittedRawIndices: preparedPrior.omittedRawIndices, invalidatedRawIndices: preparedPrior.invalidatedRawIndices };
   const priorRecords = preparedPrior.records;
   evidenceRows.unshift(...priorRecords);
   activeSources = preparedPrior.replayRawIndices.filter(i => rawRows[i].tool);
@@ -346,14 +297,13 @@ export async function* runRuntimeExecutionLoop(
     : epochState.scopeHash && epochState.scopeHash !== scopeHash ? 'scope_changed'
     : preparedPrior.authorityChanged ? 'scope_changed'
     : preparedPrior.resetReasons.find(reason => ['source_changed', 'renderer_changed', 'projection_changed', 'legacy_projection'].includes(reason));
-  if (reset || hasNewProjectionLoss(epochState, priorLosses)) await advanceEpoch(reset ?? 'scope_changed', priorLosses);
+  if (reset || hasNewProjectionLoss(epochState, priorLosses)) await advanceEpoch(reset ?? 'scope_changed', priorLosses, null);
   await freezePriorTranscript(preparedPrior);
   await record('system', prompt.system);
   await record('user', request.task, undefined, { promptMessage: { role: 'user', content: prompt.user } });
   if (preparedPrior.omittedCount > 0) await controlRecord('history_reset', RUNTIME_CONTROL_TEXT.history_reset);
   let message = prompt.user;
   let messages: RuntimePromptMessage[] = [];
-  const toolHistory: ToolHistoryEntry[] = [];
   const historyBudget = deps.toolHistoryBudget ?? {
     maxChars: DEFAULT_RUNTIME_KERNEL_CONFIG.maxToolHistoryChars,
     headChars: DEFAULT_RUNTIME_KERNEL_CONFIG.toolHistoryHeadChars,
@@ -595,7 +545,7 @@ export async function* runRuntimeExecutionLoop(
   // left, instead of the host repeating the same blocked notice verbatim.
   let awaitingConfirmation: string | undefined;
   for (const tool of pending.values()) {
-    const call = { id: `resume-correction-${toolHistory.length}`, name: 'transcript_glossary_apply', arguments: tool.input };
+    const call = { id: `resume-correction-${toolObservationCount}`, name: 'transcript_glossary_apply', arguments: tool.input };
     yield { type: 'tool_call', ...eventBase(request), metadata: { id: call.id, name: call.name, arguments: call.arguments } };
     const pre = transcriptGate.before(call.name, call.arguments);
     const result = pre ?? (toolCallBudget !== undefined && executedToolCalls >= toolCallBudget
@@ -609,8 +559,7 @@ export async function* runRuntimeExecutionLoop(
     noteToolResult(call, result);
     transcriptGate.after(call.name, call.arguments, result);
     const rendered = renderToolResult(call, result);
-    const stamped = await record('tool', rendered, { call_id: call.id, name: call.name, input: call.arguments, result });
-    toolHistory.push({ text: rendered, ...(stamped ? { rawIndex: rawRows.length - 1 } : {}) });
+    await record('tool', rendered, { call_id: call.id, name: call.name, input: call.arguments, result });
     yield { type: 'tool_result', ...eventBase(request), text: result.content, metadata: { id: call.id, name: call.name, isError: !!result.isError, ...(result.execution ? { execution: result.execution } : {}) } };
     if (result.isError && /^\[(?:E_RUNTIME_ISOLATION_UNAVAILABLE|E_EXECUTION_CLEANUP_PENDING|E_RUNTIME_CLEANUP_PENDING)\]/.test(result.content)) {
       yield { type: 'error', ...eventBase(request), error: result.content, metadata: { code: 'execution_cleanup_pending' } };
@@ -710,7 +659,7 @@ export async function* runRuntimeExecutionLoop(
       const prefixDigest = promptPrefixDigest({ systemRules: prompt.system, toolCatalog: requestTools });
       // Recheck on EVERY attempt, including network retries. Cache scope alone
       // cannot see live connector/actor toggles. Failure sends no old payload.
-      const current = await preparePriorTranscript(request, rawRows, authorizeHistory, attemptSignal, true);
+      let current = await preparePriorTranscript(request, rawRows, authorizeHistory, attemptSignal, true);
       // A new effect's receipt is necessary context. Hiding it and continuing
       // can cause the model to repeat the effect. Historical loss can reset;
       // current-request loss must stop before any further model dispatch.
@@ -718,24 +667,45 @@ export async function* runRuntimeExecutionLoop(
         && rawRows[i].request_id === request.requestId)) {
         throw new Error('E_RUNTIME_CURRENT_RECEIPT_AUTHORIZATION_REQUIRED');
       }
-      projectionReceipt = { rendererVersion: PROMPT_RENDERER_VERSION, throughRawRecord: current.rawCursor, omittedRawIndices: current.omittedRawIndices };
+      projectionReceipt = { rendererVersion: PROMPT_RENDERER_VERSION, throughRawRecord: current.rawCursor, omittedRawIndices: current.omittedRawIndices, invalidatedRawIndices: current.invalidatedRawIndices };
       const losses = current.omittedRawIndices.map(rawIndex => ({ rawIndex, retainedChars: 0 }));
       activeSources = current.replayRawIndices.filter(i => rawRows[i].tool);
       evidenceRows.splice(0, evidenceRows.length, ...current.records.filter(r => r.tool));
       if (current.authorityChanged || hasNewProjectionLoss(epochState, losses)) {
-        await advanceEpoch('scope_changed', losses);
+        await advanceEpoch('scope_changed', losses, null);
         await controlRecord('history_reset', RUNTIME_CONTROL_TEXT.history_reset);
+        // Only a hidden epoch row and this model-visible reset notice were
+        // appended. Keep the authorization snapshot that the epoch records;
+        // another live check here could disagree with that durable receipt.
+        const noticeIndex = rawRows.length - 1;
+        const notice = rawRows[noticeIndex];
+        current = { ...current, checkpointEpoch: epochState.epoch, replacement: undefined, cache: null,
+          rawCursor: rawRows.length, sourceDigest: rawPromptSourceDigest(rawRows),
+          replayRecords: [...current.replayRecords, notice], replayRawIndices: [...current.replayRawIndices, noticeIndex],
+          records: [...current.records, notice], rawIndices: [...current.rawIndices, noticeIndex] };
       }
       const frozen = await freezePriorTranscript(current);
-      messages = frozen.messages.map((block, index) => {
-        const rawIndex = current.replayRawIndices[index];
-        const original = !current.omittedRawIndices.includes(rawIndex) ? liveMessages.get(rawIndex) : undefined;
-        const pruned = toolHistory.find(entry => entry.rawIndex === rawIndex)?.pruned;
-        return pruned !== undefined ? { role: 'user', content: pruned } : original ?? block;
-      });
-      // Controls appended by the live recheck are after the checked prefix.
-      for (let i = current.rawCursor; i < rawRows.length; i++) {
-        const block = liveMessages.get(i); if (block) messages.push(block);
+      messages = frozen.messages;
+      const replacement = buildPressureCheckpoint({ rawRecords: rawRows,
+        records: current.replayRecords, rawIndices: current.replayRawIndices, messages,
+        scopeHash, requestId: request.requestId, system: prompt.system, tools: requestTools,
+        maxChars: deps.maxPromptContextChars ?? DEFAULT_RUNTIME_KERNEL_CONFIG.maxPromptContextChars,
+        historyBudget });
+      if (replacement) {
+        // A single durable control carries both the loss epoch and replacement.
+        // Do not modify first snapshots or switch the sent view before append.
+        const retained = new Set(replacement.messages.map(m => m.content));
+        const pressureLosses = current.replayRawIndices.flatMap((rawIndex, i) => {
+          const row = current.replayRecords[i];
+          const original = row.prompt_block?.message ?? renderRuntimePromptRecord(row);
+          return original && !retained.has(original.content) ? [{ rawIndex, retainedChars: 0 }] : [];
+        });
+        projectionReceipt = { rendererVersion: PROMPT_RENDERER_VERSION, throughRawRecord: current.rawCursor,
+          omittedRawIndices: current.omittedRawIndices, invalidatedRawIndices: current.invalidatedRawIndices };
+        const reason = replacement.messages.some(m => m.content.startsWith('## Runtime history checkpoint')) ? 'pressure_checkpoint' : 'prune';
+        await advanceEpoch(reason, pressureLosses, replacement);
+        messages = [...replacement.messages];
+        await freezePriorTranscript({ ...current, checkpointEpoch: epochState.epoch, replacement, cache: null });
       }
       message = messages.map(block => block.content).join('\n\n');
       const iterator = deps.modelAdapter.stream({
@@ -1052,9 +1022,7 @@ export async function* runRuntimeExecutionLoop(
         result = { content: `[E_KSTAR_FORECAST_INVALID] ${'reason' in parsed ? parsed.reason : 'invalid forecast'}. Fix the envelope and call the tool again, or continue without a forecast.`, isError: true };
       }
       const rendered = renderToolResult(call, result);
-      toolHistory.push({ text: rendered });
-      const stamped = await record('tool', rendered, { call_id: call.id, name: call.name, input: call.arguments, result });
-      if (stamped && toolHistory.at(-1)?.text === rendered) toolHistory[toolHistory.length - 1].rawIndex = rawRows.length - 1;
+      await record('tool', rendered, { call_id: call.id, name: call.name, input: call.arguments, result });
       yield {
         type: 'kstar_forecast',
         ...eventBase(request),
@@ -1079,7 +1047,7 @@ export async function* runRuntimeExecutionLoop(
           metadata: { code: 'max_tool_rounds', maxToolRounds: deps.maxToolRounds } };
         return;
       }
-      await pruneHistory(toolHistory, historyBudget);
+
       continue;
     }
     if (!toolCalls.length && !finalText.trim()) {
@@ -1155,9 +1123,7 @@ export async function* runRuntimeExecutionLoop(
       noteToolResult(call, result);
       transcriptGate.after(call.name, call.arguments, result);
       const rendered = renderToolResult(call, result);
-      toolHistory.push({ text: rendered });
-      const stamped = await record('tool', rendered, { call_id: call.id, name: call.name, input: call.arguments, result });
-      if (stamped && toolHistory.at(-1)?.text === rendered) toolHistory[toolHistory.length - 1].rawIndex = rawRows.length - 1;
+      await record('tool', rendered, { call_id: call.id, name: call.name, input: call.arguments, result });
       const events: RuntimeKernelEvent[] = [
         { type: 'tool_result', ...eventBase(request), text: result.content, metadata: { id: call.id, name: call.name, isError: !!result.isError, ...(result.execution ? { execution: result.execution } : {}) } },
       ];
@@ -1190,7 +1156,7 @@ export async function* runRuntimeExecutionLoop(
         return { events, stop: true };
       }
       // 工具报错是可恢复输入，不是整轮致命错误：错误文本已经随 tool_result 回灌给
-      // 模型（后续轮次的 toolHistory），让它自己换工具/改参数/如实说明。此前这里
+      // 模型（后续轮次的 canonical messages），让它自己换工具/改参数/如实说明。此前这里
       // 直接 yield error 并 return，导致任何一次工具失败都把整轮判死——真机上
       // cogseed_workflow（无 workflow 时必然报错）、路径写错、策略拒绝都因此变成
       // 「智能体未能完成本次回复，请重试」，而重试只会再撞同一面墙。
@@ -1303,7 +1269,6 @@ export async function* runRuntimeExecutionLoop(
       })();
     }
 
-    await pruneHistory(toolHistory, historyBudget);
     if (budgetNote || (toolCallBudget !== undefined && executedToolCalls >= toolCallBudget)) {
       wrappingUp = true;
       await controlRecord('budget', RUNTIME_CONTROL_TEXT.budget);

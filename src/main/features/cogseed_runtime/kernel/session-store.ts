@@ -224,6 +224,9 @@ function assertNativeTurnRecord(record: NativeRuntimeTurnRecord): void {
   if (!record || record.type !== 'turn') {
     throw new Error('invalid native runtime turn record');
   }
+  if (record.projection_control && (record.role !== 'system' || record.content !== '' || record.prompt_block || record.control)) {
+    throw new Error('invalid native runtime projection control');
+  }
   assertRequestId(record.request_id);
   if (!VALID_TURN_ROLES.has(record.role)) {
     throw new Error('invalid native runtime turn role');

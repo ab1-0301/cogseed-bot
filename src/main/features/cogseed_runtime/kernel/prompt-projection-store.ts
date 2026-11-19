@@ -1,5 +1,5 @@
 import { restorePromptEpoch } from './prompt-epoch';
-import { promptRecordDigest, validPromptBlock, renderRuntimePromptRecord, isRuntimePromptControl, type RuntimeHistoryAuthorizer } from './prompt-transcript';
+import { promptRecordDigest, validCheckpointReplacement, type RuntimeCheckpointReplacement, type RuntimeCheckpointCoverage, validPromptBlock, renderRuntimePromptRecord, isRuntimePromptControl, type RuntimeHistoryAuthorizer } from './prompt-transcript';
 import type { RuntimePromptMessage } from './model-adapter';
 /** Atomic, user-local derived projection store (D06/WP5). Never the fact source. */
 import * as fs from 'node:fs/promises';
@@ -68,6 +68,9 @@ export interface FrozenPriorCache {
   scopeHash: string;
   rawCursor: number;
   sourceDigest: string;
+  checkpointEpoch: number;
+  coverage?: RuntimeCheckpointCoverage;
+  replacement?: RuntimeCheckpointReplacement;
   blocks: FrozenPriorBlock[];
   omittedRawIndices?: number[];
 }
@@ -100,6 +103,9 @@ function hasCacheProof(raw: unknown): raw is FrozenPriorCache {
   return Number.isSafeInteger(cache.rendererVersion) && cache.rendererVersion > 0
     && isDigest(cache.scopeHash) && isDigest(cache.sourceDigest)
     && Number.isSafeInteger(cache.rawCursor) && cache.rawCursor >= 0
+    && (cache.replacement === undefined || (validCheckpointReplacement(cache.replacement)
+      && stablePromptJson(cache.coverage) === stablePromptJson(cache.replacement.coverage)
+      && Number.isSafeInteger(cache.checkpointEpoch) && cache.checkpointEpoch! > 0))
     && Array.isArray(cache.blocks) && cache.blocks.every((block, index) =>
       block && block.index === index && Number.isSafeInteger(block.rawIndex)
       && block.rawIndex >= 0 && block.rawIndex < cache.rawCursor
@@ -189,6 +195,9 @@ export interface PreparedPriorTranscript {
   omittedRawIndices: number[];
   authorityChanged: boolean;
   cache: FrozenPriorCache | null;
+  checkpointEpoch: number;
+  replacement?: RuntimeCheckpointReplacement;
+  invalidatedRawIndices: number[];
   /** Permission reasons take precedence; all simultaneous causes remain below. */
   resetReason: PriorTranscriptResetReason | null;
   resetReasons: PriorTranscriptResetReason[];
@@ -210,10 +219,19 @@ export async function preparePriorTranscript(
   includeCurrent = false,
 ): Promise<PreparedPriorTranscript> {
   const scopeHash = promptScopeHash(request);
+  const epoch = restorePromptEpoch(rawRecords);
+  // A rewritten covered prefix cannot resurrect discarded private envelopes.
+  // Persist this quarantine in the next receipt; new reads use new raw ids.
+  const invalidated = new Set(epoch.projection?.invalidatedRawIndices ?? []);
+  if (epoch.invalid) {
+    const covered = Math.max(0, ...rawRecords.map(r => r.projection_control?.replacement?.coverage.throughRawRecord ?? 0));
+    rawRecords.slice(0, covered).forEach((r, i) => { if (r.role !== 'system') invalidated.add(i); });
+  }
   const records: NativeRuntimeTurnRecord[] = [];
   const rawIndices: number[] = [];
   const receipts = new Set<string>();
   const reasons = new Set<PriorTranscriptResetReason>();
+  if (epoch.invalid) reasons.add('source_changed');
   const omittedByReason = { scope_changed: 0, legacy_scope_unproven: 0 };
   const replayRecords: NativeRuntimeTurnRecord[] = [], replayRawIndices: number[] = [];
   const omittedRawIndices: number[] = [];
@@ -221,15 +239,15 @@ export async function preparePriorTranscript(
   const live = sources.length && authorize ? await authorize(sources, signal) : undefined;
   if (sources.length && authorize && (!live || signal?.aborted)) throw new Error('E_RUNTIME_HISTORY_AUTHORIZATION_REQUIRED');
   const allowed = new Set(live?.allowed);
-  const rejected = new Set(sources.filter(s => (live && !allowed.has(s.rawIndex))
+  const rejected = new Set(sources.filter(s => invalidated.has(s.rawIndex) || (live && !allowed.has(s.rawIndex))
     || !visiblePriorRecord(request, rawRecords[s.rawIndex], scopeHash, true)).map(s => s.rawIndex));
   for (let rawIndex = 0; rawIndex < rawRecords.length; rawIndex += 1) {
     const row = rawRecords[rawIndex];
-    if ((!includeCurrent && row.request_id === request.requestId) || (row.role === 'system' && !isRuntimePromptControl(row.control))) continue;
+    if (row.projection_control || (!includeCurrent && row.request_id === request.requestId) || (row.role === 'system' && !isRuntimePromptControl(row.control))) continue;
     const valid = validPromptBlock(row, scopeHash, rawIndex);
     const dependencies = valid ? row.prompt_block!.sourceRecordIds : null;
-    const deniedDependency = dependencies ? dependencies.some(id => rejected.has(id) || !rawRecords[id]?.tool)
-      : row.role !== 'user' && [...rejected].some(id => id < rawIndex);
+    const deniedDependency = invalidated.has(rawIndex) || (dependencies ? dependencies.some(id => rejected.has(id) || !rawRecords[id]?.tool)
+      : row.role !== 'user' && [...rejected].some(id => id < rawIndex));
     const visible = (includeCurrent && row.request_id === request.requestId
       ? row.role === 'user' || row.prompt_scope_hash === scopeHash
       : visiblePriorRecord(request, row, scopeHash));
@@ -264,8 +282,20 @@ export async function preparePriorTranscript(
   if (cacheState.resetReason) reasons.add(cacheState.resetReason);
   let cache = cacheState.cache;
   const previous = cache;
-  const epoch = restorePromptEpoch(rawRecords);
   const receipt = !epoch.invalid && epoch.scopeHash === scopeHash ? epoch.projection : undefined;
+  let replacement = !epoch.invalid ? epoch.replacement : undefined;
+  if (replacement) {
+    const c = replacement.coverage;
+    if (c.scopeHash !== scopeHash) { reasons.add('scope_changed'); replacement = undefined; }
+    else if (c.rendererVersion !== PROMPT_RENDERER_VERSION) { reasons.add('renderer_changed'); replacement = undefined; }
+    else if (c.throughRawRecord > rawRecords.length || c.sourceDigest !== rawPromptSourceDigest(rawRecords.slice(0, c.throughRawRecord))) {
+      reasons.add('source_changed'); replacement = undefined;
+    } else if (!receipt || stablePromptJson(receipt.omittedRawIndices.filter(i => i < c.throughRawRecord))
+      !== stablePromptJson(omittedRawIndices.filter(i => i < c.throughRawRecord))
+      || replacement.sourceRecordIds.some(id => rejected.has(id) || !rawRecords[id]?.tool)) {
+      reasons.add('scope_changed'); replacement = undefined;
+    }
+  }
   const coveredByReceipt = (rawIndex: number) => receipt?.rendererVersion === PROMPT_RENDERER_VERSION && rawIndex < receipt.throughRawRecord;
   if (receipt && receipt.rendererVersion !== PROMPT_RENDERER_VERSION) reasons.add('renderer_changed');
   if (replayRecords.some((row, index) => rawRecords[replayRawIndices[index]].prompt_block && !row.prompt_block && !coveredByReceipt(replayRawIndices[index])
@@ -274,7 +304,7 @@ export async function preparePriorTranscript(
       && b.text === renderRuntimePromptRecord(row)?.content))) reasons.add('projection_changed');
   const authorityChanged = (!!previous && (previous.scopeHash !== scopeHash
     || stablePromptJson(previous.omittedRawIndices ?? []) !== stablePromptJson(omittedRawIndices.filter(i => i < previous.rawCursor))))
-    || (!!receipt && stablePromptJson(receipt.omittedRawIndices) !== stablePromptJson(omittedRawIndices));
+    || (!!receipt && stablePromptJson(receipt.omittedRawIndices) !== stablePromptJson(omittedRawIndices.filter(i => i < receipt.throughRawRecord)));
   if (authorityChanged) reasons.add('scope_changed');
   if (replayRecords.some((_row, i) => !rawRecords[replayRawIndices[i]].prompt_block && !coveredByReceipt(replayRawIndices[i]) && !previous?.blocks.some(b => b.rawIndex === replayRawIndices[i]))) reasons.add('legacy_projection');
   if (cache && cache.scopeHash !== scopeHash) { reasons.add('scope_changed'); cache = null; }
@@ -282,14 +312,16 @@ export async function preparePriorTranscript(
     || cache.sourceDigest !== rawPromptSourceDigest(rawRecords.slice(0, cache.rawCursor)))) {
     reasons.add('source_changed'); cache = null;
   }
-  if (cache && authorityChanged) cache = null;
+  if (cache && (authorityChanged || (cache.replacement && (!replacement || cache.checkpointEpoch !== epoch.epoch
+    || stablePromptJson(cache.replacement) !== stablePromptJson(replacement))))) cache = null;
   if (cache) {
-    const prefixIndices = replayRawIndices.filter(index => index < cache!.rawCursor);
+    const prefixIndices = replayRawIndices.filter(index => index >= (replacement?.coverage.throughRawRecord ?? 0) && index < cache!.rawCursor);
     if (prefixIndices.length !== cache.blocks.length || cache.blocks.some((block, index) =>
       block.rawIndex !== prefixIndices[index]
       || block.digest !== promptRecordDigest(rawRecords[block.rawIndex])
-      || (replayRecords[index].role === 'user' && !replayRecords[index].prompt_block
-        && block.text !== renderRuntimePromptRecord(replayRecords[index])?.content)
+      || (rawRecords[block.rawIndex].role === 'user'
+        && !replayRecords[replayRawIndices.indexOf(block.rawIndex)].prompt_block
+        && block.text !== renderRuntimePromptRecord(replayRecords[replayRawIndices.indexOf(block.rawIndex)])?.content)
       || (validPromptBlock(rawRecords[block.rawIndex], scopeHash, block.rawIndex)
         && block.text !== rawRecords[block.rawIndex].prompt_block!.message.content)
       || (rawRecords[block.rawIndex].prompt_block && !validPromptBlock(rawRecords[block.rawIndex], scopeHash, block.rawIndex)
@@ -299,6 +331,7 @@ export async function preparePriorTranscript(
   }
   const resetReasons = RESET_REASON_PRIORITY.filter(reason => reasons.has(reason));
   return { userId: request.userId, runtimeSessionId: request.runtimeSessionId, scopeHash,
+    checkpointEpoch: epoch.epoch, replacement, invalidatedRawIndices: [...invalidated].sort((a, b) => a - b),
     records, rawIndices, replayRecords, replayRawIndices, omittedRawIndices, authorityChanged, cache, rawCursor: rawRecords.length, sourceDigest: rawPromptSourceDigest(rawRecords),
     resetReason: resetReasons[0] ?? null, resetReasons, omittedByReason,
     omittedCount: omittedByReason.scope_changed + omittedByReason.legacy_scope_unproven };
@@ -314,21 +347,26 @@ export async function freezePriorTranscript(
   for (let index = 0; index < prepared.replayRecords.length; index += 1) {
     const row = prepared.replayRecords[index];
     const rawIndex = prepared.replayRawIndices[index];
+    if (rawIndex < (prepared.replacement?.coverage.throughRawRecord ?? 0)) continue;
     const digest = promptRecordDigest(row);
     const frozen = byRawIndex.get(rawIndex);
     // Invoke the renderer even on hits: callbacks may maintain per-source state
     // (e.g. exact correction input deduplication) needed by later missing blocks.
-    const rendered = row.prompt_block?.message.content ?? (render ? render(row, index, prepared.replayRecords) : renderRuntimePromptRecord(row)?.content ?? null);
+    const rendered = row.prompt_block?.message.content ?? (row.role === 'user'
+      ? renderRuntimePromptRecord(row)?.content ?? null
+      : render ? render(row, index, prepared.replayRecords) : renderRuntimePromptRecord(row)?.content ?? null);
     const text = row.prompt_block?.message.content ?? (frozen?.digest === digest ? frozen.text : rendered);
     if (text === null) continue;
     blocks.push({ index: blocks.length, rawIndex, digest, text, textDigest: promptTextDigest(text) });
   }
   const next: FrozenPriorCache = { rendererVersion: PROMPT_RENDERER_VERSION,
+    checkpointEpoch: prepared.checkpointEpoch, ...(prepared.replacement ? { coverage: prepared.replacement.coverage, replacement: prepared.replacement } : {}),
     scopeHash: prepared.scopeHash, rawCursor: prepared.rawCursor, sourceDigest: prepared.sourceDigest, blocks, omittedRawIndices: prepared.omittedRawIndices };
   if (stablePromptJson(next) !== stablePromptJson(prepared.cache)) {
     await writePriorTranscriptCache(prepared.userId, prepared.runtimeSessionId, next).catch(() => undefined);
   }
-  return { renderedRecords: blocks.map(block => block.text), messages: blocks.map(block => ({
-    role: prepared.replayRecords[prepared.replayRawIndices.indexOf(block.rawIndex)].role === 'assistant' ? 'assistant' : 'user', content: block.text,
-  })) };
+  const messages: RuntimePromptMessage[] = [...(prepared.replacement?.messages ?? []), ...blocks.map(block => ({
+    role: prepared.replayRecords[prepared.replayRawIndices.indexOf(block.rawIndex)].role === 'assistant' ? 'assistant' as const : 'user' as const, content: block.text,
+  }))];
+  return { renderedRecords: messages.map(m => m.content), messages };
 }

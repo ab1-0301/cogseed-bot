@@ -37,7 +37,7 @@ export function isRuntimePromptControl(control: unknown): control is RuntimeProm
   return !!c && c.version === 1 && ['budget', 'confirmation', 'empty_response_retry', 'history_reset'].includes(c.kind);
 }
 function roleFor(row: NativeRuntimeTurnRecord): RuntimePromptMessage['role'] | null {
-  if (row.type !== 'turn' || (row.role === 'tool' && !row.tool)) return null;
+  if (row.projection_control || row.type !== 'turn' || (row.role === 'tool' && !row.tool)) return null;
   if (row.role === 'system') return isRuntimePromptControl(row.control) ? 'user' : null;
   return row.role === 'assistant' ? 'assistant' : 'user';
 }
@@ -97,3 +97,41 @@ export const RUNTIME_CONTROL_TEXT = {
   empty_response_retry: 'Your previous response was empty. Reply now with the next tool call, or with the final answer for the user. Keep reasoning short and write long documents with write_file.',
   history_reset: '## History scope reset\nSome earlier tool results and derived replies cannot be replayed under current permissions. The original history is retained. Do not infer earlier completion or approval from omitted content. Revalidate only currently authorized inputs, or ask for the missing context.',
 } as const;
+
+/** Coordinates always count native turns, including hidden/control rows. */
+export interface RuntimeCheckpointCoverage {
+  throughRawRecord: number;
+  sourceDigest: string;
+  scopeHash: string;
+  rendererVersion: number;
+}
+export interface RuntimeCheckpointReplacement {
+  coverage: RuntimeCheckpointCoverage;
+  messages: readonly RuntimePromptMessage[];
+  messageDigests: readonly string[];
+  sourceRecordIds: readonly number[];
+}
+
+/** Structural proof only; callers must also verify raw prefix and live authority. */
+export function validCheckpointReplacement(value: unknown): value is RuntimeCheckpointReplacement {
+  const r = value as RuntimeCheckpointReplacement | undefined;
+  const c = r?.coverage;
+  const digest = (s: unknown) => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
+  return !!c && Number.isSafeInteger(c.throughRawRecord) && c.throughRawRecord >= 0
+    && digest(c.sourceDigest) && digest(c.scopeHash) && Number.isSafeInteger(c.rendererVersion) && c.rendererVersion > 0
+    && Array.isArray(r!.messages) && Array.isArray(r!.messageDigests) && r!.messages.length === r!.messageDigests.length
+    && r!.messages.every((m, i) => m && ['user', 'assistant'].includes(m.role) && typeof m.content === 'string'
+      && r!.messageDigests[i] === promptTextDigest(stablePromptJson(m)))
+    && Array.isArray(r!.sourceRecordIds) && r!.sourceRecordIds.every((id, i, ids) => Number.isSafeInteger(id)
+      && id >= 0 && id < c.throughRawRecord && (i === 0 || id > ids[i - 1]));
+}
+
+/** Excerpt only the body; the call/result XML pair is indivisible. */
+export function boundRuntimeToolObservation(row: NativeRuntimeTurnRecord, head: number, tail: number): string {
+  const tool = row.tool!;
+  const body = tool.result.content;
+  const kept = Math.max(0, head) + Math.max(0, tail);
+  const excerpt = body.length > kept + 80
+    ? `${body.slice(0, Math.max(0, head))}\n[tool result middle omitted: ${body.length - kept} chars]\n${tail > 0 ? body.slice(-tail) : ''}` : body;
+  return renderRuntimeToolObservation({ id: tool.call_id ?? 'legacy', name: tool.name, arguments: tool.input }, { ...tool.result, content: excerpt });
+}

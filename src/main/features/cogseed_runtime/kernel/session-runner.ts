@@ -53,7 +53,13 @@ export function createRuntimeSessionRunner(deps: RuntimeSessionRunnerDeps): Runt
           },
         });
       } catch (error) {
-        if (!(error instanceof Error) || !['E_RUNTIME_HISTORY_AUTHORIZATION_REQUIRED', 'E_RUNTIME_CURRENT_RECEIPT_AUTHORIZATION_REQUIRED'].includes(error.message)) throw error;
+        if (!(error instanceof Error) || !['E_RUNTIME_HISTORY_AUTHORIZATION_REQUIRED', 'E_RUNTIME_CURRENT_RECEIPT_AUTHORIZATION_REQUIRED', 'E_RUNTIME_PROMPT_BUDGET'].includes(error.message)) throw error;
+        if (error.message === 'E_RUNTIME_PROMPT_BUDGET') {
+          yield { type: 'error', requestId: request.requestId, runtimeSessionId: request.runtimeSessionId,
+            error: 'Required prompt context and host receipts cannot fit the prompt budget. Task completion remains unverified.',
+            metadata: { code: 'E_RUNTIME_PROMPT_BUDGET', incomplete: true } };
+          return;
+        }
         const currentReceipt = error.message === 'E_RUNTIME_CURRENT_RECEIPT_AUTHORIZATION_REQUIRED';
         yield options.signal?.aborted
           ? { type: 'cancelled', requestId: request.requestId, runtimeSessionId: request.runtimeSessionId, metadata: { code: 'aborted' } }

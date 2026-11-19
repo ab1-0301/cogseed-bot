@@ -5,6 +5,9 @@
  */
 import { createHash } from 'node:crypto';
 import { canonicalizePath } from '../../../util/path-sandbox';
+import { renderRuntimePromptRecord, boundRuntimeToolObservation, type RuntimeCheckpointCoverage, type RuntimeCheckpointReplacement } from './prompt-transcript';
+import type { NativeRuntimeTurnRecord } from './session-store';
+import type { RuntimePromptMessage } from './model-adapter';
 import type { RuntimeKernelRequest } from './types';
 
 export const PROMPT_RENDERER_VERSION = 2;
@@ -20,6 +23,9 @@ export interface PromptCheckpoint {
   version: 1;
   rendererVersion: number;
   scopeHash: string;
+  checkpointEpoch: number;
+  coverage?: RuntimeCheckpointCoverage;
+  replacement?: RuntimeCheckpointReplacement;
   throughRecord: number;
   sourceDigest: string;
   summary: string;
@@ -57,6 +63,7 @@ export function buildPromptCheckpoint(input: {
   const throughRecord = records.length ? records[records.length - 1].record : 0;
   return {
     version: 1,
+    checkpointEpoch: 0,
     rendererVersion: input.rendererVersion ?? PROMPT_RENDERER_VERSION,
     scopeHash: input.scopeHash,
     throughRecord,
@@ -117,4 +124,83 @@ export function rawPromptSourceDigest(records: readonly unknown[]): string {
   const hash = createHash('sha256');
   for (const record of records) hash.update(stablePromptJson(record)).update('\n');
   return hash.digest('hex');
+}
+
+/** Character budget of the complete canonical payload, including definitions.
+ * The compatibility `message` string is not a second copy of the messages. */
+export function runtimePromptCost(system: string, tools: unknown, messages: readonly RuntimePromptMessage[]): number {
+  return system.length + JSON.stringify(tools ?? []).length + JSON.stringify(messages).length;
+}
+export interface PressureCheckpointInput {
+  rawRecords: readonly NativeRuntimeTurnRecord[];
+  records: readonly NativeRuntimeTurnRecord[];
+  rawIndices: readonly number[];
+  messages: readonly RuntimePromptMessage[];
+  scopeHash: string;
+  requestId: string;
+  system: string;
+  tools: unknown;
+  maxChars: number;
+  historyBudget: { maxChars: number; headChars: number; tailChars: number; keepRecent: number };
+}
+/** Mandatory facts come only from host records, never assistant conclusions.
+ * Full effect receipts preserve tokens/paths whose schemas are tool-owned.
+ * If these cannot fit we stop, rather than inventing successful completion. */
+function checkpointFact(row: NativeRuntimeTurnRecord, rawIndex: number): object | null {
+  const t = row.tool;
+  if (!t) return row.control?.kind === 'confirmation' ? { rawIndex, confirmation: (row.prompt_block?.message ?? renderRuntimePromptRecord(row))!.content } : null;
+  const r = t.result;
+  const effect = !['read_file', 'stat_file', 'search_files', 'grep_files', 'tool_result_search', 'tool_result_read_chunk', 'list_connector_tools', 'search_mate_kb', 'read_mate_kb', 'ontology_graph_read', 'office_read', 'browser_snapshot', 'cogseed_tasks'].includes(t.name);
+  if (!effect && !r.execution && !r.correction && !r.persistedOutput && !r.retrieval) return null;
+  return { rawIndex, callId: t.call_id ?? 'legacy', tool: t.name,
+    status: r.execution?.outcome ?? (r.isError ? 'error' : 'received'), isError: r.isError === true,
+    // Read execution and source provenance are independent: a successful
+    // chunk read may carry a failed, incomplete or unconfirmed source.
+    sourceStatus: r.retrieval?.sourceStatus ?? r.persistedOutput?.sourceStatus ?? 'unknown',
+    sourceIsError: r.retrieval?.sourceIsError ?? (r.isError === true),
+    sourceUnconfirmed: r.retrieval?.sourceUnconfirmed ?? (r.execution?.outcome === 'unknown'),
+    ...(r.execution ? { execution: r.execution } : {}),
+    ...(r.correction ? { correction: r.correction } : {}),
+    ...(r.persistedOutput ? { persistedOutput: r.persistedOutput } : {}),
+    ...(r.retrieval ? { retrieval: r.retrieval } : {}),
+    ...(effect ? { input: Object.fromEntries(Object.entries(t.input).filter(([key]) => !['content', 'text', 'body', 'patch', 'old_string', 'new_string'].includes(key))), receipt: r.content } : {}) };
+}
+
+/** Two deterministic stages: bound older observations, then advance a prefix
+ * checkpoint dropping old prose. The current explicit request is mandatory.
+ * Returns null below pressure, preserving every byte and the current epoch. */
+export function buildPressureCheckpoint(input: PressureCheckpointInput): RuntimeCheckpointReplacement | null {
+  const { historyBudget: b } = input;
+  const toolChars = input.messages.filter(m => m.content.includes('<runtime-tool-result ')).reduce((n, m) => n + m.content.length, 0);
+  // History maxChars is the established soft excerpt trigger; recent pairs
+  // and mandatory facts may exceed it. maxPromptContextChars is the hard cap.
+  const fits = (messages: readonly RuntimePromptMessage[]) => runtimePromptCost(input.system, input.tools, messages) <= input.maxChars;
+  if (runtimePromptCost(input.system, input.tools, input.messages) <= input.maxChars && (b.maxChars <= 0 || toolChars <= b.maxChars)) return null;
+  const tools = input.records.flatMap((r, i) => r.tool ? [i] : []);
+  const older = new Set(tools.slice(0, Math.max(0, tools.length - Math.max(0, b.keepRecent))));
+  const facts = input.records.flatMap((row, i) => { const fact = checkpointFact(row, input.rawIndices[i]); return fact ? [fact] : []; });
+  const factMessage: RuntimePromptMessage[] = facts.length ? [{ role: 'user', content: '## Runtime checkpoint facts (host receipts; completion is not inferred)\n' + stablePromptJson(facts) }] : [];
+  let messages = input.records.map((row, i) => row.tool && older.has(i)
+    ? { role: 'user' as const, content: boundRuntimeToolObservation(row, b.headChars, b.tailChars) }
+    : row.prompt_block?.message ?? renderRuntimePromptRecord(row)!);
+  const oldTexts = new Set(input.messages.map(m => m.content));
+  const newExcerpt = input.records.some((row, i) => row.tool && older.has(i)
+    && oldTexts.has((row.prompt_block?.message ?? renderRuntimePromptRecord(row)!).content)
+    && messages[i].content !== (row.prompt_block?.message ?? renderRuntimePromptRecord(row)!).content);
+  // A soft threshold alone never changes the view when no older body can shrink.
+  if (fits(input.messages) && !newExcerpt) return null;
+  // Facts are required even at the excerpt-only stage (unknown is not error).
+  messages = [...factMessage, ...messages];
+  if (!fits(messages)) {
+    const recent = new Set([...(b.keepRecent > 0 ? tools.slice(-b.keepRecent) : []), input.records.length - 1]);
+    const mandatory = (row: NativeRuntimeTurnRecord) => row.request_id === input.requestId && row.role === 'user';
+    const summary: RuntimePromptMessage = { role: 'user', content: '## Runtime history checkpoint\nOlder conversation omitted under pressure. Use host receipts for facts; task completion and approval remain unverified. Retrieve original text only through currently authorized tools.' };
+    messages = [summary, ...factMessage, ...input.records.flatMap((row, i) => mandatory(row) || recent.has(i) ? [messages[factMessage.length + i]] : [])];
+    // Recent observation pairs and the current user request remain intact.
+    // A hard-cap failure must stop before another dispatch.
+  }
+  if (!fits(messages)) throw new Error('E_RUNTIME_PROMPT_BUDGET');
+  const sourceRecordIds = [...new Set(input.records.flatMap((row, i) => [...(row.tool ? [input.rawIndices[i]] : []), ...(row.prompt_block?.sourceRecordIds ?? [])]))].sort((a, b) => a - b);
+  return { coverage: { throughRawRecord: input.rawRecords.length, sourceDigest: rawPromptSourceDigest(input.rawRecords), scopeHash: input.scopeHash, rendererVersion: PROMPT_RENDERER_VERSION }, messages,
+    messageDigests: messages.map(m => promptTextDigest(stablePromptJson(m))), sourceRecordIds };
 }
