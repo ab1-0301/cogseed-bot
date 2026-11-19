@@ -4,6 +4,7 @@
  * then only appended to; the digest proves which source records they cover.
  */
 import { createHash } from 'node:crypto';
+import * as path from 'node:path';
 import { canonicalizePath } from '../../../util/path-sandbox';
 import { renderRuntimePromptRecord, boundRuntimeToolObservation, type RuntimeCheckpointCoverage, type RuntimeCheckpointReplacement } from './prompt-transcript';
 import type { NativeRuntimeTurnRecord } from './session-store';
@@ -112,6 +113,9 @@ export function promptScopeHash(request: RuntimeKernelRequest): string {
     readOnlyRoots: roots(request.readOnlyRoots), writableRoots: roots(request.writableRoots),
     workspaceRoot: request.workspaceRoot ? canonicalizePath(request.workspaceRoot) : undefined,
     workingDir: request.workingDir ? canonicalizePath(request.workingDir) : undefined,
+    // Office resolves relative inputs lexically before filesystem access.
+    // Canonical cwd alone aliases symlink spellings with different parents.
+    workingDirLexical: request.workingDir ? path.resolve(request.workingDir) : undefined,
     toolPolicy: request.toolPolicy, capabilities: [...new Set(request.capabilities ?? [])].sort(),
     allowedSkillIds: [...new Set(request.allowedSkillIds ?? [])].sort(),
     skillVersionPins: [...(request.skillVersionPins ?? [])].sort((a, b) => stablePromptJson(a).localeCompare(stablePromptJson(b))),

@@ -6,10 +6,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import * as paths from '../../../../src/main/paths';
-import { createCogSeedOfficeAdapter } from '../../../../src/main/features/cogseed_backend/office-adapter';
+import { createCogSeedOfficeAdapter, resolveRuntimeOfficePath } from '../../../../src/main/features/cogseed_backend/office-adapter';
 import { authorizeRuntimeHistorySources, authorizeRuntimeResultSource } from '../../../../src/main/features/cogseed_backend/result-source-authorization';
 import { appendNativeSessionRecord, createNativeRuntimeSession, readNativeRuntimeSession, type NativeRuntimeTurnRecord } from '../../../../src/main/features/cogseed_runtime/kernel/session-store';
-import { promptScopeHash } from '../../../../src/main/features/cogseed_runtime/kernel/prompt-checkpoint';
+import { buildPromptCheckpoint, checkpointMatches, promptScopeHash, sourceDigest, stablePromptJson } from '../../../../src/main/features/cogseed_runtime/kernel/prompt-checkpoint';
 import { promptRecordDigest } from '../../../../src/main/features/cogseed_runtime/kernel/prompt-transcript';
 import { createRuntimeToolRunner } from '../../../../src/main/features/cogseed_runtime/kernel/tools/runner';
 import type { RuntimeKernelRequest } from '../../../../src/main/features/cogseed_runtime/kernel/types';
@@ -67,6 +67,108 @@ function runner(request: RuntimeKernelRequest, row: NativeRuntimeTurnRecord) {
 }
 
 describe('Office persisted-result source authorization', () => {
+  it.each(['../large.docx', './../large.docx', 'child/../../large.docx'])('rejects scope alias collision for input=%s', async raw => {
+    const realSub = path.join(workspace, 'real', 'sub');
+    fs.mkdirSync(realSub, { recursive: true });
+    const link = path.join(workspace, 'link'); fs.symlinkSync(realSub, link, 'junction');
+    const original = { ...req, workingDir: link };
+    const next = { ...req, requestId: 'req-next', workingDir: realSub };
+    const oldFile = resolveRuntimeOfficePath(raw, original)!;
+    const nextFile = resolveRuntimeOfficePath(raw, next)!;
+    expect(oldFile).not.toBe(nextFile);
+    fs.writeFileSync(oldFile, body);
+    fs.writeFileSync(nextFile, 'DIFFERENT_CURRENT_OFFICE_SOURCE');
+    expect(fs.realpathSync(original.workingDir)).toBe(fs.realpathSync(next.workingDir));
+    expect.soft(promptScopeHash(original)).not.toBe(promptScopeHash(next));
+    const runOfficeCli = vi.fn(async (args: string[]) => ({ code: 0, stdout: fs.readFileSync(args[1], 'utf8'), stderr: '' }));
+    const adapter = createCogSeedOfficeAdapter({ officeCliAvailable: () => true, runOfficeCli, closeOfficeFile: async () => {} });
+    const result = await adapter.run('office_read', { path: raw }, original);
+    expect(result.persistedOutput).toBeDefined();
+    expect(fs.readFileSync(result.persistedOutput!.path, 'utf8')).toBe(body);
+    const row: NativeRuntimeTurnRecord = { type: 'turn', role: 'tool', request_id: original.requestId,
+      created_at: 'fixture', prompt_scope_hash: promptScopeHash(original), content: result.content,
+      tool: { name: 'office_read', input: { path: raw }, result: structuredClone(result) } };
+    await appendNativeSessionRecord(uid, sid, row);
+    const rawFile = paths.cogseedRuntimeSessionFile(uid, sid), before = fs.readFileSync(rawFile, 'utf8');
+    // Parent segments are still legitimate under the unchanged lexical cwd;
+    // source identity, rather than a path-text blacklist, is the boundary.
+    expect(await authorizeRuntimeResultSource(uid, original, result.persistedOutput!.ref)).not.toBeNull();
+    expect.soft(await authorizeRuntimeResultSource(uid, next, result.persistedOutput!.ref)).toBeNull();
+    const read = await runner(next, row).run('tool_result_search', { ref: result.persistedOutput!.ref, query: marker });
+    expect.soft(read.content).toContain('E_RESULT_SOURCE_RECHECK_REQUIRED');
+    expect.soft(read.content).not.toContain(marker);
+    expect(runOfficeCli).toHaveBeenCalledExactlyOnceWith(['view', oldFile, 'text'], { cwd: path.dirname(oldFile) });
+    expect(fs.readFileSync(rawFile, 'utf8')).toBe(before);
+  });
+
+  it('keeps an ordinary alias cwd result readable when the lexical cwd is unchanged', async () => {
+    const realSub = path.join(workspace, 'real', 'sub'); fs.mkdirSync(realSub, { recursive: true });
+    fs.writeFileSync(path.join(realSub, 'large.docx'), 'synthetic fixture');
+    const link = path.join(workspace, 'link'); fs.symlinkSync(realSub, link, 'junction');
+    const original = { ...req, workingDir: link };
+    const h = await capture('large.docx', original);
+    await appendNativeSessionRecord(uid, sid, h.row);
+    const next = { ...original, requestId: 'req-next' };
+    expect(await authorizeRuntimeResultSource(uid, next, h.ref)).not.toBeNull();
+    expect((await runner(next, h.row).run('tool_result_search', { ref: h.ref, query: marker })).content).toContain(marker);
+    expect(h.runOfficeCli).toHaveBeenCalledTimes(1);
+  });
+
+  it('conservatively rejects an alias-to-real cwd switch even for a plain relative filename', async () => {
+    const realSub = path.join(workspace, 'real', 'sub'); fs.mkdirSync(realSub, { recursive: true });
+    fs.writeFileSync(path.join(realSub, 'large.docx'), 'synthetic fixture');
+    const link = path.join(workspace, 'link'); fs.symlinkSync(realSub, link, 'junction');
+    const original = { ...req, workingDir: link };
+    const h = await capture('large.docx', original);
+    await appendNativeSessionRecord(uid, sid, h.row);
+    const next = { ...req, requestId: 'req-next', workingDir: realSub };
+    expect.soft(promptScopeHash(original)).not.toBe(promptScopeHash(next));
+    expect.soft(await authorizeRuntimeResultSource(uid, next, h.ref)).toBeNull();
+    const read = await runner(next, h.row).run('tool_result_search', { ref: h.ref, query: marker });
+    expect.soft(read.content).toContain('E_RESULT_SOURCE_RECHECK_REQUIRED');
+    expect.soft(read.content).not.toContain(marker);
+    expect(h.runOfficeCli).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps equivalent lexical cwd spellings readable even when the raw cwd contains parent segments', async () => {
+    const realSub = path.join(workspace, 'real', 'sub'); fs.mkdirSync(realSub, { recursive: true });
+    const lexicalDir = path.join(workspace, 'dir'); fs.mkdirSync(lexicalDir);
+    fs.writeFileSync(path.join(lexicalDir, 'large.docx'), 'synthetic fixture');
+    const link = path.join(workspace, 'link'); fs.symlinkSync(realSub, link, 'junction');
+    // The owning resolver and fs.realpathSync both first normalize this cwd.
+    const original = { ...req, workingDir: link + path.sep + '..' + path.sep + 'dir' };
+    const next = { ...req, requestId: 'req-next', workingDir: lexicalDir };
+    expect(resolveRuntimeOfficePath('large.docx', original)).toBe(resolveRuntimeOfficePath('large.docx', next));
+    expect(promptScopeHash(original)).toBe(promptScopeHash(next));
+    const h = await capture('large.docx', original);
+    await appendNativeSessionRecord(uid, sid, h.row);
+    expect(await authorizeRuntimeResultSource(uid, next, h.ref)).not.toBeNull();
+    expect((await runner(next, h.row).run('tool_result_search', { ref: h.ref, query: marker })).content).toContain(marker);
+    expect(h.runOfficeCli).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a legacy canonical-only cwd hash and accepts the rebuilt lexical cwd checkpoint', async () => {
+    const h = await capture();
+    // Frozen pre-P2 wire shape. Fixture cwd/roots were realpathed at setup;
+    // this intentionally omits the new lexical identity, rather than mocking it.
+    const legacyHash = createHash('sha256').update(stablePromptJson({
+      userId: uid, runtimeSessionId: sid, readOnlyRoots: [workspace], writableRoots: [], workingDir: workspace,
+      toolPolicy: req.toolPolicy, capabilities: [], allowedSkillIds: [], skillVersionPins: [], attachments: [], contextFiles: [],
+    })).digest('hex');
+    h.row.prompt_scope_hash = legacyHash;
+    await appendNativeSessionRecord(uid, sid, h.row);
+    expect.soft(await authorizeRuntimeResultSource(uid, req, h.ref)).toBeNull();
+    const read = await runner(req, h.row).run('tool_result_search', { ref: h.ref, query: marker });
+    expect.soft(read.content).toContain('E_RESULT_SOURCE_RECHECK_REQUIRED');
+    const records = [{ record: 0, role: 'tool' as const, text: h.result.content }];
+    const old = buildPromptCheckpoint({ scopeHash: legacyHash, records });
+    const current = { scopeHash: promptScopeHash(req), sourceDigest: sourceDigest(records) };
+    expect.soft(checkpointMatches(old, current)).toBe(false);
+    const rebuilt = buildPromptCheckpoint({ scopeHash: current.scopeHash, records });
+    expect(checkpointMatches(rebuilt, current)).toBe(true);
+    expect(h.runOfficeCli).toHaveBeenCalledTimes(1);
+  });
+
   it.each([0, 1])('continues a same-scope relative Office result through search and chunk (CLI exit %s)', async code => {
     const h = await capture('large.docx', req, code);
     await appendNativeSessionRecord(uid, sid, h.row);
