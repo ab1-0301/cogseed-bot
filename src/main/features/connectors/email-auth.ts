@@ -143,12 +143,13 @@ export async function callEmail(uid: string, id: string, name: string, args: Rec
         await close(uid, id);
         if (!signal?.aborted) await registry.update(uid, id, cur => ({ ...cur, tools_cache: [],
           status: { kind: 'error', message: code, at: Date.now() }, updated_at: new Date().toISOString() }));
-      } finally {
+      } catch (cleanupError) {
         // Repair failure cannot turn a lost response into a confirmed error.
-        if (err instanceof ToolExecutionUnconfirmedError) {
-          err.message = code;
-          throw err;
-        }
+        if (!(err instanceof ToolExecutionUnconfirmedError)) throw cleanupError;
+      }
+      if (err instanceof ToolExecutionUnconfirmedError) {
+        err.message = code;
+        throw err;
       }
       throw new Error(code);
     }

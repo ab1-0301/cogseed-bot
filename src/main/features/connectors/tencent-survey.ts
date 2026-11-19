@@ -126,11 +126,12 @@ export async function callTencentSurvey(uid: string, name: string, args: Record<
         await close(uid);
         if (!signal?.aborted) await registry.update(uid, ID, cur => ({ ...cur, tools_cache: [],
           status: { kind: 'error', message: code, at: Date.now() }, updated_at: new Date().toISOString() }));
-      } finally {
-        if (err instanceof ToolExecutionUnconfirmedError) {
-          err.message = code;
-          throw err;
-        }
+      } catch (cleanupError) {
+        if (!(err instanceof ToolExecutionUnconfirmedError)) throw cleanupError;
+      }
+      if (err instanceof ToolExecutionUnconfirmedError) {
+        err.message = code;
+        throw err;
       }
       throw surveyError(code);
     }
