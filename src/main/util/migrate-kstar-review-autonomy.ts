@@ -37,7 +37,9 @@ export interface KstarReviewAutonomyStats {
 }
 
 function markerFile(uid: string): string {
-  return path.join(userLocalRoot(uid), '.migrations', MARKER);
+  // `.migrations` is the shared tag FILE used by synchronous boot migrations;
+  // keep this marker as a sibling JSON so async work never competes with it.
+  return path.join(userLocalRoot(uid), MARKER);
 }
 
 function episodeIdOf(raw: Record<string, unknown>): string {
