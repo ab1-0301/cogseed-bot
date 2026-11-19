@@ -446,10 +446,16 @@ it.each(['shutdown', 'eof'] as const)('real worker %s aborts active native execu
     child.stdin.write(`${JSON.stringify({ type: 'hello', protocol_version: COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION })}\n${JSON.stringify(request)}\n`);
     await vi.waitFor(() => { expect(fs.existsSync(receiptFile)).toBe(true); expect(JSON.parse(fs.readFileSync(receiptFile, 'utf8')).entered).toBe(true); }, { timeout: 15000 });
     if (mode === 'shutdown') child.stdin.write(`${JSON.stringify({ type: 'shutdown' })}\n`);
-    child.stdin.end();
-    await vi.waitFor(() => { expect(child.exitCode, stderr).toBe(0); }, { timeout: 15000 });
+    else child.stdin.end();
+    // Shutdown must terminate independently of EOF; an open parent pipe cannot
+    // rescue a worker that ignores the shutdown frame.
+    expect(child.stdin.writableEnded).toBe(mode === 'eof');
+    await vi.waitFor(() => { expect(child.exitCode, JSON.stringify({ stderr,
+      stdout, receipt: JSON.parse(fs.readFileSync(receiptFile, 'utf8')),
+      parentStdinEnded: child.stdin.writableEnded,
+    })).toBe(0); }, { timeout: 15000 });
     expect(await exited, stderr).toBe(0);
-    expect(JSON.parse(fs.readFileSync(receiptFile, 'utf8'))).toMatchObject({ entered: true, aborted: true, disposed: 1 });
+    expect(JSON.parse(fs.readFileSync(receiptFile, 'utf8'))).toMatchObject({ entered: true, aborted: true, disposed: 1, workerReturned: true });
     expect(JSON.parse(fs.readFileSync(receiptFile, 'utf8')).pid).not.toBe(process.pid);
     const frames = stdout.trim().split('\n').map(line => JSON.parse(line));
     expect(frames.every(frame => ['hello', 'event', 'error', 'result'].includes(frame.type))).toBe(true);

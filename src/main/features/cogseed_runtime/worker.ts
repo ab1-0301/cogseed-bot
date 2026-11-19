@@ -114,5 +114,7 @@ export async function runRuntimeWorker(executor?: RuntimeExecutor): Promise<void
     for (const controller of controllers.values()) controller.abort();
     selectedExecutor.dispose?.();
     hostToolClient.rejectAll(new Error('CogSeed Runtime worker stopped'));
+    rl.close();
+    process.stdin.pause();
   }
 }

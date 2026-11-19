@@ -9,8 +9,11 @@ import { createRuntimeSessionRunner } from '../../../../../../src/main/features/
 import type { RuntimeModelProvider } from '../../../../../../src/main/features/cogseed_runtime/kernel/model-adapter';
 
 const receiptFile = process.argv[2];
-let entered = false, aborted = false, disposed = 0;
-const receipt = () => fs.writeFileSync(receiptFile, JSON.stringify({ pid: process.pid, entered, aborted, disposed }));
+let entered = false, aborted = false, disposed = 0, workerReturned = false;
+const receipt = () => fs.writeFileSync(receiptFile, JSON.stringify({ pid: process.pid, entered, aborted, disposed, workerReturned,
+  stdinFlowing: process.stdin.readableFlowing, stdinPaused: process.stdin.isPaused(),
+  activeResources: process.getActiveResourcesInfo(),
+}));
 const provider: RuntimeModelProvider = Object.assign(async function* (input) {
   entered = true; receipt(); // separate file handshake; stdout is protocol only
   await new Promise<void>(resolve => {
@@ -23,4 +26,4 @@ const executor = createNativeRuntimeExecutor({ modelAdapter: createRuntimeModelA
   toolRunnerFactory: () => ({ catalog: [], run: async () => { throw new Error('Lifecycle fixture must not execute tools'); } }),
   kernelFactory: deps => createRuntimeSessionRunner(deps),
 });
-runRuntimeWorker(executor).catch(error => { process.stderr.write(`${error.stack || error}\n`); process.exitCode = 1; });
+runRuntimeWorker(executor).then(() => { workerReturned = true; receipt(); }).catch(error => { process.stderr.write(`${error.stack || error}\n`); process.exitCode = 1; });
