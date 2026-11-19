@@ -124,6 +124,12 @@ it('auto-promotes a task-time skill patch and confirms the review as automatic',
  expect(await reviews.readKstarReview(UID, f.episode.id)).toMatchObject({
   reviewStatus: 'confirmed', reviewState: 'confirmed', inferenceMethod: 'auto',
  });
+ const target = result.targets[0];
+ if (target.kind !== 'skill') throw new Error('skill target expected');
+ const proposal = (await import('../../../../src/main/features/skill_evolution/service'))
+  .readSkillEvolutionProposal(UID, skillId, target.proposalId)!;
+ expect(proposal).toMatchObject({ promotionMode: 'kstar', regression: 'watching' });
+ expect(proposal.watchUntil).toEqual(expect.any(String));
 });
 
 it('auto-creates a task-time new skill and confirms the review as automatic', async () => {

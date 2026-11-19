@@ -708,6 +708,21 @@ async function runNightlyEvolutionPass(
       record.reason = !settings.enabled ? 'background_learning_disabled' : 'catchup_disabled';
       return await finalizeNightlyRun(userId, context, record, { maintenance, pendingRemaining });
     }
+    const { expireStaleReviewConfirmations } = await import('./review-service');
+    const expiredReviews = await expireStaleReviewConfirmations(userId, new Date(cutoff).toISOString(), 100);
+    if (expiredReviews) log.info('kstar stale review confirmations expired', { userId, count: expiredReviews });
+    try {
+      const { sweepOntologyObservations } = await import('./evolution-ontology-observation');
+      await sweepOntologyObservations(userId, now.getTime());
+    } catch (error) {
+      log.warn('kstar ontology observation sweep degraded', { userId, error: (error as Error).message });
+    }
+    try {
+      const { sweepSkillObservations } = await import('./evolution-skill-observation');
+      await sweepSkillObservations(userId, now.getTime());
+    } catch (error) {
+      log.warn('kstar skill observation sweep degraded', { userId, error: (error as Error).message });
+    }
     const requirements = (await listKstarRequirements(userId)).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     const pending: Array<{ requirement: KstarRequirementRecord; attempts: number }> = [];
     for (let requirement of requirements) {
@@ -839,6 +854,7 @@ async function runNightlyEvolutionPass(
     })).catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
     let done = evolutionBase;
     const draftAllowance = { remaining: 5 };
+    let appliedBudget = 5;
     if (!context.abortRequested) {
       for (const requirement of candidates) {
         if (context.abortRequested) {
@@ -866,6 +882,11 @@ async function runNightlyEvolutionPass(
         context.processed++;
         record = { ...record, items: [...record.items, item] };
         await persistRecord();
+        appliedBudget -= item.targets.filter((target) => target.status === 'applied').length;
+        if (appliedBudget <= 0) {
+          record.reason ||= 'auto_apply_cap';
+          break;
+        }
         done += 1;
         await writeRuntime(userId, runtimeRecord(userId, context, { running: true, total: context.total, done, phase: 'evolution' }))
           .catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));

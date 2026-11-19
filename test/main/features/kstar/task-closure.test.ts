@@ -771,7 +771,7 @@ describe('KSTAR task closure', () => {
 
 
 
-  it('persists an inferred review and marks the run reviewed WITHOUT precipitating (task-loop boundary owns precipitation)', async () => {
+  it('auto-settles a review and marks the run reviewed WITHOUT precipitating (task-loop boundary owns precipitation)', async () => {
     const closure = await import('../../../../src/main/features/kstar/task-closure');
     const inferred = async (_userId: string, builtEpisode: any) => ({
       review: {
@@ -798,9 +798,10 @@ describe('KSTAR task closure', () => {
     });
 
     expect(result.review).toMatchObject({
-      reviewState: 'inferred', inferenceMethod: 'deterministic', needsConfirmation: false,
+      reviewState: 'confirmed', reviewStatus: 'confirmed', inferenceMethod: 'auto', needsConfirmation: false,
       outcome: 'better_than_expected', deltaR: 0.3,
     });
+    expect(result.review.confirmedAt).toEqual(expect.any(String));
     expect(result.candidates).toEqual([]);
     // Review-only closure: no assets are precipitated at run level — the
     // WHOLE-TASK loop boundary (finish/abandon/switch) owns precipitation.
@@ -976,7 +977,8 @@ describe('KSTAR task closure', () => {
       ],
       inferReview: fallbackInfer,
     });
-    expect(result.review.inferenceMethod).toBe('deterministic');
+    expect(result.review.inferenceMethod).toBe('auto');
+    expect(result.review.reviewStatus).toBe('confirmed');
     expect(result.review.deltaR).toBe(-0.4);
   });
 

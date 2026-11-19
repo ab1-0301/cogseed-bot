@@ -480,7 +480,7 @@ export interface RecallOntologyKstarBinding {
 /** Individual confirmation uses the existing pool mutex and source checks;
  * candidate completion and all T/R/A changes are one authoritative commit. */
 export async function confirmRecallOntologyCandidate(userId: string, candidateId: string,
-  options: { riskAcknowledged?: boolean; actor?: 'user' | 'system'; signal?: AbortSignal; kstar?: RecallOntologyKstarBinding } = {}): Promise<RecallOntologyCandidateConfirmation> {
+  options: { riskAcknowledged?: boolean; actor?: 'user' | 'system'; signal?: AbortSignal; kstar?: RecallOntologyKstarBinding; allowStructural?: boolean } = {}): Promise<RecallOntologyCandidateConfirmation> {
   if (options.actor === 'system' && !options.kstar) {
     throw new Error('automatic ontology confirmation requires a bound task-time evolution source');
   }
@@ -488,7 +488,7 @@ export async function confirmRecallOntologyCandidate(userId: string, candidateId
 }
 
 async function confirmRecallOntologyCandidateWithGrant(userId: string, candidateId: string,
-  options: { riskAcknowledged?: boolean; actor?: 'user' | 'system'; kstar?: RecallOntologyKstarBinding }): Promise<RecallOntologyCandidateConfirmation> {
+  options: { riskAcknowledged?: boolean; actor?: 'user' | 'system'; kstar?: RecallOntologyKstarBinding; allowStructural?: boolean }): Promise<RecallOntologyCandidateConfirmation> {
   return withRecallCandidatePromotionLock(userId, async () => {
     let saved: RecallCandidateRecord | undefined;
     const preliminary = await readRecallCandidate(userId, candidateId);
@@ -569,7 +569,7 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
           moduleIds: [], recordIds: [], ontologyRevision: candidate.ontologyFormation!.baselineRevision,
           committedAt: now }, cooldownUntil: undefined, failureCode: undefined, failureMessage: undefined, failedAt: undefined, updatedAt: now };
       return saved;
-    }), options.actor === 'system' ? 'system' : 'user');
+    }), options.actor === 'system' ? 'system' : 'user', { allowStructural: options.allowStructural === true });
     if (!saved?.ontologyHandoff) throw new Error('ontology confirmation did not commit');
     const candidate = await readRecallCandidate(userId, candidateId);
     await stampDraftCard('applied');

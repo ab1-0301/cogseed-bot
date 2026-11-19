@@ -435,7 +435,8 @@ export async function withOntologyFormationPromotion<T>(userId: string, input: O
 /** Commit an ontology-only group in the same authoritative draft as its
  * candidate's terminal state. No ability asset or second transaction is made. */
 export async function withOntologyOnlyFormation<T>(userId: string, input: OntologyFormationPlan,
-  work: () => Promise<T>, actor: 'user' | 'system' = 'user'): Promise<T> {
+  work: () => Promise<T>, actor: 'user' | 'system' = 'user',
+  options: { allowStructural?: boolean } = {}): Promise<T> {
   const plan = normalizeOntologyFormationPlan(userId, input.candidateId, input)!;
   if (plan.blockedReasons.length || !plan.actions.length || plan.refs.some(ref => ref.sharedBody))
     throw new OntologyError('formation_blocked', 'ontology-only proposal requires a complete independent plan', { reasons: plan.blockedReasons });
@@ -446,7 +447,9 @@ export async function withOntologyOnlyFormation<T>(userId: string, input: Ontolo
     const expectedRevision = confirmationRevision(userId, plan, current);
     for (const action of plan.actions) {
       const record = action.intent === 'create' ? undefined : current.records[action.recordId];
-      if (actor === 'system' && ['module', 'definition', 'reference'].includes(action.intent === 'create' ? String(action.record.kind) : record?.kind))
+      const structuralKind = action.intent === 'create' ? String(action.record.kind) : String(record?.kind || '');
+      if (actor === 'system' && ['module', 'definition', 'reference'].includes(structuralKind)
+        && (structuralKind === 'reference' || options.allowStructural !== true))
         throw new OntologyError('t_review_required', 'ontology structure requires user confirmation');
       if (record?.kind === 'rule' && record.source.refs?.some(ref => ref.kind === 'asset'))
         throw new OntologyError('shared_body_owner_conflict', 'bound rule changes require their cognition in the same group');
@@ -543,6 +546,17 @@ Each action needs sourceLabel (a concise source-grounded reason). create require
 update requires recordId, expectedVersion, patch; use it for rules/scope, never overwrite assertions. Correct an erroneous assertion with intent:'correct', recordId,expectedVersion,object or subjectId. A real dated change uses intent:'change' with these fields and effectiveFrom after the prior start (if known) and before the prior end (if known). change/correct use object/subjectId at the ACTION top level, never inside patch: {"intent":"change","recordId":"existing-assertion-id","expectedVersion":1,"effectiveFrom":"source-supported-date","sourceLabel":"source-grounded change reason","object":{"kind":"literal","valueType":"text","value":"complete new fact"}}. Current refs can use the old assertion id; the host redirects them to the exact generated successor. If change time is unknown, retain uncertainty and request review. Never invent a date from extraction time.
 CanonicalRef = {moduleId,recordId,versionPolicy:'current'|'pinned',targetVersion? (required only for pinned),sharedBody?:true}. sharedBody:true is ONLY for a rule record reference. Assertion/entity/definition/module references MUST OMIT sharedBody; an A assertion is source-attributed evidence with explicit validity/history, not an independently editable copy of the R guidance body. Every proposed rule representing this cognition MUST resolve to the EXACT COMPLETE judgment and a current sharedBody:true ref. Use requirementSource:'cognition_body' to reference that one body; without an explicit selector, missing text cannot be guessed or filled. Its text, sources and future versions are shared with the cognition. Update existing cognition and its bound rule together; do not create a second contradictory body. Preferences preserve applicable conditions rather than become global obligations. T changes require manual confirmation; A/R changes still require complete source support and no conflict. Cross-module identities require explicit reference records {kind:'reference',moduleId,targetModuleId,targetRecordId?,versionPolicy:'current'|'pinned',targetVersion?} rather than copying identities. A scope update must retain applicable still-valid scope and show before/after via versioned update actions. Output proposals only; do not claim saved or executed effects.
 `;
+
+/** Flat proposal grammar for callers whose parser accepts the bare proposal
+ *  object (reason/evidence/actions/refs/identityEvidence) instead of the
+ *  proposalVersion envelope. Derived from the shared grammar so action and
+ *  scope rules stay single-sourced. */
+export const ontologyFormationFlatGrammar = ontologyFormationGrammar
+  .replaceAll('ontologyChanges', 'proposal')
+  .replace(
+    'Omit when no justified ontology change or reference exists. An empty actions array is allowed for existing refs. Reason and evidence are required.',
+    'If no justified ontology change or reference exists, return {"skip":true}. An empty actions array is allowed for existing refs. Reason and evidence are required.',
+  );
 
 /** Production comparisons obey the same current source admission as task use. */
 export async function buildSourceQualifiedOntologyFormationContext(userId: string, doc: OntologyDocument,

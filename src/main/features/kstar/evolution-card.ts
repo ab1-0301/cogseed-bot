@@ -49,6 +49,23 @@ export type KstarEvolutionTargetStatus =
   | 'failed'
   | 'rolled_back';
 
+export type KstarOntologyObservationStatus = 'watching' | 'healthy' | 'rolled_back' | 'rollback_blocked';
+
+/** Applied-change watch record: the system verifies effects and undoes the
+ *  original forward command when confirmed outcomes turn worse. */
+export interface KstarEvolutionOntologyObservation {
+  status: KstarOntologyObservationStatus;
+  since: string;
+  until: string;
+  commandId: string;
+  recordIds: string[];
+  recordVersions: Record<string, number>;
+  baselineRevision: number;
+  appliedRevision?: number;
+  checkedAt?: string;
+  failureCode?: string;
+}
+
 export interface KstarEvolutionOntologyTarget {
   kind: 'ontology';
   candidateId: string;
@@ -62,6 +79,7 @@ export interface KstarEvolutionOntologyTarget {
   failureCode?: string;
   /** 校验失败的具体字段/原因；旧卡片缺省。 */
   failureDetails?: Array<{ code: string; message?: string }>;
+  observation?: KstarEvolutionOntologyObservation;
 }
 
 export interface KstarEvolutionSkillTarget {

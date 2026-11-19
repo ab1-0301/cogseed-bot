@@ -15,7 +15,7 @@ import { captureKstarFormationSource, kstarFormationCaptureKey } from '../recall
 import {
   bindOntologyFormationPlan,
   buildOntologyFormationContext,
-  ontologyFormationPromptContract,
+  ontologyFormationFlatGrammar,
   parseOntologyFormationProposal,
   validateOntologyFormationScope,
 } from '../recall/ontology-formation';
@@ -72,13 +72,17 @@ function evidenceLabels(review: KstarReviewRecord, episode: KstarEpisodeRecord):
   ])];
 }
 
-function systemPrompt(): string {
+/** The parser accepts the flat proposal object, never the proposalVersion
+ *  envelope. Keep this prompt and the schema single-sourced so the model is
+ *  not asked for keys the strict parser will reject. */
+export function buildOntologyEvolutionSystemPrompt(): string {
   return [
     'You draft one bounded ontology formation proposal from a KSTAR retrospective.',
-    'Return ONLY strict JSON: {"reason":"...","evidence":["..."],"actions":[...],"refs":[...],"identityEvidence":[]}.',
+    'This is an ontology-only proposal, not a cognition body: the cognition/judgment requirements below do not apply.',
+    'Return ONLY the proposal object itself as strict JSON: {"reason":"...","evidence":["..."],"actions":[...],"refs":[...],"identityEvidence":[]}.',
     'Use only supplied evidence labels. Do not invent IDs, sources, facts or people. If the lesson does not justify an ontology change, return {"skip":true}.',
-    'This is an ontology-only proposal: never use sharedBody or requirementSource:"cognition_body".',
-    ontologyFormationPromptContract,
+    'Never use sharedBody or requirementSource:"cognition_body" in an ontology-only proposal.',
+    ontologyFormationFlatGrammar,
   ].join('\n\n');
 }
 
@@ -138,7 +142,7 @@ export async function evolveOntologyFromReview(
   try {
     assertActive();
     raw = parseJson(await runModel({
-      systemPrompt: systemPrompt(),
+      systemPrompt: buildOntologyEvolutionSystemPrompt(),
       message: JSON.stringify({
         taskGoal: source.episode.t.userGoal,
         review: {
@@ -238,6 +242,7 @@ export async function evolveOntologyFromReview(
     try {
       const applied = await confirmRecallOntologyCandidate(userId, candidate.id, {
         actor: 'system',
+        allowStructural: true,
         kstar: { cardId: input.card.id, requirementId: input.card.requirementId, attempt: input.attempt, commandId: boundPlan.commandId },
         ...(options.signal ? { signal: options.signal } : {}),
       });

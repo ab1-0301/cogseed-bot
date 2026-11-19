@@ -250,7 +250,7 @@ describe('KSTAR nightly evolution chain', () => {
     const f = await seedKstarFormation();
     const reviews = await import('../../../../src/main/features/kstar/review-service');
     await reviews.saveKstarReviewRecord(UID, { ...f.review, needsConfirmation: true,
-      reviewState: 'needs_confirmation', reviewStatus: 'pending' });
+      reviewState: 'needs_confirmation', reviewStatus: 'pending', updatedAt: new Date().toISOString() });
     expect(await reviews.readKstarReview(UID, f.episode.id)).toMatchObject({ needsConfirmation: true, reviewState: 'needs_confirmation' });
     const waitingCard = f.card;
     expect(await (await import('../../../../src/main/features/kstar/evolution-evaluate')).isEvolutionAwaitingReviewConfirmation(UID, waitingCard), JSON.stringify({ waitingCard, review: await reviews.readKstarReview(UID, f.episode.id) })).toBe(true);

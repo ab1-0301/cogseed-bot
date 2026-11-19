@@ -1,6 +1,7 @@
 /** 本体提交与读取复用认知主档、transition → document锁和坏档拒写。
  * 读取直接复用 store 缓存中 normalize 已校验的 ontology；同版本对象共享，调用方只读。 */
 import { createHash, randomUUID } from 'node:crypto';
+import { safeId } from '../../../storage';
 import { withCognitionTransition } from '../../cognition_bridge';
 import { cognitionStorePath, applyCognitionDeltas, loadCognitionStoreSync, assertCognitionCommitActive, archiveCognitionOntologyHistory } from '../../cognition_kernel/store';
 import { corruptRecordFor } from '../../../util/corrupt-guard';
@@ -79,6 +80,55 @@ export async function commitOntologyCommand(userId: string, input: unknown, sour
   }
   if (!result.duplicate) notifyCognitionWrite(userId, 'ontology', 'update');
   return { receipt: result.receipt, duplicate: result.duplicate };
+}
+
+/** Bounded system rollback for one committed forward command. Each record is
+ *  reverted through its own undo command; verification of history, later edits
+ *  and references stays inside applyOntologyCommand. Failures are reported,
+ *  never retried here. */
+export async function revertOntologyCommand(
+  userId: string,
+  input: { commandId: string; recordIds: readonly string[] },
+): Promise<{
+  rolledBack: string[];
+  blocked: Array<{ recordId: string; code: string; message?: string }>;
+}> {
+  if (!safeId(userId) || typeof input.commandId !== 'string' || !input.commandId.trim()
+    || !Array.isArray(input.recordIds) || !input.recordIds.length || input.recordIds.length > 50)
+    throw new OntologyError('invalid_input', 'invalid ontology revert input');
+  const recordIds = [...new Set(input.recordIds)].filter((id) => safeId(id));
+  if (!recordIds.length) throw new OntologyError('invalid_input', 'ontology revert has no eligible records');
+  const rolledBack: string[] = [];
+  const blocked: Array<{ recordId: string; code: string; message?: string }> = [];
+  for (const recordId of recordIds) {
+    try {
+      const doc = readOntologyDocument(userId);
+      const record = doc.records[recordId];
+      if (!record) throw new OntologyError('invalid_reference', 'revert target is unavailable');
+      const commandId = 'undo-kstar-' + createHash('sha256')
+        .update(`${userId}:${input.commandId}:${recordId}`).digest('hex').slice(0, 32);
+      await commitOntologyCommand(userId, {
+        commandId,
+        expectedRevision: doc.revision,
+        actions: [{
+          intent: 'undo_command',
+          recordId,
+          expectedVersion: record.version,
+          originalCommandId: input.commandId,
+          sourceLabel: 'KSTAR observation rollback',
+        }],
+      });
+      rolledBack.push(recordId);
+    } catch (error) {
+      const code = error instanceof OntologyError ? error.code : 'rollback_failed';
+      blocked.push({
+        recordId,
+        code,
+        ...(error instanceof Error ? { message: error.message.slice(0, 300) } : {}),
+      });
+    }
+  }
+  return { rolledBack, blocked };
 }
 
 /** Strict memory stores have no entry-count cap. Clear may therefore require

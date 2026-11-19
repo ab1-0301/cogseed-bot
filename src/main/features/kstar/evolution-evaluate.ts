@@ -51,23 +51,52 @@ export interface RunKstarEvolutionOptions {
   draftAllowance?: { remaining: number };
 }
 
-function targetFromResult(result: OntologyEvolutionResult): KstarEvolutionOntologyTarget {
+const ONTOLOGY_OBSERVATION_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+async function targetFromResult(userId: string, result: OntologyEvolutionResult): Promise<KstarEvolutionOntologyTarget> {
   const status: KstarEvolutionOntologyTarget['status'] = result.status === 'applied' ? 'applied'
     : result.status === 'awaiting_confirmation' ? 'awaiting_confirmation'
       : result.status === 'blocked' ? 'rejected'
         : 'failed';
+  const recordIds = result.recordIds || [];
+  let recordVersions: Record<string, number> = {};
+  if (status === 'applied' && recordIds.length) {
+    try {
+      const { readOntologyDocument } = await import('../cognition/ontology/service');
+      const doc = readOntologyDocument(userId);
+      recordVersions = Object.fromEntries(recordIds
+        .map((id) => [id, doc.records[id]?.version] as const)
+        .filter((entry): entry is [string, number] => typeof entry[1] === 'number'));
+    } catch {
+      recordVersions = {};
+    }
+  }
+  const now = Date.now();
   return {
     kind: 'ontology',
     candidateId: result.candidateId || '',
     commandId: result.commandId || '',
     baselineRevision: result.baselineRevision || 0,
     ...(result.appliedRevision !== undefined ? { appliedRevision: result.appliedRevision } : {}),
-    recordIds: result.recordIds || [],
+    recordIds,
     box: result.requiresTReview ? 'structural' : 'content',
     autoApply: result.status === 'applied',
     status,
     ...(['blocked', 'failed'].includes(result.status) && result.reason ? { failureCode: result.reason } : {}),
     ...(result.blockedDetails?.length ? { failureDetails: result.blockedDetails } : {}),
+    ...(status === 'applied' && result.commandId && recordIds.length ? {
+      observation: {
+        status: 'watching' as const,
+        since: new Date(now).toISOString(),
+        until: new Date(now + ONTOLOGY_OBSERVATION_DAYS * DAY_MS).toISOString(),
+        commandId: result.commandId,
+        recordIds: [...recordIds],
+        recordVersions,
+        baselineRevision: result.baselineRevision || 0,
+        ...(result.appliedRevision !== undefined ? { appliedRevision: result.appliedRevision } : {}),
+      },
+    } : {}),
   };
 }
 
@@ -199,7 +228,7 @@ export async function reconcileEvolutionReceipts(userId: string, card: KstarEvol
   if (kind === 'ontology') {
     const receipt = await evolveOntologyFromReview(userId, { card, ...pair, attempt: card.attempts.length + 1 });
     if (!['applied', 'awaiting_confirmation'].includes(receipt.status)) return card;
-    targets = [...card.targets.filter(t => t.kind !== 'ontology'), targetFromResult(receipt)]; status = cardStatus(receipt);
+    targets = [...card.targets.filter(t => t.kind !== 'ontology'), await targetFromResult(userId, receipt)]; status = cardStatus(receipt);
   } else if (kind === 'skill') {
     const known = card.targets.filter((t): t is import('./evolution-card').KstarEvolutionSkillTarget => t.kind === 'skill').map(t => t.skillId);
     const receipt = await reconcileSkillsFromReview(userId, { card, ...pair }, { ...options,
@@ -312,7 +341,7 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
     // targets keep their owning rollback/receipt checks and authorization rules.
     if (selected.pair && reviewEvolutionTarget(selected.pair.review) === 'ontology'
       && await backgroundModelHeldReason(userId, options.runModel)) return card;
-    if (selected.drafting && approvalMode === 'manual') {
+    if (selected.drafting) {
       if (options.draftAllowance && options.draftAllowance.remaining <= 0) return card;
       const reserved = await reserveDraft(userId, {
         reviewId: selected.pair!.review.id,
@@ -394,7 +423,7 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
         ...(selected.drafting ? { draftPendingReviewConfirmation: true as const } : {}) }, { runModel, signal: options.signal, approvalMode,
         ...(effectEvidence ? { effectEvidence } : {}) });
       const reason = result.reason === 'externally_authorized_model_dispatch_required' ? held || result.reason : result.reason || result.status;
-      const targets: KstarEvolutionTarget[] = result.candidateId ? [targetFromResult(result)] : [];
+      const targets: KstarEvolutionTarget[] = result.candidateId ? [await targetFromResult(userId, result)] : [];
       const evaluated = ['applied', 'awaiting_confirmation'].includes(result.status)
         || result.status === 'skipped' && !['model_unavailable'].includes(reason);
       return finish(cardStatus(result), attemptOutcome(result),

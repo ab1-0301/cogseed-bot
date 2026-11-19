@@ -142,7 +142,8 @@ it('native finishClosure default retains terminal facts and conservative review 
   events: [{ type: 'result', request_id: 'native-request', runtime_session_id: 'mruntime-no-budget', status: 'completed', text: 'A report was produced.' }],
   createdAt: new Date().toISOString() });
  expect(result.episode.r.finalText).toBe('A report was produced.');
- expect(result.review.inferenceMethod).toBe('unknown'); expect(result.review.reason).toContain('background_model_allowance_missing');
+ expect(result.review.inferenceMethod).toBe('auto'); expect(result.review.reviewStatus).toBe('skipped');
+ expect(result.review.reason).toContain('background_model_allowance_missing');
  expect(provider.build).not.toHaveBeenCalled(); expect(result.candidates).toEqual([]);
 });
 

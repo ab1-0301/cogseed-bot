@@ -2,11 +2,11 @@ import { nowIso, safeId } from '../../storage';
 import { createLogger } from '../../logger';
 import { normalizeCognitionSourceRefs } from '../recall/source-service';
 import { readKstarEpisode } from './episode-store';
-import { inferKstarReview, type KstarReviewInferenceResult } from './review-inference';
+import { inferKstarReview } from './review-inference';
 import { collectTaskSkillUsage } from './skill-usage';
 import { readWorldModelForecast } from '../recall/world-model';
 import { readKstarRequirement, replaceKstarRequirement } from './requirement-store';
-import type { KstarOutcome } from './types';
+import type { KstarOutcome, KstarReviewRecord } from './types';
 import {
   KSTAR_PRM_WEIGHTS,
   type KstarAfterActionReview,
@@ -18,6 +18,9 @@ import {
 export interface CloseKstarRequirementInput {
   requirementId: string;
   userFeedback?: { verdict: 'met' | 'partial' | 'not_met' | 'skip'; text?: string };
+  /** 系统已结案的复盘：直接作为完成证据构造 PRM，避免二次推理，
+   *  也不会被记成 user_feedback。 */
+  settledReview?: KstarReviewRecord;
 }
 
 const log = createLogger('kstar.requirement-closure');
@@ -67,7 +70,11 @@ function scoresForOutcome(outcome: KstarOutcome): KstarPrmScores {
   return { accuracy: 0.5, completeness: 0.5, usefulness: 0.5, clarity: 0.5 };
 }
 
-function prmFromInferredReview(requirement: KstarRequirementRecord, result: KstarReviewInferenceResult): KstarRequirementPrmReview {
+type PrmReviewSource = Pick<KstarReviewRecord, 'outcome' | 'deltaR' | 'deltaA' | 'attribution' | 'reason' | 'confidence'>
+  & { evidenceRefs: unknown[] }
+  & Partial<Pick<KstarReviewRecord, 'expectedResult' | 'actualResult' | 'actionDelta' | 'resultDelta'>>;
+
+function prmFromInferredReview(requirement: KstarRequirementRecord, result: { review: PrmReviewSource }): KstarRequirementPrmReview {
   const review = result.review;
   const scores = scoresForOutcome(review.outcome);
   return {
@@ -96,7 +103,12 @@ async function latestRequirementEpisode(userId: string, requirement: KstarRequir
     .at(-1);
 }
 
-async function prmFromCompletionEvidence(userId: string, requirement: KstarRequirementRecord): Promise<KstarRequirementPrmReview | null> {
+async function prmFromCompletionEvidence(
+  userId: string,
+  requirement: KstarRequirementRecord,
+  settledReview?: KstarReviewRecord,
+): Promise<KstarRequirementPrmReview | null> {
+  if (settledReview) return prmFromInferredReview(requirement, { review: settledReview });
   const episode = await latestRequirementEpisode(userId, requirement);
   if (!episode) return null;
   const forecast = requirement.forecastId
@@ -228,7 +240,7 @@ export async function closeKstarRequirement(
   ) return requirement;
   const prmReview = input.userFeedback
     ? prmFromFeedback(requirement, input)
-    : (await prmFromCompletionEvidence(userId, requirement)) || prmFromFeedback(requirement, input);
+    : (await prmFromCompletionEvidence(userId, requirement, input.settledReview)) || prmFromFeedback(requirement, input);
   const closed: KstarRequirementRecord = {
     ...requirement,
     status: 'closed',

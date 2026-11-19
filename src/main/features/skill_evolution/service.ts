@@ -85,6 +85,8 @@ export interface SkillEvolutionProposal {
   promotedManifestHash?: string;
   promotionMode?: 'kstar' | 'human';
   regression?: 'watching' | 'healthy' | 'rolled_back';
+  promotedAt?: string;
+  watchUntil?: string;
   /** 晋升前用例检查结果；旧提案缺省。 */
   eval?: SkillEvalResult;
   createdAt: string;
@@ -512,6 +514,18 @@ export function readSkillEvolutionProposal(userId: string, skillId: string, prop
   return readJson<SkillEvolutionProposal>(path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json'));
 }
 
+/** Observation-window close-out for an unchanged promoted version. */
+export async function markSkillObservationHealthy(userId: string, skillId: string, proposalId: string): Promise<boolean> {
+  if (!safeId(userId) || !safeId(skillId) || !safeId(proposalId)) return false;
+  const file = path.join(evolutionRoot(userId, skillId), proposalId, 'proposal.json');
+  return fileEditLock(file).runExclusive(async () => {
+    const proposal = readJson<SkillEvolutionProposal>(file);
+    if (!proposal || proposal.schemaVersion !== 1 || proposal.regression !== 'watching') return false;
+    writeJson(file, { ...proposal, regression: 'healthy', updatedAt: new Date().toISOString() });
+    return true;
+  });
+}
+
 /** 列出某技能（或该用户全部自建技能）的进化提案，最近的在前。
  *  读口只读，不触发任何评估或写入。 */
 export function listSkillEvolutionProposals(
@@ -722,7 +736,11 @@ async function finishPromotion(userId: string, prepared: EvolutionPreparation, p
     promotedVersion: record.version, promotedRevisionId: record.revisionId, promotedManifestHash: record.manifestHash,
     ...(evalResult ? { eval: evalResult } : {}),
     promotionMode: prepared.source.kind === 'manual' ? 'human' : 'kstar',
-    ...(prepared.source.kind === 'kstar' ? { regression: 'watching' } : {}), updatedAt: new Date().toISOString() });
+    ...(prepared.source.kind === 'kstar' ? {
+      regression: 'watching',
+      promotedAt: record.at,
+      watchUntil: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+    } : {}), updatedAt: new Date().toISOString() });
   await writeReviewDecision(userId, { targetRef: `skill_evolution:${skillId}:${proposalId}`, decisionType: 'accept',
     decision: 'promote_skill_evolution',
     actor: readJson<Record<string, unknown>>(path.join(root, 'confirmation.json'))?.confirmedVia === 'kstar-auto' ? 'system' : 'user',
