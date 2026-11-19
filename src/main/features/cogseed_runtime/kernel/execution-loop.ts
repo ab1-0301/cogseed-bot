@@ -686,20 +686,15 @@ export async function* runRuntimeExecutionLoop(
       }
       const frozen = await freezePriorTranscript(current);
       messages = frozen.messages;
-      const replacement = buildPressureCheckpoint({ rawRecords: rawRows,
+      const pressure = buildPressureCheckpoint({ rawRecords: rawRows,
         records: current.replayRecords, rawIndices: current.replayRawIndices, messages,
         scopeHash, requestId: request.requestId, system: prompt.system, tools: requestTools,
         maxChars: deps.maxPromptContextChars ?? DEFAULT_RUNTIME_KERNEL_CONFIG.maxPromptContextChars,
-        historyBudget });
-      if (replacement) {
+        historyBudget, previousCoverage: current.replacement?.coverage, previousLosses: epochState.losses });
+      if (pressure) {
+        const { replacement, losses: pressureLosses } = pressure;
         // A single durable control carries both the loss epoch and replacement.
         // Do not modify first snapshots or switch the sent view before append.
-        const retained = new Set(replacement.messages.map(m => m.content));
-        const pressureLosses = current.replayRawIndices.flatMap((rawIndex, i) => {
-          const row = current.replayRecords[i];
-          const original = row.prompt_block?.message ?? renderRuntimePromptRecord(row);
-          return original && !retained.has(original.content) ? [{ rawIndex, retainedChars: 0 }] : [];
-        });
         projectionReceipt = { rendererVersion: PROMPT_RENDERER_VERSION, throughRawRecord: current.rawCursor,
           omittedRawIndices: current.omittedRawIndices, invalidatedRawIndices: current.invalidatedRawIndices };
         const reason = replacement.messages.some(m => m.content.startsWith('## Runtime history checkpoint')) ? 'pressure_checkpoint' : 'prune';

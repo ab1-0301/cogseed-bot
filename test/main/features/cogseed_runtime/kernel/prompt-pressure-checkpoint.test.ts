@@ -312,3 +312,80 @@ it('preserves source failure and unconfirmed provenance separately from successf
  await fs.rm(path.join(root, 'prompt-projections'), { recursive: true, force: true });
  expect((await view()).messages).toEqual([...payloads[0].messages!, { role: 'assistant', content: 'ok' }]);
 });
+
+it('quality P1 quarantines unproven generated tail after a no-tool prefix rewrite and cache-deleted restarts', async () => {
+ await seed([row('assistant', 'OLD_PROSE'.repeat(5000))]);
+ const payloads: RuntimeModelRequest[] = [];
+ const secret = 'PRIVATE_ENVELOPE_WITHOUT_TOOL';
+ const first = deps(payloads, {
+  contextAssembler: () => ({ textSections: [{ id: 'private', text: secret }], fileRefs: [], diagnostics: { inputContextCount: 1, inputAttachmentCount: 0, truncated: false } }),
+  modelAdapter: { async *stream(input) { payloads.push(structuredClone(input)); yield { type: 'delta', text: `Assistant repeats ${secret}` }; yield { type: 'done' }; } },
+ });
+ expect((await collect(createRuntimeSessionRunner(first).run(req('private-envelope')))).at(-1)?.type).toBe('result');
+ const original = await rows();
+ const coverage = restorePromptEpoch(original).replacement!.coverage;
+ const tailIndex = original.findIndex(r => r.role === 'assistant' && r.request_id === req('private-envelope').requestId);
+ expect(tailIndex).toBeGreaterThanOrEqual(coverage.throughRawRecord);
+ expect(original[tailIndex].prompt_block!.sourceRecordIds).toEqual([]);
+ expect(original.some(r => r.tool)).toBe(false);
+ expect(JSON.stringify(payloads[0].messages)).toContain(secret);
+ const file = path.join(root, 'raw.jsonl');
+ const lines = (await fs.readFile(file, 'utf8')).trimEnd().split('\n');
+ const changed = JSON.parse(lines[1]); changed.created_at = 'rewritten-prefix'; lines[1] = JSON.stringify(changed);
+ await fs.writeFile(file, lines.join('\n') + '\n');
+ const rewritten = await fs.readFile(file, 'utf8');
+ const recovered: RuntimeModelRequest[] = [];
+ await fs.rm(path.join(root, 'prompt-projections'), { recursive: true, force: true });
+ expect((await collect(createRuntimeSessionRunner(deps(recovered)).run(req('repair')))).at(-1)?.type).toBe('result');
+ expect(JSON.stringify(recovered[0].messages)).not.toContain(secret);
+ const repaired = restorePromptEpoch(await rows());
+ expect(repaired.invalid).toBe(false);
+ expect(repaired.projection!.invalidatedRawIndices).toContain(tailIndex);
+ expect(recovered[0].messages!.some(m => m.content === req('private-envelope').task)).toBe(true);
+ const epoch = repaired.epoch;
+ await fs.rm(path.join(root, 'prompt-projections'), { recursive: true, force: true });
+ expect((await collect(createRuntimeSessionRunner(deps(recovered)).run(req('repair-reload')))).at(-1)?.type).toBe('result');
+ expect(JSON.stringify(recovered[1].messages)).not.toContain(secret);
+ expect(restorePromptEpoch(await rows()).epoch).toBe(epoch);
+ expect((await fs.readFile(file, 'utf8')).startsWith(rewritten)).toBe(true);
+ expect((await rows())[tailIndex].content).toContain(secret); // raw evidence remains
+});
+
+it('quality P2 keeps identical observations at different raw coordinates stable through real retries and reader dedup', async () => {
+ const { createHash } = await import('node:crypto');
+ const { createRuntimeResultTools } = await import('../../../../../src/main/features/cogseed_runtime/kernel/tools/result-tools');
+ const body = 'HEAD'.repeat(400) + 'IDENTICAL_MIDDLE' + 'TAIL'.repeat(600);
+ const ref = 'read_file.' + 'b'.repeat(64);
+ const sourceVersion = createHash('sha256').update(body).digest('hex');
+ const authority = { sourceVersion, sourceStatus: 'complete' as const, sourceIsError: false, sourceUnconfirmed: false };
+ await fs.writeFile(path.join(root, ref + '.txt'), body);
+ const reader = createRuntimeResultTools({ toolResultsDir: root, authorize: async () => authority });
+ const duplicate = tool('same-call', body, { result: { content: body, persistedOutput: { ref, sourceVersion, sourceStatus: 'complete', path: path.join(root, ref + '.txt'), size: body.length } } });
+ await seed([duplicate, structuredClone(duplicate)]);
+ const payloads: RuntimeModelRequest[] = [], epochs: number[] = [];
+ const reads: Awaited<ReturnType<typeof reader.run>>[] = [];
+ const base = deps(payloads, { maxModelRetries: 2, toolHistoryBudget: { maxChars: 600, headChars: 64, tailChars: 32, keepRecent: 1 } });
+ base.modelAdapter = { async *stream(input) {
+  payloads.push(structuredClone(input));
+  const state = restorePromptEpoch(await rows()); epochs.push(state.epoch);
+  reader.beginModelStep({ epoch: state.epoch, evidence: [{ ref, ...authority }], restoredReads: [] });
+  reads.push(await reader.run('tool_result_read_chunk', { ref, cursor: 0, maxTokens: 256 }));
+  if (payloads.length < 3) yield { type: 'error', code: 'provider_network', message: 'offline retry without history append' };
+  else yield { type: 'delta', text: 'done' };
+  yield { type: 'done' };
+ } };
+ expect((await collect(createRuntimeSessionRunner(base).run(req('identical-retry')))).at(-1)?.type).toBe('result');
+ expect(payloads).toHaveLength(3);
+ expect(payloads[1].messages).toEqual(payloads[0].messages);
+ expect(payloads[2].messages).toEqual(payloads[0].messages);
+ expect(epochs).toEqual([1, 1, 1]);
+ expect(reads[0].retrieval?.epoch).toBe(1);
+ for (const read of reads.slice(1)) {
+  expect(read.isError).toBe(true); expect(read.content).toContain('E_RESULT_CHUNK_ALREADY_READ'); expect(read.retrieval).toBeUndefined();
+ }
+ const raw = await rows();
+ expect(raw.filter(r => r.projection_control)).toHaveLength(1);
+ expect(restorePromptEpoch(raw).losses.some(loss => loss.rawIndex === 0)).toBe(true);
+ expect(restorePromptEpoch(raw).losses.some(loss => loss.rawIndex === 1)).toBe(false);
+ expect(raw.filter(r => r.tool).map(r => r.tool)).toEqual([duplicate.tool, duplicate.tool]);
+});

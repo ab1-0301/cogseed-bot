@@ -225,7 +225,13 @@ export async function preparePriorTranscript(
   const invalidated = new Set(epoch.projection?.invalidatedRawIndices ?? []);
   if (epoch.invalid) {
     const covered = Math.max(0, ...rawRecords.map(r => r.projection_control?.replacement?.coverage.throughRawRecord ?? 0));
-    rawRecords.slice(0, covered).forEach((r, i) => { if (r.role !== 'system') invalidated.add(i); });
+    // Tool-only dependencies cannot prove that a later reply/control did not
+    // quote a covered user envelope. Quarantine the whole pre-recovery view,
+    // including its generated tail. New rows appended after recovery are not
+    // tainted; user records below still keep their safe explicit-text fallback.
+    if (covered > 0) rawRecords.forEach((r, i) => {
+      if (r.role !== 'system' || isRuntimePromptControl(r.control)) invalidated.add(i);
+    });
   }
   const records: NativeRuntimeTurnRecord[] = [];
   const rawIndices: number[] = [];

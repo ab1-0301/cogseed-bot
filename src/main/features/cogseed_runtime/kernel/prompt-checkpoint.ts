@@ -8,6 +8,7 @@ import { canonicalizePath } from '../../../util/path-sandbox';
 import { renderRuntimePromptRecord, boundRuntimeToolObservation, type RuntimeCheckpointCoverage, type RuntimeCheckpointReplacement } from './prompt-transcript';
 import type { NativeRuntimeTurnRecord } from './session-store';
 import type { RuntimePromptMessage } from './model-adapter';
+import type { ProjectionLoss } from './prompt-epoch';
 import type { RuntimeKernelRequest } from './types';
 
 export const PROMPT_RENDERER_VERSION = 2;
@@ -141,6 +142,8 @@ export interface PressureCheckpointInput {
   system: string;
   tools: unknown;
   maxChars: number;
+  previousCoverage?: RuntimeCheckpointCoverage;
+  previousLosses?: readonly ProjectionLoss[];
   historyBudget: { maxChars: number; headChars: number; tailChars: number; keepRecent: number };
 }
 /** Mandatory facts come only from host records, never assistant conclusions.
@@ -169,7 +172,7 @@ function checkpointFact(row: NativeRuntimeTurnRecord, rawIndex: number): object 
 /** Two deterministic stages: bound older observations, then advance a prefix
  * checkpoint dropping old prose. The current explicit request is mandatory.
  * Returns null below pressure, preserving every byte and the current epoch. */
-export function buildPressureCheckpoint(input: PressureCheckpointInput): RuntimeCheckpointReplacement | null {
+export function buildPressureCheckpoint(input: PressureCheckpointInput): { replacement: RuntimeCheckpointReplacement; losses: ProjectionLoss[] } | null {
   const { historyBudget: b } = input;
   const toolChars = input.messages.filter(m => m.content.includes('<runtime-tool-result ')).reduce((n, m) => n + m.content.length, 0);
   // History maxChars is the established soft excerpt trigger; recent pairs
@@ -180,13 +183,18 @@ export function buildPressureCheckpoint(input: PressureCheckpointInput): Runtime
   const older = new Set(tools.slice(0, Math.max(0, tools.length - Math.max(0, b.keepRecent))));
   const facts = input.records.flatMap((row, i) => { const fact = checkpointFact(row, input.rawIndices[i]); return fact ? [fact] : []; });
   const factMessage: RuntimePromptMessage[] = facts.length ? [{ role: 'user', content: '## Runtime checkpoint facts (host receipts; completion is not inferred)\n' + stablePromptJson(facts) }] : [];
-  let messages = input.records.map((row, i) => row.tool && older.has(i)
+  const originals = input.records.map(row => row.prompt_block?.message ?? renderRuntimePromptRecord(row)!);
+  const projected = input.records.map((row, i) => row.tool && older.has(i)
     ? { role: 'user' as const, content: boundRuntimeToolObservation(row, b.headChars, b.tailChars) }
-    : row.prompt_block?.message ?? renderRuntimePromptRecord(row)!);
-  const oldTexts = new Set(input.messages.map(m => m.content));
+    : originals[i]);
+  // Loss receipts identify raw coordinates, never text equality: two native
+  // observations may have the exact same call id, arguments and result bytes.
+  const previousLosses = new Set(input.previousCoverage ? (input.previousLosses ?? [])
+    .filter(loss => loss.rawIndex < input.previousCoverage!.throughRawRecord).map(loss => loss.rawIndex) : []);
   const newExcerpt = input.records.some((row, i) => row.tool && older.has(i)
-    && oldTexts.has((row.prompt_block?.message ?? renderRuntimePromptRecord(row)!).content)
-    && messages[i].content !== (row.prompt_block?.message ?? renderRuntimePromptRecord(row)!).content);
+    && !previousLosses.has(input.rawIndices[i]) && projected[i].content !== originals[i].content);
+  let retainedIndices = new Set(input.records.map((_row, i) => i));
+  let messages: RuntimePromptMessage[] = projected;
   // A soft threshold alone never changes the view when no older body can shrink.
   if (fits(input.messages) && !newExcerpt) return null;
   // Facts are required even at the excerpt-only stage (unknown is not error).
@@ -195,12 +203,19 @@ export function buildPressureCheckpoint(input: PressureCheckpointInput): Runtime
     const recent = new Set([...(b.keepRecent > 0 ? tools.slice(-b.keepRecent) : []), input.records.length - 1]);
     const mandatory = (row: NativeRuntimeTurnRecord) => row.request_id === input.requestId && row.role === 'user';
     const summary: RuntimePromptMessage = { role: 'user', content: '## Runtime history checkpoint\nOlder conversation omitted under pressure. Use host receipts for facts; task completion and approval remain unverified. Retrieve original text only through currently authorized tools.' };
-    messages = [summary, ...factMessage, ...input.records.flatMap((row, i) => mandatory(row) || recent.has(i) ? [messages[factMessage.length + i]] : [])];
+    retainedIndices = new Set(input.records.flatMap((row, i) => mandatory(row) || recent.has(i) ? [i] : []));
+    messages = [summary, ...factMessage, ...projected.filter((_message, i) => retainedIndices.has(i))];
     // Recent observation pairs and the current user request remain intact.
     // A hard-cap failure must stop before another dispatch.
   }
   if (!fits(messages)) throw new Error('E_RUNTIME_PROMPT_BUDGET');
+  // Also covers legacy controls without coordinate loss receipts: a retry
+  // proposing identical canonical messages must not advance the read epoch.
+  if (stablePromptJson(messages) === stablePromptJson(input.messages)) return null;
+  const losses = input.rawIndices.flatMap((rawIndex, i) => !retainedIndices.has(i)
+    ? [{ rawIndex, retainedChars: 0 }] : projected[i].content !== originals[i].content
+      ? [{ rawIndex, retainedChars: projected[i].content.length }] : []);
   const sourceRecordIds = [...new Set(input.records.flatMap((row, i) => [...(row.tool ? [input.rawIndices[i]] : []), ...(row.prompt_block?.sourceRecordIds ?? [])]))].sort((a, b) => a - b);
-  return { coverage: { throughRawRecord: input.rawRecords.length, sourceDigest: rawPromptSourceDigest(input.rawRecords), scopeHash: input.scopeHash, rendererVersion: PROMPT_RENDERER_VERSION }, messages,
-    messageDigests: messages.map(m => promptTextDigest(stablePromptJson(m))), sourceRecordIds };
+  return { losses, replacement: { coverage: { throughRawRecord: input.rawRecords.length, sourceDigest: rawPromptSourceDigest(input.rawRecords), scopeHash: input.scopeHash, rendererVersion: PROMPT_RENDERER_VERSION }, messages,
+    messageDigests: messages.map(m => promptTextDigest(stablePromptJson(m))), sourceRecordIds } };
 }
