@@ -16,9 +16,12 @@ import { COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION, type RuntimeEventEnvelope, type
 
 export function serializedRuntime(input: {
   provider: RuntimeModelProvider;
+  /** B5 exercises default context/memory loaders and the production assembler. */
+  productionAssembly?: boolean;
   host: RuntimeHostToolHandler;
   maxInlineTokens?: number;
   toolHistoryBudget?: RuntimeExecutionLoopDeps['toolHistoryBudget'];
+  maxPromptContextChars?: number;
 }) {
   const pendingRuns: Promise<void>[] = [];
   const service = createRuntimeWorkerService({
@@ -43,9 +46,10 @@ export function serializedRuntime(input: {
         // No KB/context/model work unrelated to this collection is requested.
         kernelFactory: deps => createRuntimeSessionRunner({ ...deps,
           ...(input.toolHistoryBudget ? { toolHistoryBudget: input.toolHistoryBudget } : {}),
-          contextAssembler: () => ({ textSections: [], fileRefs: [], diagnostics: {
+          ...(input.maxPromptContextChars === undefined ? {} : { maxPromptContextChars: input.maxPromptContextChars }),
+          ...(input.productionAssembly ? {} : { contextAssembler: () => ({ textSections: [], fileRefs: [], diagnostics: {
             inputContextCount: 0, inputAttachmentCount: 0, truncated: false,
-          } }), memoryProvider: () => '',
+          } }), memoryProvider: () => '' }),
         }),
       });
       const child = Object.assign(emitter, { stdin, stdout, stderr, killed: false,

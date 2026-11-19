@@ -332,8 +332,21 @@ describe('A4 real result retrieval delivery', () => {
       expect(child.status, child.stderr || child.stdout).toBe(0);
       const receipt = JSON.parse(fs.readFileSync(receiptFile, 'utf8'));
       expect(receipt.pid).not.toBe(process.pid);
+      expect(receipt.hostCallNames.length).toBe(receipt.hostCalls);
+      expect(receipt.hostCallNames.every((name: string) => ['runtime_history_sources_authorize', 'runtime_result_source_authorize'].includes(name))).toBe(true);
       const events: RuntimeEventEnvelope[] = receipt.events;
-      expect(terminal(events)?.status).toBe('completed'); // response-finished only
+      if (allowed) {
+        expect(terminal(events)?.status).toBe('completed'); // response-finished only
+        expect(receipt.modelCalls).toBe(2);
+      } else {
+        // B2: a denied current receipt cannot be omitted and followed by a
+        // model round. Keep fail-closed completion semantics after revocation.
+        expect(terminal(events)).toMatchObject({ type: 'error', status: 'failed',
+          metadata: { code: 'runtime_current_receipt_authorization_required' } });
+        expect(receipt.modelCalls).toBe(1);
+        expect(events.some(event => event.type === 'result')).toBe(false);
+        expect(JSON.stringify(events)).not.toContain('offline commit');
+      }
       const observed = events.find(event => event.metadata?.kernel_event === 'tool_result')!;
       if (allowed) {
         expect(receipt.hostCalls).toBeGreaterThan(0);
@@ -342,9 +355,10 @@ describe('A4 real result retrieval delivery', () => {
         expect(chunk.body).toBe(stored.slice(cursor, chunk.end));
         expect(chunk.sourceStatus).toBe('complete');
       } else {
-        // Current-scope history projection removes admission before the
-        // host recheck. Do not invent a host call or widen it for this test.
-        expect(receipt.hostCalls).toBe(0);
+        // B2 checks history through the host. Admission still fails before
+        // any source-byte recheck; count the two host surfaces separately.
+        expect(receipt.hostCallNames).toContain('runtime_history_sources_authorize');
+        expect(receipt.hostCallNames).not.toContain('runtime_result_source_authorize');
         expect(observed.metadata?.isError).toBe(true);
         expect(observed.text).toContain('E_RESULT_REF_SCOPE');
         expect(observed.text).not.toContain('<tool-result-chunk');

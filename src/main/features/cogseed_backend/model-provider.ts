@@ -221,7 +221,7 @@ export function createCogSeedOpenAICompatibleProvider(
     }, { protocol: 'openai-completions', system: payload.messages.filter(m => m.role === 'system'), messages: payload.messages.filter(m => m.role !== 'system'), textChars: messages.map(m => m.content.length) });
     if (submitted.diagnostic) yield { type: 'request_diagnostic', diagnostic: submitted.diagnostic };
     const outcome = await submitted.result;
-    if (!outcome.ok) throw outcome.error;
+    if (outcome.ok === false) throw outcome.error;
     const response = outcome.response;
     if (!response.ok) {
       throw providerHttpError(response.status, await response.text().catch(() => ''), profile.apiKey);
@@ -293,7 +293,7 @@ export function createCogSeedAnthropicProvider(
       throw new Error('CogSeed Anthropic provider requires an anthropic-protocol profile');
     }
     const isOAuth = String(profile.apiKey || '').startsWith('sk-ant-oat');
-    const payload = {
+    const payload: { system?: unknown; messages: typeof messages } & Record<string, unknown> = {
       model: profile.model,
       stream: true,
       max_tokens: input.maxOutputTokens ?? profile.maxOutputTokens ?? 8192,
@@ -333,7 +333,7 @@ export function createCogSeedAnthropicProvider(
     }, { protocol: 'anthropic', system: payload.system, messages: payload.messages, textChars: messages.map(m => m.content.length) });
     if (submitted.diagnostic) yield { type: 'request_diagnostic', diagnostic: submitted.diagnostic };
     const outcome = await submitted.result;
-    if (!outcome.ok) throw outcome.error;
+    if (outcome.ok === false) throw outcome.error;
     const response = outcome.response;
     if (!response.ok) {
       throw providerHttpError(response.status, await response.text().catch(() => ''), profile.apiKey);
@@ -495,7 +495,7 @@ export function createCogSeedGeminiProvider(
     }, { protocol: 'gemini', system: payload.systemInstruction, messages: payload.contents, textChars: payload.contents.map(m => m.parts.reduce((n, p) => n + p.text.length, 0)) });
     if (submitted.diagnostic) yield { type: 'request_diagnostic', diagnostic: submitted.diagnostic };
     const outcome = await submitted.result;
-    if (!outcome.ok) throw outcome.error;
+    if (outcome.ok === false) throw outcome.error;
     const response = outcome.response;
     if (!response.ok) {
       throw providerHttpError(response.status, await response.text().catch(() => ''), profile.apiKey);
@@ -611,7 +611,7 @@ export function createCogSeedOpenAIResponsesProvider(
     }, { protocol: 'openai-responses', system: payload.instructions, messages: payload.input, textChars: payload.input.map(m => m.content.length) });
     if (submitted.diagnostic) yield { type: 'request_diagnostic', diagnostic: submitted.diagnostic };
     const outcome = await submitted.result;
-    if (!outcome.ok) throw outcome.error;
+    if (outcome.ok === false) throw outcome.error;
     const response = outcome.response;
     if (!response.ok) {
       throw providerHttpError(response.status, await response.text().catch(() => ''), profile.apiKey);

@@ -13,9 +13,10 @@ async function main() {
     request: RuntimeRunRequest; ref: string; cursor: number;
   };
   let round = 0, hostCalls = 0;
+  const hostCallNames: string[] = [];
   const router = createCogSeedHostToolRouter();
   const runtime = serializedRuntime({
-    host: async (call, context) => { hostCalls++; return router.handle(call, context); },
+    host: async (call, context) => { hostCalls++; hostCallNames.push(call.name); return router.handle(call, context); },
     provider: async function* () {
       if (round++ === 0) yield { type: 'tool_call', call: { id: 'resume', name: 'tool_result_read_chunk',
         arguments: { ref: config.ref, cursor: config.cursor, maxTokens: 1000 } } };
@@ -24,7 +25,7 @@ async function main() {
   });
   try {
     const events = await runtime.run(config.request);
-    fs.writeFileSync(receiptFile, JSON.stringify({ pid: process.pid, hostCalls, events }));
+    fs.writeFileSync(receiptFile, JSON.stringify({ pid: process.pid, hostCalls, modelCalls: round, hostCallNames, events }));
   } finally { await runtime.shutdown(); }
 }
 main().catch(error => { process.stderr.write(`${error.stack || error}\n`); process.exitCode = 1; });
