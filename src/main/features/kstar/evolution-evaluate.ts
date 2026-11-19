@@ -28,6 +28,7 @@ import {
 } from './evolution-card';
 import { evolveOntologyFromReview, type OntologyEvolutionResult } from './evolution-ontology';
 import { reconcileSkillsFromReview, evolveSkillsFromReview } from './evolution-skill';
+import { evolutionApprovalMode, isAutoEvolutionTrigger } from './evolution-approval';
 import type { KstarEpisodeRecord, KstarReviewRecord } from './types';
 
 const log = createLogger('kstar.evolution-evaluate');
@@ -247,9 +248,11 @@ export async function runEvolutionModel<T>(signal: AbortSignal | undefined, work
 export async function evaluateKstarEvolution(userId: string, requirementId: string,
   options: RunKstarEvolutionOptions = {}): Promise<KstarEvolutionCardRecord | null> {
   if (!safeId(userId) || !safeId(requirementId)) throw new Error('invalid kstar evolution reference');
+  const trigger = options.trigger || 'manual';
+  const approvalMode = evolutionApprovalMode(trigger);
   const cardId = evolutionCardId(requirementId);
   return fileEditLock(`${kstarRecordPath(userId, 'evolution-cards', cardId)}.evaluate`).runExclusive(async () => {
-    let card = await notifyRequirementSettled(userId, requirementId, options.trigger || 'manual');
+    let card = await notifyRequirementSettled(userId, requirementId, trigger);
     if (!card) return null;
     card = await reconcileEvolutionReceipts(userId, card, options);
     if (!isEvolutionPending(card)) return card;
@@ -273,7 +276,7 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
     // targets keep their owning rollback/receipt checks and authorization rules.
     if (selected.pair && reviewEvolutionTarget(selected.pair.review) === 'ontology'
       && await backgroundModelHeldReason(userId, options.runModel)) return card;
-    if (selected.drafting) {
+    if (selected.drafting && approvalMode === 'manual') {
       if (options.draftAllowance && options.draftAllowance.remaining <= 0) return card;
       const reserved = await reserveDraft(userId, {
         reviewId: selected.pair!.review.id,
@@ -305,11 +308,11 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
         : targets.some(t => t.kind === 'ontology' && t.box === 'structural') ? 'structural'
           : targets.some(t => t.kind === 'ontology') ? 'content' : card!.riskClass;
       const cancelled = options.signal?.aborted || reasons.includes('cancelled');
-      const attempts: KstarEvolutionAttempt[] = [...card!.attempts, { attempt: attemptNumber, trigger: options.trigger || 'manual',
+      const attempts: KstarEvolutionAttempt[] = [...card!.attempts, { attempt: attemptNumber, trigger,
         at: checkpoint.at, fingerprint, reviewIds: pair ? [pair.review.id] : [], episodeIds: pair ? [pair.episode.id] : [],
         outcome: cancelled ? 'cancelled' : outcome, reasons: cancelled ? ['cancelled'] : reasons, targets }];
       const exhausted = attempts.filter(a => a.fingerprint === fingerprint).length >= 3;
-      return replaceEvolutionCard(userId, { ...card!, status: cancelled ? 'failed' : status, riskClass, targets, attempts,
+      return replaceEvolutionCard(userId, { ...card!, status: cancelled ? 'failed' : status, riskClass, targets, attempts, approvalMode,
         ...(evaluated && !cancelled ? { evaluatedFingerprint: fingerprint, evaluatedInputFingerprint: card!.currentInputFingerprint } : {}),
         checkpoint: { ...checkpoint, ...(card!.currentInputFingerprint ? { inputFingerprint: card!.currentInputFingerprint } : {}), state: evaluated && !cancelled ? 'complete' : exhausted ? 'retry_exhausted' : cancelled ? 'cancelled' : 'retryable', reason: reasons[0] } });
     };
@@ -334,7 +337,7 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
           return runEvolutionModel(options.signal, () => options.runModel!(input));
         } : undefined;
       if (target === 'skill') {
-        const result = await evolveSkillsFromReview(userId, { card, ...pair }, { ...options, runModel, signal: options.signal });
+        const result = await evolveSkillsFromReview(userId, { card, ...pair }, { ...options, runModel, signal: options.signal, approvalMode });
         const allowanceHeld = result.reasons.includes('background_model_allowance_missing');
         const hasReceipts = result.targets.some(row => ['applied', 'rolled_back', 'awaiting_confirmation', 'skipped'].includes(row.status));
         // One target's fee hold does not pause another verified proposal's user action.
@@ -349,7 +352,7 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
           reasons, result.targets, evaluated, pair);
       }
       const result = await evolveOntologyFromReview(userId, { card, attempt: attemptNumber, expectedFingerprint: fingerprint, ...pair,
-        ...(selected.drafting ? { draftPendingReviewConfirmation: true as const } : {}) }, { runModel, signal: options.signal });
+        ...(selected.drafting ? { draftPendingReviewConfirmation: true as const } : {}) }, { runModel, signal: options.signal, approvalMode });
       const reason = result.reason === 'externally_authorized_model_dispatch_required' ? held || result.reason : result.reason || result.status;
       const targets: KstarEvolutionTarget[] = result.candidateId ? [targetFromResult(result)] : [];
       const evaluated = ['applied', 'awaiting_confirmation'].includes(result.status)
@@ -370,7 +373,17 @@ export async function runKstarEvolutionForRequirement(userId: string, requiremen
 
 /** Terminal delivery stays detached; every background trigger uses the same admission/cancellation owner. */
 export function scheduleKstarEvolution(userId: string, requirementId: string, trigger: KstarEvolutionTrigger): void {
-  void runKstarEvolutionForRequirement(userId, requirementId, { trigger }).catch(() => {
+  void (async () => {
+    let options: RunKstarEvolutionOptions = { trigger };
+    if (isAutoEvolutionTrigger(trigger)) {
+      // Task-time evolution uses the configured background model grant; the
+      // nightly draft toggle never gates it, and a missing model yields held.
+      const { createNightlyRunOptions } = await import('./nightly-authorization');
+      const granted = await createNightlyRunOptions(userId).catch(() => ({} as Awaited<ReturnType<typeof createNightlyRunOptions>>));
+      if (granted.runModel) options = { ...options, runModel: granted.runModel, evalModel: granted.runModel };
+    }
+    return runKstarEvolutionForRequirement(userId, requirementId, options);
+  })().catch(() => {
     log.warn('kstar evolution evaluation deferred', { userId, requirementId });
   });
 }

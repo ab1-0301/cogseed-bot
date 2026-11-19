@@ -568,21 +568,34 @@
   // 时汇总提示一次。不做定时轮询。
   let nightlyWasRunning = false;
   let nightlyLastRunId = '';
+  function announceNightlyRun(run) {
+    const c = run.counts || {};
+    const empty = String(run.status || '') === 'completed'
+      && !(Number(c.conversations) > 0) && !(Number(c.candidates) > 0) && !(Number(c.failed) > 0);
+    if (empty) {
+      NS.toast(T('cognition.nightly_done_empty_toast', '夜间整理完成：本轮没有新的会话可检查，也没有形成新建议。'), 'success');
+      return;
+    }
+    NS.toast(T('cognition.nightly_done_toast', '夜间整理完成：查看 {conversations} 场对话，形成 {candidates} 条建议，巡检发现 {findings} 项，{awaiting} 条待确认。', {
+      conversations: String(Number(c.conversations) || 0),
+      candidates: String(Number(c.candidates) || 0),
+      findings: String(Number(c.findings) || 0),
+      awaiting: String(Number(c.awaiting) || 0),
+    }), Number(c.failed) > 0 ? 'warning' : 'success');
+  }
   function syncNightlyState() {
     const running = Boolean(S.nightly?.runtime?.running);
-    if (nightlyWasRunning && !running && S.nightly?.lastRun) {
-      const run = S.nightly.lastRun;
-      if (run.runId !== nightlyLastRunId) {
-        nightlyLastRunId = run.runId;
-        const c = run.counts || {};
-        NS.toast(T('cognition.nightly_done_toast', '夜间整理完成：查看 {conversations} 场对话，形成 {candidates} 条建议，巡检发现 {findings} 项，{awaiting} 条待确认。', {
-          conversations: String(Number(c.conversations) || 0),
-          candidates: String(Number(c.candidates) || 0),
-          findings: String(Number(c.findings) || 0),
-          awaiting: String(Number(c.awaiting) || 0),
-        }), Number(c.failed) > 0 ? 'warning' : 'success');
-      }
+    const lastRun = S.nightly?.lastRun;
+    const runId = String(lastRun?.runId || '');
+    const manualRunId = String(S.nightlyManualRunId || '');
+    // 手动运行按 runId 对账：本次点击的运行进入 lastRun 即回执，不依赖界面
+    // 先观察到 running:true（秒级完成的运行会错过那次翻转）。
+    const settled = !running && lastRun && (nightlyWasRunning || (manualRunId && runId === manualRunId));
+    if (settled && runId !== nightlyLastRunId) {
+      nightlyLastRunId = runId;
+      announceNightlyRun(lastRun);
     }
+    if (manualRunId && !running && runId === manualRunId) S.nightlyManualRunId = '';
     nightlyWasRunning = running;
   }
 

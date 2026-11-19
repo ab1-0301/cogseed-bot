@@ -19,6 +19,7 @@ const modelSelection = { configured: [
 const counts = (o = {}) => ({ scanned: 0, evaluated: 0, awaiting: 0, skipped: 0, blocked: 0, failed: 0, declined: 0,
   conversations: 0, candidates: 0, inspected: 0, findings: 0, pendingBefore: 0, superseded: 0, ...o });
 let runtime = { running: false, total: 0, done: 0, stopRequested: false };
+let fastRunNext = false;
 let lastRun = null;
 let recentRuns = [];
 const historicalRun = {
@@ -48,6 +49,13 @@ ipcMain.handle('cogseed.invoke', async (_event, { channel, payload }) => {
   }
   if (channel === 'kstar.nightly.run') {
     runCalls++;
+    if (fastRunNext) {
+      fastRunNext = false;
+      lastRun = { runId: 'run-manual-fast', trigger: 'manual', status: 'completed',
+        startedAt: '2026-01-01T02:00:00.000Z', finishedAt: '2026-01-01T02:00:00.300Z', counts: counts({}), items: [] };
+      runtime = { running: false, total: 0, done: 0, stopRequested: false };
+      return { ok: true, accepted: true, runId: 'run-manual-fast' };
+    }
     runtime = { running: true, total: 2, done: 0, stopRequested: false, phase: 'conversations', startedAt: new Date().toISOString(), currentTitle: '第一个任务' };
     return { ok: true, accepted: true, runId: 'run-manual' };
   }
@@ -183,6 +191,11 @@ app.whenReady().then(async () => {
     await screenshot('scan-run-results-narrow');
     await js(`document.querySelector('.ca-activity-page [data-act="go-review"]').click()`);
     await check('view all clears run filter', `!CogAssets.store.route.activityRunId`);
+    await js(`CogAssets.router.go({ name: 'settings' });`);
+    await until(`${runButton} && !${runButton}.disabled`);
+    fastRunNext = true;
+    await js(`${runButton}.click()`);
+    await until(`document.querySelector('.ui-toast-host')?.textContent.includes('本轮没有新的会话')`);
     console.log('@@SCAN_NOW_PASSED@@');
   } catch (error) {
     failed = true; console.error(error.stack || error);

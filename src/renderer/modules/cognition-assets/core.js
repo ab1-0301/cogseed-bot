@@ -1661,6 +1661,11 @@
     },
     async runNightlyNow() {
       const result = await api.call('kstar.nightly.run', {});
+      // 秒级完成的运行可能在界面观察到「运行中」之前就收尾；按 runId 记账，
+      // 由 syncNightlyState 在它进入 lastRun 时补一次完成回执。
+      if (result && result.accepted !== false && result.runId) {
+        store.nightlyManualRunId = String(result.runId);
+      }
       await loadBlocks(['nightly'], true);
       if (result && result.accepted === false && result.reason === 'already_running') {
         toast(T('cognition.nightly_already_running', '夜间整理正在运行，无需重复启动。'));

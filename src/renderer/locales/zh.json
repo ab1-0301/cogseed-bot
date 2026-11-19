@@ -11051,6 +11051,7 @@
   "cognition.nightly_banner_interrupted": "上次运行被中断，已完成的部分保留在下方。",
   "cognition.nightly_banner_partial": "本轮有失败项；检查原因后可再次运行。",
   "cognition.nightly_done_toast": "夜间整理完成：查看 {conversations} 场对话，形成 {candidates} 条建议，巡检发现 {findings} 项，{awaiting} 条待确认。",
+  "cognition.nightly_done_empty_toast": "夜间整理完成：本轮没有新的会话可检查，也没有形成新建议。",
   "cognition.nightly_empty_hint": "首次运行后，这里会列出查看了哪些会话、形成了哪些建议，以及每条结果和原因。",
   "cognition.nightly_empty_title": "还没有运行记录",
   "cognition.nightly_enable_confirm": "开启自动运行？系统会在每日窗口内查看近期会话、巡检已有本体与认知技能，生成的建议和发现都先进入待确认，会消耗模型额度。",

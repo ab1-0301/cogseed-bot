@@ -536,6 +536,32 @@ describe('rotating-provider › 首事件超时(firstEventTimeoutMs)', () => {
     expect((err as { code?: string })?.code).toBe('PROVIDER_NO_FIRST_EVENT_TIMEOUT');
   });
 
+  it('只收到响应头（message_start）后卡住 → 仍按首事件超时轮转，不提前 commit', async () => {
+    // pi-provider 把 pi-ai 的 'start' 转发成 'message_start'。它只是响应头，
+    // 不是内容；若把它当内容事件，首事件预算会被提前清掉，挂起直到 SDK 超时。
+    const headersThenStall: LLMProvider = {
+      id: 'p1',
+      name: 'p1',
+      async *stream() {
+        yield { type: 'message_start' } as any;
+        await new Promise(() => { /* never resolves */ });
+      },
+      async complete() { throw new Error('not used'); },
+      async validateAuth() { return true; },
+    };
+    const p = createRotatingProvider({
+      providerId: 'test',
+      firstEventTimeoutMs: 40,
+      candidates: [
+        { profileId: 'p1', providerId: 'test', modelId: 'm', build: async () => headersThenStall },
+        candidate('p2', { streamEvents: [{ type: 'text_delta', text: 'ok' } as any] }),
+      ],
+    });
+    const events = await collect(p.stream(PARAMS));
+    expect(events).toContainEqual({ type: 'provider_fallback', reason: 'no_first_event_timeout', providerId: 'test' });
+    expect((events[events.length - 1] as any).text).toBe('ok');
+  });
+
   it('preamble 之后卡住也按超时处理（预算覆盖整个首事件阶段）', async () => {
     // p1 先吐 start（preamble 不 commit），然后卡住 → 剩余预算内超时 → 切 p2
     const startThenStall: LLMProvider = {

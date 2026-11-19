@@ -11051,6 +11051,7 @@
   "cognition.nightly_banner_interrupted": "The last run was interrupted; completed items are kept below.",
   "cognition.nightly_banner_partial": "This run has failures; check the reasons and run again.",
   "cognition.nightly_done_toast": "Nightly organization finished: {conversations} conversations reviewed, {candidates} suggestions formed, {findings} inspection findings, {awaiting} awaiting review.",
+  "cognition.nightly_done_empty_toast": "Nightly organization finished: no new conversations to review and no new suggestions formed.",
   "cognition.nightly_empty_hint": "After the first run, this lists which conversations were reviewed, which suggestions were formed, and every result and reason.",
   "cognition.nightly_empty_title": "No runs yet",
   "cognition.nightly_enable_confirm": "Enable automatic runs? Within the daily window it will review recent conversations and inspect existing ontology and cognition skills. Suggestions and findings wait for your confirmation and use model quota.",

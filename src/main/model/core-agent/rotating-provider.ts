@@ -296,8 +296,11 @@ export function createRotatingProvider(config: CreateRotatingProviderConfig): LL
    * text_delta. If we commit on 'start' and the actual provider call then
    * throws a 401 on the NEXT iterator.next(), we'd be past the point of
    * rotation and the user would just see "401" instead of the retry.
+   * pi-provider forwards pi-ai's 'start' as 'message_start'; treating it as
+   * content would also clear the first-event deadline on a response that
+   * only sent headers and then stalled.
    */
-  const PREAMBLE_TYPES = new Set<string>(['start', 'content_block_start']);
+  const PREAMBLE_TYPES = new Set<string>(['start', 'content_block_start', 'message_start']);
 
   /** Substitute in the candidate's own (provider, model) so a cross-
    *  provider fallback hits its own endpoint even though AgentRunner
