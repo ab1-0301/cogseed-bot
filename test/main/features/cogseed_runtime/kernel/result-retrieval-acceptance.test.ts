@@ -29,6 +29,7 @@ import { _resetActionApprovalForTest, _setActionApprovalBroadcastForTest } from 
 import { readNativeRuntimeSession, type NativeRuntimeTurnRecord } from '../../../../../src/main/features/cogseed_runtime/kernel/session-store';
 import { COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION, type RuntimeRunRequest, type RuntimeEventEnvelope } from '../../../../../src/main/features/cogseed_runtime/protocol';
 import { DEFAULT_RUNTIME_TOOL_POLICY } from '../../../../../src/main/features/cogseed_runtime/kernel/config';
+import { restorePromptEpoch } from '../../../../../src/main/features/cogseed_runtime/kernel/prompt-epoch';
 import type { RuntimeModelProvider } from '../../../../../src/main/features/cogseed_runtime/kernel/model-adapter';
 import { chunkObservation, modelObservation, serializedRuntime } from './fixtures/result-retrieval-harness';
 
@@ -207,6 +208,86 @@ describe('A4 real result retrieval delivery', () => {
       .toMatchObject({ isError: true, execution: { outcome: 'unknown', reasonCode: 'connector_dispatch_unconfirmed' } });
     expect(result.rows.some(row => row.tool?.name === 'write_file')).toBe(false);
     expect(result.hostBridgeCalls).toBeGreaterThan(0);
+  });
+
+  it('new Node process restores epoch readKey deduplication after real prune and same-cursor reread', async () => {
+    const request = await ownedRequest();
+    const source = path.join(workspace, 'epoch-source.txt');
+    fs.writeFileSync(source, fixture('complete'));
+    const router = createCogSeedHostToolRouter();
+    let round = 0, ref = '', firstBody = '';
+    const runtime = serializedRuntime({ host: (call, context) => router.handle(call, context), maxInlineTokens: 1000,
+      // Real stat results stay below the prune threshold. The older chunk
+      // loses its middle; the final reread stays in the recent protected pair.
+      toolHistoryBudget: { maxChars: 600, headChars: 350, tailChars: 350, keepRecent: 2 },
+      provider: async function* (input) {
+        const step = round++;
+        if (step === 0) yield { type: 'tool_call', call: { id: 'epoch-origin', name: 'read_file',
+          arguments: { path: source, charEnd: 100000 } } };
+        else if (step === 1) {
+          ref = /<persisted-output ref="([^"]+)"/.exec(modelObservation(input.message, 'epoch-origin').content)?.[1] ?? '';
+          assert.ok(ref);
+          yield { type: 'tool_call', call: { id: 'epoch-first', name: 'tool_result_read_chunk',
+            arguments: { ref, cursor: 0, maxTokens: 256 } } };
+        } else if (step === 2 || step === 3) {
+          const observation = modelObservation(input.message, step === 2 ? 'epoch-first' : 'epoch-stat-2');
+          assert.equal(observation.isError, false, observation.content);
+          if (step === 2) firstBody = chunkObservation(observation.content).body;
+          yield { type: 'tool_call', call: { id: `epoch-stat-${step}`, name: 'stat_file', arguments: { path: source } } };
+        } else if (step === 4) {
+          assert.equal(modelObservation(input.message, 'epoch-stat-3').isError, false);
+          const rows = await rawTurns(request);
+          const first = rows.find(row => row.tool?.name === 'tool_result_read_chunk')!.tool!.result.retrieval!;
+          const state = restorePromptEpoch(rows);
+          assert.equal(state.invalid, false);
+          assert.ok(state.epoch > first.epoch, 'Real prune must advance the first read epoch before reread');
+          assert.ok(rows.some(row => row.projection_control?.reason === 'prune'
+            && row.projection_control.losses.some(loss => loss.rawIndex === rows.findIndex(row => row.tool?.result.retrieval === first))));
+          yield { type: 'tool_call', call: { id: 'epoch-reread', name: 'tool_result_read_chunk',
+            arguments: { ref, cursor: 0, maxTokens: 256 } } };
+        } else {
+          const observation = modelObservation(input.message, 'epoch-reread');
+          assert.equal(observation.isError, false, observation.content);
+          assert.equal(chunkObservation(observation.content).body, firstBody);
+          yield { type: 'delta', text: 'Same cursor reread after real pruning; ready for explicit restart.' };
+        }
+      },
+    });
+    try { expect(terminal(await runtime.run(request))?.status).toBe('completed'); }
+    finally { await runtime.shutdown(); }
+    const before = await rawTurns(request);
+    const reads = before.flatMap(row => row.tool?.result.retrieval ?? []);
+    expect(reads).toHaveLength(2);
+    expect(reads[1]).toMatchObject({ ref: reads[0].ref, sourceVersion: reads[0].sourceVersion, cursor: 0 });
+    expect(reads[1].epoch).toBeGreaterThan(reads[0].epoch);
+    expect(reads[1].readKey).not.toBe(reads[0].readKey);
+    const epoch = restorePromptEpoch(before);
+    expect(epoch).toMatchObject({ epoch: reads[1].epoch, invalid: false });
+    const configFile = path.join(workspace, 'epoch-child.json'), receiptFile = path.join(workspace, 'epoch-receipt.json');
+    const resumed = { ...request, request_id: `${request.request_id}-epoch-restart` };
+    fs.writeFileSync(configFile, JSON.stringify({ request: resumed, ref, cursor: 0 }));
+    const node = process.env.COGSEED_TEST_NODE;
+    expect(node).toBeTruthy();
+    const child = spawnSync(node!, ['--import', 'tsx', fileURLToPath(new URL('./fixtures/result-retrieval-restart.ts', import.meta.url)), configFile, receiptFile], {
+      cwd: fileURLToPath(new URL('../../../../../', import.meta.url)), encoding: 'utf8', timeout: 15000,
+      env: { ...process.env, COGSEED_WORKSPACE_ROOT: paths.WS_ROOT, COGSEED_LOG_CONSOLE_TARGET: 'stderr' },
+    });
+    expect(child.error, child.stderr).toBeUndefined();
+    expect(child.status, child.stderr || child.stdout).toBe(0);
+    const receipt = JSON.parse(fs.readFileSync(receiptFile, 'utf8'));
+    expect(receipt.pid).not.toBe(process.pid);
+    expect(receipt.hostCalls).toBeGreaterThan(0);
+    expect(terminal(receipt.events)?.status).toBe('completed'); // response finished, read was rejected
+    const after = await rawTurns(request);
+    const attempt = after.filter(row => row.request_id === resumed.request_id && row.tool);
+    expect(attempt).toHaveLength(1);
+    expect(attempt[0].tool).toMatchObject({ name: 'tool_result_read_chunk', input: { ref, cursor: 0 },
+      result: { isError: true, content: expect.stringContaining('E_RESULT_CHUNK_ALREADY_READ') } });
+    expect(attempt[0].tool!.result.retrieval).toBeUndefined();
+    expect(after.flatMap(row => row.tool?.result.retrieval ?? [])).toEqual(reads);
+    expect(restorePromptEpoch(after)).toEqual(epoch);
+    expect(after.filter(row => row.tool?.name === 'read_file')).toHaveLength(1);
+    expect(mcp.calls).toBe(0);
   });
 
   it('new Node processes continue an authorized historical file ref and reject it after current read permission is revoked', async () => {

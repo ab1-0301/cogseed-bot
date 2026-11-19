@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import { createRuntimeWorkerService, type RuntimeHostToolHandler, type RuntimeWorkerChild } from '../../../../../../src/main/features/cogseed_runtime/worker-process';
 import { createNativeRuntimeExecutor } from '../../../../../../src/main/features/cogseed_runtime/runtime-executor';
 import { createRuntimeSessionRunner } from '../../../../../../src/main/features/cogseed_runtime/kernel/session-runner';
+import type { RuntimeExecutionLoopDeps } from '../../../../../../src/main/features/cogseed_runtime/kernel/execution-loop';
 import { createRuntimeToolRunner } from '../../../../../../src/main/features/cogseed_runtime/kernel/tools/runner';
 import { createRuntimeHostToolClient } from '../../../../../../src/main/features/cogseed_runtime/kernel/tools/host-tools';
 import { createRuntimeModelAdapter, type RuntimeModelProvider } from '../../../../../../src/main/features/cogseed_runtime/kernel/model-adapter';
@@ -17,6 +18,7 @@ export function serializedRuntime(input: {
   provider: RuntimeModelProvider;
   host: RuntimeHostToolHandler;
   maxInlineTokens?: number;
+  toolHistoryBudget?: RuntimeExecutionLoopDeps['toolHistoryBudget'];
 }) {
   const pendingRuns: Promise<void>[] = [];
   const service = createRuntimeWorkerService({
@@ -40,6 +42,7 @@ export function serializedRuntime(input: {
         // Keep the production factory's tool runner, including beginModelStep.
         // No KB/context/model work unrelated to this collection is requested.
         kernelFactory: deps => createRuntimeSessionRunner({ ...deps,
+          ...(input.toolHistoryBudget ? { toolHistoryBudget: input.toolHistoryBudget } : {}),
           contextAssembler: () => ({ textSections: [], fileRefs: [], diagnostics: {
             inputContextCount: 0, inputAttachmentCount: 0, truncated: false,
           } }), memoryProvider: () => '',
