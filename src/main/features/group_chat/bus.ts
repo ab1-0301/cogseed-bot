@@ -6356,18 +6356,8 @@ async function runActorTurnBody(
 
       // 本体背景与经验清单预注入已退役（判断 7）：知识取数一律走环内工具，
       // 读取回执由工具在正文进入模型上下文时记录。
-
-      // Layer 1 routing uplift: deterministic task-intent detection adds an
-      // advisory hint so an ordinary user request is not silently skipped.
-      // Advisory only — no state writes. The world model owns governance
-      // (task/projection/forecast all host-side), so the hint only informs
-      // the Commander that the task is tracked; it never instructs a
-      // kstar_control call (that tool no longer exists for the Commander).
-      if (item.fromActorId === USER_ID) {
-        const { taskIntentHint } = await import('../kstar/task-intent');
-        const hint = taskIntentHint(item.sourceMessageText);
-        if (hint) systemPrompt = `${systemPrompt}\n\n${hint}`;
-      }
+      // 入口零宿主判断（2026-11-19 拍板）：用户消息不再追加任何宿主侧
+      // 任务判定提示，开不开任务完全由模型自己决定。
     } else if (item.dispatchedAssetIds?.length && !receptionTurn) {
       // Commander-granted assets only — no host-side Recall selection.
       try {

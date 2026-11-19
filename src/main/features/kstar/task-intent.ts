@@ -1,18 +1,10 @@
 import { createLogger } from '../../logger';
 
 /**
- * task-intent.ts — host-side task-intent detection (layer 1 of routing
- * uplift). The Commander is the router (Commander-centric), but the host
- * must not rely on the user phrasing requests as "formal tasks": ordinary
- * user wording like "审查一下 X" must still surface a routing hint.
- *
- * This is DETERMINISTIC and advisory only: detection never writes KStar
- * state, never blocks anything, and never routes the turn. It detects
- * task-shaped user messages (goal + deliverable/action signal, not
- * greeting/thanks/status/trivia) so the host can nudge the Commander to
- * consider KStar tracking instead of silently skipping it (the observed
- * default). Task lifecycle writes happen only through the model's
- * kstar_task tool inside the turn.
+ * task-intent.ts — deterministic task-shape detection used by the skip
+ * audit (是否"任务形"消息但整轮没进 KSTAR 环的审计标记). Detection is
+ * advisory only and never writes KStar state, never blocks anything, and
+ * never routes a turn: the Commander decides result routing on its own.
  */
 
 const log = createLogger('kstar.task-intent');
@@ -61,7 +53,7 @@ export interface TaskIntentResult {
 
 /** Fast deterministic filter: is this message OBVIOUSLY trivial (greeting,
  *  politeness, pure confirmation, status query, punctuation/emoji)? Used by
- *  the advisory hint and the skip audit so both agree on what counts as
+ *  task-shape detection and the skip audit so both agree on what counts as
  *  trivia; it never routes a turn and never writes KStar state. */
 export function isObviouslyTrivial(text: string | undefined): boolean {
   const trimmed = String(text || '').replace(/\s+/g, ' ').trim();
@@ -81,26 +73,4 @@ export function detectTaskIntent(text: string | undefined): TaskIntentResult {
   if (!hasTaskSignal(trimmed)) return { isTask: false };
   if (trimmed.length < MIN_TASK_TEXT) return { isTask: false };
   return { isTask: true, reason: 'task signal detected' };
-}
-
-/** Render the routing note appended to the Commander system prompt.
- *  Advisory only: routing is the Commander's own decision, made by the
- *  result this turn must deliver — it reasons the message in its thinking
- *  and acts via the kstar_task tool. The note marks messages that may
- *  need a verifiable result so the decision is made consciously, never as
- *  a mandate. */
-export function taskIntentHint(text: string | undefined): string {
-  try {
-    const detected = detectTaskIntent(text);
-    if (!detected.isTask) return '';
-    return [
-      '',
-      '## Host routing note',
-      'This message may require a verifiable/persistent result (reading files or documents to analyze counts). If this turn will deliver such a result, open the KSTAR loop with the kstar_task tool BEFORE the first tool call (or finish the open one); a transient answer stays direct — the decision is yours, not the host\'s.',
-      '',
-    ].join('\n');
-  } catch (error) {
-    log.warn('task intent hint degraded', { error: (error as Error).message });
-    return '';
-  }
 }
