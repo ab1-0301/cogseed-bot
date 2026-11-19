@@ -1483,7 +1483,7 @@ function _settingsRenderRecycle() {
     return `<div class="settings-recycle-row">
       <div class="settings-recycle-row-head">
         <div class="settings-recycle-main">
-          <div class="settings-recycle-name">${escapeHtml(_settingsRecycleTitle(b))}</div>
+          <div class="settings-recycle-name" title="${escapeHtml((b.paths_preview || []).join('\n'))}">${escapeHtml(_settingsRecycleTitle(b))}</div>
           <div class="settings-recycle-meta">${escapeHtml(_settingsRecycleMeta(b))}</div>
         </div>
         <div class="settings-recycle-actions">

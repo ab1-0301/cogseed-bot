@@ -1026,7 +1026,8 @@
   function _spaceCardHtml(s) {
     const displayName = _spaceDisplayName(s);
     const typeLabel = _spaceTypeLabel(s.space_type);
-    const desc = s.sustained_outcome || s.template_name || '';
+    // The role row already includes the primary template; do not repeat it as a description.
+    const desc = s.sustained_outcome || (!s.template_names ? s.template_name : '') || '';
     const invalid = s.invalid_count || 0;
     const metaRows = [
       typeLabel ? { k: _t('ws.meta_type', '类型'), v: typeLabel } : null,
