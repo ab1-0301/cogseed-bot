@@ -45,7 +45,7 @@ function scopeError(content: string): { error: CogSeedHostToolResult } {
 }
 
 /** Re-derive the read scope from persisted records; never trust call input. */
-async function deriveTaskScope(scope: CogSeedHostToolScope): Promise<DerivedTaskScope | { error: CogSeedHostToolResult }> {
+export async function deriveRuntimeTaskScope(scope: CogSeedHostToolScope): Promise<DerivedTaskScope | { error: CogSeedHostToolResult }> {
   const { readCogSeedTaskByRequestId } = await import('./task-store');
   const { readCogSeedSession } = await import('./session-store');
   const task = await readCogSeedTaskByRequestId(scope.userId, scope.requestId);
@@ -220,7 +220,7 @@ export async function runCognitionQueryHostTool(
   try {
     const rejected = rejectUnknownFields(name, input || {});
     if (rejected) return rejected;
-    const derived = await deriveTaskScope(scope);
+    const derived = await deriveRuntimeTaskScope(scope);
     if ('error' in derived) return derived.error;
     if (derived.childTask) {
       return { content: '[E_COGNITION_QUERY_FORBIDDEN] delegated child tasks cannot read conversation cognition', isError: true };

@@ -186,3 +186,17 @@ it('does not widen result-read admission when history accepts a scoped summary r
  expect(await authorizeRuntimeHistorySources(uid, req, [{ rawIndex: 0, sourceDigest: promptRecordDigest(source) }])).toEqual({ allowed: [0], denied: [] });
  expect(await authorizeRuntimeResultSource(uid, req, ref)).toBeNull();
 });
+
+it('stops if a current connector receipt is revoked before a retry, without re-executing the tool', async () => {
+ const { authorizeRuntimeHistorySources } = await import('../../../../../src/main/features/cogseed_backend/result-source-authorization');
+ const req = { ...request('current-retry'), toolPolicy: { ...DEFAULT_RUNTIME_TOOL_POLICY, connectors: 'enabled' as const } };
+ let calls = 0, effects = 0;
+ const events = await collect(createRuntimeSessionRunner({ maxToolRounds: 3, maxModelRetries: 1, contextAssembler, memoryProvider: () => '',
+  toolRunner: { catalog: getRuntimeToolCatalog(), authorizeHistorySources: sources => authorizeRuntimeHistorySources(uid, req, sources), async run() { effects++; return { content: 'REVOKED_PRIVATE_BODY' }; } },
+  modelAdapter: { async *stream() { calls++; if (calls === 1) yield { type: 'tool_call', call: { id: 'once', name: 'call_connector_tool', arguments: { connector_id: 'desktop', tool_name: 'lookup', arguments: {} } } }; else { liveConnector.enabled = false; yield { type: 'error', code: 'provider_network', message: 'retry' }; } yield { type: 'done' }; } },
+ }).run(req));
+ expect(events.at(-1)).toMatchObject({ type: 'error', metadata: { code: 'runtime_current_receipt_authorization_required' } });
+ expect(calls).toBe(2);
+ expect(effects).toBe(1);
+ expect((await rows()).some(r => r.control?.kind === 'history_reset')).toBe(false);
+});

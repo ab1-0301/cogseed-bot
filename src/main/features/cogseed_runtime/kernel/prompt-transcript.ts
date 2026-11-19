@@ -2,6 +2,7 @@
  * verified derivation of the final stamped row, never model-supplied authority.
  * No store imports at runtime: SessionRunner finalizes before its single append.
  */
+import { safeText } from './prompt-assembler';
 import type { RuntimePromptMessage } from './model-adapter';
 import type { NativeRuntimeTurnRecord } from './session-store';
 import { PROMPT_RENDERER_VERSION, promptTextDigest, stablePromptJson } from './prompt-checkpoint';
@@ -55,7 +56,7 @@ export function renderRuntimePromptRecord(row: NativeRuntimeTurnRecord): Runtime
   if (row.role === 'tool' && row.tool && !row.content.startsWith('<runtime-tool-call')) {
     return { role, content: renderRuntimeToolObservation({ id: row.tool.call_id ?? 'legacy', name: row.tool.name, arguments: row.tool.input }, row.tool.result) };
   }
-  return { role, content: row.role === 'assistant' ? cleanAssistantPromptText(row.content) : row.content };
+  return { role, content: row.role === 'assistant' ? cleanAssistantPromptText(row.content) : row.role === 'user' ? safeText(row.content) : row.content };
 }
 export function finalizePromptBlock(row: NativeRuntimeTurnRecord, message: RuntimePromptMessage,
   sourceRecordIds: readonly number[] = []): NativeRuntimeTurnRecord {

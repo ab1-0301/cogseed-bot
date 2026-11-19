@@ -288,6 +288,8 @@ export async function preparePriorTranscript(
     if (prefixIndices.length !== cache.blocks.length || cache.blocks.some((block, index) =>
       block.rawIndex !== prefixIndices[index]
       || block.digest !== promptRecordDigest(rawRecords[block.rawIndex])
+      || (replayRecords[index].role === 'user' && !replayRecords[index].prompt_block
+        && block.text !== renderRuntimePromptRecord(replayRecords[index])?.content)
       || (validPromptBlock(rawRecords[block.rawIndex], scopeHash, block.rawIndex)
         && block.text !== rawRecords[block.rawIndex].prompt_block!.message.content)
       || (rawRecords[block.rawIndex].prompt_block && !validPromptBlock(rawRecords[block.rawIndex], scopeHash, block.rawIndex)

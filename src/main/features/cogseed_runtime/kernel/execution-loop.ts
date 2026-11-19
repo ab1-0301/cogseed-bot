@@ -711,6 +711,13 @@ export async function* runRuntimeExecutionLoop(
       // Recheck on EVERY attempt, including network retries. Cache scope alone
       // cannot see live connector/actor toggles. Failure sends no old payload.
       const current = await preparePriorTranscript(request, rawRows, authorizeHistory, attemptSignal, true);
+      // A new effect's receipt is necessary context. Hiding it and continuing
+      // can cause the model to repeat the effect. Historical loss can reset;
+      // current-request loss must stop before any further model dispatch.
+      if (current.omittedRawIndices.some(i => rawRows[i]?.role === 'tool'
+        && rawRows[i].request_id === request.requestId)) {
+        throw new Error('E_RUNTIME_CURRENT_RECEIPT_AUTHORIZATION_REQUIRED');
+      }
       projectionReceipt = { rendererVersion: PROMPT_RENDERER_VERSION, throughRawRecord: current.rawCursor, omittedRawIndices: current.omittedRawIndices };
       const losses = current.omittedRawIndices.map(rawIndex => ({ rawIndex, retainedChars: 0 }));
       activeSources = current.replayRawIndices.filter(i => rawRows[i].tool);

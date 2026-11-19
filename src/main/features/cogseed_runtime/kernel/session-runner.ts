@@ -53,12 +53,15 @@ export function createRuntimeSessionRunner(deps: RuntimeSessionRunnerDeps): Runt
           },
         });
       } catch (error) {
-        if (!(error instanceof Error) || error.message !== 'E_RUNTIME_HISTORY_AUTHORIZATION_REQUIRED') throw error;
+        if (!(error instanceof Error) || !['E_RUNTIME_HISTORY_AUTHORIZATION_REQUIRED', 'E_RUNTIME_CURRENT_RECEIPT_AUTHORIZATION_REQUIRED'].includes(error.message)) throw error;
+        const currentReceipt = error.message === 'E_RUNTIME_CURRENT_RECEIPT_AUTHORIZATION_REQUIRED';
         yield options.signal?.aborted
           ? { type: 'cancelled', requestId: request.requestId, runtimeSessionId: request.runtimeSessionId, metadata: { code: 'aborted' } }
           : { type: 'error', requestId: request.requestId, runtimeSessionId: request.runtimeSessionId,
-            error: 'Current history source authority could not be verified. No model request was sent.',
-            metadata: { code: 'runtime_history_authorization_required' } };
+            error: currentReceipt
+              ? 'A required current tool receipt could not be authorized. Execution stopped without another model request; do not repeat the action.'
+              : 'Current history source authority could not be verified. No model request was sent.',
+            metadata: { code: currentReceipt ? 'runtime_current_receipt_authorization_required' : 'runtime_history_authorization_required' } };
       }
     },
   };

@@ -112,7 +112,7 @@ function redactGeneralAbsolutePathHints(text: string): string {
     .replace(UNIX_ABSOLUTE_PATH_PATTERN, (_match, boundary: string) => `${boundary}${REDACTED_ABSOLUTE_PATH}`);
 }
 
-function safeText(text: string): string {
+export function safeText(text: string): string {
   return redactGeneralAbsolutePathHints(redactTranscriptPathHints(text));
 }
 

@@ -3,6 +3,8 @@
  * Deliberately do not cache permission decisions: toggles apply on every read.
  * History and result reads share this owning service and ancestry checks.
  */
+import * as path from 'node:path';
+import { filterRuntimeToolCatalogByCapabilities, filterRuntimeToolCatalogByPolicy, getRuntimeToolCatalog } from '../cogseed_runtime/kernel/tools/catalog';
 import { promptRecordDigest, type RuntimeHistorySourceCoordinate, type RuntimeHistoryAuthorization } from '../cogseed_runtime/kernel/prompt-transcript';
 import { assertRuntimePathAllowed } from '../cogseed_runtime/kernel/tools/protected-paths';
 import { isTranscriptToolName } from '../transcript-tool-contract';
@@ -15,7 +17,7 @@ import { promptScopeHash } from '../cogseed_runtime/kernel/prompt-checkpoint';
 import { normalizeReadableRuntimePath } from '../cogseed_runtime/kernel/tools/file-tools';
 import { combineResultAuthorities } from '../cogseed_runtime/kernel/tools/result-tools';
 import { assertCogSeedUserId, assertCogSeedRequestId } from './paths';
-import { assertCapabilityScope, canAccessConnector, canAccessConnectorTool, type CogSeedCapabilityScope } from './capability-scope';
+import { assertCapabilityScope, canAccessConnector, canAccessConnectorTool, canAccessKbSource, type CogSeedCapabilityScope } from './capability-scope';
 
 function isControlledOrigin(name: string): boolean {
   return isGovernedCognitionResult(name) || ['ontology_task_query', 'search_ability_assets', 'ontology_graph_read'].includes(name);
@@ -63,7 +65,7 @@ async function authorizeRecord(userId: string, request: RuntimeKernelRequest, ro
   rows: readonly NativeRuntimeTurnRecord[], seen: Set<string>, scope?: CogSeedCapabilityScope, history = false): Promise<ResultReadAuthority | null> {
   if (!validIdentity(userId, request) || row.role !== 'tool' || !row.tool) return null;
   const { name, input, result } = row.tool;
-  if (isControlledOrigin(name)) return null;
+  if (isControlledOrigin(name) && (!history || seen.size > 0 || row.request_id !== request.requestId)) return null;
   const receipt = result.persistedOutput;
   const own: ResultReadAuthority = {
     ...(receipt?.sourceVersion !== undefined ? { sourceVersion: receipt.sourceVersion } : {}),
@@ -84,6 +86,9 @@ async function authorizeRecord(userId: string, request: RuntimeKernelRequest, ro
       // Child bytes have their own version; state/permission follows ancestry.
       return combineResultAuthorities([own, { ...parent, sourceVersion: undefined },
         { sourceStatus: retrieval.sourceStatus, sourceIsError: retrieval.sourceIsError, sourceUnconfirmed: retrieval.sourceUnconfirmed }]);
+    }
+    if (history && name === 'office_read' && row.prompt_scope_hash === promptScopeHash(request)) {
+      return await authorizeHistoryReceipt(userId, request, row, rows, scope) ? own : null;
     }
     if (['read_file', 'stat_file', 'office_read'].includes(name)) {
       if (request.toolPolicy.fileRead === 'none' || typeof input.path !== 'string') return null;
@@ -132,8 +137,90 @@ async function authorizeRecord(userId: string, request: RuntimeKernelRequest, ro
     }
     if (history && (isTranscriptToolName(name) || ['list_skills', 'list_connector_tools', 'kstar_forecast'].includes(name))) return own;
     if (name === 'search_files' || name === 'grep_files') return request.toolPolicy.fileRead !== 'none' && request.readOnlyRoots.length + request.writableRoots.length > 0 ? own : null;
+    if (history && await authorizeHistoryReceipt(userId, request, row, rows, scope)) return own;
     return null;
   } catch { return null; }
+}
+
+/** Additional catalog receipts are prompt-only. Never reached by ordinary ref
+ * reads. The active persisted task/session/actor and existing catalog gates are
+ * required in addition to the raw-session coordinate/digest proof. No action is
+ * re-executed here. Domain/KB reads are fresh originals only: this is not a grant
+ * for a later request or a Result Store descendant. */
+async function authorizeHistoryReceipt(userId: string, request: RuntimeKernelRequest, row: NativeRuntimeTurnRecord,
+  rows: readonly NativeRuntimeTurnRecord[], capabilityScope?: CogSeedCapabilityScope): Promise<boolean> {
+  const { name, input } = row.tool!;
+  const hostScope = { userId, requestId: request.requestId, runtimeSessionId: request.runtimeSessionId,
+    readOnlyRoots: request.readOnlyRoots, writableRoots: request.writableRoots, workingDir: request.workingDir };
+  const { deriveRuntimeTaskScope } = await import('./cognition-query-host-adapter');
+  const derived = await deriveRuntimeTaskScope(hostScope);
+  if ('error' in derived || derived.agentId !== request.agentId) return false;
+  assertCapabilityScope(userId, capabilityScope);
+  const { resolveRuntimeCapabilities } = await import('./messaging-capability-policy');
+  const capabilities = await resolveRuntimeCapabilities(userId, request.requestId, request.runtimeSessionId);
+  const catalog = filterRuntimeToolCatalogByPolicy(filterRuntimeToolCatalogByCapabilities(getRuntimeToolCatalog(), capabilities), request.toolPolicy);
+  if (!catalog.some(tool => tool.name === name)) return false;
+  const { isPathAllowed } = await import('../../util/path-sandbox');
+  const allowedPath = (raw: unknown, action: 'read' | 'write') => {
+    if (typeof raw !== 'string' || !raw.trim()) return false;
+    const file = path.resolve(request.workingDir ?? '.', raw);
+    assertRuntimePathAllowed(userId, file, action);
+    return isPathAllowed(file, action === 'write' ? request.writableRoots : [...request.readOnlyRoots, ...request.writableRoots]);
+  };
+  switch (name) {
+    case 'office_read': case 'office_create': case 'office_edit': case 'office_render': {
+      const { resolveRuntimeOfficePath, runtimeOfficePathError } = await import('./office-adapter');
+      const file = resolveRuntimeOfficePath(input.path, hostScope);
+      const write = name === 'office_create' || name === 'office_edit';
+      return !runtimeOfficePathError(file, write ? request.writableRoots : [...request.readOnlyRoots, ...request.writableRoots], write ? 'write' : 'read')
+        && allowedPath(input.path, write ? 'write' : 'read');
+    }
+    case 'publish_outputs': {
+      if (!Array.isArray(input.paths) || input.paths.length > 50) return false;
+      const { collectRuntimeWrittenPaths } = await import('./runtime-written-paths');
+      // Only earlier successful writes in this raw session prove publication.
+      const written = collectRuntimeWrittenPaths(rows.slice(0, rows.indexOf(row)), request.workingDir);
+      return input.paths.every(raw => allowedPath(raw, 'write') && written.has(path.resolve(request.workingDir ?? '.', raw as string)));
+    }
+    case 'browser_open': {
+      const { publicUrl } = await import('./browser-manager');
+      return typeof input.url === 'string' && !!publicUrl(input.url);
+    }
+    case 'browser_snapshot': case 'browser_click': case 'browser_type':
+      // Browser storage and references are keyed by user + runtime session in
+      // the owning manager. The accepted raw receipt proves that invocation.
+      return true;
+    case 'browser_screenshot': {
+      const { browserScreenshotPathAllowed } = await import('./browser-manager');
+      return (input.path === undefined || typeof input.path === 'string')
+        && browserScreenshotPathAllowed(input.path as string | undefined, hostScope)
+        && (input.path === undefined || path.extname(input.path as string).toLowerCase() === '.png');
+    }
+    case 'ontology_task_query': {
+      if (row.request_id !== request.requestId) return false;
+      // Cognition's owning query adapter rejects child/reception reads. A
+      // receipt cannot inherit a grant after its task loses that authority.
+      const { isA2AReceptionRequest } = await import('./runtime-tool-policy');
+      return !derived.childTask && !await isA2AReceptionRequest(userId, request.requestId, request.runtimeSessionId);
+    }
+    case 'ontology_graph_read': case 'search_ability_assets':
+      return row.request_id === request.requestId;
+    case 'read_mate_kb':
+      return row.request_id === request.requestId && typeof input.source_id === 'string'
+        && canAccessKbSource(capabilityScope, input.source_id);
+    case 'search_mate_kb':
+      // No exact search-source set in this raw contract under a restricted KB
+      // slice. Do not infer one from capped model-visible text.
+      return row.request_id === request.requestId && !capabilityScope?.allowedKbSourceIds;
+    case 'ontology_projection_apply':
+      return row.request_id === request.requestId && allowedPath(input.record_path, 'read');
+    case 'cogseed_delegate': case 'cogseed_join': case 'cogseed_tasks': case 'cogseed_cancel':
+    case 'cogseed_retry_step': case 'cogseed_skip_step': case 'cogseed_resume_workflow': case 'cogseed_workflow':
+    case 'messaging_list_targets': case 'messaging_send': case 'p3394_send':
+      // The same owning capability resolver and catalog gates as dispatch.
+      return true;
+    default: return false; // New catalog entries require explicit source rules.
+  }
 }
 
 /** Host envelope selects identity/session; Worker only supplies coordinates and

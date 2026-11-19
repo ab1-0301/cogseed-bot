@@ -50,12 +50,12 @@ function error(code: string, message: string): CogSeedHostToolResult {
   return { content: `[${code}] ${message}`, isError: true };
 }
 
-function resolvePath(raw: unknown, scope: CogSeedHostToolScope): string | null {
+export function resolveRuntimeOfficePath(raw: unknown, scope: CogSeedHostToolScope): string | null {
   if (typeof raw !== 'string' || !raw.trim() || raw.length > 4_000) return null;
   return path.resolve(scope.workingDir ?? '.', raw);
 }
 
-function pathError(file: string | null, roots: readonly string[], action: string): CogSeedHostToolResult | null {
+export function runtimeOfficePathError(file: string | null, roots: readonly string[], action: string): CogSeedHostToolResult | null {
   if (!file) return error('E_OFFICE_INPUT', 'path is required');
   if (!OFFICE_EXTENSIONS.has(path.extname(file).toLowerCase())) return error('E_OFFICE_INPUT', 'only .docx, .xlsx, and .pptx are supported');
   if (!roots.length || !isPathAllowed(file, roots)) return error('E_PATH_OUT_OF_SCOPE', `Office ${action} path is outside the Runtime scope`);
@@ -180,9 +180,9 @@ export function createCogSeedOfficeAdapter(deps: CogSeedOfficeAdapterDeps = {}):
 
   async function executeOffice(name: Extract<RuntimeHostToolName, `office_${string}`>, input: Record<string, unknown>, scope: CogSeedHostToolScope, opts: { signal?: AbortSignal | null; beforeAction?: () => Promise<void> } = {}): Promise<CogSeedHostToolResult> {
     if (!officeCliAvailable()) return error('E_OFFICE_ENGINE_MISSING', 'the built-in Office engine is unavailable');
-    const file = resolvePath(input.path, scope);
+    const file = resolveRuntimeOfficePath(input.path, scope);
     const roots = name === 'office_create' || name === 'office_edit' ? scope.writableRoots : [...scope.readOnlyRoots, ...scope.writableRoots];
-    const scopeError = pathError(file, roots, name === 'office_create' ? 'write' : 'read');
+    const scopeError = runtimeOfficePathError(file, roots, name === 'office_create' ? 'write' : 'read');
     if (scopeError || !file) return scopeError ?? error('E_OFFICE_INPUT', 'path is required');
     if (isRuntimeProtectedPath(scope.userId, file, name === 'office_create' || name === 'office_edit' ? 'write' : 'read')) {
       return error('E_RUNTIME_COGNITION_PATH', 'Office tools cannot access CogSeed private cognition data');
