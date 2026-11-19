@@ -58,6 +58,19 @@ describe('actual request diagnostic summaries', () => {
     history.push({ checkpointEpoch: 4, reason: 'scope_changed' });
     expect(store.submitted('u', 's', projection(4, history)).reasons).toEqual(['scope_changed']);
   });
+  it.each([1, 2])('B4 ANCESTRY uses the submitted control head when recovery reuses or passes epoch %s', checkpointEpoch => {
+    const store = new PromptRequestDiagnosticStore();
+    const oldHead = 'a'.repeat(64), recoveryHead = 'b'.repeat(64), nextHead = 'c'.repeat(64);
+    const project = (epoch: number, head: string, resetHistory: unknown[]) => summary({ projection: {
+      checkpointEpoch: epoch, scopeDigest: 'scope-a', rendererVersion: 2, controlHeadDigest: head, resetHistory,
+    } });
+    store.submitted('u', 's', project(1, oldHead, [{ checkpointEpoch: 1, reason: 'legacy_projection', controlDigest: oldHead }]));
+    const recovery = [{ checkpointEpoch, reason: 'source_changed', controlDigest: recoveryHead }];
+    expect(store.submitted('u', 's', project(checkpointEpoch, recoveryHead, recovery)).reasons).toEqual(['source_changed']);
+    expect(store.submitted('u', 's', project(checkpointEpoch, recoveryHead, recovery)).reasons).toEqual(['append']);
+    const next = [...recovery, { checkpointEpoch: checkpointEpoch + 1, reason: 'scope_changed', controlDigest: nextHead }];
+    expect(store.submitted('u', 's', project(checkpointEpoch + 1, nextHead, next)).reasons).toEqual(['scope_changed']);
+  });
   it('isolates owners, releases sessions, and bounds eviction as initial', () => {
     const store = new PromptRequestDiagnosticStore(2);
     expect(store.submitted('a', 's', summary()).reasons).toEqual(['initial']);

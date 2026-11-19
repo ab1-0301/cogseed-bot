@@ -146,6 +146,61 @@ describe('request diagnostics at the real adapter/loop/metrics boundary', () => 
     expect(rounds().at(-1).request_diagnostic.reasons).not.toContain(expected);
   });
 
+  it.each([false, true])('B4 ANCESTRY recovers rewritten epoch 1 with pre-fetch cancellation=%s', async cancelRecovery => {
+    const req = request();
+    await createNativeRuntimeSession(UID, req.runtimeSessionId, '2026-11-19T00:00:00Z');
+    await appendNativeSessionRecord(UID, req.runtimeSessionId, { type: 'turn', request_id: 'req-seed', role: 'user',
+      content: 'original legacy fixture source', created_at: '2026-11-19T00:00:00Z', prompt_scope_hash: promptScopeHash(req) });
+    const controller = new AbortController();
+    let cancelBeforeFetch = false, fetchCalls = 0;
+    const projections: any[] = [];
+    const provider = createCogSeedRuntimeProvider({ resolveProfile: async () => {
+      if (cancelBeforeFetch) { cancelBeforeFetch = false; controller.abort(); }
+      return profile;
+    }, fetchImpl: async () => { fetchCalls++; return response(); } });
+    const freshRunner = () => {
+      const adapter = createRuntimeModelAdapter({ provider });
+      return createRuntimeSessionRunner({ modelAdapter: { async *stream(input, options) {
+        projections.push(input.promptProjection); yield* adapter.stream(input, options);
+      } }, toolRunner: { catalog: [], async run() { return { content: 'unused' }; } } });
+    };
+    const raw = async () => (await readNativeRuntimeSession(UID, req.runtimeSessionId)).records.filter((r): r is NativeRuntimeTurnRecord => r.type === 'turn');
+    await collect(freshRunner().run(req));
+    expect(rounds().at(-1).request_diagnostic.checkpointEpoch).toBe(1);
+    const oldSource = (await raw()).find(r => r.projection_control)!.projection_control!.sourceDigest;
+    const file = paths.cogseedRuntimeSessionFile(UID, req.runtimeSessionId);
+    const lines = fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    lines.find(r => r.request_id === 'req-seed').content = 'rewritten legacy fixture source';
+    fs.writeFileSync(file, lines.map(row => JSON.stringify(row)).join('\n') + '\n');
+    expect(restorePromptEpoch(await raw())).toMatchObject({ epoch: 0, invalid: true });
+    if (cancelRecovery) {
+      cancelBeforeFetch = true;
+      const cancelled = await collect(freshRunner().run(request('req-cancel-recovery'), { signal: controller.signal }));
+      expect(cancelled.at(-1)).toMatchObject({ type: 'cancelled' });
+      expect(fetchCalls).toBe(1);
+      expect(rounds().at(-1)).not.toHaveProperty('request_diagnostic');
+    }
+    await collect(freshRunner().run(request('req-recovery')));
+    const recovered = rounds().at(-1).request_diagnostic;
+    expect(recovered.checkpointEpoch).toBe(1); // deliberately equal to submitted baseline
+    expect(recovered.reasons).toContain('source_changed');
+    expect(recovered.reasons).not.toContain('legacy_projection');
+    const validControl = (await raw()).filter(r => r.projection_control).at(-1)!.projection_control!;
+    expect(validControl.sourceDigest).not.toBe(oldSource);
+    expect(projections.at(-1).controlHeadDigest).not.toBe(projections[0].controlHeadDigest);
+    await collect(freshRunner().run(request('req-after-recovery')));
+    expect(rounds().at(-1).request_diagnostic.reasons).toEqual(['append']);
+    const scoped = { ...request('req-new-scope'), readOnlyRoots: ['/fixture-b4-scope'] };
+    await collect(freshRunner().run(scoped));
+    const later = rounds().at(-1).request_diagnostic;
+    expect(later.checkpointEpoch).toBe(2);
+    expect(later.reasons).toContain('scope_changed');
+    expect(later.reasons).not.toContain('source_changed');
+    expect(later.reasons).not.toContain('legacy_projection');
+    await collect(freshRunner().run({ ...scoped, requestId: 'req-after-scope' }));
+    expect(rounds().at(-1).request_diagnostic.reasons).toEqual(['append']);
+  });
+
   it('B4 SPEC rejects reset attribution from an unverified recovered control', async () => {
     const provider = createCogSeedRuntimeProvider({ resolveProfile: async () => profile, fetchImpl: async () => response() });
     const freshRunner = () => createRuntimeSessionRunner({ modelAdapter: createRuntimeModelAdapter({ provider }),

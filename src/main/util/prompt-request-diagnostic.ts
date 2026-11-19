@@ -18,6 +18,12 @@ export interface PromptRequestDiagnostic {
   firstMismatchIndex?: number;
   reasons: PromptRequestResetReason[];
 }
+export interface PromptRequestResetReceipt {
+  checkpointEpoch: number;
+  reason?: PromptRequestResetReason;
+  /** Hash of an accepted control, including its stable source-prefix proof. */
+  controlDigest?: string;
+}
 export interface PromptRequestProjection {
   checkpointEpoch: number;
   scopeDigest: string;
@@ -26,12 +32,14 @@ export interface PromptRequestProjection {
    * a source identity (ordinary append changes this digest). Not retained. */
   sourceDigest?: string;
   throughRawRecord?: number;
-  /** Current verified reset only, gated by checkpointEpoch on comparison.
+  /** Last accepted control identity; normal raw append does not change it. */
+  controlHeadDigest?: string;
+  /** Current verified reset only, gated by checkpointEpoch for legacy callers.
    * A full raw-source digest changes on ordinary append and is NOT an identity. */
   resetReasons?: readonly PromptRequestResetReason[];
-  /** Accepted durable controls; actual submitted baseline filters the epoch
-   * interval. Historical receipts alone never mean a new reset occurred. */
-  resetHistory?: readonly { checkpointEpoch: number; reason: PromptRequestResetReason }[];
+  /** Accepted control ancestry since the latest invalid-prefix recovery. Actual
+   * submission locates its previous head here; numeric epochs can be reused. */
+  resetHistory?: readonly PromptRequestResetReceipt[];
 }
 export interface PromptRequestSummary {
   model: string;
@@ -42,6 +50,7 @@ export interface PromptRequestSummary {
   projection?: PromptRequestProjection;
 }
 const REASONS: readonly PromptRequestResetReason[] = ['initial', 'append', 'model_changed', 'route_changed', 'system_changed', 'tool_schema_changed', 'scope_changed', 'source_changed', 'renderer_changed', 'legacy_projection', 'checkpoint_compacted', 'history_mismatch'];
+const validControlDigest = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const PROJECTION_REASONS: readonly PromptRequestResetReason[] = ['scope_changed', 'source_changed', 'renderer_changed', 'legacy_projection', 'checkpoint_compacted'];
 export function promptRequestHash(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value) ?? 'undefined').digest('hex');
@@ -57,10 +66,14 @@ export function summarizePromptRequest(input: {
     ...(input.projection ? { projection: {
       checkpointEpoch: input.projection.checkpointEpoch,
       scopeDigest: promptRequestHash(input.projection.scopeDigest), rendererVersion: input.projection.rendererVersion,
+      ...(validControlDigest(input.projection.controlHeadDigest) ? { controlHeadDigest: input.projection.controlHeadDigest } : {}),
       resetReasons: PROJECTION_REASONS.filter(reason => input.projection?.resetReasons?.includes(reason)),
       ...(input.projection.resetHistory !== undefined ? { resetHistory: input.projection.resetHistory
-        .filter(reset => Number.isSafeInteger(reset.checkpointEpoch) && reset.checkpointEpoch > 0 && PROJECTION_REASONS.includes(reset.reason))
-        .map(reset => ({ checkpointEpoch: reset.checkpointEpoch, reason: reset.reason })) } : {}),
+        .filter(reset => Number.isSafeInteger(reset.checkpointEpoch) && reset.checkpointEpoch > 0
+          && (validControlDigest(reset.controlDigest) || (reset.reason !== undefined && PROJECTION_REASONS.includes(reset.reason))))
+        .map(reset => ({ checkpointEpoch: reset.checkpointEpoch,
+          ...(reset.reason !== undefined && PROJECTION_REASONS.includes(reset.reason) ? { reason: reset.reason } : {}),
+          ...(validControlDigest(reset.controlDigest) ? { controlDigest: reset.controlDigest } : {}) })) } : {}),
     } } : {}),
   };
 }
@@ -74,11 +87,22 @@ export function diagnosePromptRequest(previous: PromptRequestSummary | undefined
   }
   if (previous.projection?.scopeDigest !== current.projection?.scopeDigest) add('scope_changed');
   if (previous.projection?.rendererVersion !== current.projection?.rendererVersion) add('renderer_changed');
-  if (previous.projection?.checkpointEpoch !== current.projection?.checkpointEpoch) {
+  if (current.projection?.controlHeadDigest && current.projection.resetHistory !== undefined) {
+    if (previous.projection?.controlHeadDigest !== current.projection.controlHeadDigest) {
+      // A missing old head means its source ancestry no longer validates. The
+      // loop supplies only the accepted recovery segment, so consume that valid
+      // segment even if recovery reused the previously submitted epoch number.
+      const previousIndex = current.projection.resetHistory.findIndex(reset => reset.controlDigest === previous.projection?.controlHeadDigest);
+      for (const reset of current.projection.resetHistory.slice(previousIndex + 1)) {
+        if (reset.reason !== undefined && PROJECTION_REASONS.includes(reset.reason)) add(reset.reason);
+      }
+    }
+  } else if (previous.projection?.checkpointEpoch !== current.projection?.checkpointEpoch) {
     if (current.projection?.resetHistory !== undefined) {
       for (const reset of current.projection.resetHistory) {
         if (reset.checkpointEpoch > (previous.projection?.checkpointEpoch ?? 0)
-          && reset.checkpointEpoch <= current.projection.checkpointEpoch) add(reset.reason);
+          && reset.checkpointEpoch <= current.projection.checkpointEpoch
+          && reset.reason !== undefined && PROJECTION_REASONS.includes(reset.reason)) add(reset.reason);
       }
     } else {
       for (const reason of current.projection?.resetReasons ?? []) if (PROJECTION_REASONS.includes(reason)) add(reason);
@@ -129,6 +153,7 @@ export class PromptRequestDiagnosticStore {
       this.baselines.set(key, { ...current, ...(current.projection ? { projection: {
         checkpointEpoch: current.projection.checkpointEpoch, scopeDigest: current.projection.scopeDigest,
         rendererVersion: current.projection.rendererVersion,
+        ...(current.projection.controlHeadDigest ? { controlHeadDigest: current.projection.controlHeadDigest } : {}),
       } } : {}) });
       while (this.baselines.size > this.maxSessions) this.baselines.delete(this.baselines.keys().next().value!);
     }

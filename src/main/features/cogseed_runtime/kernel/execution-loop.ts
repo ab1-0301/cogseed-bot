@@ -1,4 +1,4 @@
-import { sanitizePromptRequestDiagnostic, type PromptRequestDiagnostic, type PromptRequestResetReason } from '../../../util/prompt-request-diagnostic';
+import { promptRequestHash, sanitizePromptRequestDiagnostic, type PromptRequestResetReceipt, type PromptRequestDiagnostic, type PromptRequestResetReason } from '../../../util/prompt-request-diagnostic';
 import { finalizePromptBlock, renderRuntimePromptRecord, renderRuntimeToolObservation as renderToolResult, RUNTIME_CONTROL_TEXT, type RuntimeCheckpointReplacement, type RuntimePromptControl, type RuntimeHistoryAuthorizer } from './prompt-transcript';
 import type { RuntimePromptMessage } from './model-adapter';
 import { buildProjectionControl, restorePromptEpoch, hasNewProjectionLoss, type ProjectionControl, type ProjectionLoss, type PromptProjectionReceipt } from './prompt-epoch';
@@ -200,13 +200,17 @@ export async function* runRuntimeExecutionLoop(
   const rawRows = [...(options.priorRecords ?? [])];
   const evidenceRows: NativeRuntimeTurnRecord[] = [];
   const diagnosticResetReasons = new Set<PromptRequestResetReason>();
-  const diagnosticResetHistory: Array<{ checkpointEpoch: number; reason: PromptRequestResetReason }> = [];
-  const rememberDiagnosticReset = (control: ProjectionControl): PromptRequestResetReason | undefined => {
+  const diagnosticResetHistory: PromptRequestResetReceipt[] = [];
+  const rememberDiagnosticReset = (control: ProjectionControl, recoveringInvalidPrefix = false): PromptRequestResetReason | undefined => {
+    // Old accepted ancestors before an invalidated prefix are not new reasons.
+    // Keep only the validated recovery segment; never hash the changing raw tail.
+    if (recoveringInvalidPrefix) diagnosticResetHistory.length = 0;
     const reason = control.reason === 'pressure_checkpoint' || control.reason === 'prune' ? 'checkpoint_compacted'
       : control.reason === 'projection_changed' ? 'source_changed' : control.reason;
-    if (!['scope_changed', 'source_changed', 'renderer_changed', 'legacy_projection', 'checkpoint_compacted'].includes(reason)) return;
-    const diagnosticReason = reason as PromptRequestResetReason;
-    diagnosticResetHistory.push({ checkpointEpoch: control.epoch, reason: diagnosticReason });
+    const diagnosticReason = ['scope_changed', 'source_changed', 'renderer_changed', 'legacy_projection', 'checkpoint_compacted'].includes(reason)
+      ? reason as PromptRequestResetReason : undefined;
+    diagnosticResetHistory.push({ checkpointEpoch: control.epoch, controlDigest: promptRequestHash(control),
+      ...(diagnosticReason ? { reason: diagnosticReason } : {}) });
     return diagnosticReason;
   };
   // Reuse the epoch validator's accepted controls, including resets persisted by
@@ -242,8 +246,13 @@ export async function* runRuntimeExecutionLoop(
     const control = buildProjectionControl(rawRows, epochState, { reason, scopeHash, losses, projection: projectionReceipt, replacement });
     await record('system', '', undefined, undefined, { projectionControl: control });
     if (!lastRecordPersisted && (deps.toolRunner.beginModelStep || replacement)) throw new Error('E_RESULT_EPOCH_PERSIST_REQUIRED');
-    const diagnosticReason = rememberDiagnosticReset(control);
-    if (diagnosticReason) diagnosticResetReasons.add(diagnosticReason);
+    // New heads use the same accepted observer as restart recovery, rather
+    // than treating an unvalidated candidate as an ancestry proof.
+    restorePromptEpoch(rawRows, (accepted, recoveringInvalidPrefix) => {
+      if (accepted.throughRawRecord !== control.throughRawRecord) return;
+      const diagnosticReason = rememberDiagnosticReset(accepted, recoveringInvalidPrefix);
+      if (diagnosticReason) diagnosticResetReasons.add(diagnosticReason);
+    });
     epochState = { epoch: control.epoch, losses: control.losses, scopeHash, invalid: false, projection: control.projection, replacement: control.replacement };
   };
   const signal = options.signal ?? null;
@@ -740,6 +749,7 @@ export async function* runRuntimeExecutionLoop(
         tools: requestTools,
         promptProjection: { checkpointEpoch: epochState.epoch, scopeDigest: scopeHash,
           rendererVersion: PROMPT_RENDERER_VERSION, sourceDigest: current.sourceDigest,
+          controlHeadDigest: diagnosticResetHistory.at(-1)?.controlDigest,
           throughRawRecord: current.rawCursor, resetReasons: [...diagnosticResetReasons], resetHistory: [...diagnosticResetHistory] },
         ...(wrappingUp ? { maxOutputTokens: 1200 } : {}),
       }, { signal: attemptSignal,
