@@ -176,11 +176,14 @@ async function authorizeHistoryReceipt(userId: string, request: RuntimeKernelReq
         && allowedPath(input.path, write ? 'write' : 'read');
     }
     case 'publish_outputs': {
-      if (!Array.isArray(input.paths) || input.paths.length > 50) return false;
+      if (!Array.isArray(input.paths)) return false;
+      const { resolveRuntimePublishRequestedPaths } = await import('./publish-runtime-outputs');
+      const requested = resolveRuntimePublishRequestedPaths(input.paths, request.workingDir);
+      if (input.paths.length > 0 && requested.length === 0) return false;
       const { collectRuntimeWrittenPaths } = await import('./runtime-written-paths');
       // Only earlier successful writes in this raw session prove publication.
       const written = collectRuntimeWrittenPaths(rows.slice(0, rows.indexOf(row)), request.workingDir);
-      return input.paths.every(raw => allowedPath(raw, 'write') && written.has(path.resolve(request.workingDir ?? '.', raw as string)));
+      return requested.every(file => allowedPath(file, 'write') && written.has(file));
     }
     case 'browser_open': {
       const { publicUrl } = await import('./browser-manager');

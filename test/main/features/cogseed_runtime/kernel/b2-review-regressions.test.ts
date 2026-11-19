@@ -10,7 +10,7 @@ import { DEFAULT_RUNTIME_TOOL_POLICY } from '../../../../../src/main/features/co
 import { getRuntimeToolCatalog } from '../../../../../src/main/features/cogseed_runtime/kernel/tools/catalog';
 import { promptScopeHash } from '../../../../../src/main/features/cogseed_runtime/kernel/prompt-checkpoint';
 import { finalizePromptBlock, promptRecordDigest } from '../../../../../src/main/features/cogseed_runtime/kernel/prompt-transcript';
-import { authorizeRuntimeHistorySources, authorizeRuntimeResultSource } from '../../../../../src/main/features/cogseed_backend/result-source-authorization';
+import { authorizeRuntimeHistorySources, authorizeRuntimeResultSource, authorizeRuntimeResultRecord } from '../../../../../src/main/features/cogseed_backend/result-source-authorization';
 import type { RuntimeKernelRequest } from '../../../../../src/main/features/cogseed_runtime/kernel/types';
 import type { RuntimeModelRequest } from '../../../../../src/main/features/cogseed_runtime/kernel/model-adapter';
 const owner = vi.hoisted(() => ({ live: true, agentId: undefined as string | undefined, commander: true, workflow: false }));
@@ -20,6 +20,7 @@ vi.mock('../../../../../src/main/features/cogseed_backend/coordinator', () => ({
 vi.mock('../../../../../src/main/features/cogseed_backend/runtime-tool-policy', () => ({ isA2AReceptionRequest: async () => false }));
 vi.mock('../../../../../src/main/features/cogseed_runtime/kernel/metrics-store', () => ({ appendRuntimeRoundMetric: async () => {}, appendRuntimeToolMetric: async () => {} }));
 vi.mock('../../../../../src/main/features/kstar/step-comparison', () => ({ appendStepComparison: async () => {} }));
+vi.mock('../../../../../src/main/features/meeting_kb_precipitate', () => ({ precipitatePublishedOutputs: async (_uid: string, _cid: string, files: string[]) => files.map(absPath => ({ absPath, added: ['fixture-copy'], skipped: [], failed: [] })) }));
 let root: string;
 let req: RuntimeKernelRequest;
 const uid = 'review', sid = 'mruntime-review';
@@ -131,4 +132,33 @@ it('replays a nonempty publication proven by prior writes without granting ordin
  await appendNativeSessionRecord(uid, sid, source);
  expect((await authorizeRuntimeHistorySources(uid, req, [{ rawIndex: 1, sourceDigest: promptRecordDigest(source) }]))?.allowed).toEqual([1]);
  expect(await authorizeRuntimeResultSource(uid, req, ref)).toBeNull();
+});
+
+it('keeps the actual publication receipt after owning normalization of whitespace and mixed duplicate paths', async () => {
+ const { runPublishRuntimeOutputs } = await import('../../../../../src/main/features/cogseed_backend/publish-runtime-outputs');
+ req = { ...req, workingDir: root };
+ const file = path.join(root, 'out.docx');
+ await fs.writeFile(file, 'offline fixture');
+ await createNativeRuntimeSession(uid, sid, 'fixture');
+ await appendNativeSessionRecord(uid, sid, row('write_file', { path: file }, 'req-write'));
+ // First 50 inputs normalize to one real path. The tail is ignored by owning
+ // admission; raw inputs themselves are not the published source set.
+ const input = { paths: [`  ${file}  `, 7, ' ', null, file, '  ./out.docx  ', ...Array(44).fill(file), '/outside/ignored.docx'] };
+ const payloads: RuntimeModelRequest[] = []; let publication: { content: string; isError?: boolean } | undefined, calls = 0;
+ const events = await collect(createRuntimeSessionRunner({ maxToolRounds: 3, contextAssembler, memoryProvider: () => '',
+  toolRunner: { catalog: getRuntimeToolCatalog(), authorizeHistorySources: sources => authorizeRuntimeHistorySources(uid, req, sources), async run() {
+   calls++;
+   publication = await runPublishRuntimeOutputs({ userId: uid, requestId: req.requestId, runtimeSessionId: sid, workingDir: root, writableRoots: [root], input });
+   return publication;
+  } },
+  modelAdapter: { async *stream(payload) { payloads.push(structuredClone(payload)); if (payloads.length === 1) yield { type: 'tool_call', call: { id: 'publication', name: 'publish_outputs', arguments: input } }; else yield { type: 'delta', text: 'done' }; yield { type: 'done' }; } },
+ }).run(req));
+ expect(publication?.isError).not.toBe(true);
+ expect(JSON.parse(publication!.content)).toMatchObject({ published: 1, requested: 1, results: [{ path: file, status: 'added' }] });
+ expect(events.at(-1)?.type).toBe('result');
+ expect(payloads[1]?.messages?.map(m => m.content).join('\n')).toContain(publication!.content);
+ expect(calls).toBe(1);
+ const stored = (await readNativeRuntimeSession(uid, sid)).records.filter((r): r is NativeRuntimeTurnRecord => r.type === 'turn');
+ const receipt = stored.find(r => r.tool?.name === 'publish_outputs')!;
+ expect(await authorizeRuntimeResultRecord(uid, req, receipt, stored)).toBeNull();
 });
