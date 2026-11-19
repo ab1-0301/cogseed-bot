@@ -4,11 +4,17 @@ export interface RuntimeModelToolDefinition {
   parameters: Record<string, unknown>;
 }
 
+export interface RuntimePromptMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface RuntimeModelRequest {
   userId: string;
   requestId: string;
   runtimeSessionId: string;
   message: string;
+  messages?: readonly RuntimePromptMessage[];
   systemPrompt?: string;
   modelProfile?: string;
   workingDir?: string;
@@ -16,6 +22,29 @@ export interface RuntimeModelRequest {
   tools: readonly RuntimeModelToolDefinition[];
   /** Optional per-request output cap (wrap-up rounds use 1200). */
   maxOutputTokens?: number;
+}
+
+/** Validate untrusted runtime input and capture text before any provider await. */
+export function runtimePromptMessages(
+  input: Pick<RuntimeModelRequest, 'message' | 'messages'>,
+): readonly RuntimePromptMessage[] {
+  const source = input.messages !== undefined
+    ? input.messages
+    : [{ role: 'user' as const, content: input.message }];
+  if (!Array.isArray(source) || source.length === 0) throw new Error('E_RUNTIME_PROMPT_INVALID');
+
+  const snapshot: RuntimePromptMessage[] = [];
+  for (const block of source) {
+    if (block === null || typeof block !== 'object' || Array.isArray(block)) {
+      throw new Error('E_RUNTIME_PROMPT_INVALID');
+    }
+    const { role, content } = block;
+    if ((role !== 'user' && role !== 'assistant') || typeof content !== 'string') {
+      throw new Error('E_RUNTIME_PROMPT_INVALID');
+    }
+    snapshot.push(Object.freeze({ role, content }));
+  }
+  return Object.freeze(snapshot);
 }
 
 export interface RuntimeModelToolCall {
@@ -193,7 +222,7 @@ export function createRuntimeModelAdapter(deps: RuntimeModelAdapterDeps): Runtim
       const signal = options.signal ?? null;
       let iterator: AsyncIterator<RuntimeModelProviderChunk> | null = null;
       try {
-        const iterable = deps.provider({ ...request, signal });
+        const iterable = deps.provider({ ...request, messages: runtimePromptMessages(request), signal });
         iterator = iterable[Symbol.asyncIterator]();
         while (true) {
           const next = await nextProviderChunk(iterator, signal);

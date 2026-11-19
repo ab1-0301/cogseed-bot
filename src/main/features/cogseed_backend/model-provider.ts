@@ -1,8 +1,9 @@
-import type {
-  RuntimeModelProvider,
-  RuntimeModelProviderChunk,
-  RuntimeModelToolCall,
-  RuntimeModelUsage,
+import {
+  runtimePromptMessages,
+  type RuntimeModelProvider,
+  type RuntimeModelProviderChunk,
+  type RuntimeModelToolCall,
+  type RuntimeModelUsage,
 } from '../cogseed_runtime/kernel/model-adapter';
 import { resolveCogSeedApiKeyProfile, type CogSeedProviderProfile } from './provider-profiles';
 import { anthropicSystemWithCache } from '../../util/prompt-prefix';
@@ -145,6 +146,7 @@ export function createCogSeedOpenAICompatibleProvider(
   const fetchImpl = options.fetchImpl ?? fetch;
 
   return async function* streamCogSeedOpenAICompatibleProvider(input) {
+    const messages = runtimePromptMessages(input);
     const profile = await resolveProfile(input.userId, input.modelProfile);
     const payload = {
       model: profile.model,
@@ -152,7 +154,7 @@ export function createCogSeedOpenAICompatibleProvider(
       ...(new URL(profile.baseUrl).origin === 'https://api.openai.com' ? { stream_options: { include_usage: true } } : {}),
       messages: [
         ...(input.systemPrompt ? [{ role: 'system', content: input.systemPrompt }] : []),
-        { role: 'user', content: input.message },
+        ...messages,
       ],
       ...(input.maxOutputTokens ?? profile.maxOutputTokens
         ? { max_tokens: input.maxOutputTokens ?? profile.maxOutputTokens } : {}),
@@ -244,6 +246,7 @@ export function createCogSeedAnthropicProvider(
   const fetchImpl = options.fetchImpl ?? fetch;
 
   return async function* streamCogSeedAnthropicProvider(input) {
+    const messages = runtimePromptMessages(input);
     const profile = await resolveProfile(input.userId, input.modelProfile);
     if (profile.protocol !== 'anthropic') {
       throw new Error('CogSeed Anthropic provider requires an anthropic-protocol profile');
@@ -254,7 +257,7 @@ export function createCogSeedAnthropicProvider(
       stream: true,
       max_tokens: input.maxOutputTokens ?? profile.maxOutputTokens ?? 8192,
       ...anthropicSystemWithCache(input.systemPrompt, profile.cacheMode),
-      messages: [{ role: 'user', content: input.message }],
+      messages,
       ...(input.tools.length ? {
         tools: input.tools.map((tool) => ({
           name: tool.name,
@@ -403,12 +406,16 @@ export function createCogSeedGeminiProvider(
   const fetchImpl = options.fetchImpl ?? fetch;
 
   return async function* streamCogSeedGeminiProvider(input) {
+    const messages = runtimePromptMessages(input);
     const profile = await resolveProfile(input.userId, input.modelProfile);
     if (profile.protocol !== 'gemini') {
       throw new Error('CogSeed Gemini provider requires a gemini-protocol profile');
     }
     const payload = {
-      contents: [{ role: 'user', parts: [{ text: input.message }] }],
+      contents: messages.map(({ role, content }) => ({
+        role: role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: content }],
+      })),
       ...(input.systemPrompt
         ? { systemInstruction: { role: 'system', parts: [{ text: input.systemPrompt }] } }
         : {}),
@@ -512,6 +519,7 @@ export function createCogSeedOpenAIResponsesProvider(
   const fetchImpl = options.fetchImpl ?? fetch;
 
   return async function* streamCogSeedOpenAIResponsesProvider(input) {
+    const messages = runtimePromptMessages(input);
     const profile = await resolveProfile(input.userId, input.modelProfile);
     if (profile.protocol !== 'openai-responses') {
       throw new Error('CogSeed OpenAI Responses provider requires an openai-responses-protocol profile');
@@ -520,7 +528,7 @@ export function createCogSeedOpenAIResponsesProvider(
       model: profile.model,
       stream: true,
       store: false,
-      input: [{ role: 'user', content: input.message }],
+      input: messages,
       ...(input.systemPrompt ? { instructions: input.systemPrompt } : {}),
       ...(input.maxOutputTokens ?? profile.maxOutputTokens
         ? { max_output_tokens: input.maxOutputTokens ?? profile.maxOutputTokens } : {}),
@@ -671,10 +679,11 @@ export function createCogSeedRuntimeProvider(
   const anthropic = createCogSeedAnthropicProvider(shared);
   const gemini = createCogSeedGeminiProvider(shared);
   return async function* streamCogSeedRuntimeProvider(input) {
+    const request = { ...input, messages: runtimePromptMessages(input) };
     const profile = await resolveProfile(input.userId, input.modelProfile);
-    if (profile.protocol === 'openai-responses') yield* openaiResponses(input);
-    else if (profile.protocol === 'anthropic') yield* anthropic(input);
-    else if (profile.protocol === 'gemini') yield* gemini(input);
-    else yield* openai(input);
+    if (profile.protocol === 'openai-responses') yield* openaiResponses(request);
+    else if (profile.protocol === 'anthropic') yield* anthropic(request);
+    else if (profile.protocol === 'gemini') yield* gemini(request);
+    else yield* openai(request);
   };
 }
