@@ -118,6 +118,17 @@ export function createCogSeedHostToolRouter(deps: CogSeedHostToolRouterDeps = {}
           return { content: JSON.stringify({ allowed: true }) };
         } catch { return { content: '[E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE] current required conditions unavailable', isError: true }; }
       }
+      if (call.name === 'runtime_history_sources_authorize') {
+        if (context.signal?.aborted || Object.keys(call.input).length !== 1 || !Array.isArray(call.input.sources))
+          return { content: '[E_RUNTIME_HISTORY_AUTHORIZATION_REQUIRED] Invalid history source request.', isError: true };
+        try {
+          const { authorizeRuntimeHistorySources } = await import('./result-source-authorization');
+          const { runtimeKernelRequestFromProtocol } = await import('../cogseed_runtime/runtime-executor');
+          const authority = await authorizeRuntimeHistorySources(request.user_id, runtimeKernelRequestFromProtocol(request), call.input.sources);
+          return authority && !context.signal?.aborted ? { content: JSON.stringify(authority) }
+            : { content: '[E_RUNTIME_HISTORY_AUTHORIZATION_REQUIRED] Current history authority unavailable.', isError: true };
+        } catch { return { content: '[E_RUNTIME_HISTORY_AUTHORIZATION_REQUIRED] Current history authority unavailable.', isError: true }; }
+      }
       if (call.name === 'runtime_result_source_authorize') {
         if (context.signal?.aborted || Object.keys(call.input).length !== 1 || typeof call.input.ref !== 'string')
           return { content: '[E_RESULT_SOURCE_RECHECK_REQUIRED] Invalid result source request.', isError: true };

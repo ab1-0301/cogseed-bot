@@ -1,3 +1,4 @@
+import type { RuntimeHistoryAuthorizer, RuntimeHistoryAuthorization } from '../prompt-transcript';
 import { createRuntimeResultTools } from './result-tools';
 import type { ResultReadAuthority, ResultReadResponse } from '../../../../util/tool-result-reader';
 import { unconfirmedConnectorResult } from '../../../tool-execution-contract';
@@ -23,6 +24,7 @@ export interface RuntimeResultEvidence extends ResultReadAuthority { ref: string
 export interface RuntimeResultStep { epoch: number; evidence: readonly RuntimeResultEvidence[]; restoredReads?: readonly NonNullable<ResultReadResponse['retrieval']>[] }
 
 export interface RuntimeToolRunnerOptions {
+  authorizeHistorySources?: RuntimeHistoryAuthorizer;
   authorizeResultSource?: (ref: string, signal?: AbortSignal | null) => Promise<ResultReadAuthority | null>;
   userId: string;
   runtimeSessionId: string;
@@ -45,6 +47,7 @@ export interface RuntimeToolRunnerOptions {
 }
 
 export interface RuntimeToolRunner {
+  authorizeHistorySources?: RuntimeHistoryAuthorizer;
   beginModelStep?(input: RuntimeResultStep): void;
   readonly catalog: readonly RuntimeToolCatalogEntry[];
   run(name: string, input: Record<string, unknown>, opts?: { signal?: AbortSignal | null }): Promise<RuntimeToolResult>;
@@ -118,6 +121,23 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
   } : undefined) });
   return {
     beginModelStep: resultTools.beginModelStep,
+    async authorizeHistorySources(sources, signal) {
+      if (signal?.aborted) return null;
+      if (options.authorizeHistorySources) return options.authorizeHistorySources(sources, signal);
+      if (!options.hostToolClient) return null;
+      try {
+        const response = await options.hostToolClient.call({ requestId: options.requestId ?? `req-${options.runtimeSessionId.replace(/^mruntime-/, '')}`,
+          runtimeSessionId: options.runtimeSessionId, name: 'runtime_history_sources_authorize', input: { sources }, signal });
+        if (response.isError || signal?.aborted) return null;
+        const value = JSON.parse(response.content) as RuntimeHistoryAuthorization;
+        const requested = new Set(sources.map(s => s.rawIndex));
+        if (!value || !Array.isArray(value.allowed) || !Array.isArray(value.denied)
+          || !value.allowed.every(id => Number.isSafeInteger(id) && requested.has(id))
+          || !value.denied.every(d => d && requested.has(d.rawIndex) && ['record_changed', 'source_unavailable'].includes(d.reason))) return null;
+        const ids = [...value.allowed, ...value.denied.map(d => d.rawIndex)];
+        return ids.length === requested.size && new Set(ids).size === requested.size ? value : null;
+      } catch { return null; }
+    },
     catalog,
     async run(name: string, input: Record<string, unknown>, _opts: { signal?: AbortSignal | null } = {}): Promise<RuntimeToolResult> {
       // Unknown side effects may happen even when a shell/skill/connector fails.

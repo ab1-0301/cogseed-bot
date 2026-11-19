@@ -1,3 +1,4 @@
+import type { RuntimeHistorySourceCoordinate } from './kernel/prompt-transcript';
 import { PC_ROOT } from '../../paths';
 import { createCogSeedRuntimeProvider } from '../cogseed_backend/model-provider';
 import { cogseedConnectorManager } from '../cogseed_backend/connector-manager';
@@ -259,7 +260,12 @@ export function createDefaultNativeRuntimeExecutor(
       connectorManager: cogseedConnectorManager,
       kbManager: cogseedKbManager,
       ...(deps.hostToolClient ? { hostToolClient: deps.hostToolClient } : {}),
-      ...(!deps.hostToolClient ? { authorizeResultSource: async (ref: string, signal?: AbortSignal | null) => {
+      ...(!deps.hostToolClient ? { authorizeHistorySources: async (sources: readonly RuntimeHistorySourceCoordinate[], signal?: AbortSignal | null) => {
+        if (signal?.aborted) return null;
+        const { authorizeRuntimeHistorySources } = await import('../cogseed_backend/result-source-authorization');
+        const authority = await authorizeRuntimeHistorySources(request.userId, request, sources);
+        return signal?.aborted ? null : authority;
+      }, authorizeResultSource: async (ref: string, signal?: AbortSignal | null) => {
         if (signal?.aborted) return null;
         const { authorizeRuntimeResultSource } = await import('../cogseed_backend/result-source-authorization');
         const authority = await authorizeRuntimeResultSource(request.userId, request, ref);

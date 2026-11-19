@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { canonicalizePath } from '../../../util/path-sandbox';
 import type { RuntimeKernelRequest } from './types';
 
-export const PROMPT_RENDERER_VERSION = 1;
+export const PROMPT_RENDERER_VERSION = 2;
 
 export interface PromptSourceRecord {
   record: number;

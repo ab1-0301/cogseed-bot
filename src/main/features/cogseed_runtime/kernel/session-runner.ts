@@ -1,3 +1,4 @@
+import { finalizePromptBlock, renderRuntimePromptRecord } from './prompt-transcript';
 import { nowIso } from '../../../storage';
 import { DEFAULT_RUNTIME_KERNEL_CONFIG } from './config';
 import {
@@ -26,27 +27,39 @@ export function createRuntimeSessionRunner(deps: RuntimeSessionRunnerDeps): Runt
       const history = await readNativeRuntimeSession(request.userId, request.runtimeSessionId);
       const retained = history.records.filter((row): row is import('./session-store').NativeRuntimeTurnRecord => row.type === 'turn');
       const scopeHash = promptScopeHash(request);
-      yield* runRuntimeExecutionLoop(request, {
-        ...deps,
-        maxToolRounds: deps.maxToolRounds ?? DEFAULT_RUNTIME_KERNEL_CONFIG.maxToolRounds,
-      }, {
-        signal: options.signal ?? null,
-        priorRecords: retained,
-        onRecord: async (role, content, tool, draft) => {
-          const record: import('./session-store').NativeRuntimeTurnRecord = {
-            type: 'turn',
-            request_id: request.requestId,
-            role,
-            content,
-            ...(tool ? { tool } : {}),
-            ...(draft?.projectionControl ? { projection_control: draft.projectionControl } : {}),
-            created_at: nowIso(),
-            prompt_scope_hash: scopeHash,
-          };
-          await appendNativeSessionRecord(request.userId, request.runtimeSessionId, record);
-          return record;
-        },
-      });
+      try {
+        yield* runRuntimeExecutionLoop(request, {
+          ...deps,
+          maxToolRounds: deps.maxToolRounds ?? DEFAULT_RUNTIME_KERNEL_CONFIG.maxToolRounds,
+        }, {
+          signal: options.signal ?? null,
+          priorRecords: retained,
+          onRecord: async (role, content, tool, draft, metadata) => {
+            let record: import('./session-store').NativeRuntimeTurnRecord = {
+              type: 'turn',
+              request_id: request.requestId,
+              role,
+              content,
+              ...(tool ? { tool } : {}),
+              ...(metadata?.projectionControl ? { projection_control: metadata.projectionControl } : {}),
+              ...(metadata?.control ? { control: metadata.control } : {}),
+              created_at: nowIso(),
+              prompt_scope_hash: scopeHash,
+            };
+            const message = draft?.promptMessage ?? renderRuntimePromptRecord(record);
+            if (message) record = finalizePromptBlock(record, message, draft?.sourceRecordIds);
+            await appendNativeSessionRecord(request.userId, request.runtimeSessionId, record);
+            return record;
+          },
+        });
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'E_RUNTIME_HISTORY_AUTHORIZATION_REQUIRED') throw error;
+        yield options.signal?.aborted
+          ? { type: 'cancelled', requestId: request.requestId, runtimeSessionId: request.runtimeSessionId, metadata: { code: 'aborted' } }
+          : { type: 'error', requestId: request.requestId, runtimeSessionId: request.runtimeSessionId,
+            error: 'Current history source authority could not be verified. No model request was sent.',
+            metadata: { code: 'runtime_history_authorization_required' } };
+      }
     },
   };
 }

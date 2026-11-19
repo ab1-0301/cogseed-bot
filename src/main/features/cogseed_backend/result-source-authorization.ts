@@ -1,8 +1,11 @@
 /** Host-only, local source reauthorization. Raw execution records are the
  * authority index, never Worker/model supplied origin fields or cached prose.
  * Deliberately do not cache permission decisions: toggles apply on every read.
- * B2 can reuse authorizeRuntimeResultRecord for batch history filtering.
+ * History and result reads share this owning service and ancestry checks.
  */
+import { promptRecordDigest, type RuntimeHistorySourceCoordinate, type RuntimeHistoryAuthorization } from '../cogseed_runtime/kernel/prompt-transcript';
+import { assertRuntimePathAllowed } from '../cogseed_runtime/kernel/tools/protected-paths';
+import { isTranscriptToolName } from '../transcript-tool-contract';
 import { isGovernedCognitionResult } from '../../util/tool-result-ref';
 import type { ResultReadAuthority } from '../../util/tool-result-reader';
 import { isToolExecutionUnconfirmed } from '../tool-execution-contract';
@@ -35,28 +38,29 @@ export async function authorizeRuntimeResultSource(userId: string, request: Runt
   } catch { return null; }
 }
 
-async function authorizeRef(userId: string, request: RuntimeKernelRequest, ref: string, rows: readonly NativeRuntimeTurnRecord[], seen: Set<string>, scope?: CogSeedCapabilityScope): Promise<ResultReadAuthority | null> {
+async function authorizeRef(userId: string, request: RuntimeKernelRequest, ref: string, rows: readonly NativeRuntimeTurnRecord[], seen: Set<string>, scope?: CogSeedCapabilityScope, history = false): Promise<ResultReadAuthority | null> {
   if (seen.has(ref) || seen.size >= 32 || isControlledOrigin(ref.split('.')[0])) return null;
   const nextSeen = new Set(seen).add(ref);
   const origins = rows.filter(row => row.role === 'tool' && row.tool?.result.persistedOutput?.ref === ref);
   if (!origins.length) return null;
   const authorities: ResultReadAuthority[] = [];
   for (const row of origins) {
-    const authority = await authorizeRecord(userId, request, row, rows, nextSeen, scope);
+    const authority = await authorizeRecord(userId, request, row, rows, nextSeen, scope, history);
     if (!authority) return null; // Every origin must still be permitted.
     authorities.push(authority);
   }
   return combineResultAuthorities(authorities);
 }
 
-/** Per-record service for current source checks; no history integration here. */
+/** Shared per-record source checks. History also accepts scoped summary receipts;
+ * the default result-read path retains its original source-only admission. */
 export async function authorizeRuntimeResultRecord(userId: string, request: RuntimeKernelRequest, row: NativeRuntimeTurnRecord,
-  rows: readonly NativeRuntimeTurnRecord[], scope?: CogSeedCapabilityScope): Promise<ResultReadAuthority | null> {
-  return authorizeRecord(userId, request, row, rows, new Set(), scope);
+  rows: readonly NativeRuntimeTurnRecord[], scope?: CogSeedCapabilityScope, history = false): Promise<ResultReadAuthority | null> {
+  return authorizeRecord(userId, request, row, rows, new Set(), scope, history);
 }
 
 async function authorizeRecord(userId: string, request: RuntimeKernelRequest, row: NativeRuntimeTurnRecord,
-  rows: readonly NativeRuntimeTurnRecord[], seen: Set<string>, scope?: CogSeedCapabilityScope): Promise<ResultReadAuthority | null> {
+  rows: readonly NativeRuntimeTurnRecord[], seen: Set<string>, scope?: CogSeedCapabilityScope, history = false): Promise<ResultReadAuthority | null> {
   if (!validIdentity(userId, request) || row.role !== 'tool' || !row.tool) return null;
   const { name, input, result } = row.tool;
   if (isControlledOrigin(name)) return null;
@@ -70,9 +74,13 @@ async function authorizeRecord(userId: string, request: RuntimeKernelRequest, ro
   try {
     if (name === 'tool_result_read_chunk' || name === 'tool_result_search') {
       const retrieval = result.retrieval;
-      if (!retrieval || typeof input.ref !== 'string' || input.ref.trim() !== retrieval.ref) return null;
-      const parent = await authorizeRef(userId, request, retrieval.ref, rows, seen, scope);
+      if (typeof input.ref !== 'string' || (retrieval && input.ref.trim() !== retrieval.ref)
+        || (!retrieval && (!history || result.isError !== true))) return null;
+      const parent = await authorizeRef(userId, request, input.ref.trim(), rows, seen, scope, history);
       if (!parent) return null;
+      // A known failed read has no coverage receipt, but its refusal is still
+      // replayable when the exact original source is currently authorized.
+      if (!retrieval) return combineResultAuthorities([own, { ...parent, sourceVersion: undefined }]);
       // Child bytes have their own version; state/permission follows ancestry.
       return combineResultAuthorities([own, { ...parent, sourceVersion: undefined },
         { sourceStatus: retrieval.sourceStatus, sourceIsError: retrieval.sourceIsError, sourceUnconfirmed: retrieval.sourceUnconfirmed }]);
@@ -115,7 +123,39 @@ async function authorizeRecord(userId: string, request: RuntimeKernelRequest, ro
       // The scope hash includes the entire allowlist and all version pins.
       return request.skillVersionPins.some(pin => pin.skillId === input.skill_id && pin.version && pin.manifestHash) ? own : null;
     }
+    // History summary receipts do not grant a new Result Store read capability.
+    if (history && (name === 'write_file' || name === 'edit_file')) {
+      if (typeof input.path !== 'string') return null;
+      assertRuntimePathAllowed(userId, input.path, 'write');
+      return request.toolPolicy.fileWrite !== 'none' && typeof input.path === 'string'
+        && (request.toolPolicy.fileWrite === 'all' || (await import('../../util/path-sandbox')).isPathAllowed(input.path, request.writableRoots)) ? own : null;
+    }
+    if (history && (isTranscriptToolName(name) || ['list_skills', 'list_connector_tools', 'kstar_forecast'].includes(name))) return own;
     if (name === 'search_files' || name === 'grep_files') return request.toolPolicy.fileRead !== 'none' && request.readOnlyRoots.length + request.writableRoots.length > 0 ? own : null;
     return null;
+  } catch { return null; }
+}
+
+/** Host envelope selects identity/session; Worker only supplies coordinates and
+ * digests. Never accept connector ids, tool names, or private bodies here. */
+export async function authorizeRuntimeHistorySources(userId: string, request: RuntimeKernelRequest,
+  sources: readonly RuntimeHistorySourceCoordinate[], scope?: CogSeedCapabilityScope): Promise<RuntimeHistoryAuthorization | null> {
+  if (!validIdentity(userId, request) || !Array.isArray(sources)
+    || !sources.every(s => s && Number.isSafeInteger(s.rawIndex) && s.rawIndex >= 0
+      && typeof s.sourceDigest === 'string' && /^[a-f0-9]{64}$/.test(s.sourceDigest)
+      && Object.keys(s).every(k => k === 'rawIndex' || k === 'sourceDigest'))
+    || new Set(sources.map(s => s.rawIndex)).size !== sources.length) return null;
+  try {
+    const session = await readNativeRuntimeSession(userId, request.runtimeSessionId);
+    const rows = session.records.filter((r): r is NativeRuntimeTurnRecord => r.type === 'turn');
+    const result: RuntimeHistoryAuthorization = { allowed: [], denied: [] };
+    for (const source of sources) {
+      const row = rows[source.rawIndex];
+      if (!row || promptRecordDigest(row) !== source.sourceDigest) {
+        result.denied.push({ rawIndex: source.rawIndex, reason: 'record_changed' });
+      } else if (await authorizeRuntimeResultRecord(userId, request, row, rows, scope, true)) result.allowed.push(source.rawIndex);
+      else result.denied.push({ rawIndex: source.rawIndex, reason: 'source_unavailable' });
+    }
+    return result;
   } catch { return null; }
 }

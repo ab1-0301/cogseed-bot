@@ -185,7 +185,11 @@ export function assembleRuntimePrompt(input: {
   /** joint-v1: explain the optional first-round prediction envelope. */
   forecastProtocol?: boolean;
 }): RuntimePromptAssemblyResult {
-  const baseSystem = buildRuntimeSystemPrompt();
+  const baseSystem = [buildRuntimeSystemPrompt(),
+    'Continue from all results above. Reuse successful reads instead of fetching identical inputs again. Do not repeat an action whose approval was denied. Produce the final answer or request the next needed tool.',
+    'Completed correction and existing deliverables remain valid for the same source. Do not fetch the source, scan again, reread unchanged skills or create another minutes version just to acknowledge confirmation. Ask only unresolved questions. User changes to the source require a fresh scan.',
+    'If a correction result names corrected_path, the corrected transcript is already saved there: read it when needed and never rewrite it. Otherwise persist the exact corrected text returned; do not reconstruct replacements with shell substitutions. Missing optional metadata can remain unknown.',
+  ].join('\n');
   const system = input.forecastProtocol
     ? `${RUNTIME_FORECAST_DIRECTIVE}\n\n${baseSystem}\n\n${RUNTIME_FORECAST_PROTOCOL}`
     : baseSystem;

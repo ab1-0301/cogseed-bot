@@ -29,3 +29,28 @@ describe('internal result source host bridge', () => {
   expect(authorize).toHaveBeenCalledTimes(2);
  });
 });
+
+describe('internal history source host bridge', () => {
+ const historyCall = { ...call, name: 'runtime_history_sources_authorize' as const, input: { sources: [{ rawIndex: 3, sourceDigest: 'b'.repeat(64) }] } };
+ it('uses host identity and returns coordinates and fixed reasons without private text', async () => {
+  const authorize = vi.spyOn(source, 'authorizeRuntimeHistorySources').mockResolvedValue({ allowed: [], denied: [{ rawIndex: 3, reason: 'source_unavailable' }] });
+  const result = await createCogSeedHostToolRouter().handle(historyCall, { request } as never);
+  expect(authorize).toHaveBeenCalledWith('fixture', expect.objectContaining({ userId: 'fixture', requestId: 'req-bridge', runtimeSessionId: 'mruntime-bridge' }), historyCall.input.sources);
+  expect(result.isError).not.toBe(true);
+  expect(JSON.parse(result.content)).toEqual({ allowed: [], denied: [{ rawIndex: 3, reason: 'source_unavailable' }] });
+ });
+ it('rejects foreign envelopes, injected origins, cancellation and unavailable authority', async () => {
+  const authorize = vi.spyOn(source, 'authorizeRuntimeHistorySources');
+  const router = createCogSeedHostToolRouter();
+  for (const bad of [{ ...historyCall, request_id: 'req-foreign' }, { ...historyCall, runtime_session_id: 'mruntime-foreign' }, { ...historyCall, input: { ...historyCall.input, connector_id: 'forged' } }]) expect((await router.handle(bad, { request } as never)).isError).toBe(true);
+  const controller = new AbortController(); controller.abort();
+  expect((await router.handle(historyCall, { request, signal: controller.signal } as never)).isError).toBe(true);
+  expect(authorize).not.toHaveBeenCalled();
+  authorize.mockRejectedValueOnce(new Error('PRIVATE_ERROR')).mockResolvedValue(null);
+  for (let i = 0; i < 2; i++) {
+   const result = await router.handle(historyCall, { request } as never);
+   expect(result).toMatchObject({ isError: true, content: expect.stringContaining('E_RUNTIME_HISTORY_AUTHORIZATION_REQUIRED') });
+   expect(result.content).not.toContain('PRIVATE_ERROR');
+  }
+ });
+});

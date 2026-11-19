@@ -1,3 +1,4 @@
+import type { RuntimePromptBlockSnapshot, RuntimePromptControl } from './prompt-transcript';
 import * as fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { stablePromptJson } from './prompt-checkpoint';
@@ -27,8 +28,10 @@ export interface NativeRuntimeTurnRecord {
   created_at: string;
   /** Host-stamped authority of generated text; missing is legacy/unproven. */
   prompt_scope_hash?: string;
+  prompt_block?: RuntimePromptBlockSnapshot;
+  control?: RuntimePromptControl;
   projection_control?: import('./prompt-epoch').ProjectionControl;
-  tool?: { name: string; input: Record<string, unknown>; result: import('./tools/file-tools').RuntimeToolResult };
+  tool?: { call_id?: string; name: string; input: Record<string, unknown>; result: import('./tools/file-tools').RuntimeToolResult };
 }
 
 export type NativeRuntimeSessionRecord = NativeRuntimeSessionHeader | NativeRuntimeTurnRecord;

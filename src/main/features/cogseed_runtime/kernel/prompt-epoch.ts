@@ -5,9 +5,11 @@
  */
 import { rawPromptSourceDigest } from './prompt-checkpoint';
 import type { NativeRuntimeTurnRecord } from './session-store';
+/** Projection receipt only: never grants access or replaces live source checks. */
+export interface PromptProjectionReceipt { rendererVersion: number; throughRawRecord: number; omittedRawIndices: readonly number[] }
 export interface ProjectionLoss { rawIndex: number; retainedChars: number }
-export interface ProjectionControl { version: 1; epoch: number; parentEpoch: number; reason: string; scopeHash: string; throughRawRecord: number; sourceDigest: string; losses: ProjectionLoss[] }
-export interface PromptEpochState { epoch: number; losses: ProjectionLoss[]; invalid?: boolean; scopeHash?: string }
+export interface ProjectionControl { version: 1; epoch: number; parentEpoch: number; reason: string; scopeHash: string; throughRawRecord: number; sourceDigest: string; losses: ProjectionLoss[]; projection?: PromptProjectionReceipt }
+export interface PromptEpochState { epoch: number; losses: ProjectionLoss[]; invalid?: boolean; scopeHash?: string; projection?: PromptProjectionReceipt }
 export function restorePromptEpoch(rows: readonly NativeRuntimeTurnRecord[]): PromptEpochState {
   let state: PromptEpochState = { epoch: 0, losses: [], invalid: false };
   rows.forEach((row, index) => {
@@ -17,21 +19,26 @@ export function restorePromptEpoch(rows: readonly NativeRuntimeTurnRecord[]): Pr
       || c.epoch !== state.epoch + 1 || c.throughRawRecord !== index
       || !/^[a-f0-9]{64}$/.test(c.scopeHash) || typeof c.reason !== 'string'
       || c.sourceDigest !== rawPromptSourceDigest(rows.slice(0, index))
+      || (c.projection !== undefined && (!c.projection || typeof c.projection !== 'object' || !Number.isSafeInteger(c.projection.rendererVersion) || c.projection.rendererVersion <= 0
+        || !Number.isSafeInteger(c.projection.throughRawRecord) || c.projection.throughRawRecord < 0 || c.projection.throughRawRecord > index
+        || !Array.isArray(c.projection.omittedRawIndices) || !c.projection.omittedRawIndices.every((id, n, ids) =>
+          Number.isSafeInteger(id) && id >= 0 && id < c.projection!.throughRawRecord && (n === 0 || id > ids[n - 1]))))
       || !Array.isArray(c.losses) || !c.losses.every(loss => Number.isSafeInteger(loss.rawIndex)
         && loss.rawIndex >= 0 && loss.rawIndex < index && Number.isSafeInteger(loss.retainedChars) && loss.retainedChars >= 0)) {
       state.invalid = true; return;
     }
-    state = { epoch: c.epoch, losses: c.losses, scopeHash: c.scopeHash, invalid: false };
+    state = { epoch: c.epoch, losses: c.losses, scopeHash: c.scopeHash, invalid: false, ...(c.projection ? { projection: c.projection } : state.projection ? { projection: state.projection } : {}) };
   });
   return state;
 }
 export function hasNewProjectionLoss(state: PromptEpochState, losses: readonly ProjectionLoss[]): boolean {
   return losses.some(loss => loss.retainedChars < (state.losses.find(old => old.rawIndex === loss.rawIndex)?.retainedChars ?? Infinity));
 }
-export function buildProjectionControl(rows: readonly NativeRuntimeTurnRecord[], state: PromptEpochState, input: { reason: string; scopeHash: string; losses: readonly ProjectionLoss[] }): ProjectionControl {
+export function buildProjectionControl(rows: readonly NativeRuntimeTurnRecord[], state: PromptEpochState, input: { reason: string; scopeHash: string; losses: readonly ProjectionLoss[]; projection?: PromptProjectionReceipt }): ProjectionControl {
   const losses = new Map(state.losses.map(loss => [loss.rawIndex, loss.retainedChars]));
   for (const loss of input.losses) losses.set(loss.rawIndex, Math.min(losses.get(loss.rawIndex) ?? Infinity, loss.retainedChars));
   return { version: 1, epoch: state.epoch + 1, parentEpoch: state.epoch, reason: input.reason,
     scopeHash: input.scopeHash, throughRawRecord: rows.length, sourceDigest: rawPromptSourceDigest(rows),
+    ...((input.projection ?? state.projection) ? { projection: input.projection ?? state.projection } : {}),
     losses: [...losses].sort(([a], [b]) => a - b).map(([rawIndex, retainedChars]) => ({ rawIndex, retainedChars })) };
 }
