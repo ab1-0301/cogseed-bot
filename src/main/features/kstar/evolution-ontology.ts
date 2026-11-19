@@ -55,6 +55,8 @@ export interface OntologyEvolutionOptions {
   modelCandidates?: readonly { provider: string; model: string }[];
   /** Task-time evolution commits immediately; nightly drafts stay manual. */
   approvalMode?: 'auto' | 'manual';
+  /** 只读效果证据（资产版本使用与结果计数），只作模型输入与卡片留痕。 */
+  effectEvidence?: string;
 }
 
 function reviewLesson(review: KstarReviewRecord): string {
@@ -150,6 +152,7 @@ export async function evolveOntologyFromReview(
         },
         evidence: labels,
         ontology: context,
+        ...(options.effectEvidence ? { effectEvidence: options.effectEvidence } : {}),
       }),
     }));
   } catch (error) {

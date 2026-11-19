@@ -14,6 +14,8 @@ import { kstarRecordPath } from './paths';
 import { readKstarEpisode } from './episode-store';
 import { reserveDraft } from './evolution-draft-ledger';
 import { reviewEvolutionTarget } from './review-target';
+import { formatKstarAssetEffectEvidence, readKstarAssetEffect } from './asset-effect';
+import { episodeReceiptRunIds } from './reuse-turn-ids';
 import { isKstarReviewDraftEligible, isKstarReviewEvolutionReady, readKstarReview } from './review-service';
 import {
   evolutionCardId,
@@ -244,6 +246,40 @@ export async function runEvolutionModel<T>(signal: AbortSignal | undefined, work
   finally { signal?.removeEventListener('abort', onAbort); }
 }
 
+/** 评估前只读一次效果表：把本任务真正采用过的资产历史摆给评估，不阻断、不猜。 */
+async function effectEvidenceForPair(
+  userId: string,
+  requirementId: string,
+  pair: { review: KstarReviewRecord; episode: KstarEpisodeRecord },
+  target: 'skill' | 'ontology',
+): Promise<string> {
+  try {
+    const runIds = episodeReceiptRunIds(pair.episode);
+    const assetIds = target === 'skill'
+      ? [...new Set([
+        ...Object.keys(pair.review.skillUsage || {}),
+        ...Object.keys(pair.review.skillVersionPins || {}),
+      ])]
+      : [];
+    const snapshot = await readKstarAssetEffect(userId, {
+      ...(runIds.length ? { taskRunIds: runIds } : {}),
+      ...(assetIds.length ? { assetIds } : {}),
+    });
+    const evidence = formatKstarAssetEffectEvidence(snapshot, 300);
+    if (evidence) {
+      log.info('kstar asset effect evidence', {
+        userId, requirementId, entries: snapshot.assets.length, chars: evidence.length,
+      });
+    }
+    return evidence;
+  } catch (error) {
+    log.warn('kstar asset effect evidence unavailable', {
+      userId, requirementId, error: (error as Error).message,
+    });
+    return '';
+  }
+}
+
 /** Called only inside the existing boot executor; requirement lock owns durable checkpoints. */
 export async function evaluateKstarEvolution(userId: string, requirementId: string,
   options: RunKstarEvolutionOptions = {}): Promise<KstarEvolutionCardRecord | null> {
@@ -323,6 +359,7 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
       if (!pair) return finish('blocked', 'blocked', ['no_review']);
       const target = reviewEvolutionTarget(pair.review);
       if (target === 'skip') return finish('no_change', 'no_change', ['no_evolution_signal'], [], true, pair);
+      const effectEvidence = await effectEvidenceForPair(userId, requirementId, pair, target);
       const held = await backgroundModelHeldReason(userId, options.runModel);
       // Receipt recovery is allowed while model work is held; low-level consumers must never default-dispatch.
       const runModel = !held && options.runModel ? async (input: { systemPrompt: string; message: string }) => {
@@ -337,7 +374,8 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
           return runEvolutionModel(options.signal, () => options.runModel!(input));
         } : undefined;
       if (target === 'skill') {
-        const result = await evolveSkillsFromReview(userId, { card, ...pair }, { ...options, runModel, signal: options.signal, approvalMode });
+        const result = await evolveSkillsFromReview(userId, { card, ...pair }, { ...options, runModel, signal: options.signal, approvalMode,
+          ...(effectEvidence ? { effectEvidence } : {}) });
         const allowanceHeld = result.reasons.includes('background_model_allowance_missing');
         const hasReceipts = result.targets.some(row => ['applied', 'rolled_back', 'awaiting_confirmation', 'skipped'].includes(row.status));
         // One target's fee hold does not pause another verified proposal's user action.
@@ -348,16 +386,19 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
         const reasons = allowanceHeld ? ['background_model_allowance_missing', ...result.reasons.filter(reason => reason !== 'background_model_allowance_missing')]
           : result.reasons.length ? result.reasons : [held || result.status];
         const evaluated = ['applied', 'awaiting_confirmation', 'no_change'].includes(status);
+        if (evaluated && effectEvidence && !allowanceHeld) reasons.push(effectEvidence);
         return finish(status, status === 'blocked' ? 'blocked' : status === 'failed' ? 'failed' : status as KstarEvolutionAttempt['outcome'],
           reasons, result.targets, evaluated, pair);
       }
       const result = await evolveOntologyFromReview(userId, { card, attempt: attemptNumber, expectedFingerprint: fingerprint, ...pair,
-        ...(selected.drafting ? { draftPendingReviewConfirmation: true as const } : {}) }, { runModel, signal: options.signal, approvalMode });
+        ...(selected.drafting ? { draftPendingReviewConfirmation: true as const } : {}) }, { runModel, signal: options.signal, approvalMode,
+        ...(effectEvidence ? { effectEvidence } : {}) });
       const reason = result.reason === 'externally_authorized_model_dispatch_required' ? held || result.reason : result.reason || result.status;
       const targets: KstarEvolutionTarget[] = result.candidateId ? [targetFromResult(result)] : [];
       const evaluated = ['applied', 'awaiting_confirmation'].includes(result.status)
         || result.status === 'skipped' && !['model_unavailable'].includes(reason);
-      return finish(cardStatus(result), attemptOutcome(result), [reason], targets, evaluated, pair);
+      return finish(cardStatus(result), attemptOutcome(result),
+        evaluated && effectEvidence ? [reason, effectEvidence] : [reason], targets, evaluated, pair);
     } catch (error) {
       const reason = (error as Error).name === 'AbortError' ? 'cancelled' : (error as Error).message;
       log.warn('kstar evolution attempt deferred', { userId, requirementId });

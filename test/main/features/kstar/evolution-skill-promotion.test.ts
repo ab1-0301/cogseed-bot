@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -178,4 +179,44 @@ it('forecast pins and injected IDs cannot confer actual skill usage membership',
  const result = await (await import('../../../../src/main/features/kstar/evolution-skill')).evolveSkillsFromReview(UID, { ...f, review, card },
   { runModel: model, invokedSkillIds: ['alpha-skill'] });
  expect(result).toMatchObject({ status: 'no_change', targets: [] }); expect(model).not.toHaveBeenCalled();
+});
+
+async function seedEffectReceipt(skillId: string) {
+ const key = JSON.stringify(['own-turn', 'proj-effect', skillId, '1']);
+ await (await import('../../../../src/main/features/recall/store')).appendRecallJsonlRecord(UID, 'asset-usage-receipts', 'events', {
+  schemaVersion: 1, ownerId: UID, id: `aur-${createHash('sha256').update(key).digest('hex').slice(0, 24)}`,
+  taskRunId: 'own-turn', projectionId: 'proj-effect', assetId: skillId, assetVersion: '1',
+  injectionReceiptId: 'inj-effect', status: 'applied',
+  evidenceRefs: [{ kind: 'memory', id: 'memory-effect' }], evidenceKind: 'final_output', boundary: 'real',
+  createdAt: new Date().toISOString(),
+ } as never);
+}
+
+async function seedSkillReviewWithUsage(f: Awaited<ReturnType<typeof fixture>>, skillId: string) {
+ await (await import('../../../../src/main/features/kstar/review-service')).saveKstarReviewRecord(UID, {
+  ...f.review, attribution: 'skill_gap',
+  skillVersionPins: { [skillId]: '1' }, skillUsage: { [skillId]: usage(skillId) },
+  skillTarget: { mode: 'existing', skillId, version: '1' },
+ });
+}
+
+it('records asset effect evidence in an evaluated attempt', async () => {
+ const f = await fixture(), skillId = 'alpha-skill';
+ await seedSkillReviewWithUsage(f, skillId);
+ await seedEffectReceipt(skillId);
+ const card = await (await import('../../../../src/main/features/kstar/evolution-evaluate'))
+  .evaluateKstarEvolution(UID, f.requirement.id, { runModel: patch, trigger: 'requirement_closed' });
+ const reasons = card?.attempts.at(-1)?.reasons || [];
+ expect(reasons.some(reason => reason.startsWith('asset_effect:'))).toBe(true);
+ expect(reasons.find(reason => reason.startsWith('asset_effect:'))).toContain(`${skillId}@1 used=1`);
+});
+
+it('does not record effect evidence when the model allowance is held', async () => {
+ const f = await fixture(), skillId = 'alpha-skill';
+ await seedSkillReviewWithUsage(f, skillId);
+ await seedEffectReceipt(skillId);
+ const card = await (await import('../../../../src/main/features/kstar/evolution-evaluate'))
+  .evaluateKstarEvolution(UID, f.requirement.id, { trigger: 'requirement_closed' });
+ const reasons = card?.attempts.at(-1)?.reasons || [];
+ expect(reasons.some(reason => reason.startsWith('asset_effect:'))).toBe(false);
 });

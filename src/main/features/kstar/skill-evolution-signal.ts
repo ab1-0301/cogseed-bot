@@ -46,6 +46,8 @@ export interface SkillEvolutionSignalOptions {
   receiptsOnly?: boolean;
   /** Task-time evolution commits immediately; nightly drafts stay manual. */
   approvalMode?: 'auto' | 'manual';
+  /** 只读效果证据（资产版本使用与结果计数），只作模型输入。 */
+  effectEvidence?: string;
 }
 
 export function skillEvolutionInputId(card: KstarEvolutionCardRecord, skillId: string): string {
@@ -197,7 +199,9 @@ export async function proposeSkillEvolutionFromRetrospective(
           if (body.length > MAX_SKILL_BODY_CHARS) throw new Error('skill_body_too_large');
           if (options.signal?.aborted) throw new DOMException('cancelled', 'AbortError');
           const modelInput = { systemPrompt: patchDraftSystemPrompt(),
-            message: JSON.stringify({ taskGoal: requirement.goalText, lessons: lessonText, skillId, skillBody: body }) };
+            message: JSON.stringify({ taskGoal: requirement.goalText, lessons: lessonText, skillId, skillBody: body,
+              // 证据参与 inputFingerprint：指纹语义是「本次实际发出的 prompt」，证据变化时重试即重跑。
+              ...(options.effectEvidence ? { effectEvidence: options.effectEvidence } : {}) }) };
           await save({ inputFingerprint: createHash('sha256').update(JSON.stringify(modelInput)).digest('hex') });
           const draft = await runModel!(modelInput);
           if (options.signal?.aborted) throw new DOMException('cancelled', 'AbortError');
