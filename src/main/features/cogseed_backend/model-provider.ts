@@ -23,13 +23,13 @@ export interface CogSeedOpenAICompatibleProviderOptions {
  * synchronous test/transport throws, so stopping consumption is always safe. */
 function submitRequest(fetchImpl: CogSeedFetch, store: PromptRequestDiagnosticStore, input: RuntimeModelProviderInput,
   profile: CogSeedProviderProfile, url: string, payload: Record<string, unknown>, init: RequestInit,
-  wire: { system: unknown; messages: readonly unknown[]; textChars: readonly number[] }) {
+  wire: { protocol: 'openai-completions' | 'anthropic' | 'gemini' | 'openai-responses'; system: unknown; messages: readonly unknown[]; textChars: readonly number[] }) {
   if (input.signal?.aborted) throw new DOMException('runtime model request aborted', 'AbortError');
   let summary: PromptRequestSummary | undefined;
   try { summary = summarizePromptRequest({ model: profile.model,
     // Gemini embeds model in URL: keep model identity separate from route identity.
-    route: { protocol: profile.protocol ?? 'openai-completions', baseUrl: profile.baseUrl,
-      endpoint: profile.protocol === 'gemini' ? geminiStreamUrl(profile.baseUrl, '<model>') : url },
+    route: { protocol: wire.protocol,
+      endpoint: wire.protocol === 'gemini' ? geminiStreamUrl(profile.baseUrl, '<model>') : url },
     system: wire.system, tools: payload.tools, messages: wire.messages, textChars: wire.textChars,
     projection: input.promptProjection }); } catch { /* Diagnostics cannot fail a request. */ }
   const body = JSON.stringify(payload);
@@ -218,7 +218,7 @@ export function createCogSeedOpenAICompatibleProvider(
         'Content-Type': 'application/json',
       },
       signal: input.signal ?? undefined,
-    }, { system: payload.messages.filter(m => m.role === 'system'), messages: payload.messages.filter(m => m.role !== 'system'), textChars: messages.map(m => m.content.length) });
+    }, { protocol: 'openai-completions', system: payload.messages.filter(m => m.role === 'system'), messages: payload.messages.filter(m => m.role !== 'system'), textChars: messages.map(m => m.content.length) });
     if (submitted.diagnostic) yield { type: 'request_diagnostic', diagnostic: submitted.diagnostic };
     const outcome = await submitted.result;
     if (!outcome.ok) throw outcome.error;
@@ -330,7 +330,7 @@ export function createCogSeedAnthropicProvider(
       method: 'POST',
       headers,
       signal: input.signal ?? undefined,
-    }, { system: payload.system, messages: payload.messages, textChars: messages.map(m => m.content.length) });
+    }, { protocol: 'anthropic', system: payload.system, messages: payload.messages, textChars: messages.map(m => m.content.length) });
     if (submitted.diagnostic) yield { type: 'request_diagnostic', diagnostic: submitted.diagnostic };
     const outcome = await submitted.result;
     if (!outcome.ok) throw outcome.error;
@@ -492,7 +492,7 @@ export function createCogSeedGeminiProvider(
         'x-goog-api-key': profile.apiKey,
       },
       signal: input.signal ?? undefined,
-    }, { system: payload.systemInstruction, messages: payload.contents, textChars: payload.contents.map(m => m.parts.reduce((n, p) => n + p.text.length, 0)) });
+    }, { protocol: 'gemini', system: payload.systemInstruction, messages: payload.contents, textChars: payload.contents.map(m => m.parts.reduce((n, p) => n + p.text.length, 0)) });
     if (submitted.diagnostic) yield { type: 'request_diagnostic', diagnostic: submitted.diagnostic };
     const outcome = await submitted.result;
     if (!outcome.ok) throw outcome.error;
@@ -608,7 +608,7 @@ export function createCogSeedOpenAIResponsesProvider(
         Authorization: `Bearer ${profile.apiKey}`,
       },
       signal: input.signal ?? undefined,
-    }, { system: payload.instructions, messages: payload.input, textChars: payload.input.map(m => m.content.length) });
+    }, { protocol: 'openai-responses', system: payload.instructions, messages: payload.input, textChars: payload.input.map(m => m.content.length) });
     if (submitted.diagnostic) yield { type: 'request_diagnostic', diagnostic: submitted.diagnostic };
     const outcome = await submitted.result;
     if (!outcome.ok) throw outcome.error;

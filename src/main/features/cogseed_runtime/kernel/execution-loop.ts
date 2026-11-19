@@ -199,10 +199,20 @@ export async function* runRuntimeExecutionLoop(
 ): AsyncGenerator<RuntimeKernelEvent, void, unknown> {
   const rawRows = [...(options.priorRecords ?? [])];
   const evidenceRows: NativeRuntimeTurnRecord[] = [];
-  let epochState = restorePromptEpoch(rawRows);
-  // Only resets verified during this run; old durable controls are not resets
-  // on every future request. Provider also gates them by the shared epoch.
   const diagnosticResetReasons = new Set<PromptRequestResetReason>();
+  const diagnosticResetHistory: Array<{ checkpointEpoch: number; reason: PromptRequestResetReason }> = [];
+  const rememberDiagnosticReset = (control: ProjectionControl): PromptRequestResetReason | undefined => {
+    const reason = control.reason === 'pressure_checkpoint' || control.reason === 'prune' ? 'checkpoint_compacted'
+      : control.reason === 'projection_changed' ? 'source_changed' : control.reason;
+    if (!['scope_changed', 'source_changed', 'renderer_changed', 'legacy_projection', 'checkpoint_compacted'].includes(reason)) return;
+    const diagnosticReason = reason as PromptRequestResetReason;
+    diagnosticResetHistory.push({ checkpointEpoch: control.epoch, reason: diagnosticReason });
+    return diagnosticReason;
+  };
+  // Reuse the epoch validator's accepted controls, including resets persisted by
+  // a cancelled earlier task. Actual provider submission decides consumption;
+  // neither a new runner nor unverified raw controls establish a new baseline.
+  let epochState = restorePromptEpoch(rawRows, rememberDiagnosticReset);
   let projectionReceipt: PromptProjectionReceipt | undefined = epochState.projection;
   const scopeHash = promptScopeHash(request);
   let toolObservationCount = 0;
@@ -229,14 +239,11 @@ export async function* runRuntimeExecutionLoop(
   const advanceEpoch = async (reason: string, losses: readonly ProjectionLoss[], replacement?: RuntimeCheckpointReplacement | null) => {
     if (!options.onRecord && !deps.toolRunner.beginModelStep && !replacement) return; // historical mock compatibility
     if (!options.onRecord) throw new Error('E_RESULT_EPOCH_PERSIST_REQUIRED');
-    const diagnosticReason = reason === 'pressure_checkpoint' || reason === 'prune' ? 'checkpoint_compacted'
-      : reason === 'projection_changed' ? 'source_changed' : reason;
-    if (['scope_changed', 'source_changed', 'renderer_changed', 'legacy_projection', 'checkpoint_compacted'].includes(diagnosticReason)) {
-      diagnosticResetReasons.add(diagnosticReason as PromptRequestResetReason);
-    }
     const control = buildProjectionControl(rawRows, epochState, { reason, scopeHash, losses, projection: projectionReceipt, replacement });
     await record('system', '', undefined, undefined, { projectionControl: control });
     if (!lastRecordPersisted && (deps.toolRunner.beginModelStep || replacement)) throw new Error('E_RESULT_EPOCH_PERSIST_REQUIRED');
+    const diagnosticReason = rememberDiagnosticReset(control);
+    if (diagnosticReason) diagnosticResetReasons.add(diagnosticReason);
     epochState = { epoch: control.epoch, losses: control.losses, scopeHash, invalid: false, projection: control.projection, replacement: control.replacement };
   };
   const signal = options.signal ?? null;
@@ -733,7 +740,7 @@ export async function* runRuntimeExecutionLoop(
         tools: requestTools,
         promptProjection: { checkpointEpoch: epochState.epoch, scopeDigest: scopeHash,
           rendererVersion: PROMPT_RENDERER_VERSION, sourceDigest: current.sourceDigest,
-          throughRawRecord: current.rawCursor, resetReasons: [...diagnosticResetReasons] },
+          throughRawRecord: current.rawCursor, resetReasons: [...diagnosticResetReasons], resetHistory: [...diagnosticResetHistory] },
         ...(wrappingUp ? { maxOutputTokens: 1200 } : {}),
       }, { signal: attemptSignal,
         // Submission can race cancellation before nextModelEvent returns. Keep

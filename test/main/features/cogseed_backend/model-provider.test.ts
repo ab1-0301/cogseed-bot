@@ -835,6 +835,22 @@ describe('actual submitted request diagnostics', () => {
     expect(JSON.stringify(second)).not.toContain('PRIVATE_PROMPT_SENTINEL');
   });
 
+  it.each(PROMPT_PROTOCOLS)('B4 SPEC route uses only the actual $protocol endpoint', async ({ protocol, factory }) => {
+    let baseUrl = 'https://example.invalid/v1';
+    const calls: Array<{ url: string; body: string }> = [];
+    const provider = factory({ resolveProfile: async () => ({ ...PROFILE, protocol, baseUrl }), fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), body: String(init?.body) });
+      return sseResponse(protocol === 'openai-responses' ? ['data: {"type":"response.completed"}\n\n'] : []);
+    } });
+    expect(diagnostic(await collectAll(provider(REQUEST)))?.reasons).toEqual(['initial']);
+    baseUrl += '/';
+    const next = diagnostic(await collectAll(provider(REQUEST)));
+    expect(calls[1]).toEqual(calls[0]);
+    expect(next?.reasons).toEqual(['append']);
+    baseUrl = 'https://example.invalid/actually-different';
+    expect(diagnostic(await collectAll(provider(REQUEST)))?.reasons).toContain('route_changed');
+  });
+
   it('shares the owning baseline across routes and uses the actual second resolved profile', async () => {
     let profile: any = PROFILE;
     let resolutions = 0;

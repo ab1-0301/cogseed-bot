@@ -9,8 +9,11 @@ import { createCogSeedRuntimeProvider } from '../../../../../src/main/features/c
 import { createDefaultNativeRuntimeExecutor, createNativeRuntimeExecutor } from '../../../../../src/main/features/cogseed_runtime/runtime-executor';
 import { DEFAULT_RUNTIME_TOOL_POLICY } from '../../../../../src/main/features/cogseed_runtime/kernel/config';
 import type { RuntimeKernelRequest } from '../../../../../src/main/features/cogseed_runtime/kernel/types';
-import { createNativeRuntimeSession, appendNativeSessionRecord } from '../../../../../src/main/features/cogseed_runtime/kernel/session-store';
+import { createNativeRuntimeSession, appendNativeSessionRecord, readNativeRuntimeSession } from '../../../../../src/main/features/cogseed_runtime/kernel/session-store';
 import { promptScopeHash } from '../../../../../src/main/features/cogseed_runtime/kernel/prompt-checkpoint';
+import { restorePromptEpoch, buildProjectionControl } from '../../../../../src/main/features/cogseed_runtime/kernel/prompt-epoch';
+import { readPriorTranscriptCache, writePriorTranscriptCache } from '../../../../../src/main/features/cogseed_runtime/kernel/prompt-projection-store';
+import type { NativeRuntimeTurnRecord } from '../../../../../src/main/features/cogseed_runtime/kernel/session-store';
 import { PromptRequestDiagnosticStore } from '../../../../../src/main/util/prompt-request-diagnostic';
 
 const UID = 'b4-diagnostic-fixture';
@@ -91,6 +94,71 @@ describe('request diagnostics at the real adapter/loop/metrics boundary', () => 
     expect(projections[1].resetReasons).toEqual(['checkpoint_compacted']);
     expect(rounds()[1].request_diagnostic.reasons).toContain('checkpoint_compacted');
     expect(rounds()[1].request_diagnostic.reasons).not.toContain('legacy_projection');
+  });
+  it.each([
+    { reset: 'pressure', expected: 'checkpoint_compacted' },
+    { reset: 'source', expected: 'source_changed' },
+    { reset: 'permission', expected: 'scope_changed' },
+  ])('B4 SPEC restores unsubmitted $reset reset across new runners with the same provider', async ({ reset, expected }) => {
+    let cancelBeforeFetch = false, revoked = false, fetchCalls = 0;
+    const controller = new AbortController();
+    const provider = createCogSeedRuntimeProvider({ resolveProfile: async () => {
+      if (cancelBeforeFetch) { cancelBeforeFetch = false; controller.abort(); }
+      return profile;
+    }, fetchImpl: async () => {
+      fetchCalls++;
+      if (fetchCalls > 1) return response();
+      return new Response('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"r1","function":{"name":"read_file","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n');
+    } });
+    const freshRunner = (pressure = false) => createRuntimeSessionRunner({
+      modelAdapter: createRuntimeModelAdapter({ provider }), maxToolRounds: 4, maxModelRetries: 0, maxPromptContextChars: 200000,
+      toolHistoryBudget: { maxChars: pressure ? 1 : 100000, headChars: 4, tailChars: 4, keepRecent: 0 },
+      toolRunner: { catalog: [{ name: 'read_file', summary: 'read', kind: 'file', parameters: { type: 'object' } }] as any,
+        async run() { return { content: 'observation'.repeat(100) }; },
+        async authorizeHistorySources(sources) { return revoked
+          ? { allowed: [], denied: sources.map(s => ({ rawIndex: s.rawIndex, reason: 'source_unavailable' as const })) }
+          : { allowed: sources.map(s => s.rawIndex), denied: [] }; },
+      },
+    });
+    const raw = async () => (await readNativeRuntimeSession(UID, request().runtimeSessionId)).records.filter((r): r is NativeRuntimeTurnRecord => r.type === 'turn');
+    await collect(freshRunner().run(request()));
+    expect(fetchCalls).toBe(2);
+    const baseline = rounds().at(-1).request_diagnostic.checkpointEpoch;
+    if (reset === 'source') {
+      const cache = (await readPriorTranscriptCache(UID, request().runtimeSessionId))!;
+      await writePriorTranscriptCache(UID, request().runtimeSessionId, { ...cache, sourceDigest: '0'.repeat(64) });
+    }
+    if (reset === 'permission') revoked = true;
+    cancelBeforeFetch = true;
+    const cancelled = await collect(freshRunner(reset === 'pressure').run(request('req-cancelled'), { signal: controller.signal }));
+    expect(cancelled.at(-1)).toMatchObject({ type: 'cancelled' });
+    expect(fetchCalls).toBe(2); // durable reset happened, but no new actual submission
+    const cancelledMetric = rounds().at(-1);
+    expect(cancelledMetric).not.toHaveProperty('request_diagnostic');
+    const pendingEpoch = restorePromptEpoch(await raw()).epoch;
+    expect(pendingEpoch).toBeGreaterThan(baseline);
+    await collect(freshRunner().run(request('req-restored')));
+    const restored = rounds().at(-1).request_diagnostic;
+    expect(restored.checkpointEpoch).toBe(pendingEpoch);
+    expect(restored.reasons).toContain(expected);
+    expect(fetchCalls).toBe(3);
+    await collect(freshRunner().run(request('req-after-submission')));
+    expect(rounds().at(-1).request_diagnostic.reasons).not.toContain(expected);
+  });
+
+  it('B4 SPEC rejects reset attribution from an unverified recovered control', async () => {
+    const provider = createCogSeedRuntimeProvider({ resolveProfile: async () => profile, fetchImpl: async () => response() });
+    const freshRunner = () => createRuntimeSessionRunner({ modelAdapter: createRuntimeModelAdapter({ provider }),
+      toolRunner: { catalog: [], async run() { return { content: 'unused' }; } } });
+    await collect(freshRunner().run(request()));
+    const rows = (await readNativeRuntimeSession(UID, request().runtimeSessionId)).records.filter((r): r is NativeRuntimeTurnRecord => r.type === 'turn');
+    const forged = buildProjectionControl(rows, restorePromptEpoch(rows), { reason: 'pressure_checkpoint', scopeHash: promptScopeHash(request()), losses: [] });
+    forged.sourceDigest = '0'.repeat(64);
+    await appendNativeSessionRecord(UID, request().runtimeSessionId, { type: 'turn', role: 'system', content: '',
+      request_id: 'req-forged', created_at: '2026-11-19T00:00:00Z', projection_control: forged });
+    await collect(freshRunner().run(request('req-after-forged')));
+    expect(rounds().at(-1).request_diagnostic.reasons).toContain('source_changed');
+    expect(rounds().at(-1).request_diagnostic.reasons).not.toContain('checkpoint_compacted');
   });
   it('sanitizes malicious runtime event extra fields again before persistent metrics', async () => {
     const runner = createRuntimeSessionRunner({ modelAdapter: { async *stream(input) {

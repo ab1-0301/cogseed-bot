@@ -42,6 +42,22 @@ describe('actual request diagnostic summaries', () => {
     expect(diagnosePromptRequest(summary(), reset).reasons).toEqual(['source_changed', 'checkpoint_compacted']);
     expect(diagnosePromptRequest(reset, reset).reasons).toEqual(['append']);
   });
+  it('B4 SPEC compares verified reset receipts against the last submitted epoch only', () => {
+    const store = new PromptRequestDiagnosticStore();
+    const projection = (checkpointEpoch: number, resetHistory: unknown[]) => summary({ projection: {
+      checkpointEpoch, scopeDigest: 'scope-a', rendererVersion: 2, resetHistory,
+    } });
+    store.submitted('u', 's', projection(1, []));
+    const history = [
+      { checkpointEpoch: 1, reason: 'legacy_projection' },
+      { checkpointEpoch: 2, reason: 'source_changed' },
+      { checkpointEpoch: 3, reason: 'checkpoint_compacted' },
+    ];
+    expect(store.submitted('u', 's', projection(3, history)).reasons).toEqual(['source_changed', 'checkpoint_compacted']);
+    expect(store.submitted('u', 's', projection(3, history)).reasons).toEqual(['append']);
+    history.push({ checkpointEpoch: 4, reason: 'scope_changed' });
+    expect(store.submitted('u', 's', projection(4, history)).reasons).toEqual(['scope_changed']);
+  });
   it('isolates owners, releases sessions, and bounds eviction as initial', () => {
     const store = new PromptRequestDiagnosticStore(2);
     expect(store.submitted('a', 's', summary()).reasons).toEqual(['initial']);

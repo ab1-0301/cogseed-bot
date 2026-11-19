@@ -29,6 +29,9 @@ export interface PromptRequestProjection {
   /** Current verified reset only, gated by checkpointEpoch on comparison.
    * A full raw-source digest changes on ordinary append and is NOT an identity. */
   resetReasons?: readonly PromptRequestResetReason[];
+  /** Accepted durable controls; actual submitted baseline filters the epoch
+   * interval. Historical receipts alone never mean a new reset occurred. */
+  resetHistory?: readonly { checkpointEpoch: number; reason: PromptRequestResetReason }[];
 }
 export interface PromptRequestSummary {
   model: string;
@@ -55,6 +58,9 @@ export function summarizePromptRequest(input: {
       checkpointEpoch: input.projection.checkpointEpoch,
       scopeDigest: promptRequestHash(input.projection.scopeDigest), rendererVersion: input.projection.rendererVersion,
       resetReasons: PROJECTION_REASONS.filter(reason => input.projection?.resetReasons?.includes(reason)),
+      ...(input.projection.resetHistory !== undefined ? { resetHistory: input.projection.resetHistory
+        .filter(reset => Number.isSafeInteger(reset.checkpointEpoch) && reset.checkpointEpoch > 0 && PROJECTION_REASONS.includes(reset.reason))
+        .map(reset => ({ checkpointEpoch: reset.checkpointEpoch, reason: reset.reason })) } : {}),
     } } : {}),
   };
 }
@@ -69,7 +75,14 @@ export function diagnosePromptRequest(previous: PromptRequestSummary | undefined
   if (previous.projection?.scopeDigest !== current.projection?.scopeDigest) add('scope_changed');
   if (previous.projection?.rendererVersion !== current.projection?.rendererVersion) add('renderer_changed');
   if (previous.projection?.checkpointEpoch !== current.projection?.checkpointEpoch) {
-    for (const reason of current.projection?.resetReasons ?? []) if (PROJECTION_REASONS.includes(reason)) add(reason);
+    if (current.projection?.resetHistory !== undefined) {
+      for (const reset of current.projection.resetHistory) {
+        if (reset.checkpointEpoch > (previous.projection?.checkpointEpoch ?? 0)
+          && reset.checkpointEpoch <= current.projection.checkpointEpoch) add(reset.reason);
+      }
+    } else {
+      for (const reason of current.projection?.resetReasons ?? []) if (PROJECTION_REASONS.includes(reason)) add(reason);
+    }
   }
   const limit = Math.min(previous.messages.length, current.messages.length);
   while (diagnostic.matchedMessages < limit) {
@@ -111,7 +124,12 @@ export class PromptRequestDiagnosticStore {
     const result = diagnosePromptRequest(this.baselines.get(key), current);
     this.baselines.delete(key);
     if (!this.disposed && current.messages.length <= 4096 && this.maxSessions > 0) {
-      this.baselines.set(key, current);
+      // Only the last submitted coordinate is needed for the next comparison.
+      // Do not retain an ever-growing journal of historical reset receipts.
+      this.baselines.set(key, { ...current, ...(current.projection ? { projection: {
+        checkpointEpoch: current.projection.checkpointEpoch, scopeDigest: current.projection.scopeDigest,
+        rendererVersion: current.projection.rendererVersion,
+      } } : {}) });
       while (this.baselines.size > this.maxSessions) this.baselines.delete(this.baselines.keys().next().value!);
     }
     return result;

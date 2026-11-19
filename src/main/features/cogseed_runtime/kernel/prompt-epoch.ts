@@ -11,7 +11,7 @@ export interface PromptProjectionReceipt { rendererVersion: number; throughRawRe
 export interface ProjectionLoss { rawIndex: number; retainedChars: number }
 export interface ProjectionControl { version: 1; epoch: number; parentEpoch: number; reason: string; scopeHash: string; throughRawRecord: number; sourceDigest: string; losses: ProjectionLoss[]; projection?: PromptProjectionReceipt; replacement?: RuntimeCheckpointReplacement }
 export interface PromptEpochState { epoch: number; losses: ProjectionLoss[]; invalid?: boolean; scopeHash?: string; projection?: PromptProjectionReceipt; replacement?: RuntimeCheckpointReplacement }
-export function restorePromptEpoch(rows: readonly NativeRuntimeTurnRecord[]): PromptEpochState {
+export function restorePromptEpoch(rows: readonly NativeRuntimeTurnRecord[], onVerifiedControl?: (control: ProjectionControl) => void): PromptEpochState {
   let state: PromptEpochState = { epoch: 0, losses: [], invalid: false };
   rows.forEach((row, index) => {
     const c = row.projection_control;
@@ -33,6 +33,7 @@ export function restorePromptEpoch(rows: readonly NativeRuntimeTurnRecord[]): Pr
         && loss.rawIndex >= 0 && loss.rawIndex < index && Number.isSafeInteger(loss.retainedChars) && loss.retainedChars >= 0)) {
       state.invalid = true; return;
     }
+    onVerifiedControl?.(c);
     state = { ...(c.replacement ? { replacement: c.replacement } : {}), epoch: c.epoch, losses: c.losses, scopeHash: c.scopeHash, invalid: false, ...(c.projection ? { projection: c.projection } : state.projection ? { projection: state.projection } : {}) };
   });
   return state;
