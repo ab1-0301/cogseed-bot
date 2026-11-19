@@ -1,13 +1,14 @@
 /**
- * Run-scoped read reuse (D08/WP7). Reuse requires a trusted content version;
- * without one the caller must read for real. No version, no hit.
+ * Run-scoped read formatting reuse (D08/WP7). File tools always read for real
+ * first and use that readRange's text sourceHash. No version, no lookup/store.
+ * Values are neutral numbered text, never freshness or metadata wrappers.
  */
 export interface ReadReuseKey {
   userId: string;
   scopeHash: string;
   tool: string;
   path: string;
-  /** Host-proven immutable version (content hash / snapshot id). */
+  /** Content version observed with the body (readRange sourceHash for files). */
   version: string;
   range?: string;
 }

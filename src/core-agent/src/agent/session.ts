@@ -1,3 +1,4 @@
+import type { ToolExecutionUnconfirmed } from "../shared/tool-execution.js";
 import { createHash } from "node:crypto";
 import type { ImageContent, Message, MessageContent, Usage } from "../shared/types.js";
 import { isValidTokenCount } from "../shared/types.js";
@@ -127,7 +128,7 @@ export type ExecutionPlanUpdate = {
   replaceObjective?: boolean;
 };
 
-export type CompletedWorkStatus = "succeeded" | "failed" | "aborted" | "stalled" | "skipped";
+export type CompletedWorkStatus = "succeeded" | "failed" | "aborted" | "stalled" | "skipped" | "unknown";
 
 export type CompletedWorkInput = {
   toolCallId?: string;
@@ -622,8 +623,9 @@ export class Session {
     result: string,
     images?: ToolResultImage[],
     isError?: boolean,
+    execution?: ToolExecutionUnconfirmed,
   ): void {
-    this.addMessage("user", [{ type: "tool_result", toolUseId, content: result, isError }]);
+    this.addMessage("user", [{ type: "tool_result", toolUseId, content: result, isError, ...(execution ? { execution } : {}) }]);
     this.addToolImages(images, toolUseId);
   }
 
@@ -1287,6 +1289,16 @@ export class Session {
     this.turnState = restored;
     if (this.isTurnStateValid(restored)) return false;
 
+    // A persisted sidecar can describe a trimmed memory window while JSONL
+    // retains the full log. Locate the same tagged user turn before translating
+    // its checkpoint offset; never attach it to a different turn by position.
+    const active = restored.activeTurn;
+    const activeStart = active ? this.messages.findIndex((message) =>
+      message.turnId === active.id && isUserTurnStarter(message)) : -1;
+    const checkpointThrough = active?.checkpointThroughMessageIndex;
+    const relocatedCheckpointThrough = activeStart >= 0 && checkpointThrough !== undefined
+      ? checkpointThrough + activeStart - active!.userMessageIndex
+      : checkpointThrough;
     this.turnState = this.rebuildTurnStateFromMessages({
       historySummary: restored.historySummary,
       summaryVersion: restored.summaryVersion,
@@ -1294,8 +1306,10 @@ export class Session {
       resources: restored.resources,
       nextTurnId: restored.nextTurnId,
       preferActiveTail: !!restored.activeTurn,
+      activeCheckpointTurnId: restored.activeTurn?.id,
       activeCheckpointSummary: restored.activeTurn?.checkpointSummary,
-      activeCheckpointThroughMessageIndex: restored.activeTurn?.checkpointThroughMessageIndex,
+      activeCheckpointThroughMessageIndex: relocatedCheckpointThrough,
+      completedTurns: restored.completedTurns,
       executionPlan: restored.executionPlan,
       completedWork: restored.completedWork,
       nextWorkLedgerId: restored.nextWorkLedgerId,
@@ -1365,6 +1379,9 @@ export class Session {
   }): void {
     const prev = this.turnState;
     const foreground = this.foreground;
+    const checkpointThrough = prev?.activeTurn?.checkpointThroughMessageIndex;
+    const remappedCheckpointThrough = checkpointThrough === undefined
+      ? undefined : this.remapCheckpointBoundary(messages, checkpointThrough);
     // The provider emits one tool-result message per block, regardless of
     // adjacent pure user-row grouping. Preserve an already completed capture
     // only when that is the ENTIRE change. Reorders, image movement, changed
@@ -1383,6 +1400,11 @@ export class Session {
           summaryThroughTurnId: prev.summaryThroughTurnId,
           resources: prev.resources,
           nextTurnId: prev.nextTurnId,
+          preferActiveTail: !!prev.activeTurn,
+          activeCheckpointTurnId: prev.activeTurn?.id,
+          activeCheckpointSummary: prev.activeTurn?.checkpointSummary,
+          activeCheckpointThroughMessageIndex: remappedCheckpointThrough,
+          completedTurns: prev.completedTurns,
           executionPlan: prev.executionPlan,
           completedWork: prev.completedWork,
           nextWorkLedgerId: prev.nextWorkLedgerId,
@@ -1395,6 +1417,30 @@ export class Session {
     }
   }
 
+  /** Only omit a rewritten row if every source block it represents was already
+   * summarized. A merge crossing the boundary replays the whole tool exchange;
+   * an untraceable repair fails closed to retaining raw active history. */
+  private remapCheckpointBoundary(rewritten: Message[], through: number): number | undefined {
+    const origins = new Map<MessageContent, number>();
+    const messageOrigins = new Map<Message, number>();
+    this.messages.forEach((message, index) => {
+      messageOrigins.set(message, index);
+      for (const block of message.content) origins.set(block, index);
+    });
+    let boundary = -1;
+    for (let i = 0; i < rewritten.length; i++) {
+      const message = rewritten[i];
+      const sourceIndices = message.content.length
+        ? message.content.map(block => origins.get(block)) : [messageOrigins.get(message)];
+      if (sourceIndices.some(index => index === undefined || index > through)) break;
+      boundary = i;
+    }
+    // If a result merge straddles the checkpoint, replay its assistant call too.
+    if (boundary >= 0 && rewritten[boundary].role === 'assistant'
+      && rewritten[boundary].content.some(block => block.type === 'tool_use')) boundary--;
+    return boundary >= 0 ? boundary : undefined;
+  }
+
   private rebuildTurnStateFromMessages(preserve?: {
     historySummary?: string;
     summaryVersion?: number;
@@ -1402,8 +1448,10 @@ export class Session {
     resources?: HistoryResource[];
     nextTurnId?: number;
     preferActiveTail?: boolean;
+    activeCheckpointTurnId?: number;
     activeCheckpointSummary?: string;
     activeCheckpointThroughMessageIndex?: number;
+    completedTurns?: readonly CompletedTurnRecord[];
     executionPlan?: ExecutionPlanState;
     completedWork?: CompletedWorkEntry[];
     nextWorkLedgerId?: number;
@@ -1452,7 +1500,10 @@ export class Session {
           startIndex: currentUserIndex,
         };
         if (
-          preserve.activeCheckpointSummary
+          // Skipping a corrupt user row or recovering a stale sidecar can make
+          // the tail belong to another turn. Its process was never summarized.
+          preserve.activeCheckpointTurnId === turnId
+          && preserve.activeCheckpointSummary
           && preserve.activeCheckpointThroughMessageIndex !== undefined
           && preserve.activeCheckpointThroughMessageIndex >= currentUserIndex
           && preserve.activeCheckpointThroughMessageIndex < this.messages.length
@@ -1472,7 +1523,11 @@ export class Session {
           break;
         }
       }
-      if (finalAssistantMessageIndex !== undefined) {
+      const priorCompleted = preserve?.completedTurns?.find(turn => turn.id === turnId);
+      // A user can cancel before the first assistant response. Its durable
+      // completion/outcome still belongs in history after a protocol rewrite.
+      if (finalAssistantMessageIndex !== undefined || priorCompleted) {
+        const outcome = priorCompleted?.outcome;
         state.completedTurns.push({
           id: turnId,
           userMessageIndex: currentUserIndex,
@@ -1480,6 +1535,7 @@ export class Session {
           startIndex: currentUserIndex,
           endIndex: Math.max(currentUserIndex, endExclusive - 1),
           archived: false,
+          ...(outcome ? { outcome } : {}),
         });
       }
       currentUserIndex = null;
@@ -1921,7 +1977,8 @@ export class Session {
     return [{ role: "user", content: [{ type: "text", text: lines.join("\n") }] }];
   }
 
-  private trimHistory(): void {
+  /** Persistent replay calls this only after full-log repair and context restore. */
+  protected trimHistory(): void {
     // Each user+assistant pair = 1 turn
     const turns = Math.floor(this.messages.length / 2);
     if (turns <= this.maxHistoryTurns) return;
@@ -2187,6 +2244,7 @@ const COMPLETED_WORK_STATUSES = new Set<CompletedWorkStatus>([
   "aborted",
   "stalled",
   "skipped",
+  "unknown",
 ]);
 
 function normalizeCompletedWorkInput(raw: CompletedWorkInput): CompletedWorkInput | undefined {
@@ -2545,7 +2603,12 @@ function stripOldImages(messages: Message[]): Message[] {
     const content = includeImages
       ? [...msg.content]
       : msg.content.filter((c) => c.type !== "image");
-    if (content.length > 0) result.push({ role: msg.role, content });
+    const modelContent = content.map((block) => {
+      if (block.type !== "tool_result" || !block.execution) return block;
+      const { execution: _execution, ...providerBlock } = block;
+      return providerBlock;
+    });
+    if (modelContent.length > 0) result.push({ role: msg.role, content: modelContent });
   }
   return result;
 }

@@ -187,3 +187,22 @@ it('reads session turns incrementally without re-parsing skipped JSON', async ()
   const all = await readNativeRuntimeSessionIncremental(UID, sid, 0);
   expect(all.records).toHaveLength(3);
 });
+
+
+it('appends a finalized prompt block with its complete raw row in one JSONL record and never backfills legacy rows', async () => {
+  const { finalizePromptBlock, validPromptBlock } = await import('../../../../../src/main/features/cogseed_runtime/kernel/prompt-transcript');
+  const sid = 'mruntime-b2-atomic';
+  await createNativeRuntimeSession(UID, sid, 'header');
+  const legacy = { type: 'turn' as const, request_id: 'req-legacy', role: 'user' as const, content: 'legacy', created_at: 'old' };
+  await appendNativeSessionRecord(UID, sid, legacy);
+  const original = fs.readFileSync(paths.cogseedRuntimeSessionFile(UID, sid), 'utf8');
+  const row = finalizePromptBlock({ type: 'turn', request_id: 'req-final', role: 'user', content: 'task', created_at: 'FINAL_TIME', prompt_scope_hash: 'a'.repeat(64) }, { role: 'user', content: 'actual safe task + context' });
+  await appendNativeSessionRecord(UID, sid, row);
+  const file = fs.readFileSync(paths.cogseedRuntimeSessionFile(UID, sid), 'utf8');
+  expect(file.startsWith(original)).toBe(true);
+  expect(file.trim().split('\n')).toHaveLength(3);
+  const reloaded = (await readNativeRuntimeSession(UID, sid)).records[2] as typeof row;
+  expect(reloaded).toEqual(row);
+  expect(validPromptBlock(reloaded, 'a'.repeat(64), 1)).toBe(true);
+  expect((await readNativeRuntimeSession(UID, sid)).records[1]).toEqual(legacy);
+});

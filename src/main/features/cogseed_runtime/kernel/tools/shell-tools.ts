@@ -16,6 +16,7 @@ import { observeProcess, type ProcessSettlement } from '../../../../util/process
 import { randomUUID } from 'node:crypto';
 import { beginExecutionCleanup } from '../execution-isolation';
 import { formatProcessOutput } from '../../../../util/process-output';
+import { withSourceEvidence } from '../../../../util/source-evidence';
 
 function linuxSandboxAvailable(): boolean {
   return ['/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap'].some(candidate => fs.existsSync(candidate));
@@ -209,8 +210,12 @@ export async function runRuntimeBashTool(
         const output = formatProcessOutput(result.stdout!, result.stderr!, 'bash', isError);
         const completionNotice = result.cleanupReason === 'normal_exit_cim_snapshot'
           ? '[PROCESS_CAPABILITY] Windows normal completion: read-only CIM found no current root PID or discoverable live descendants; vanished intermediate ancestry is not reconstructed.' : '';
-        return capRuntimeResult('bash', { content: [status, completionNotice, output || (isError ? `shell exited with code ${result.exitCode}` : '')].filter(Boolean).join('\n'),
-          ...(isError ? { isError: true } : {}) }, opts);
+        return capRuntimeResult('bash', withSourceEvidence(command,
+          { content: [status, completionNotice, output || (isError ? `shell exited with code ${result.exitCode}` : '')].filter(Boolean).join('\n'),
+            ...(isError ? { isError: true } : {}) },
+          { text: result.stdout!.preview,
+            outputLimited: result.stdout!.previewTruncated || result.stdout!.fileTruncated || !!result.stdout!.saveError
+              || result.stderr!.previewTruncated || result.stderr!.fileTruncated || !!result.stderr!.saveError }), opts);
       } catch (error) {
         return formatError((error as { code?: string }).code || 'E_RUNTIME_TOOL_FAILED', (error as Error).message);
       }

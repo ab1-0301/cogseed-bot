@@ -30,6 +30,7 @@
 import type { AgentTool, ToolResult } from '#core-agent';
 
 import * as manager from '../../features/connectors/manager';
+import { unconfirmedConnectorResult } from '../../features/tool-execution-contract';
 import {
   resolveVisibleConnectors,
   stringifyMcpResult,
@@ -294,7 +295,7 @@ function createCallConnectorToolTool(opts: ConnectorMetaToolsOpts): AgentTool {
       }
 
       try {
-        const raw = await manager.callTool(opts.userId, cid, toolName, args, { signal: ctx.signal, beforeDispatch: async () => {
+        const raw = await manager.callTool(opts.userId, cid, toolName, args, { signal: ctx.signal, onDispatched: ctx.onDispatched, beforeDispatch: async () => {
           const denied = await opts.beforeConnectorDispatch?.(input);
           if (denied) throw new Error(denied.content);
         } });
@@ -312,6 +313,8 @@ function createCallConnectorToolTool(opts: ConnectorMetaToolsOpts): AgentTool {
         const { spillConnectorTranscript } = await import('../../features/cogseed_backend/connector-transcript-spill');
         return spillConnectorTranscript(result, { workingDir, writableRoots: [workingDir] });
       } catch (err) {
+        const unconfirmed = unconfirmedConnectorResult(err);
+        if (unconfirmed) return unconfirmed;
         const msg = (err as Error).message;
         log.warn(`call_connector_tool failed connector=${cid} tool=${toolName}: ${msg}`);
         return {

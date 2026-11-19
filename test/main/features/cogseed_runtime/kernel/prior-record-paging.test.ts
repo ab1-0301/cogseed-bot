@@ -40,7 +40,7 @@ describe('authoritative prior transcript projection', () => {
     const prepared = await preparePriorTranscript(req, raw);
     const diagnostics = { resetReason: prepared.resetReason, resetReasons: prepared.resetReasons,
       omittedCount: prepared.omittedCount, omittedByReason: prepared.omittedByReason };
-    expect(diagnostics).toEqual({ resetReason: 'legacy_scope_unproven', resetReasons: ['legacy_scope_unproven'],
+    expect(diagnostics).toEqual({ resetReason: 'legacy_scope_unproven', resetReasons: ['legacy_scope_unproven', 'legacy_projection'],
       omittedCount: 3, omittedByReason: { scope_changed: 0, legacy_scope_unproven: 3 } });
     expect(JSON.stringify(diagnostics)).not.toContain('PRIVATE');
     expect(prepared.records.map(value => value.content)).toEqual(['continue']);
@@ -64,7 +64,7 @@ describe('authoritative prior transcript projection', () => {
   it('reports reset diagnostics separately for missing, corrupt, unproven, outdated and rewritten projections', async () => {
     const req = request();
     const raw = [row('user', 'authoritative')];
-    expect(await preparePriorTranscript(req, raw)).toMatchObject({ resetReason: null, resetReasons: [], omittedCount: 0 });
+    expect(await preparePriorTranscript(req, raw)).toMatchObject({ resetReason: 'legacy_projection', resetReasons: ['legacy_projection'], omittedCount: 0 });
     await project(req, raw);
     expect(await preparePriorTranscript(req, raw)).toMatchObject({ resetReason: null, resetReasons: [], omittedCount: 0 });
     const valid = (await readPriorTranscriptCache(UID, SID))!;
@@ -118,12 +118,15 @@ describe('authoritative prior transcript projection', () => {
       row('tool', 'receipt', { tool: correction, prompt_scope_hash: promptScopeHash(req) }),
       row('user', 'current', { request_id: req.requestId })];
     const first = await project(req, raw);
-    expect(first.renderedRecords).toHaveLength(2);
+    expect(first.renderedRecords).toHaveLength(3);
+    const prepared = await preparePriorTranscript(req, raw);
+    expect(prepared.records).toHaveLength(2); // business evidence alone deduplicates
+    expect(prepared.replayRecords).toHaveLength(3); // both submitted receipts survive
     const cache = (await readPriorTranscriptCache(UID, SID))!;
     expect(cache.rawCursor).toBe(5);
-    expect(cache.blocks.map(block => block.rawIndex)).toEqual([1, 2]);
+    expect(cache.blocks.map(block => block.rawIndex)).toEqual([1, 2, 3]);
     const next = await project(req, [...raw, row('user', 'TAIL')]);
-    expect(next.renderedRecords.slice(0, 2)).toEqual(first.renderedRecords);
+    expect(next.renderedRecords.slice(0, 3)).toEqual(first.renderedRecords);
     expect(next.renderedRecords.at(-1)).toContain('TAIL');
     expect(next.renderedRecords.join('')).not.toMatch(/SYSTEM|current/);
   });
@@ -172,4 +175,22 @@ it('proves the raw prefix independently of filtered blocks and validates skipped
   lines[1] = '{corrupt';
   await fs.writeFile(file, lines.join('\n') + '\n');
   await expect(readNativeRuntimeSessionIncremental(UID, SID, 2)).rejects.toThrow(/invalid native runtime session record/);
+});
+
+
+it('rebuilds a damaged snapshot once without rewriting authoritative raw JSONL', async () => {
+  const { finalizePromptBlock } = await import('../../../../../src/main/features/cogseed_runtime/kernel/prompt-transcript');
+  const req = request();
+  const stamped = finalizePromptBlock(row('assistant', 'accepted original', { prompt_scope_hash: promptScopeHash(req) }), { role: 'assistant', content: 'accepted original' });
+  stamped.prompt_block!.sourceDigest = '0'.repeat(64);
+  const raw = [stamped];
+  await createNativeRuntimeSession(UID, SID, 'fixed');
+  await appendNativeSessionRecord(UID, SID, stamped);
+  const original = await fs.readFile(cogseedRuntimeSessionFile(UID, SID), 'utf8');
+  const first = await preparePriorTranscript(req, raw);
+  expect(first.resetReasons).toContain('projection_changed');
+  const rebuilt = await freezePriorTranscript(first);
+  expect(rebuilt.messages).toEqual([{ role: 'assistant', content: 'accepted original' }]);
+  expect((await preparePriorTranscript(req, raw)).resetReasons).not.toContain('projection_changed');
+  expect(await fs.readFile(cogseedRuntimeSessionFile(UID, SID), 'utf8')).toBe(original);
 });

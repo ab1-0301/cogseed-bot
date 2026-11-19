@@ -191,6 +191,7 @@
   "model.retrying_n": "正在第 {attempt} 次重试",
   "model.run_aborted": "运行已中断",
   "model.timeout_fallback": "{provider} 模型未能及时开始响应，正在切换到备用模型继续执行。",
+  "model.tool_execution_unknown": "操作结果尚未确认。再次执行前请先核实外部状态，勿自动重试。",
   "model.tool_loop_limit_reached": "（工具循环轮次已达上限）",
   "notification.task.completed.body": "打开应用查看详情。",
   "notification.task.completed.title": "任务状态已更新",

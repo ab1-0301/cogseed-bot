@@ -379,7 +379,7 @@ function createReadFileTool(opts: FileToolsOpts): AgentTool {
     name: 'read_file',
     executionMode: 'parallel',
     description:
-      'Read a file or character slice inside the visible workspace/attachments. Text lines are returned as "<line>\\t<text>"; do not include that prefix in edit_file old_string. Use charStart/charEnd for large files. For new PDF/Office files, stat_file may be required first; images return an inline compressed preview.',
+      'Read visible files. Omit ranges for ordinary small text/Markdown: default is the whole file. Use charStart/charEnd for large files; next_char is the next start. eof means end reached; complete means whole file in this result. Lines use "<line>\\t<text>"; omit prefixes in edit_file old_string. PDF/Office may require stat_file; images return a preview.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -468,6 +468,8 @@ function createReadFileTool(opts: FileToolsOpts): AgentTool {
           `kind="${kind}"`,
           `total_chars="${total}"`,
           `covered="${cs}-${ce}"`,
+          `eof="${ce === total}" complete="${cs === 0 && ce === total}"`,
+          ...(ce < total ? [`next_char="${ce}"`] : []),
           `lines="${result.startLine}-${lastLine}"`,
           ...(result.sourceHash ? [`file_hash="${result.sourceHash}"`] : []),
           ...(result.meta.extractionEmpty ? ['extraction="empty_pages"'] : []),
@@ -483,7 +485,13 @@ function createReadFileTool(opts: FileToolsOpts): AgentTool {
           start_line: result.startLine,
           end_line: lastLine,
         });
-        const toolResult: ToolResult = { content: `${header}\n${numberedContent}\n</file>` };
+        const toolResult: ToolResult = {
+          content: `${header}\n${numberedContent}\n</file>`,
+          ...(result.sourceHash ? { fileRead: {
+            sourceId: fs.realpathSync(abs), sourceHash: result.sourceHash,
+            totalChars: total, charStart: cs, charEnd: ce,
+          } } : {}),
+        };
         // Keep the actual read snapshot, but only claim usage coverage after
         // the final production result policy confirms intact inline delivery.
         if (opts.onSkillInvoked) {

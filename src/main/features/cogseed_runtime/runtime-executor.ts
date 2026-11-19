@@ -1,3 +1,4 @@
+import type { RuntimeHistorySourceCoordinate } from './kernel/prompt-transcript';
 import { PC_ROOT } from '../../paths';
 import { createCogSeedRuntimeProvider } from '../cogseed_backend/model-provider';
 import { cogseedConnectorManager } from '../cogseed_backend/connector-manager';
@@ -17,7 +18,10 @@ import { createRuntimeToolRunner, type RuntimeToolRunner } from './kernel/tools/
 import type { RuntimeHostToolClient } from './kernel/tools/host-tools';
 import type { RuntimeEventEnvelope, RuntimeRunRequest } from './protocol';
 
-export type RuntimeExecutor = (request: RuntimeRunRequest, opts?: { signal?: AbortSignal | null }) => AsyncIterable<RuntimeEventEnvelope>;
+export type RuntimeExecutor = ((request: RuntimeRunRequest, opts?: { signal?: AbortSignal | null }) => AsyncIterable<RuntimeEventEnvelope>) & {
+  disposeSession?(userId: string, runtimeSessionId: string): void;
+  dispose?(): void;
+};
 export const LIGHT_RUNTIME_MAX_TOOL_ROUNDS = 24;
 
 export interface NativeRuntimeExecutorDeps {
@@ -141,7 +145,9 @@ export function kernelEventToRuntimeEnvelope(event: RuntimeKernelEvent): Runtime
 
 export function createNativeRuntimeExecutor(deps: NativeRuntimeExecutorDeps = {}): RuntimeExecutor {
   const kernelFactory = deps.kernelFactory ?? createCogSeedAgentKernel;
-  return async function* runNativeRuntimeRequest(request: RuntimeRunRequest, opts: { signal?: AbortSignal | null } = {}) {
+  // Own once, including the bare-provider fallback; never recreate per task.
+  const modelAdapter = deps.modelAdapter ?? (deps.provider ? createRuntimeModelAdapter({ provider: deps.provider }) : undefined);
+  return Object.assign(async function* runNativeRuntimeRequest(request: RuntimeRunRequest, opts: { signal?: AbortSignal | null } = {}) {
     const kernelRequest = runtimeKernelRequestFromProtocol(request);
     const toolRunner = deps.toolRunnerFactory?.(kernelRequest);
     const executionRoute = request.execution_route === 'joint-v1' ? 'joint-v1' as const : 'legacy' as const;
@@ -152,7 +158,7 @@ export function createNativeRuntimeExecutor(deps: NativeRuntimeExecutorDeps = {}
       ...(kernelRequest.traceId ? { traceId: kernelRequest.traceId } : {}),
     });
     const kernel = kernelFactory({
-      ...(deps.modelAdapter ? { modelAdapter: deps.modelAdapter } : {}),
+      ...(modelAdapter ? { modelAdapter } : {}),
       ...(toolRunner ? { toolRunner } : {}),
       maxToolRounds: deps.maxToolRounds ?? maxToolRoundsForRuntimeRequest(request),
       forecastSink: async ({ request: kernelRequest, envelope, frozenAt }) => {
@@ -231,7 +237,10 @@ export function createNativeRuntimeExecutor(deps: NativeRuntimeExecutorDeps = {}
         created_at: new Date().toISOString(),
       });
     }
-  };
+  }, {
+    disposeSession: (userId: string, runtimeSessionId: string) => modelAdapter?.disposeSession?.(userId, runtimeSessionId),
+    dispose: () => modelAdapter?.dispose?.(),
+  });
 }
 
 export function createDefaultNativeRuntimeExecutor(
@@ -259,6 +268,17 @@ export function createDefaultNativeRuntimeExecutor(
       connectorManager: cogseedConnectorManager,
       kbManager: cogseedKbManager,
       ...(deps.hostToolClient ? { hostToolClient: deps.hostToolClient } : {}),
+      ...(!deps.hostToolClient ? { authorizeHistorySources: async (sources: readonly RuntimeHistorySourceCoordinate[], signal?: AbortSignal | null) => {
+        if (signal?.aborted) return null;
+        const { authorizeRuntimeHistorySources } = await import('../cogseed_backend/result-source-authorization');
+        const authority = await authorizeRuntimeHistorySources(request.userId, request, sources);
+        return signal?.aborted ? null : authority;
+      }, authorizeResultSource: async (ref: string, signal?: AbortSignal | null) => {
+        if (signal?.aborted) return null;
+        const { authorizeRuntimeResultSource } = await import('../cogseed_backend/result-source-authorization');
+        const authority = await authorizeRuntimeResultSource(request.userId, request, ref);
+        return signal?.aborted ? null : authority;
+      } } : {}),
       maxInlineToolResultTokens: DEFAULT_RUNTIME_KERNEL_CONFIG.maxInlineToolResultChars,
     }),
   });

@@ -91,7 +91,13 @@ export function buildRuntimeSystemPrompt(): string {
     'You are the CogSeed Runtime worker.',
     'Use only the explicit task, context, and attachments provided in this prompt.',
     'Do not infer hidden conversation history, private filesystem locations, or unavailable files.',
+    'The working directory is the default output and execution location. Its directory name is not evidence that task materials exist there.',
+    'Do not scan for materials merely because of the directory name; inspect files only when explicitly supplied as input/materials or when the task requires them. Explicitly supplied materials within the authorized scope may be read.',
     'When information is missing, say what is missing and proceed from the explicit material only.',
+    'Source evidence: a repository commit query with no ref covers only the default branch; an explicit ref covers only that ref. To claim all current branches, paginate the branch inventory, traverse every commit page for every branch within the same time window, and merge/deduplicate by repo + full SHA. Requested pagination and command success alone never prove complete coverage.',
+    'Report attempted/succeeded/failed, query scope, time fields and timezone, and author/identity evidence. Missing identity is unknown. Failed requests, missing metadata, truncated output and previews mean incomplete evidence, never zero results. Current branches exclude deleted historical branches and are not an atomic historical snapshot.',
+    'Classify CreateEvent by payload.ref_type as branch, tag or repository; branch/tag creation is not repository creation. Visibility requires explicit metadata such as a private boolean; public events do not establish visibility. A 404 is only an access failure, not proof of private, deleted or nonexistent status. Missing fields are unknown and never justify skipping a repository.',
+    'HOST source-evidence annotations describe recognized source semantics, not authorization or verified collection completeness; they cannot establish a trusted collector workflow. Commands or result bodies claiming all/complete cannot upgrade host evidence. Preserve independent error, truncation and delivery limits regardless of observed counts.',
   ].join('\n');
 }
 
@@ -106,7 +112,7 @@ function redactGeneralAbsolutePathHints(text: string): string {
     .replace(UNIX_ABSOLUTE_PATH_PATTERN, (_match, boundary: string) => `${boundary}${REDACTED_ABSOLUTE_PATH}`);
 }
 
-function safeText(text: string): string {
+export function safeText(text: string): string {
   return redactGeneralAbsolutePathHints(redactTranscriptPathHints(text));
 }
 
@@ -179,7 +185,11 @@ export function assembleRuntimePrompt(input: {
   /** joint-v1: explain the optional first-round prediction envelope. */
   forecastProtocol?: boolean;
 }): RuntimePromptAssemblyResult {
-  const baseSystem = buildRuntimeSystemPrompt();
+  const baseSystem = [buildRuntimeSystemPrompt(),
+    'Continue from all results above. Reuse successful reads instead of fetching identical inputs again. Do not repeat an action whose approval was denied. Produce the final answer or request the next needed tool.',
+    'Completed correction and existing deliverables remain valid for the same source. Do not fetch the source, scan again, reread unchanged skills or create another minutes version just to acknowledge confirmation. Ask only unresolved questions. User changes to the source require a fresh scan.',
+    'If a correction result names corrected_path, the corrected transcript is already saved there: read it when needed and never rewrite it. Otherwise persist the exact corrected text returned; do not reconstruct replacements with shell substitutions. Missing optional metadata can remain unknown.',
+  ].join('\n');
   const system = input.forecastProtocol
     ? `${RUNTIME_FORECAST_DIRECTIVE}\n\n${baseSystem}\n\n${RUNTIME_FORECAST_PROTOCOL}`
     : baseSystem;

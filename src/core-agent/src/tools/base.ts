@@ -1,3 +1,4 @@
+import type { ToolExecutionUnconfirmed } from "../shared/tool-execution.js";
 import type { ToolDefinition } from "../providers/base.js";
 import { createLogger } from "../shared/logger.js";
 
@@ -7,6 +8,11 @@ const log = createLogger("tool-definitions");
 export type ToolContext = {
   workingDir?: string;
   signal?: AbortSignal;
+  /** Host-only synchronous acknowledgement at the actual dispatch boundary,
+   * after approval/authorization and abort checks. Marks that an action may have
+   * begun, so idle timeout has an unknown outcome. Does not defer cancellation
+   * or wait for a receipt. Never call for preparation, discovery or approval. */
+  onDispatched?: () => void;
   /** Host-only handshake immediately before an irreversible atomic save.
    * Once called, cancellation waits for this tool's real result/receipt.
    * Preparation, approval and lock waits must remain cancellable. */
@@ -42,9 +48,22 @@ export type ToolResultImage = {
   readonlyPath?: string;
 };
 
+/** Host-observed text snapshot, never derived from proposed offsets or model text.
+ * Offsets use JS UTF-16 characters, matching the file reader's slice operation.
+ * Candidate evidence only: policies must discard it if the body is not intact. */
+export type FileReadEvidence = {
+  sourceId: string;
+  sourceHash: string;
+  totalChars: number;
+  charStart: number;
+  charEnd: number;
+};
+
 /** Result returned from a tool execution. */
 export type ToolResult = {
   content: string;
+  /** Host-only actual read coverage; never serialized into model messages. */
+  fileRead?: FileReadEvidence;
   /** Host-only handoff for process output that was streamed to a session temp
    * file instead of being truncated at the in-memory capture threshold. The
    * final host result transformer must content-address/adopt this file before
@@ -53,16 +72,20 @@ export type ToolResult = {
     path: string;
     size: number;
     sourceTruncated?: boolean;
+    /** Producer proof for the captured source; absence is unknown. */
+    sourceStatus?: 'complete' | 'incomplete' | 'unknown';
   };
   /** Host-only metadata for an oversized result persisted outside model
    *  context. The runner forwards it to UI events, but only `content` enters
    *  the conversation, so the model never learns the backing path. */
-  persistedOutput?: { path: string; size: number; ref: string };
+  persistedOutput?: { path: string; size: number; ref: string; sourceVersion?: string; sourceStatus?: 'complete' | 'incomplete' | 'unknown' };
   /** Optional image payload. Delivered to the model as a user message
    *  immediately following the tool_result message (works across providers
    *  even when the provider's tool_result channel doesn't accept images). */
   images?: ToolResultImage[];
   isError?: boolean;
+  /** Host-owned evidence, never copied from raw provider output. Stops incomplete. */
+  execution?: ToolExecutionUnconfirmed;
   /** Terminal tool: end the run after committing this result, WITHOUT a
    *  follow-up inference. The model's text streamed in the same round becomes
    *  the final reply; no synthesis call is made. Used for actions that are the

@@ -47,6 +47,7 @@ import * as crypto from 'node:crypto';
 import { createBackgroundRunTools } from './background-run-tools.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { withSourceEvidence } from '../../util/source-evidence';
 import { spawn } from 'node:child_process';
 
 import type { AgentTool, ToolContext, ToolResult } from '#core-agent';
@@ -72,6 +73,7 @@ import {
 } from '../../features/permissions';
 import { classifyConfiguredBashCommand, sensitivePathReasons, type LocalAccessRiskCategory } from '../../features/local_access_policy';
 import { classifyBashCommand } from './bash-risk';
+import { literalMarkdownLoopBase, markdownCatCommand } from './bash-read-guidance';
 import { requestBashDecision } from './bash-permissions';
 import { markdownToPdf, htmlToPdf } from '../../util/md-to-pdf';
 import { uniquifyPath, renderRenameSignal } from '../../util/uniquify-path';
@@ -2374,6 +2376,7 @@ async function guardBashPathCandidates(
   workingDir: string,
   candidates: BashPathCandidate[],
   access: 'read' | 'write',
+  readGuidance?: string,
 ): Promise<BashFilesystemGuardResult> {
   const approvedReasons: LocalAccessRiskCategory[] = [];
   const seen = new Set<string>();
@@ -2389,9 +2392,9 @@ async function guardBashPathCandidates(
             `bash ${c.reason} target "${c.raw}" uses an unresolved variable, command substitution, or glob that the application cannot verify. `
             + (access === 'write'
               ? 'Use an explicit path inside the workspace, or use write_file/edit_file/delete_file for file changes. '
-              : 'Rewrite it one of these ways: give a literal path; use a glob with a literal base directory (dir/*.md); '
+              : readGuidance ?? 'Rewrite it one of these ways: give a literal path; use a glob with a literal base directory (dir/*.md); '
                 + 'pin the variable in the same command (DIR=<literal path>; cat "$DIR/name"); or `cd <literal dir>` first and use '
-                + 'a plain relative name. Otherwise ask the user to switch to an all-files access mode. '),
+                + 'a plain relative name. '),
           ),
           isError: true,
         },
@@ -2421,6 +2424,15 @@ async function guardBashPathCandidates(
   return { result: null, approvedReasons };
 }
 
+/** Optional guidance must not probe or recommend sensitive reads that require
+ * approval. Apply the existing policy to both lexical and symlink targets,
+ * without opening a permission prompt just to build a hint. */
+function bashReadGuidanceNeedsSensitiveApproval(abs: string): boolean {
+  return localAccessRequiresSensitiveApproval()
+    && (sensitivePathReasons(abs, 'read').length > 0
+      || sensitivePathReasons(canonicalizePath(abs), 'read').length > 0);
+}
+
 async function guardBashFilesystemTargets(
   opts: LocalToolsOpts,
   input: Record<string, unknown>,
@@ -2445,12 +2457,30 @@ async function guardBashFilesystemTargets(
   mergeRiskReasons(approvedReasons, mutation.approvedReasons);
   if (mutation.result) return { result: mutation.result, approvedReasons };
 
+  let readGuidance: string | undefined;
+  const base = ctx.workingDir && (opts.hostPlatform ?? process.platform) !== 'win32'
+    ? literalMarkdownLoopBase(command, workingDir) : null;
+  if (base && !bashReadGuidanceNeedsSensitiveApproval(base) && !guardBashScopedPath(opts, base, workingDir, 'read')) {
+    try {
+      // Checking only a glob's base would miss a matching symlink escape.
+      // Guidance must not recommend that route around the dynamic refusal.
+      const matches = fs.readdirSync(base).filter(name => !name.startsWith('.') && name.endsWith('.md'));
+      if (matches.length && matches.every(name => {
+        const abs = path.join(base, name);
+        return !guardBashScopedPath(opts, abs, workingDir, 'read') && !bashReadGuidanceNeedsSensitiveApproval(abs);
+      })) {
+        readGuidance = 'To read the same top-level Markdown files without the per-file echo headers, run:\n'
+          + markdownCatCommand(base) + '\n';
+      }
+    } catch { /* No provable readable base: retain the ordinary refusal. */ }
+  }
   const read = await guardBashPathCandidates(
     opts,
     ctx,
     workingDir,
     collectBashReadCandidates(command, workingDir, env),
     'read',
+    readGuidance,
   );
   mergeRiskReasons(approvedReasons, read.approvedReasons);
   if (read.result) return { result: read.result, approvedReasons };
@@ -2913,6 +2943,8 @@ function createBashTool(opts: LocalToolsOpts): AgentTool {
           isError: true,
         } as ToolResult;
       };
+      const finalizeBashResult = (result: ToolResult): ToolResult =>
+        withSourceEvidence(command, withSkillRefs(finalizeBrowserResult(result)));
       const protectedMention = protectedRootMentionedByCommand(opts, command);
       if (protectedMention && !bashProtectedRootMentionIsProvablyReadOnly(command)) {
         log.warn('bash protected root reject', {
@@ -3068,17 +3100,17 @@ function createBashTool(opts: LocalToolsOpts): AgentTool {
           if (ctx.signal?.aborted) {
             return { content: errText('E_ACTION_APPROVAL_CANCELLED', 'The shell action was cancelled before execution.'), isError: true };
           }
-          return withSkillRefs(finalizeBrowserResult(translateFixedBashError(await coreBashTool.execute(input, ctx))));
+          return finalizeBashResult(translateFixedBashError(await coreBashTool.execute(input, ctx)));
         }, ctx);
       }
       const workingDir = path.resolve(ctx.workingDir);
       if (fs.existsSync(workingDir)) {
-        return runWithShellGrant(shellApproval.grant, async () => withSkillRefs(finalizeBrowserResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir))), ctx);
+        return runWithShellGrant(shellApproval.grant, async () => finalizeBashResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir)), ctx);
       }
       try { fs.mkdirSync(ctx.workingDir, { recursive: true }); }
       catch { /* let spawn produce the canonical error */ }
       try {
-        return await runWithShellGrant(shellApproval.grant, async () => withSkillRefs(finalizeBrowserResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir))), ctx);
+        return await runWithShellGrant(shellApproval.grant, async () => finalizeBashResult(await executeCoreBashWithOutputTracking(opts, input, ctx, workingDir)), ctx);
       } finally {
         try {
           if (fs.readdirSync(ctx.workingDir).length === 0) {
@@ -3881,6 +3913,8 @@ function createMarkdownToPdfTool(opts: LocalToolsOpts): AgentTool {
       try {
         const footerText = producedDocumentFooterText({ userId: opts.userId, cid: opts.cid, source: 'markdown_to_pdf' });
         await markdownToPdf(String(input.markdown ?? ''), finalPath, {
+          signal: ctx.signal,
+          beginAtomicCommit: ctx.beginAtomicCommit,
           ...(typeof input.title === 'string' ? { title: input.title } : {}),
           ...(typeof input.pageSize === 'string' ? { pageSize: input.pageSize as any } : {}),
           ...(typeof input.landscape === 'boolean' ? { landscape: input.landscape } : {}),
@@ -3938,6 +3972,8 @@ function createHtmlToPdfTool(opts: LocalToolsOpts): AgentTool {
       try {
         const footerText = producedDocumentFooterText({ userId: opts.userId, cid: opts.cid, source: 'html_to_pdf' });
         await htmlToPdf(String(input.html ?? ''), finalPath, {
+          signal: ctx.signal,
+          beginAtomicCommit: ctx.beginAtomicCommit,
           ...(typeof input.pageSize === 'string' ? { pageSize: input.pageSize as any } : {}),
           ...(typeof input.landscape === 'boolean' ? { landscape: input.landscape } : {}),
           ...(footerText ? { footerText } : {}),

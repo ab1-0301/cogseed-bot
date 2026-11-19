@@ -25,6 +25,22 @@ function readFile(relPath: string): string {
 }
 
 describe('prompts ↔ code contract', () => {
+  it.each(['chat_commander', 'chat_agent_in_group'] as const)('%s assembles static cwd rules before runtime injection without blocking explicit materials', async template => {
+    const bus = await import('../../../src/main/features/group_chat/bus');
+    const rendered = await bus._renderPromptWithSharedRulesForTest(template, { working_dir: '/tmp/chat-neutral' }, true);
+    const staticRules = rendered.slice(0, rendered.indexOf('## Runtime injection'));
+    expect(staticRules).toMatch(/working directory.*default.*output.*execution/i);
+    expect(staticRules).toMatch(/directory name.*not evidence.*materials.*exist/i);
+    expect(staticRules).toMatch(/do not scan.*directory name/i);
+    expect(staticRules).toMatch(/explicit.*(?:input|material).*task requires/i);
+    expect(staticRules).toMatch(/explicitly supplied materials.*may be read/i);
+    const cwdRules = staticRules.split('## Working directory semantics\n\n')[1]?.split('\n\n')[0];
+    expect(cwdRules).toBeDefined();
+    expect(cwdRules).not.toContain('/tmp/chat-neutral');
+    expect(rendered).toContain('/tmp/chat-neutral');
+    expect(rendered.match(/^## Runtime injection$/gm)).toHaveLength(1);
+  });
+
   // ─────────────────────────────────────────────────────────────────────
   // Invariant 1: shadow-tap is removed from bus → prompts must not teach it
   // ─────────────────────────────────────────────────────────────────────

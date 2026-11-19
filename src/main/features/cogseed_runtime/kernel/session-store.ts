@@ -1,3 +1,4 @@
+import type { RuntimePromptBlockSnapshot, RuntimePromptControl } from './prompt-transcript';
 import * as fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { stablePromptJson } from './prompt-checkpoint';
@@ -27,7 +28,10 @@ export interface NativeRuntimeTurnRecord {
   created_at: string;
   /** Host-stamped authority of generated text; missing is legacy/unproven. */
   prompt_scope_hash?: string;
-  tool?: { name: string; input: Record<string, unknown>; result: import('./tools/file-tools').RuntimeToolResult };
+  prompt_block?: RuntimePromptBlockSnapshot;
+  control?: RuntimePromptControl;
+  projection_control?: import('./prompt-epoch').ProjectionControl;
+  tool?: { call_id?: string; name: string; input: Record<string, unknown>; result: import('./tools/file-tools').RuntimeToolResult };
 }
 
 export type NativeRuntimeSessionRecord = NativeRuntimeSessionHeader | NativeRuntimeTurnRecord;
@@ -219,6 +223,9 @@ function assertRunId(runId: string): void {
 function assertNativeTurnRecord(record: NativeRuntimeTurnRecord): void {
   if (!record || record.type !== 'turn') {
     throw new Error('invalid native runtime turn record');
+  }
+  if (record.projection_control && (record.role !== 'system' || record.content !== '' || record.prompt_block || record.control)) {
+    throw new Error('invalid native runtime projection control');
   }
   assertRequestId(record.request_id);
   if (!VALID_TURN_ROLES.has(record.role)) {

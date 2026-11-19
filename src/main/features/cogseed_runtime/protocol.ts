@@ -1,3 +1,5 @@
+import type { PersistedOutput } from '../../util/persisted-output';
+import type { ToolExecutionUnconfirmed } from '../tool-execution-contract';
 import { TRANSCRIPT_TOOL_DEFINITIONS, type TranscriptCorrectionEvidence } from '../transcript-tool-contract';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -157,7 +159,7 @@ export const RUNTIME_HOST_TOOL_NAMES = Object.freeze([
   // They let an isolated Worker wait for the main-process human approval gate
   // and append the eventual execution outcome to its local audit journal.
   'desktop_connector_list_tools', 'desktop_connector_call_tool',
-  'action_approval_request', 'action_approval_execution', 'ontology_operation_preflight',
+  'action_approval_request', 'action_approval_execution', 'ontology_operation_preflight', 'runtime_result_source_authorize', 'runtime_history_sources_authorize',
 ] as const);
 
 export type RuntimeHostToolName = typeof RUNTIME_HOST_TOOL_NAMES[number];
@@ -176,6 +178,8 @@ export interface RuntimeHostToolCall {
 }
 
 export interface RuntimeHostToolResult {
+  persistedOutput?: PersistedOutput;
+  execution?: ToolExecutionUnconfirmed;
   type: 'host_tool_result';
   request_id: string;
   runtime_session_id: string;

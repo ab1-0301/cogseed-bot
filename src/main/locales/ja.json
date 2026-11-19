@@ -189,6 +189,7 @@
   "model.retrying_n": "再試行 {attempt} 回目",
   "model.run_aborted": "実行を中断しました",
   "model.timeout_fallback": "{provider} モデルが時間内に応答を開始しなかったため、タスクを続行できるよう代替モデルに切り替えています。",
+  "model.tool_execution_unknown": "操作の結果を確認できていません。再実行する前に外部の状態を確認し、自動的に再試行しないでください。",
   "model.tool_loop_limit_reached": "（ツールループ回数が上限に達しました）",
   "notification.task.completed.body": "アプリを開いて詳細を確認してください。",
   "notification.task.completed.title": "タスクのステータスが更新されました",

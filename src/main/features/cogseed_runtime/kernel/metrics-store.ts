@@ -14,12 +14,14 @@ import * as path from 'node:path';
 
 import { cogseedRuntimeRoot } from '../../../paths';
 import { appendJsonl } from '../../../storage';
+import { sanitizePromptRequestDiagnostic, type PromptRequestDiagnostic } from '../../../util/prompt-request-diagnostic';
 import { createLogger } from '../../../logger';
 
 const log = createLogger('cogseed-runtime:metrics');
 
 export interface RuntimeRoundMetric {
   kind: 'round';
+  request_diagnostic?: PromptRequestDiagnostic;
   usage_schema_version?: 2;
   request_id: string;
   runtime_session_id: string;
@@ -28,8 +30,10 @@ export interface RuntimeRoundMetric {
   prompt_chars: number;
   tool_calls: number;
   model_ms: number;
-  /** Local diagnostic: stable prefix identity for this scope (D07/WP6). */
+  /** Local system/tool diagnostic only; excludes history and proves no provider cache hit. */
   prompt_prefix_digest?: string;
+  /** Independent of usage_schema_version; absent on legacy records (no migration). */
+  prompt_prefix_digest_version?: 2;
   /** Attempts used by this round (retries included, D10/WP10). */
   model_attempts?: number;
   attempt?: number;
@@ -64,7 +68,11 @@ export async function appendRuntimeRoundMetric(uid: string, metric: RuntimeRound
   try {
     const file = runtimeMetricsFile(uid);
     await fs.mkdir(path.dirname(file), { recursive: true });
-    await appendJsonl(file, metric);
+    // Never spread an untrusted nested event into durable metrics, even when
+    // callers bypass the canonical adapter (tests / injected implementations).
+    const { request_diagnostic: rawDiagnostic, ...fields } = metric;
+    const diagnostic = sanitizePromptRequestDiagnostic(rawDiagnostic);
+    await appendJsonl(file, { ...fields, ...(diagnostic ? { request_diagnostic: diagnostic } : {}) });
   } catch (error) {
     log.warn('runtime metric append failed', { error: (error as Error)?.message });
   }

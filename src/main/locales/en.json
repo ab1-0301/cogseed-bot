@@ -191,6 +191,7 @@
   "model.retrying_n": "Retry attempt {attempt}",
   "model.run_aborted": "Run aborted",
   "model.timeout_fallback": "The {provider} model did not start responding in time. Switching to a fallback model so the task can continue.",
+  "model.tool_execution_unknown": "The action outcome is unknown. Check external state before repeating it; do not replay automatically.",
   "model.tool_loop_limit_reached": "(Tool loop round limit reached)",
   "notification.task.completed.body": "Open the app to view details.",
   "notification.task.completed.title": "Task status updated",

@@ -1,3 +1,11 @@
+import { promptRequestHash, sanitizePromptRequestDiagnostic, type PromptRequestResetReceipt, type PromptRequestDiagnostic, type PromptRequestResetReason } from '../../../util/prompt-request-diagnostic';
+import { finalizePromptBlock, renderRuntimePromptRecord, renderRuntimeToolObservation as renderToolResult, RUNTIME_CONTROL_TEXT, type RuntimeCheckpointReplacement, type RuntimePromptControl, type RuntimeHistoryAuthorizer } from './prompt-transcript';
+import type { RuntimePromptMessage } from './model-adapter';
+import { buildProjectionControl, restorePromptEpoch, hasNewProjectionLoss, type ProjectionControl, type ProjectionLoss, type PromptProjectionReceipt } from './prompt-epoch';
+import { promptScopeHash, PROMPT_RENDERER_VERSION, buildPressureCheckpoint, rawPromptSourceDigest } from './prompt-checkpoint';
+import type { NativeRuntimeTurnRecord } from './session-store';
+import type { RuntimeResultEvidence } from './tools/runner';
+import { isToolExecutionUnconfirmed, unconfirmedToolCancellationResult } from '../../tool-execution-contract';
 import { createHiddenMetadataFilter, stripHiddenMetadata } from '../../../util/hidden-metadata';
 import { assembleRuntimePrompt, type AssembledRuntimeContext } from './prompt-assembler';
 import { DEFAULT_RUNTIME_KERNEL_CONFIG } from './config';
@@ -9,7 +17,7 @@ import type { RuntimeToolResult } from './tools/file-tools';
 import type { RuntimeKernelEvent, RuntimeKernelRequest } from './types';
 import { isRuntimeAborted } from './cancellation';
 import { getRuntimeOpenAIToolCatalog } from './tools/catalog';
-import { promptPrefixDigest } from '../../../util/prompt-prefix';
+import { PROMPT_PREFIX_DIGEST_VERSION, promptPrefixDigest } from '../../../util/prompt-prefix';
 import { createTranscriptGate } from './transcript-gate';
 import { parseTextToolCalls } from './text-tool-calls';
 import { KSTAR_FORECAST_TOOL, parseKstarForecastEnvelope, type KstarForecastEnvelope } from './kstar-forecast';
@@ -88,7 +96,7 @@ export interface RuntimeExecutionLoopOptions {
   priorRecords?: import('./session-store').NativeRuntimeTurnRecord[];
   /** Deprecated: partial raw history cannot prove a frozen prefix. Ignored. */
   priorRecordOffset?: number;
-  onRecord?: (role: 'user' | 'assistant' | 'tool' | 'system', content: string, tool?: import('./session-store').NativeRuntimeTurnRecord['tool']) => Promise<void> | void;
+  onRecord?: (role: 'user' | 'assistant' | 'tool' | 'system', content: string, tool?: NativeRuntimeTurnRecord['tool'], draft?: { promptMessage?: RuntimePromptMessage; sourceRecordIds?: readonly number[]; projectionRole?: 'observation' | 'control' }, metadata?: { control?: RuntimePromptControl; projectionControl?: ProjectionControl }) => Promise<NativeRuntimeTurnRecord | void> | NativeRuntimeTurnRecord | void;
 }
 
 function eventBase(request: RuntimeKernelRequest): Pick<RuntimeKernelEvent, 'requestId' | 'runtimeSessionId'> {
@@ -135,142 +143,6 @@ function pause(ms: number): Promise<void> {
 }
 
 /**
- * Earlier-turn records are replayed into every follow-up prompt. The full text
- * is already on disk (or re-fetchable), so only a bounded head is carried
- * forward. The most recent records keep more detail because they are the
- * model's working set; older ones are reduced to a pointer. Rendering stays
- * deterministic per record, so the transcript prefix is append-only and a
- * provider prefix cache can still reuse it.
- */
-const PRIOR_RECENT_RECORDS = 6;
-const PRIOR_RECENT_TOOL_CHARS = 1_600;
-const PRIOR_OLD_TOOL_CHARS = 300;
-const PRIOR_RECENT_ASSISTANT_CHARS = 4_000;
-const PRIOR_OLD_ASSISTANT_CHARS = 1_200;
-const PRIOR_RECENT_USER_CHARS = 2_000;
-const PRIOR_OLD_USER_CHARS = 800;
-const PRIOR_TRANSCRIPT_MAX_CHARS = 120_000;
-const PRIOR_CATALOG_TOOLS = new Set(['list_connector_tools', 'list_skills', 'search_files']);
-
-function truncatePrior(text: string, limit: number, label: string): string {
-  if (text.length <= limit) return text;
-  return `${text.slice(0, limit)}\n[… ${label} truncated: ${text.length - limit} more chars; the full record remains in the session store …]`;
-}
-
-function compactPriorRecord(
-  row: { role: string; content: string; tool?: { name: string } },
-  recent: boolean,
-): string | null {
-  if (row.role === 'system') return null; // the current system prompt already applies
-  if (row.role !== 'tool' || !row.tool) {
-    if (row.role === 'assistant') return truncatePrior(row.content, recent ? PRIOR_RECENT_ASSISTANT_CHARS : PRIOR_OLD_ASSISTANT_CHARS, 'earlier assistant reply');
-    if (row.role === 'user') return truncatePrior(row.content, recent ? PRIOR_RECENT_USER_CHARS : PRIOR_OLD_USER_CHARS, 'earlier user message');
-    return row.content;
-  }
-  const limit = PRIOR_CATALOG_TOOLS.has(row.tool.name)
-    ? 300
-    : recent ? PRIOR_RECENT_TOOL_CHARS : PRIOR_OLD_TOOL_CHARS;
-  if (row.content.length <= limit) return row.content;
-  return `${row.content.slice(0, limit)}\n[earlier result truncated: ${row.content.length - limit} more chars. Files written earlier are on disk; read a range or call the tool again only if you need the detail.]`;
-}
-
-/** One-line correction status derived from durable tool evidence, not prose. */
-function describeCorrectionState(records: readonly { role: string; content: string; tool?: { result?: RuntimeToolResult } }[]): string {
-  let line = 'not started';
-  for (const row of records) {
-    const evidence = row.tool?.result?.correction;
-    if (!evidence) continue;
-    if (evidence.state === 'applied') {
-      const corrected = /corrected_path:\s*(\S+)/.exec(row.tool?.result?.content || '')?.[1];
-      line = corrected ? `applied (corrected_path: ${corrected})` : 'applied';
-    } else if (evidence.state === 'needs_confirmation' && !line.startsWith('applied')) {
-      line = 'pending user confirmation';
-    } else if (evidence.state === 'scanned' && line === 'not started') {
-      line = 'scanned, not applied';
-    } else if (evidence.state === 'blocked' && line === 'not started') {
-      line = 'blocked; re-scan before writing';
-    }
-  }
-  return line;
-}
-
-/** Large payload fields are summarized, never replayed verbatim: a write_file
- * body would otherwise double the prompt for no new information. */
-const LARGE_ARG_KEYS: ReadonlySet<string> = new Set([
-  'content', 'text', 'body', 'old_string', 'new_string', 'patch',
-]);
-
-function summarizeToolInput(input: Record<string, unknown> | undefined, maxChars: number): string {
-  const summary: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(input ?? {})) {
-    if (typeof value === 'string' && LARGE_ARG_KEYS.has(key)) { summary[key] = `<${value.length} chars>`; continue; }
-    if (typeof value === 'string' && value.length > 120) { summary[key] = `${value.slice(0, 120)}…(${value.length})`; continue; }
-    if (Array.isArray(value)) { summary[key] = `<${value.length} items>`; continue; }
-    summary[key] = value;
-  }
-  const raw = JSON.stringify(summary);
-  return raw.length > maxChars ? `${raw.slice(0, maxChars)}…` : raw;
-}
-
-/**
- * Keep the assistant's own call next to its result. Without it the model sees
- * outputs whose arguments it cannot inspect, so it re-derives or re-runs the
- * same call. Arguments are bounded: a `write_file` payload can be larger than
- * the result it produces.
- */
-function renderToolCall(call: RuntimeModelToolCall): string {
-  return `<runtime-tool-call id="${call.id}" name="${call.name}">${summarizeToolInput(call.arguments, 800)}</runtime-tool-call>`;
-}
-
-function renderToolResult(call: RuntimeModelToolCall, result: RuntimeToolResult): string {
-  return [
-    renderToolCall(call),
-    `<runtime-tool-result id="${call.id}" name="${call.name}" status="${result.isError ? 'error' : 'ok'}">`,
-    result.content,
-    `</runtime-tool-result>`,
-  ].join('\n');
-}
-
-interface ToolHistoryEntry {
-  text: string;
-  /** Set once, then reused: a stable pruned string keeps the prompt prefix stable. */
-  pruned?: string;
-}
-
-/**
- * Bound the in-turn tool history that every remaining round re-sends. The
- * oldest results lose their middle (head + tail + a fixed marker), the most
- * recent `keepRecent` stay intact because they are the model's working set.
- *
- * This mirrors the replay-safe pruner pattern used by mature runtimes:
- * prune once, keep the pruned bytes byte-stable, and never prune a call pair
- * whose result arrived in this same step. Unlike a newest-wins rewrite, a
- * second pass over the same entry is a no-op, so provider prefix caching is
- * invalidated at most once per prune event, not once per round.
- */
-function pruneToolHistory(
-  entries: readonly ToolHistoryEntry[],
-  budget: { maxChars: number; headChars: number; tailChars: number; keepRecent: number },
-): string[] {
-  const rendered = entries.map((entry) => entry.pruned ?? entry.text);
-  if (budget.maxChars <= 0) return rendered;
-  let total = rendered.reduce((sum, text) => sum + text.length, 0);
-  const protectedFrom = Math.max(0, entries.length - Math.max(0, budget.keepRecent));
-  for (let index = 0; index < protectedFrom && total > budget.maxChars; index += 1) {
-    const entry = entries[index];
-    if (entry.pruned) continue;
-    const kept = budget.headChars + budget.tailChars;
-    if (entry.text.length <= kept + 64) continue;
-    const omitted = entry.text.length - kept;
-    const marker = `\n\n[... tool result middle pruned: ${omitted} chars ...]\n\n`;
-    entry.pruned = `${entry.text.slice(0, budget.headChars)}${marker}${entry.text.slice(entry.text.length - budget.tailChars)}`;
-    total -= entry.text.length - entry.pruned.length;
-    rendered[index] = entry.pruned;
-  }
-  return rendered;
-}
-
-/**
  * Tools that only read state. Everything else — file writes, shell, skill
  * scripts, connector calls, delegation, approval round-trips — is a barrier:
  * it may mutate the workspace or the outside world, so it never shares a
@@ -292,6 +164,12 @@ const PARALLEL_SAFE_TOOLS: ReadonlySet<string> = new Set([
 
 export function isParallelSafeRuntimeTool(name: string): boolean {
   return PARALLEL_SAFE_TOOLS.has(name);
+}
+
+/** Read-only effects and parallel scheduling are deliberately separate. Result
+ * reads share a serial token ledger but never acquire mutation intent/unknown. */
+export function isReadOnlyRuntimeTool(name: string): boolean {
+  return isParallelSafeRuntimeTool(name) || name === 'tool_result_search' || name === 'tool_result_read_chunk';
 }
 
 /** Run a bounded pool, preserving input order in the returned array. */
@@ -319,7 +197,86 @@ export async function* runRuntimeExecutionLoop(
   deps: RuntimeExecutionLoopDeps,
   options: RuntimeExecutionLoopOptions = {},
 ): AsyncGenerator<RuntimeKernelEvent, void, unknown> {
+  const rawRows = [...(options.priorRecords ?? [])];
+  const evidenceRows: NativeRuntimeTurnRecord[] = [];
+  const diagnosticResetReasons = new Set<PromptRequestResetReason>();
+  const diagnosticResetHistory: PromptRequestResetReceipt[] = [];
+  const rememberDiagnosticReset = (control: ProjectionControl, recoveringInvalidPrefix = false): PromptRequestResetReason | undefined => {
+    // Old accepted ancestors before an invalidated prefix are not new reasons.
+    // Keep only the validated recovery segment; never hash the changing raw tail.
+    if (recoveringInvalidPrefix) diagnosticResetHistory.length = 0;
+    const reason = control.reason === 'pressure_checkpoint' || control.reason === 'prune' ? 'checkpoint_compacted'
+      : control.reason === 'projection_changed' ? 'source_changed' : control.reason;
+    const diagnosticReason = ['scope_changed', 'source_changed', 'renderer_changed', 'legacy_projection', 'checkpoint_compacted'].includes(reason)
+      ? reason as PromptRequestResetReason : undefined;
+    diagnosticResetHistory.push({ checkpointEpoch: control.epoch, controlDigest: promptRequestHash(control),
+      ...(diagnosticReason ? { reason: diagnosticReason } : {}) });
+    return diagnosticReason;
+  };
+  // Reuse the epoch validator's accepted controls, including resets persisted by
+  // a cancelled earlier task. Actual provider submission decides consumption;
+  // neither a new runner nor unverified raw controls establish a new baseline.
+  let epochState = restorePromptEpoch(rawRows, rememberDiagnosticReset);
+  let projectionReceipt: PromptProjectionReceipt | undefined = epochState.projection;
+  const scopeHash = promptScopeHash(request);
+  let toolObservationCount = 0;
+  let activeSources: number[] = [];
+  let lastRecordPersisted = false;
+  const record: NonNullable<RuntimeExecutionLoopOptions['onRecord']> = async (role, content, tool, draft, metadata) => {
+    const sourceRecordIds = draft?.sourceRecordIds ?? [...activeSources];
+    const stamped = await options.onRecord?.(role, content, tool, { ...draft, sourceRecordIds }, metadata);
+    lastRecordPersisted = !!stamped;
+    // Fixed-clock builder is only a pure-loop/old-mock compatibility path.
+    // Production SessionRunner always returns its atomically appended record.
+    let row: NativeRuntimeTurnRecord = stamped || { type: 'turn' as const, request_id: request.requestId, role, content,
+      created_at: '1970-01-01T00:00:00.000Z', prompt_scope_hash: scopeHash,
+      ...(tool ? { tool } : {}), ...(metadata?.control ? { control: metadata.control } : {}),
+      ...(metadata?.projectionControl ? { projection_control: metadata.projectionControl } : {}) };
+    const message = draft?.promptMessage ?? renderRuntimePromptRecord(row);
+    if (!stamped && message) row = finalizePromptBlock(row, message, sourceRecordIds);
+    rawRows.push(row);
+    if (row.tool) { toolObservationCount += 1; evidenceRows.push(row); activeSources.push(rawRows.length - 1); }
+    return row;
+  };
+  const controlRecord = (kind: RuntimePromptControl['kind'], text: string) => record('system', text, undefined,
+    { projectionRole: 'control', promptMessage: { role: 'user', content: text } }, { control: { kind, version: 1 } });
+  const advanceEpoch = async (reason: string, losses: readonly ProjectionLoss[], replacement?: RuntimeCheckpointReplacement | null) => {
+    if (!options.onRecord && !deps.toolRunner.beginModelStep && !replacement) return; // historical mock compatibility
+    if (!options.onRecord) throw new Error('E_RESULT_EPOCH_PERSIST_REQUIRED');
+    const control = buildProjectionControl(rawRows, epochState, { reason, scopeHash, losses, projection: projectionReceipt, replacement });
+    await record('system', '', undefined, undefined, { projectionControl: control });
+    if (!lastRecordPersisted && (deps.toolRunner.beginModelStep || replacement)) throw new Error('E_RESULT_EPOCH_PERSIST_REQUIRED');
+    // New heads use the same accepted observer as restart recovery, rather
+    // than treating an unvalidated candidate as an ancestry proof.
+    restorePromptEpoch(rawRows, (accepted, recoveringInvalidPrefix) => {
+      if (accepted.throughRawRecord !== control.throughRawRecord) return;
+      const diagnosticReason = rememberDiagnosticReset(accepted, recoveringInvalidPrefix);
+      if (diagnosticReason) diagnosticResetReasons.add(diagnosticReason);
+    });
+    epochState = { epoch: control.epoch, losses: control.losses, scopeHash, invalid: false, projection: control.projection, replacement: control.replacement };
+  };
   const signal = options.signal ?? null;
+  const authorizeHistory: RuntimeHistoryAuthorizer | undefined = deps.toolRunner.authorizeHistorySources ? async (sources, sourceSignal) => {
+    const controller = new AbortController();
+    const authoritySignal = sourceSignal ? AbortSignal.any([sourceSignal, controller.signal]) : controller.signal;
+    let timer: NodeJS.Timeout | undefined;
+    let abort: (() => void) | undefined;
+    try {
+      const pending = deps.toolRunner.authorizeHistorySources!(sources, authoritySignal);
+      const stopped = new Promise<null>(resolve => {
+        abort = () => resolve(null);
+        if (authoritySignal.aborted) abort();
+        else authoritySignal.addEventListener('abort', abort, { once: true });
+        const timeout = deps.toolTimeoutMs ?? DEFAULT_RUNTIME_KERNEL_CONFIG.toolTimeoutMs;
+        if (timeout > 0) timer = setTimeout(() => controller.abort(), timeout);
+      });
+      return await Promise.race([pending, stopped]);
+    } catch { return null; }
+    finally {
+      if (timer) clearTimeout(timer);
+      if (abort) authoritySignal.removeEventListener('abort', abort);
+    }
+  } : undefined;
   if (isRuntimeAborted(signal)) {
     yield { type: 'cancelled', ...eventBase(request), metadata: { code: 'aborted' } };
     return;
@@ -351,83 +308,27 @@ export async function* runRuntimeExecutionLoop(
     ...(deps.prediction?.enabled ? { forecastProtocol: true } : {}),
   });
   timing?.mark('prompt_assembled');
-  await options.onRecord?.('system', prompt.system);
-  await options.onRecord?.('user', request.task);
-
-  // All consumers use the same current-authority projection, including tool
-  // restoration and summaries. Derived frozen bytes never bypass raw proof.
-  const preparedPrior = await preparePriorTranscript(request, options.priorRecords ?? []);
+  const preparedPrior = await preparePriorTranscript(request, options.priorRecords ?? [], authorizeHistory, signal);
   yield { type: 'started', ...eventBase(request), metadata: { contextMs, memoryMs, knowledgeMs: 0, ...(preparedPrior.resetReason ? {
     code: 'checkpoint_reset', reason: preparedPrior.resetReason, reasons: preparedPrior.resetReasons,
     omittedRecords: preparedPrior.omittedCount,
   } : {}) } };
+  projectionReceipt = { rendererVersion: PROMPT_RENDERER_VERSION, throughRawRecord: preparedPrior.rawCursor, omittedRawIndices: preparedPrior.omittedRawIndices, invalidatedRawIndices: preparedPrior.invalidatedRawIndices };
   const priorRecords = preparedPrior.records;
-  const contextRecords = priorRecords;
-  const writtenPaths = [...new Set(priorRecords.filter(row => row.tool?.name === 'write_file' && !row.tool.result.isError)
-    .map(row => row.tool?.input.path).filter((value): value is string => typeof value === 'string'))];
-  const correctionInputs = new Set<string>();
-  const { renderedRecords } = await freezePriorTranscript(preparedPrior, (row, index, records) => {
-    const recent = index >= records.length - PRIOR_RECENT_RECORDS;
-    const exactInput = row.tool?.name.startsWith('transcript_glossary_') ? JSON.stringify(row.tool.input) : '';
-    const includeInput = exactInput && !correctionInputs.has(exactInput);
-    if (exactInput) correctionInputs.add(exactInput);
-    const content = compactPriorRecord(row, recent);
-    if (content === null) return null;
-    const needsCallLine = recent && Boolean(row.tool) && !content.trimStart().startsWith('<runtime-tool-call');
-    const callLine = needsCallLine && row.tool
-      ? `[assistant] tool_call ${row.tool.name} ${summarizeToolInput(row.tool.input, 240)}` : '';
-    return [callLine, `[${row.role}] ${content}${includeInput ? '\nExact correction input: ' + exactInput : ''}`]
-      .filter(Boolean).join('\n');
-  });
-  // Hard cap only after per-record compaction: dropping the oldest records is
-  // the last resort because it changes the cached prefix.
-  let omitted = 0;
-  let transcriptChars = renderedRecords.reduce((sum, text) => sum + text.length, 0);
-  while (transcriptChars > PRIOR_TRANSCRIPT_MAX_CHARS && renderedRecords.length > PRIOR_RECENT_RECORDS) {
-    const removed = renderedRecords.shift();
-    transcriptChars -= removed?.length ?? 0;
-    omitted += 1;
-  }
-  const transcriptText = renderedRecords.join('\n');
-  const deliveredPaths = [...new Set([...writtenPaths, ...[...transcriptText.matchAll(/written path="([^"]+)"/g)].map(match => match[1])])];
-  const transcript = renderedRecords.length ? [
-    '## Previous execution in this same Agent session',
-    'Resume from the exact results below. Completed correction and existing deliverables remain valid for the same source. Do not fetch the source, scan again, reread unchanged skills or create another minutes version just to acknowledge confirmation. Ask only unresolved questions. User changes to the source require a fresh scan.',
-    ...(omitted ? [`[… ${omitted} earlier records omitted; their files remain on disk and the session state below carries the durable outcome …]`] : []),
-    ...renderedRecords,
-  ].join('\n\n') : '';
-  const lastAssistant = [...priorRecords].reverse().find((row) => row.role === 'assistant' && row.content.trim())
-    ?? (() => {
-      const match = [...transcriptText.matchAll(/\[assistant\] ([^\n]+)/g)].pop();
-      return match ? { content: match[1] } as { content: string } : undefined;
-    })();
-  // Everything in this block can change between turns, so it sits AFTER the
-  // append-only transcript and before the new request: the cached prefix stays
-  // stable while the model still sees the current durable state up front.
-  const sessionState = priorRecords.length ? [
-    '## Session state',
-    `- Written deliverables: ${deliveredPaths.length ? JSON.stringify(deliveredPaths.slice(0, 20)) : 'none'}`,
-    `- Transcript correction: ${describeCorrectionState(contextRecords)}`,
-    deliveredPaths.length
-      ? '- Deliverable policy: reuse these exact paths; no file discovery is needed.'
-      : '- Deliverable policy: no deliverable yet; write the requested files directly with write_file (it creates parent directories), and do not probe for files that do not exist yet.',
-    ...(lastAssistant ? [`- Last assistant reply: ${truncatePrior(lastAssistant.content, 600, 'last reply')}`] : []),
-  ].join('\n') : '';
-  const checkpointNote = preparedPrior.omittedCount > 0
-    ? '## History scope reset\nSome earlier tool results and derived replies cannot be replayed under current permissions. The original history is retained. Do not infer earlier completion or approval from omitted content. Revalidate only currently authorized inputs, or ask for the missing context.' : '';
-  const userMessage = priorRecords.length || checkpointNote ? [
-    transcript,
-    sessionState,
-    checkpointNote,
-    '## Current request',
-    prompt.user,
-  ].filter(Boolean).join('\n\n') : prompt.user;
-  let message = userMessage;
-  // Providers are stateless. Keep every result from this invocation, rather
-  // than alternating between the transcript and subsequent file lookups.
-  // This is bounded by maxToolRounds and the tool runner's result caps; it
-  // never imports another actor's conversation or replays earlier sessions.
-  const toolHistory: ToolHistoryEntry[] = [];
+  evidenceRows.unshift(...priorRecords);
+  activeSources = preparedPrior.replayRawIndices.filter(i => rawRows[i].tool);
+  const priorLosses: ProjectionLoss[] = preparedPrior.omittedRawIndices.map(rawIndex => ({ rawIndex, retainedChars: 0 }));
+  const reset = epochState.invalid ? 'source_changed'
+    : epochState.scopeHash && epochState.scopeHash !== scopeHash ? 'scope_changed'
+    : preparedPrior.authorityChanged ? 'scope_changed'
+    : preparedPrior.resetReasons.find(reason => ['source_changed', 'renderer_changed', 'projection_changed', 'legacy_projection'].includes(reason));
+  if (reset || hasNewProjectionLoss(epochState, priorLosses)) await advanceEpoch(reset ?? 'scope_changed', priorLosses, null);
+  await freezePriorTranscript(preparedPrior);
+  await record('system', prompt.system);
+  await record('user', request.task, undefined, { promptMessage: { role: 'user', content: prompt.user } });
+  if (preparedPrior.omittedCount > 0) await controlRecord('history_reset', RUNTIME_CONTROL_TEXT.history_reset);
+  let message = prompt.user;
+  let messages: RuntimePromptMessage[] = [];
   const historyBudget = deps.toolHistoryBudget ?? {
     maxChars: DEFAULT_RUNTIME_KERNEL_CONFIG.maxToolHistoryChars,
     headChars: DEFAULT_RUNTIME_KERNEL_CONFIG.toolHistoryHeadChars,
@@ -471,8 +372,9 @@ export async function* runRuntimeExecutionLoop(
   const maxParallel = deps.maxParallelToolCalls ?? DEFAULT_RUNTIME_KERNEL_CONFIG.maxParallelToolCalls;
   const toolTimeoutMs = deps.toolTimeoutMs ?? DEFAULT_RUNTIME_KERNEL_CONFIG.toolTimeoutMs;
   const timeoutResult = (call: RuntimeModelToolCall): RuntimeToolResult => ({
-    content: `[E_RUNTIME_TOOL_TIMEOUT] ${call.name} exceeded the ${Math.round(toolTimeoutMs / 1000)}s per-call deadline. Treat the call as failed: narrow the input, read a smaller range, or continue without it.`,
+    content: `[E_RUNTIME_TOOL_TIMEOUT] ${call.name} exceeded the ${Math.round(toolTimeoutMs / 1000)}s per-call deadline. The result is unavailable; do not automatically repeat an action with unconfirmed side effects.`,
     isError: true,
+    ...(!isReadOnlyRuntimeTool(call.name) ? { execution: { outcome: 'unknown' as const, reasonCode: 'runtime_tool_timeout' as const } } : {}),
   });
   // Actual in-flight tool count, shared by the sequential and pooled paths.
   // The pool's configured size is an upper bound, not an observation.
@@ -516,10 +418,18 @@ export async function* runRuntimeExecutionLoop(
       else signal.addEventListener('abort', forwardAbort, { once: true });
     }
     let timedOut = false;
+    let handedOff = false;
+    const cancellationResult = (): RuntimeToolResult => handedOff && !isReadOnlyRuntimeTool(call.name)
+      ? unconfirmedToolCancellationResult()
+      : { content: '[E_RUNTIME_TOOL_CANCELLED] The task was cancelled; this call is incomplete.', isError: true };
     let onToolAbort: (() => void) | undefined;
     let timer: NodeJS.Timeout | null = null;
     try {
+      if (controller.signal.aborted) return await record(cancellationResult());
       executedToolCalls += 1;
+      // Handoff is not a provider dispatch ACK. Until the runner supplies an
+      // authoritative result, cancellation of a mutating attempt is unknown.
+      handedOff = true;
       const running = deps.toolRunner.run(call.name, call.arguments, { signal: controller.signal });
       // A tool that ignores the abort signal must not own the turn: race the
       // real call against the deadline so the loop always moves on. The
@@ -535,7 +445,7 @@ export async function* runRuntimeExecutionLoop(
         }, toolTimeoutMs);
       });
       const cancelled = new Promise<RuntimeToolResult>(resolve => {
-        onToolAbort = () => resolve({ content: '[E_RUNTIME_TOOL_CANCELLED] The task was cancelled; this call is incomplete.', isError: true });
+        onToolAbort = () => resolve(cancellationResult());
         if (controller.signal.aborted) onToolAbort();
         else controller.signal.addEventListener('abort', onToolAbort, { once: true });
       });
@@ -543,6 +453,7 @@ export async function* runRuntimeExecutionLoop(
       return await record(timedOut ? timeoutResult(call) : result);
     } catch (error) {
       if (timedOut) return await record(timeoutResult(call));
+      if (controller.signal.aborted) return await record(cancellationResult());
       return await record({
         content: toolExceptionContent(error, call.name),
         isError: true,
@@ -591,7 +502,7 @@ export async function* runRuntimeExecutionLoop(
       cancelledDuringBarrier = true;
       return intentRefusal(call, 'the run was cancelled before this action started');
     }
-    if (isParallelSafeRuntimeTool(call.name)) return await runToolCall(call, round);
+    if (isReadOnlyRuntimeTool(call.name)) return await runToolCall(call, round);
     // WP1/D02: a workspace with an orphan whose cleanup is unproven must fail
     // fast for conflicting mutations, not race the orphan.
     let conflict;
@@ -659,7 +570,7 @@ export async function* runRuntimeExecutionLoop(
   // left, instead of the host repeating the same blocked notice verbatim.
   let awaitingConfirmation: string | undefined;
   for (const tool of pending.values()) {
-    const call = { id: `resume-correction-${toolHistory.length}`, name: 'transcript_glossary_apply', arguments: tool.input };
+    const call = { id: `resume-correction-${toolObservationCount}`, name: 'transcript_glossary_apply', arguments: tool.input };
     yield { type: 'tool_call', ...eventBase(request), metadata: { id: call.id, name: call.name, arguments: call.arguments } };
     const pre = transcriptGate.before(call.name, call.arguments);
     const result = pre ?? (toolCallBudget !== undefined && executedToolCalls >= toolCallBudget
@@ -673,14 +584,13 @@ export async function* runRuntimeExecutionLoop(
     noteToolResult(call, result);
     transcriptGate.after(call.name, call.arguments, result);
     const rendered = renderToolResult(call, result);
-    await options.onRecord?.('tool', rendered, { name: call.name, input: call.arguments, result });
-    toolHistory.push({ text: rendered });
-    yield { type: 'tool_result', ...eventBase(request), text: result.content, metadata: { id: call.id, name: call.name, isError: !!result.isError } };
+    await record('tool', rendered, { call_id: call.id, name: call.name, input: call.arguments, result });
+    yield { type: 'tool_result', ...eventBase(request), text: result.content, metadata: { id: call.id, name: call.name, isError: !!result.isError, ...(result.execution ? { execution: result.execution } : {}) } };
     if (result.isError && /^\[(?:E_RUNTIME_ISOLATION_UNAVAILABLE|E_EXECUTION_CLEANUP_PENDING|E_RUNTIME_CLEANUP_PENDING)\]/.test(result.content)) {
       yield { type: 'error', ...eventBase(request), error: result.content, metadata: { code: 'execution_cleanup_pending' } };
       return;
     }
-    if (result.isError && result.content.startsWith('[E_RUNTIME_TOOL_TIMEOUT]')) {
+    if (isToolExecutionUnconfirmed(result.execution)) {
       yield { type: 'error', ...eventBase(request),
         error: 'The correction action outcome is unconfirmed; inspect its receipt before repeating it.',
         metadata: { code: 'tool_execution_unconfirmed', incomplete: true, tool: call.name } };
@@ -707,9 +617,8 @@ export async function* runRuntimeExecutionLoop(
     'End your turn with a short reply in the user\'s language: acknowledge what they said, then ask only about the undecided items.',
     'If their intent is clear, quote back the exact reply that encodes it, naming each item, for example 「ok 不改，其他都改」, and ask them to send exactly that or tick the card. A bare 「确认」 no longer approves anything here.',
   ].join(' ') : '';
-  if (toolHistory.length) message = [userMessage, '## Resumed correction results', ...pruneToolHistory(toolHistory, historyBudget),
-    awaitingNote || 'Continue from these results. If a result names corrected_path, the corrected transcript is already saved there: read that file when needed and never rewrite it. Otherwise persist the exact corrected text returned above; do not reconstruct replacements with shell substitutions. Do not scan or apply the same corrected source again. Missing optional meeting metadata can remain unknown; do not search unrelated files to fill it.'].join('\n\n');
-  if (wrappingUp) message += '\n\n## Tool budget exhausted\nDo not call tools. Summarise completed and remaining work in under 1200 tokens. Completion remains unverified.';
+  if (awaitingNote) await controlRecord('confirmation', awaitingNote);
+  if (wrappingUp) await controlRecord('budget', RUNTIME_CONTROL_TEXT.budget);
   for (let round = 0; round <= deps.maxToolRounds + 1; round += 1) {
     if (isRuntimeAborted(signal)) {
       yield { type: 'cancelled', ...eventBase(request), metadata: { code: 'aborted' } };
@@ -719,6 +628,15 @@ export async function* runRuntimeExecutionLoop(
       ? { code: 'tool_call_limit', incomplete: true, reason: code ?? 'wrapup_error' }
       : { code };
     let finalText = '';
+    let acceptedTextRecorded = false;
+    let recordFailure: unknown;
+    const persistAcceptedText = async () => {
+      const text = stripHiddenMetadata(finalText);
+      if (!acceptedTextRecorded && text.trim()) {
+        try { await record('assistant', text); } catch (error) { recordFailure = error; throw error; }
+        acceptedTextRecorded = true;
+      }
+    };
     let visibleText = '';
     let commitUsefulOutput: (() => void) | undefined;
     let commitAnswerOutput: (() => void) | undefined;
@@ -756,22 +674,89 @@ export async function* runRuntimeExecutionLoop(
       // request instead of leaving it streaming into the next attempt.
       const roundStartedAt = Date.now();
       const roundUsage: RuntimeModelUsage = {};
+      let requestDiagnostic: PromptRequestDiagnostic | undefined;
+      const acceptRequestDiagnostic = (value: PromptRequestDiagnostic) => {
+        const diagnostic = sanitizePromptRequestDiagnostic(value);
+        if (diagnostic) {
+          requestDiagnostic = diagnostic;
+          diagnosticResetReasons.clear();
+        }
+      };
       const attemptController = new AbortController();
       const attemptSignal = signal
         ? AbortSignal.any([signal, attemptController.signal])
         : attemptController.signal;
+      const requestTools = wrappingUp ? [] : getRuntimeOpenAIToolCatalog(deps.toolRunner.catalog);
+      // Capture this attempt's actual definitions before stream() can yield or
+      // the live catalog can drift. This does not change request/cache fields.
+      const prefixDigest = promptPrefixDigest({ systemRules: prompt.system, toolCatalog: requestTools });
+      // Recheck on EVERY attempt, including network retries. Cache scope alone
+      // cannot see live connector/actor toggles. Failure sends no old payload.
+      let current = await preparePriorTranscript(request, rawRows, authorizeHistory, attemptSignal, true);
+      // A new effect's receipt is necessary context. Hiding it and continuing
+      // can cause the model to repeat the effect. Historical loss can reset;
+      // current-request loss must stop before any further model dispatch.
+      if (current.omittedRawIndices.some(i => rawRows[i]?.role === 'tool'
+        && rawRows[i].request_id === request.requestId)) {
+        throw new Error('E_RUNTIME_CURRENT_RECEIPT_AUTHORIZATION_REQUIRED');
+      }
+      projectionReceipt = { rendererVersion: PROMPT_RENDERER_VERSION, throughRawRecord: current.rawCursor, omittedRawIndices: current.omittedRawIndices, invalidatedRawIndices: current.invalidatedRawIndices };
+      const losses = current.omittedRawIndices.map(rawIndex => ({ rawIndex, retainedChars: 0 }));
+      activeSources = current.replayRawIndices.filter(i => rawRows[i].tool);
+      evidenceRows.splice(0, evidenceRows.length, ...current.records.filter(r => r.tool));
+      if (current.authorityChanged || hasNewProjectionLoss(epochState, losses)) {
+        await advanceEpoch('scope_changed', losses, null);
+        await controlRecord('history_reset', RUNTIME_CONTROL_TEXT.history_reset);
+        // Only a hidden epoch row and this model-visible reset notice were
+        // appended. Keep the authorization snapshot that the epoch records;
+        // another live check here could disagree with that durable receipt.
+        const noticeIndex = rawRows.length - 1;
+        const notice = rawRows[noticeIndex];
+        current = { ...current, checkpointEpoch: epochState.epoch, replacement: undefined, cache: null,
+          rawCursor: rawRows.length, sourceDigest: rawPromptSourceDigest(rawRows),
+          replayRecords: [...current.replayRecords, notice], replayRawIndices: [...current.replayRawIndices, noticeIndex],
+          records: [...current.records, notice], rawIndices: [...current.rawIndices, noticeIndex] };
+      }
+      const frozen = await freezePriorTranscript(current);
+      messages = frozen.messages;
+      const pressure = buildPressureCheckpoint({ rawRecords: rawRows,
+        records: current.replayRecords, rawIndices: current.replayRawIndices, messages,
+        scopeHash, requestId: request.requestId, system: prompt.system, tools: requestTools,
+        maxChars: deps.maxPromptContextChars ?? DEFAULT_RUNTIME_KERNEL_CONFIG.maxPromptContextChars,
+        historyBudget, previousReplacement: current.replacement });
+      if (pressure) {
+        const { replacement, losses: pressureLosses } = pressure;
+        // A single durable control carries both the loss epoch and replacement.
+        // Do not modify first snapshots or switch the sent view before append.
+        projectionReceipt = { rendererVersion: PROMPT_RENDERER_VERSION, throughRawRecord: current.rawCursor,
+          omittedRawIndices: current.omittedRawIndices, invalidatedRawIndices: current.invalidatedRawIndices };
+        const reason = replacement.messages.some(m => m.content.startsWith('## Runtime history checkpoint')) ? 'pressure_checkpoint' : 'prune';
+        await advanceEpoch(reason, pressureLosses, replacement);
+        messages = [...replacement.messages];
+        await freezePriorTranscript({ ...current, checkpointEpoch: epochState.epoch, replacement, cache: null });
+      }
+      message = messages.map(block => block.content).join('\n\n');
       const iterator = deps.modelAdapter.stream({
         userId: request.userId,
         requestId: request.requestId,
         runtimeSessionId: request.runtimeSessionId,
         message,
+        messages,
         systemPrompt: prompt.system,
         modelProfile: request.modelProfile,
         workingDir: request.workingDir,
         readOnlyRoots: request.readOnlyRoots,
-        tools: wrappingUp ? [] : getRuntimeOpenAIToolCatalog(deps.toolRunner.catalog),
+        tools: requestTools,
+        promptProjection: { checkpointEpoch: epochState.epoch, scopeDigest: scopeHash,
+          rendererVersion: PROMPT_RENDERER_VERSION, sourceDigest: current.sourceDigest,
+          controlHeadDigest: diagnosticResetHistory.at(-1)?.controlDigest,
+          throughRawRecord: current.rawCursor, resetReasons: [...diagnosticResetReasons], resetHistory: [...diagnosticResetHistory] },
         ...(wrappingUp ? { maxOutputTokens: 1200 } : {}),
-      }, { signal: attemptSignal })[Symbol.asyncIterator]();
+      }, { signal: attemptSignal,
+        // Submission can race cancellation before nextModelEvent returns. Keep
+        // the same sanitized receipt even when its iterator event loses the race.
+        onRequestDiagnostic: acceptRequestDiagnostic,
+      })[Symbol.asyncIterator]();
       let interrupted = false;
       let attemptCompleted = false;
       let retryCategory: RetryCategory = 'network';
@@ -781,11 +766,13 @@ export async function* runRuntimeExecutionLoop(
           const next = await nextModelEvent(iterator, streamIdleTimeoutMs, signal);
           if (next === MODEL_STREAM_IDLE) {
             if (isRuntimeAborted(signal)) {
-              yield { type: 'cancelled', ...eventBase(request), metadata: { code: 'aborted' } };
+              await persistAcceptedText();
+            yield { type: 'cancelled', ...eventBase(request), metadata: { code: 'aborted' } };
               void iterator.return?.().catch(() => {});
               return;
             }
             if (!retryable()) {
+              await persistAcceptedText();
               yield {
                 type: 'error',
                 ...eventBase(request),
@@ -802,6 +789,7 @@ export async function* runRuntimeExecutionLoop(
           }
           if (isRuntimeAborted(signal)) {
             attemptController.abort();
+            await persistAcceptedText();
             yield { type: 'cancelled', ...eventBase(request), metadata: { code: 'aborted' } };
             return;
           }
@@ -809,11 +797,14 @@ export async function* runRuntimeExecutionLoop(
           const modelEvent = next.value;
           if (modelEvent.type === 'done') { attemptCompleted = true; break; }
           if (isRuntimeAborted(signal)) {
+            await persistAcceptedText();
             yield { type: 'cancelled', ...eventBase(request), metadata: { code: 'aborted' } };
             void iterator.return?.().catch(() => {});
             return;
           }
-          if (modelEvent.type === 'delta') {
+          if (modelEvent.type === 'request_diagnostic') {
+            acceptRequestDiagnostic(modelEvent.diagnostic);
+          } else if (modelEvent.type === 'delta') {
             // The machine block is stripped before it can reach the visible
             // reply, the durable transcript or the turn's final text.
             const chunkText = predictionFilter ? predictionFilter.push(modelEvent.text) : modelEvent.text;
@@ -864,7 +855,8 @@ export async function* runRuntimeExecutionLoop(
             if (usage.cacheWriteTokens !== undefined) roundUsage.cacheWriteTokens = usage.cacheWriteTokens;
           } else if (modelEvent.type === 'error') {
             if (modelEvent.code === 'cancelled' || isRuntimeAborted(signal)) {
-              yield { type: 'cancelled', ...eventBase(request), metadata: { code: 'aborted' } };
+              await persistAcceptedText();
+            yield { type: 'cancelled', ...eventBase(request), metadata: { code: 'aborted' } };
               return;
             }
             retryCategory = modelEvent.code === 'provider_auth' ? 'auth'
@@ -879,17 +871,21 @@ export async function* runRuntimeExecutionLoop(
               void iterator.return?.().catch(() => {});
               break;
             }
+            await persistAcceptedText();
             yield { type: 'error', ...eventBase(request), error: modelEvent.message, metadata: modelErrorMetadata(modelEvent.code) };
             void iterator.return?.().catch(() => {});
             return;
           }
         }
       } catch (error) {
+        if (recordFailure) throw recordFailure;
         if (isRuntimeAborted(signal)) {
+          await persistAcceptedText();
           yield { type: 'cancelled', ...eventBase(request), metadata: { code: 'aborted' } };
           return;
         }
         if (!retryable()) {
+          await persistAcceptedText();
           yield {
             type: 'error',
             ...eventBase(request),
@@ -908,10 +904,6 @@ export async function* runRuntimeExecutionLoop(
           retry: modelAttempt > 0,
           usage: roundUsage,
         });
-        const prefixDigest = promptPrefixDigest({
-          systemRules: prompt.system,
-          toolCatalog: deps.toolRunner.catalog.map(entry => ({ name: entry.name })),
-        });
         await appendRuntimeRoundMetric(request.userId, {
           kind: 'round',
           usage_schema_version: 2,
@@ -923,6 +915,8 @@ export async function* runRuntimeExecutionLoop(
           tool_calls: toolCalls.length,
           model_ms: Date.now() - roundStartedAt,
           prompt_prefix_digest: prefixDigest,
+          prompt_prefix_digest_version: PROMPT_PREFIX_DIGEST_VERSION,
+          ...(requestDiagnostic ? { request_diagnostic: requestDiagnostic } : {}),
           model_attempts: 1,
           attempt: modelAttempt,
           phase: wrappingUp ? 'wrapup' : 'execution',
@@ -1003,12 +997,13 @@ export async function* runRuntimeExecutionLoop(
 
     finalText = stripHiddenMetadata(finalText);
     if (isRuntimeAborted(signal)) {
+      await persistAcceptedText();
       yield { type: 'cancelled', ...eventBase(request), metadata: { code: 'aborted' } };
       return;
     }
     if (wrappingUp) {
       const reply = !toolCalls.length && !forecastCalls.length ? finalText.trim() : '';
-      if (reply) await options.onRecord?.('assistant', reply);
+      if (reply) await record('assistant', reply);
       if (isRuntimeAborted(signal)) {
         yield { type: 'cancelled', ...eventBase(request), metadata: { code: 'aborted' } };
         return;
@@ -1031,6 +1026,24 @@ export async function* runRuntimeExecutionLoop(
         finalText = '';
       }
     }
+    if ((toolCalls.length || forecastCalls.length) && finalText.trim()) await record('assistant', finalText);
+    if (toolCalls.length || forecastCalls.length) {
+      const evidence: RuntimeResultEvidence[] = [];
+      const restoredReads: NonNullable<RuntimeToolResult['retrieval']>[] = [];
+      for (const row of evidenceRows) {
+        const result = row.tool?.result;
+        if (!result) continue;
+        const receipt = result.persistedOutput;
+        if (receipt) evidence.push({ ref: receipt.ref, ...(receipt.sourceVersion ? { sourceVersion: receipt.sourceVersion } : {}),
+          sourceStatus: receipt.sourceStatus ?? 'unknown', sourceIsError: result.isError === true,
+          sourceUnconfirmed: isToolExecutionUnconfirmed(result.execution) });
+        if (result.retrieval) {
+          evidence.push(result.retrieval);
+          restoredReads.push(result.retrieval);
+        }
+      }
+      deps.toolRunner.beginModelStep?.({ epoch: epochState.epoch, evidence, restoredReads });
+    }
     let forecastHandled = false;
     for (const call of forecastCalls) {
       forecastHandled = true;
@@ -1048,8 +1061,7 @@ export async function* runRuntimeExecutionLoop(
         result = { content: `[E_KSTAR_FORECAST_INVALID] ${'reason' in parsed ? parsed.reason : 'invalid forecast'}. Fix the envelope and call the tool again, or continue without a forecast.`, isError: true };
       }
       const rendered = renderToolResult(call, result);
-      toolHistory.push({ text: rendered });
-      await options.onRecord?.('tool', rendered, { name: call.name, input: call.arguments, result });
+      await record('tool', rendered, { call_id: call.id, name: call.name, input: call.arguments, result });
       yield {
         type: 'kstar_forecast',
         ...eventBase(request),
@@ -1069,23 +1081,18 @@ export async function* runRuntimeExecutionLoop(
       }
       if (round >= deps.maxToolRounds) {
         const error = 'runtime exceeded max tool rounds';
-        await options.onRecord?.('assistant', error);
+        await record('system', error);
         yield { type: 'error', ...eventBase(request), error,
           metadata: { code: 'max_tool_rounds', maxToolRounds: deps.maxToolRounds } };
         return;
       }
-      message = [
-        message,
-        '## KSTAR forecast',
-        ...pruneToolHistory(toolHistory, historyBudget),
-        'Continue with the planned actions or give the final answer.',
-      ].join('\n\n');
+
       continue;
     }
     if (!toolCalls.length && !finalText.trim()) {
       if (!wrappingUp && !emptyRetried && round < deps.maxToolRounds) {
         emptyRetried = true;
-        message = `${message}\n\nYour previous response was empty. Reply now with the next tool call, or with the final answer for the user. Keep reasoning short and write long documents with write_file.`;
+        await controlRecord('empty_response_retry', RUNTIME_CONTROL_TEXT.empty_response_retry);
         continue;
       }
       yield { type: 'error', ...eventBase(request), error: 'The model returned an empty response twice.', metadata: { code: 'empty_model_response' } };
@@ -1097,7 +1104,7 @@ export async function* runRuntimeExecutionLoop(
     }
     if (!toolCalls.length) {
       if (transcriptGate.closed() && awaitingConfirmation) {
-        if (finalText.trim()) await options.onRecord?.('assistant', finalText);
+        if (finalText.trim()) await record('assistant', finalText);
         yield { type: 'error', ...eventBase(request), error: awaitingConfirmation,
           metadata: { code: 'transcript_confirmation_required',
             ...(finalText.trim() ? { reply: finalText.trim().slice(0, 4000) } : {}) } };
@@ -1107,7 +1114,7 @@ export async function* runRuntimeExecutionLoop(
         yield { type: 'error', ...eventBase(request), error: 'Transcript correction is incomplete. Resolve correction errors or pending confirmation before generating minutes.', metadata: { code: 'transcript_correction_incomplete' } };
         return;
       }
-      await options.onRecord?.('assistant', finalText);
+      await record('assistant', finalText);
       // Only a non-placeholder terminal reply qualifies as answer text.
       // This metric is structural, not a factual correctness claim: business
       // acceptance remains the host gate's job. Tool-round prose is progress.
@@ -1134,7 +1141,7 @@ export async function* runRuntimeExecutionLoop(
 
     if (round >= deps.maxToolRounds) {
       const error = 'runtime exceeded max tool rounds';
-      await options.onRecord?.('assistant', error);
+      await record('system', error);
       yield { type: 'error', ...eventBase(request), error, metadata: { code: 'max_tool_rounds', maxToolRounds: deps.maxToolRounds } };
       return;
     }
@@ -1155,14 +1162,13 @@ export async function* runRuntimeExecutionLoop(
       noteToolResult(call, result);
       transcriptGate.after(call.name, call.arguments, result);
       const rendered = renderToolResult(call, result);
-      toolHistory.push({ text: rendered });
-      await options.onRecord?.('tool', rendered, { name: call.name, input: call.arguments, result });
+      await record('tool', rendered, { call_id: call.id, name: call.name, input: call.arguments, result });
       const events: RuntimeKernelEvent[] = [
-        { type: 'tool_result', ...eventBase(request), text: result.content, metadata: { id: call.id, name: call.name, isError: !!result.isError } },
+        { type: 'tool_result', ...eventBase(request), text: result.content, metadata: { id: call.id, name: call.name, isError: !!result.isError, ...(result.execution ? { execution: result.execution } : {}) } },
       ];
-      if (result.isError && !isParallelSafeRuntimeTool(call.name) && result.content.startsWith('[E_RUNTIME_TOOL_TIMEOUT]')) {
+      if (isToolExecutionUnconfirmed(result.execution)) {
         events.push({ type: 'error', ...eventBase(request),
-          error: 'The action deadline expired before its outcome was confirmed. Check its receipt before repeating the action.',
+          error: 'The action outcome is unconfirmed. Check external state before repeating it; do not replay automatically.',
           metadata: { code: 'tool_execution_unconfirmed', incomplete: true, tool: call.name } });
         return { events, stop: true };
       }
@@ -1189,7 +1195,7 @@ export async function* runRuntimeExecutionLoop(
         return { events, stop: true };
       }
       // 工具报错是可恢复输入，不是整轮致命错误：错误文本已经随 tool_result 回灌给
-      // 模型（后续轮次的 toolHistory），让它自己换工具/改参数/如实说明。此前这里
+      // 模型（后续轮次的 canonical messages），让它自己换工具/改参数/如实说明。此前这里
       // 直接 yield error 并 return，导致任何一次工具失败都把整轮判死——真机上
       // cogseed_workflow（无 workflow 时必然报错）、路径写错、策略拒绝都因此变成
       // 「智能体未能完成本次回复，请重试」，而重试只会再撞同一面墙。
@@ -1302,15 +1308,9 @@ export async function* runRuntimeExecutionLoop(
       })();
     }
 
-    message = [
-      userMessage,
-      '## Runtime tool results',
-      ...pruneToolHistory(toolHistory, historyBudget),
-      awaitingNote || 'Continue from all results above. Reuse successful reads instead of fetching identical inputs again. Do not repeat an action whose approval was denied. Produce the final answer or request the next needed tool.',
-    ].filter(Boolean).join('\n\n');
     if (budgetNote || (toolCallBudget !== undefined && executedToolCalls >= toolCallBudget)) {
       wrappingUp = true;
-      message += '\n\n## Tool budget exhausted\nDo not call tools. Summarise completed work, exact remaining work and blocked items in under 1200 tokens. Completion remains unverified.';
+      await controlRecord('budget', RUNTIME_CONTROL_TEXT.budget);
     }
   }
 }
