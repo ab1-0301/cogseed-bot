@@ -142,8 +142,7 @@ export interface PressureCheckpointInput {
   system: string;
   tools: unknown;
   maxChars: number;
-  previousCoverage?: RuntimeCheckpointCoverage;
-  previousLosses?: readonly ProjectionLoss[];
+  previousReplacement?: RuntimeCheckpointReplacement;
   historyBudget: { maxChars: number; headChars: number; tailChars: number; keepRecent: number };
 }
 /** Mandatory facts come only from host records, never assistant conclusions.
@@ -187,12 +186,17 @@ export function buildPressureCheckpoint(input: PressureCheckpointInput): { repla
   const projected = input.records.map((row, i) => row.tool && older.has(i)
     ? { role: 'user' as const, content: boundRuntimeToolObservation(row, b.headChars, b.tailChars) }
     : originals[i]);
-  // Loss receipts identify raw coordinates, never text equality: two native
-  // observations may have the exact same call id, arguments and result bytes.
-  const previousLosses = new Set(input.previousCoverage ? (input.previousLosses ?? [])
-    .filter(loss => loss.rawIndex < input.previousCoverage!.throughRawRecord).map(loss => loss.rawIndex) : []);
-  const newExcerpt = input.records.some((row, i) => row.tool && older.has(i)
-    && !previousLosses.has(input.rawIndices[i]) && projected[i].content !== originals[i].content);
+  // Only the current replacement tells us what a covered coordinate now
+  // represents. Cumulative epoch losses may describe an earlier withdrawal.
+  const previous = input.previousReplacement;
+  const represented = new Map(previous?.recordMessages?.map(ref => [ref.rawIndex, previous.messages[ref.messageIndex]]) ?? []);
+  const newExcerpt = input.records.some((row, i) => {
+    if (!row.tool || !older.has(i)) return false;
+    const rawIndex = input.rawIndices[i];
+    const current = previous?.recordMessages !== undefined && rawIndex < previous.coverage.throughRawRecord
+      ? represented.get(rawIndex) : originals[i]; // legacy is unknown; final equality guards a no-op
+    return !!current && projected[i].content.length < current.content.length;
+  });
   let retainedIndices = new Set(input.records.map((_row, i) => i));
   let messages: RuntimePromptMessage[] = projected;
   // A soft threshold alone never changes the view when no older body can shrink.
@@ -215,7 +219,9 @@ export function buildPressureCheckpoint(input: PressureCheckpointInput): { repla
   const losses = input.rawIndices.flatMap((rawIndex, i) => !retainedIndices.has(i)
     ? [{ rawIndex, retainedChars: 0 }] : projected[i].content !== originals[i].content
       ? [{ rawIndex, retainedChars: projected[i].content.length }] : []);
+  const messageOffset = messages.length - retainedIndices.size;
+  const recordMessages = [...retainedIndices].map((i, index) => ({ rawIndex: input.rawIndices[i], messageIndex: messageOffset + index }));
   const sourceRecordIds = [...new Set(input.records.flatMap((row, i) => [...(row.tool ? [input.rawIndices[i]] : []), ...(row.prompt_block?.sourceRecordIds ?? [])]))].sort((a, b) => a - b);
   return { losses, replacement: { coverage: { throughRawRecord: input.rawRecords.length, sourceDigest: rawPromptSourceDigest(input.rawRecords), scopeHash: input.scopeHash, rendererVersion: PROMPT_RENDERER_VERSION }, messages,
-    messageDigests: messages.map(m => promptTextDigest(stablePromptJson(m))), sourceRecordIds } };
+    messageDigests: messages.map(m => promptTextDigest(stablePromptJson(m))), sourceRecordIds, recordMessages } };
 }

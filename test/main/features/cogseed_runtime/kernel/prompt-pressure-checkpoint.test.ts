@@ -389,3 +389,83 @@ it('quality P2 keeps identical observations at different raw coordinates stable 
  expect(restorePromptEpoch(raw).losses.some(loss => loss.rawIndex === 1)).toBe(false);
  expect(raw.filter(r => r.tool).map(r => r.tool)).toEqual([duplicate.tool, duplicate.tool]);
 });
+
+it('quality P2 current representation survives withdraw enable and new observation across cache-deleted restarts', async () => {
+ const bodyB = 'B_HEAD'.repeat(200) + 'B_FULL_MIDDLE' + 'B_TAIL'.repeat(200);
+ const bodyA = 'A_HEAD'.repeat(200) + 'A_FULL_MIDDLE' + 'A_TAIL'.repeat(200);
+ const bodyC = 'C_HEAD'.repeat(200) + 'C_FULL_MIDDLE' + 'C_TAIL'.repeat(200);
+ await seed([tool('B', bodyB), tool('A', bodyA)]);
+ const payloads: RuntimeModelRequest[] = [];
+ let enabled = true;
+ const options = (): RuntimeExecutionLoopDeps => {
+  const base = deps(payloads, { toolHistoryBudget: { maxChars: 600, headChars: 64, tailChars: 32, keepRecent: 1 } });
+  base.toolRunner.authorizeHistorySources = async sources => ({ allowed: sources.filter(s => enabled || s.rawIndex !== 1).map(s => s.rawIndex), denied: [] });
+  return base;
+ };
+ const deleteCache = () => fs.rm(path.join(root, 'prompt-projections'), { recursive: true, force: true });
+ await collect(createRuntimeSessionRunner(options()).run(req('state-initial')));
+ expect(JSON.stringify(payloads.at(-1)!.messages)).not.toContain('B_FULL_MIDDLE');
+ expect(JSON.stringify(payloads.at(-1)!.messages)).toContain('A_FULL_MIDDLE');
+ const firstEpoch = restorePromptEpoch(await rows()).epoch;
+ enabled = false; await deleteCache();
+ await collect(createRuntimeSessionRunner(options()).run(req('state-withdraw')));
+ expect(JSON.stringify(payloads.at(-1)!.messages)).not.toContain('A_FULL_MIDDLE');
+ expect(restorePromptEpoch(await rows()).losses).toContainEqual({ rawIndex: 1, retainedChars: 0 });
+ enabled = true; await deleteCache();
+ await collect(createRuntimeSessionRunner(options()).run(req('state-enable')));
+ const enabledState = restorePromptEpoch(await rows());
+ expect(enabledState.epoch).toBeGreaterThan(firstEpoch);
+ expect(enabledState.losses).toContainEqual({ rawIndex: 1, retainedChars: 0 });
+ const enabledA = enabledState.replacement!.recordMessages!.find(r => r.rawIndex === 1)!;
+ expect(enabledState.replacement!.messages[enabledA.messageIndex].content).toContain('A_FULL_MIDDLE');
+ expect(JSON.stringify(payloads.at(-1)!.messages)).toContain('A_FULL_MIDDLE');
+ expect(JSON.stringify(payloads.at(-1)!.messages)).not.toContain('B_FULL_MIDDLE');
+ const beforeAppend = await fs.readFile(path.join(root, 'raw.jsonl'), 'utf8');
+ await deleteCache();
+ const withC = options(); let step = 0;
+ withC.toolRunner.catalog = [{ name: 'read_file', summary: 'offline fixture', kind: 'file', parameters: { type: 'object' } }];
+ withC.toolRunner.run = async () => ({ content: bodyC });
+ withC.modelAdapter = { async *stream(input) {
+  payloads.push(structuredClone(input));
+  if (step++ === 0) yield { type: 'tool_call', call: { id: 'C', name: 'read_file', arguments: { path: '/fixture/source.txt' } } };
+  else yield { type: 'delta', text: 'C accepted' };
+  yield { type: 'done' };
+ } };
+ const events = await collect(createRuntimeSessionRunner(withC).run(req('state-new-observation')));
+ expect(events.at(-1)?.type).toBe('result');
+ const afterC = payloads.at(-1)!;
+ expect(cost(afterC)).toBeLessThan(globalBudget); // hard cap is not what forced the excerpt
+ expect(JSON.stringify(afterC.messages)).not.toContain('A_FULL_MIDDLE');
+ expect(JSON.stringify(afterC.messages)).toContain('C_FULL_MIDDLE');
+ const compacted = restorePromptEpoch(await rows());
+ expect(compacted.epoch).toBe(enabledState.epoch + 1);
+ const current = compacted.replacement!;
+ const a = current.recordMessages!.find(r => r.rawIndex === 1)!;
+ expect(current.messages[a.messageIndex].content).not.toContain('A_FULL_MIDDLE');
+ await deleteCache();
+ const beforeRestart = await view();
+ await collect(createRuntimeSessionRunner(options()).run(req('state-final-restart')));
+ expect(restorePromptEpoch(await rows()).epoch).toBe(compacted.epoch);
+ expect(payloads.at(-1)!.messages!.slice(0, beforeRestart.messages.length)).toEqual(beforeRestart.messages);
+ expect(JSON.stringify(payloads.at(-1)!.messages)).not.toContain('A_FULL_MIDDLE');
+ expect((await fs.readFile(path.join(root, 'raw.jsonl'), 'utf8')).startsWith(beforeAppend)).toBe(true);
+ // Old controls lack the optional map. Recover their view without migrating
+ // an epoch, then prove the final identical-candidate guard still applies.
+ const legacyRows = await rows();
+ const latestControl = legacyRows.map(r => !!r.projection_control).lastIndexOf(true);
+ delete legacyRows[latestControl].projection_control!.replacement!.recordMessages;
+ const file = path.join(root, 'raw.jsonl');
+ const lines = (await fs.readFile(file, 'utf8')).trimEnd().split('\n');
+ lines[latestControl + 1] = JSON.stringify(legacyRows[latestControl]);
+ await fs.writeFile(file, lines.join('\n') + '\n');
+ await deleteCache();
+ const legacy = await preparePriorTranscript(req('legacy-map'), await rows());
+ expect(legacy.replacement!.recordMessages).toBeUndefined();
+ expect(legacy.checkpointEpoch).toBe(compacted.epoch);
+ const legacyView = await freezePriorTranscript(legacy);
+ const { buildPressureCheckpoint } = await import('../../../../../src/main/features/cogseed_runtime/kernel/prompt-checkpoint');
+ expect(buildPressureCheckpoint({ rawRecords: await rows(), records: legacy.replayRecords, rawIndices: legacy.replayRawIndices,
+  messages: legacyView.messages, previousReplacement: legacy.replacement, scopeHash: legacy.scopeHash,
+  requestId: req('legacy-map').requestId, system: afterC.systemPrompt!, tools: afterC.tools, maxChars: globalBudget,
+  historyBudget: { maxChars: 600, headChars: 64, tailChars: 32, keepRecent: 1 } })).toBeNull();
+});

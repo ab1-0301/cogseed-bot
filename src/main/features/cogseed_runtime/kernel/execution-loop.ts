@@ -690,7 +690,7 @@ export async function* runRuntimeExecutionLoop(
         records: current.replayRecords, rawIndices: current.replayRawIndices, messages,
         scopeHash, requestId: request.requestId, system: prompt.system, tools: requestTools,
         maxChars: deps.maxPromptContextChars ?? DEFAULT_RUNTIME_KERNEL_CONFIG.maxPromptContextChars,
-        historyBudget, previousCoverage: current.replacement?.coverage, previousLosses: epochState.losses });
+        historyBudget, previousReplacement: current.replacement });
       if (pressure) {
         const { replacement, losses: pressureLosses } = pressure;
         // A single durable control carries both the loss epoch and replacement.

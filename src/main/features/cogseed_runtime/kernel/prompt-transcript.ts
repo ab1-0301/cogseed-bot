@@ -110,6 +110,10 @@ export interface RuntimeCheckpointReplacement {
   messages: readonly RuntimePromptMessage[];
   messageDigests: readonly string[];
   sourceRecordIds: readonly number[];
+  /** Current retained raw representations, pointing into messages/digests.
+   * Covered coordinates absent here are omitted. Missing field is legacy,
+   * never evidence that a record is full or already excerpted. */
+  recordMessages?: readonly { rawIndex: number; messageIndex: number }[];
 }
 
 /** Structural proof only; callers must also verify raw prefix and live authority. */
@@ -122,6 +126,10 @@ export function validCheckpointReplacement(value: unknown): value is RuntimeChec
     && Array.isArray(r!.messages) && Array.isArray(r!.messageDigests) && r!.messages.length === r!.messageDigests.length
     && r!.messages.every((m, i) => m && ['user', 'assistant'].includes(m.role) && typeof m.content === 'string'
       && r!.messageDigests[i] === promptTextDigest(stablePromptJson(m)))
+    && (r!.recordMessages === undefined || (Array.isArray(r!.recordMessages) && r!.recordMessages.every((m, i, refs) =>
+      m && Number.isSafeInteger(m.rawIndex) && m.rawIndex >= 0 && m.rawIndex < c.throughRawRecord
+      && Number.isSafeInteger(m.messageIndex) && m.messageIndex >= 0 && m.messageIndex < r!.messages.length
+      && (i === 0 || (m.rawIndex > refs[i - 1].rawIndex && m.messageIndex > refs[i - 1].messageIndex)))))
     && Array.isArray(r!.sourceRecordIds) && r!.sourceRecordIds.every((id, i, ids) => Number.isSafeInteger(id)
       && id >= 0 && id < c.throughRawRecord && (i === 0 || id > ids[i - 1]));
 }
