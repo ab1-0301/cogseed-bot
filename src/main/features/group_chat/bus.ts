@@ -5988,7 +5988,6 @@ async function runActorTurnBody(
     // 构建师不派活不写文件——零额外工具，数据全部走 Runtime injection 快照。
     const convKind = turnConversationKind || await getConversationKindSafe(uid, cid);
     turnConversationKind = convKind;
-    // 模型回合前只跑确定性路由（结束语/问候/确认句/显式延续，零模型调用）；
     // 任务分量判定属于主回复——Commander 在自己的思考里决定，
     // 开/关任务经 kstar_task 工具在回合内执行。
     if (
@@ -6000,7 +5999,6 @@ async function runActorTurnBody(
       // 任务去留由模型在回合内经 kstar_task 决定。
       const { cancelAutoClose } = await import('../kstar/task-closure');
       await cancelAutoClose(uid, cid);
-      await hostApplyDeterministicRouting(uid, cid, item.sourceMessageText, item.msgId, turnSpaceId ?? turnProjectId, w.abortController.signal);
       if (w.abortController.signal.aborted) {
         await markInFlight(uid, cid, actor.id, false);
         emit(state, { type: 'turn_silent', cid, actor: actor.id, turn_id: item.turnId, source_msg_id: item.msgId });
@@ -11899,115 +11897,6 @@ function _toolError(error: string): { content: string; isError: true } {
 
 
 /**
- * Deterministic pre-turn routing. Closing intent, obviously-trivial messages,
- * answer-like confirmations and explicit continuations resolve here with zero
- * model calls; every other message's task-weight decision belongs to the main
- * reply itself — the Commander reasons it in its own thinking and acts through
- * the kstar_task tool (open/finish) inside the turn.
- */
-
-async function hostApplyDeterministicRouting(
-  uid: string,
-  cid: string,
-  messageText: string | undefined,
-  sourceMessageId: string | undefined,
-  workspaceId?: string,
-  signal?: AbortSignal,
-): Promise<void> {
-  const { isObviouslyTrivial, isClosingIntent, isAnswerLikeConfirmation, isExplicitTaskContinuation } = await import('../kstar/task-intent');
-  if (signal?.aborted) return;
-  const recordRouting = async (
-    decision: import('../kstar/requirement-types').KstarRoutingDecision,
-    options?: { requireExistingState?: boolean },
-  ): Promise<void> => {
-    await import('../kstar/requirement-store')
-      .then((store) => store.recordKstarRoutingDecision(uid, cid, decision, options))
-      .catch(() => undefined);
-  };
-  if (isClosingIntent(messageText)) {
-    await recordRouting({ at: nowIso(), kind: 'closing_intent', isTask: true, continuation: true, reason: 'closing intent', ...(sourceMessageId ? { sourceMessageId } : {}) });
-    // Deterministic closing intent ("完成/搞定/结束"): close the open task
-    // via the finish path (requirement precipitation runs) and NEVER open a
-    // new task from it. Checked before the trivial filter so it cannot be
-    // swallowed as small talk, and before the model judgement so a misjudged
-    // "new task" cannot be created for a closing message.
-    try {
-      const { closeOpenTaskFromClosingIntent } = await import('../kstar/task-intent');
-      await closeOpenTaskFromClosingIntent(uid, cid, messageText, sourceMessageId, workspaceId);
-    } catch (error) {
-      log.warn(`kstar closing intent degraded cid=${cid}: ${(error as Error).message}`);
-    }
-    return;
-  }
-  if (isObviouslyTrivial(messageText)) {
-    // This gate used to short-circuit with no record and no log, so its hit
-    // count could not be measured at all — the cheapest gate was the only
-    // invisible one. Same rule as the answer-like gate below: a non-task
-    // message must never be what brings KStar state into existence, so the
-    // record lands only once the conversation already has state. The log
-    // covers the stateless case, where there is no open task to disturb.
-    await recordRouting(
-      {
-        at: nowIso(),
-        kind: 'obviously_trivial',
-        isTask: false,
-        reason: 'obviously trivial (greeting/status/emoji); no model call',
-        ...(sourceMessageId ? { sourceMessageId } : {}),
-      },
-      { requireExistingState: true },
-    );
-    log.info('kstar routing filtered an obviously trivial message', { cid: maskId(cid) });
-    return;
-  }
-  // Answer-like confirmations ("1"、"第一个和第三个"、"是的"、"需要") answer a
-  // question the assistant just asked. They cannot start or switch a task, so
-  // the model round trip only re-derives "no task write". Suppressing them
-  // here also cannot disturb an open task: nothing below runs, so the task
-  // stays exactly as it was — the projection for this turn is resolved
-  // independently further down (committedProjectionId reads the lifecycle
-  // directly), so an open task still gets its recall context injected.
-  //
-  // The decision is recorded only when this conversation already has task
-  // state. A non-task message must not be what brings KStar state into
-  // existence; mid-task it still lands in the log so the trace can attribute
-  // which gate decided.
-  if (isAnswerLikeConfirmation(messageText)) {
-    await recordRouting(
-      {
-        at: nowIso(),
-        kind: 'answer_confirmation',
-        isTask: false,
-        reason: 'answer-like confirmation (selection/ack); no task write',
-        ...(sourceMessageId ? { sourceMessageId } : {}),
-      },
-      { requireExistingState: true },
-    );
-    return;
-  }
-  try {
-    const { readKstarTaskLifecycle } = await import('../kstar/lifecycle-adapter');
-    const lifecycle = await readKstarTaskLifecycle(uid, cid);
-    const openRequirement = lifecycle.requirement && lifecycle.requirement.status === 'open'
-      ? { requirementId: lifecycle.requirement.id, goalText: lifecycle.requirement.goalText }
-      : undefined;
-    if (signal?.aborted) return;
-    if (openRequirement && isExplicitTaskContinuation(messageText)) {
-      await recordRouting({
-        at: nowIso(), kind: 'explicit_continuation', isTask: true, continuation: true,
-        reason: 'explicit continuation of an existing open requirement',
-        ...(sourceMessageId ? { sourceMessageId } : {}),
-      }, { requireExistingState: true });
-      return;
-    }
-    // Everything else is the Commander's routing decision: it happens in the
-    // main reply's own thinking, and open/finish land through the kstar_task
-    // tool inside the turn (see buildCommanderExtraTools).
-  } catch (error) {
-    log.warn(`kstar deterministic routing degraded cid=${cid}: ${(error as Error).message}`);
-  }
-}
-
-/**
  * Layer 2 routing uplift: dispatch IS a task. When the Commander dispatches a
  * NAMED agent (dispatch_to / hand_off_to / named run_worker) and no KStar
  * task is open, the host auto-creates the task + auto-confirmed projection
@@ -12478,8 +12367,7 @@ async function buildCommanderExtraTools(
   const coordinatorWorkingDir = await getConversationWorkspacePath(uid, cid);
   const tools: AgentTool[] = [];
   // 任务分量判定属于主回复：Commander 在自己的思考里决定开/关任务，
-  // 经 kstar_task 工具在回合内执行；宿主侧只保留确定性零成本过滤
-  // （见 hostApplyDeterministicRouting）。接待轮与内部控制消息不挂载。
+  // 经 kstar_task 工具在回合内执行。接待轮与内部控制消息不挂载。
   if (mountKstarTaskTool) {
     let kstarTaskOpen = false;
     try {
