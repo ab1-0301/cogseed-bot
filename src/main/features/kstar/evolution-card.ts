@@ -94,6 +94,8 @@ export interface KstarEvolutionSkillTarget {
   promotedRevisionId?: string;
   status: KstarEvolutionTargetStatus;
   failureCode?: string;
+  watchUntil?: string;
+  regression?: 'watching' | 'healthy' | 'rolled_back';
 }
 
 export type KstarEvolutionTarget = KstarEvolutionOntologyTarget | KstarEvolutionSkillTarget;

@@ -295,6 +295,8 @@ export async function evolveSkillsFromReview(
         ...(actual?.promoted ? { promotedVersion: actual.version, promotedRevisionId: actual.revisionId } : {}),
         status: proposal.status === 'rolled_back' ? 'rolled_back' : actual?.promoted ? 'applied' : 'awaiting_confirmation',
         ...(autoFailure && !actual?.promoted ? { failureCode: autoFailure } : {}),
+        ...(proposal.watchUntil ? { watchUntil: proposal.watchUntil } : {}),
+        ...(proposal.regression ? { regression: proposal.regression } : {}),
       });
       if (!actual?.promoted) reasons.push(autoFailure || 'explicit_user_confirmation_required');
     } catch (error) {

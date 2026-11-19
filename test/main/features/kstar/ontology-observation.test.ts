@@ -81,4 +81,11 @@ describe('ontology observation rollback', () => {
     expect(shouldRollbackObservation({ worse: 1, better: 0 })).toBe(false);
     expect(shouldRollbackObservation({ worse: 2, better: 1 })).toBe(false);
   });
+
+  it('closes an observation early only after enough clean uses', async () => {
+    const { shouldCloseObservationHealthy } = await import('../../../../src/main/features/kstar/evolution-ontology-observation');
+    expect(shouldCloseObservationHealthy({ worse: 0, uses: 3 })).toBe(true);
+    expect(shouldCloseObservationHealthy({ worse: 0, uses: 2 })).toBe(false);
+    expect(shouldCloseObservationHealthy({ worse: 1, uses: 5 })).toBe(false);
+  });
 });

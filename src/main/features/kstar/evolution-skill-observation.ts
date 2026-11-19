@@ -6,7 +6,7 @@
 import { createLogger } from '../../logger';
 import { listSkillEvolutionProposals, markSkillObservationHealthy, rollbackSkillEvolutionForKstar } from '../skill_evolution/service';
 import { listKstarJsonRecords } from './episode-store';
-import { shouldRollbackObservation } from './evolution-ontology-observation';
+import { shouldCloseObservationHealthy, shouldRollbackObservation } from './evolution-ontology-observation';
 
 const log = createLogger('kstar.skill-observation');
 
@@ -29,6 +29,7 @@ export async function sweepSkillObservations(
     const since = Date.parse(proposal.promotedAt || proposal.updatedAt);
     let worse = 0;
     let better = 0;
+    let uses = 0;
     for (const raw of reviews) {
       if (!raw || typeof raw !== 'object') continue;
       const review = raw as Record<string, unknown>;
@@ -39,6 +40,7 @@ export async function sweepSkillObservations(
       const usage = review.skillUsage && typeof review.skillUsage === 'object'
         ? (review.skillUsage as Record<string, unknown>)[proposal.skillId] : undefined;
       if (!usage || typeof usage !== 'object' || (usage as Record<string, unknown>).version !== proposal.promotedVersion) continue;
+      uses += 1;
       if (review.outcome === 'worse_than_expected') worse += 1;
       else if (review.outcome === 'better_than_expected' || review.outcome === 'met_expected') better += 1;
     }
@@ -51,7 +53,8 @@ export async function sweepSkillObservations(
       else blocked += 1;
       continue;
     }
-    if (proposal.watchUntil && now >= Date.parse(proposal.watchUntil)) {
+    if (shouldCloseObservationHealthy({ worse, uses })
+      || proposal.watchUntil && now >= Date.parse(proposal.watchUntil)) {
       if (await markSkillObservationHealthy(userId, proposal.skillId, proposal.id)) healthy += 1;
     }
   }

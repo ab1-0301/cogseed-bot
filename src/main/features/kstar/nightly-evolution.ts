@@ -68,6 +68,10 @@ export interface NightlyRunTarget {
   skillId?: string;
   proposalId?: string;
   recordIds?: string[];
+  observationStatus?: string;
+  observationUntil?: string;
+  watchUntil?: string;
+  regression?: string;
 }
 
 export interface NightlyRunItem {
@@ -363,6 +367,10 @@ function mapTargets(targets: KstarEvolutionTarget[] | undefined): NightlyRunTarg
       status: target.status,
       candidateId: target.candidateId,
       ...(target.recordIds?.length ? { recordIds: [...target.recordIds] } : {}),
+      ...(target.observation ? {
+        observationStatus: target.observation.status,
+        observationUntil: target.observation.until,
+      } : {}),
     }
     : {
       kind: 'skill' as const,
@@ -370,6 +378,8 @@ function mapTargets(targets: KstarEvolutionTarget[] | undefined): NightlyRunTarg
       skillId: target.skillId,
       proposalId: target.proposalId,
       ...(target.mode === 'create' ? { candidateId: target.proposalId } : {}),
+      ...(target.watchUntil ? { watchUntil: target.watchUntil } : {}),
+      ...(target.regression ? { regression: target.regression } : {}),
     });
 }
 
@@ -571,8 +581,16 @@ async function finalizeNightlyRun(
   const heldItem = items.find(item => ['blocked', 'deferred'].includes(item.outcome)
     || item.outcome === 'skipped' && item.reasons.some(reason => ['no_review', 'no_episode', 'review_confirmation_pending'].includes(reason)));
   const reason = record.reason || heldItem?.reasons[0];
-  const status = options.aborted || context.controller.signal.aborted ? 'cancelled' : options.interrupted || counts.failed ? 'failed' : reason ? 'held' : 'completed';
-  const completeWindow = status === 'completed' && context.fullWindow && context.trigger !== 'manual';
+  // Remaining work or the per-run apply cap is normal pacing, not a fee/model hold.
+  const deferredReasons = new Set(['backlog_remaining', 'auto_apply_cap']);
+  const blockingReason = reason && !deferredReasons.has(reason)
+    ? reason
+    : heldItem?.reasons.find(r => !deferredReasons.has(r));
+  const status = options.aborted || context.controller.signal.aborted ? 'cancelled' : options.interrupted || counts.failed ? 'failed' : blockingReason ? 'held' : 'completed';
+  // Remaining backlog or the apply cap keeps the window open for another pass,
+  // while the run itself still reads as completed rather than "held".
+  const deferredRemaining = reason === 'backlog_remaining' || reason === 'auto_apply_cap';
+  const completeWindow = status === 'completed' && context.fullWindow && context.trigger !== 'manual' && !deferredRemaining;
   const attemptWindow = context.trigger !== 'manual' && context.fullWindow && !options.interrupted;
   const finalRecord: NightlyRunRecord = {
     ...record, status, processed: context.processed,

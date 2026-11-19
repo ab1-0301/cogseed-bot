@@ -16,9 +16,15 @@ import type { KstarEpisodeRecord, KstarReviewRecord } from './types';
 const log = createLogger('kstar.ontology-observation');
 
 export const OBSERVATION_ROLLBACK_WORSE_THRESHOLD = 2;
+export const OBSERVATION_MIN_CONFIRMED_USES = 3;
 
 export function shouldRollbackObservation(counts: { worse: number; better: number }): boolean {
   return counts.worse >= OBSERVATION_ROLLBACK_WORSE_THRESHOLD && counts.better === 0;
+}
+
+/** 用够次数且没有变差时提前结束观察，不必等满 7 天。 */
+export function shouldCloseObservationHealthy(counts: { worse: number; uses: number }): boolean {
+  return counts.worse === 0 && counts.uses >= OBSERVATION_MIN_CONFIRMED_USES;
 }
 
 export async function sweepOntologyObservations(
@@ -46,7 +52,7 @@ export async function sweepOntologyObservations(
       if (target.kind !== 'ontology' || !target.observation || target.observation.status !== 'watching') continue;
       const observation = target.observation;
       const since = Date.parse(observation.since);
-      const counts = { worse: 0, better: 0 };
+      const counts = { worse: 0, better: 0, uses: 0 };
       const seenRuns = new Set<string>();
       for (const receipt of receipts) {
         if (!observation.recordIds.includes(receipt.recordId)) continue;
@@ -67,6 +73,7 @@ export async function sweepOntologyObservations(
         if (!review || !isKstarReviewEvolutionReady(review)) continue;
         if (Date.parse(review.createdAt) < since) continue;
         seenRuns.add(receipt.taskRunId);
+        counts.uses += 1;
         if (review.outcome === 'worse_than_expected') counts.worse += 1;
         else if (review.outcome === 'better_than_expected' || review.outcome === 'met_expected') counts.better += 1;
       }
@@ -99,7 +106,7 @@ export async function sweepOntologyObservations(
         continue;
       }
 
-      if (now >= Date.parse(observation.until)) {
+      if (shouldCloseObservationHealthy(counts) || now >= Date.parse(observation.until)) {
         healthy += 1;
         target.observation = {
           ...observation,

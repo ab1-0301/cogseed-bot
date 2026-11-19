@@ -1541,9 +1541,20 @@
       capture_task_failed: T('cognition.nightly_reason_task_failed', '会话处理失败'),
       capture_unavailable: T('cognition.nightly_reason_capture_unavailable', '会话记录不可读取'),
       extraction_failed: T('cognition.nightly_reason_extraction_failed', '夜间整理未能启动'),
+      auto_apply_cap: T('cognition.nightly_reason_apply_cap', '本轮自动应用已达上限，剩余留到下一轮'),
+      backlog_remaining: T('cognition.nightly_reason_backlog', '还有剩余需求，留到下一轮'),
+      review_unusable: T('cognition.nightly_reason_review_unusable', '复盘结论不可用，已跳过演进'),
+      review_not_draftable: T('cognition.nightly_reason_review_waiting', '复盘待确认，本轮暂不演进'),
+      review_confirmation_pending: T('cognition.nightly_reason_review_waiting', '复盘待确认，本轮暂不演进'),
+      background_model_allowance_missing: T('cognition.nightly_reason_no_allowance', '后台模型额度未授权'),
+      background_learning_disabled: T('cognition.nightly_reason_learning_off', '后台学习已关闭'),
+      capture_model_failure_hold: T('cognition.nightly_reason_model_hold', '模型连续失败，夜间暂停'),
+      observation_regression: T('cognition.nightly_reason_observation_regression', '观察期变差，已自动回滚'),
     };
     const reasonText = (code) => reasonLabels[code]
-      || (String(code || '').startsWith('model_declined:') ? T('cognition.nightly_reason_declined', '模型未给出可执行提案') : String(code || ''));
+      || (String(code || '').startsWith('model_declined:') ? T('cognition.nightly_reason_declined', '模型未给出可执行提案')
+        : String(code || '').startsWith('rollback_blocked:') ? T('cognition.nightly_reason_rollback_blocked', '回滚受阻，需要人工查看')
+          : String(code || ''));
     const windowLabels = {
       idle: T('cognition.nightly_state_idle', '尚无运行记录'),
       running: T('cognition.nightly_running', '运行中'),
@@ -1595,14 +1606,29 @@
         .map((text) => `<li>${esc(text)}</li>`).join('');
       const targets = (item.targets || []).map((target) => {
         if (target.kind === 'ontology') {
+          if (target.observationStatus === 'watching') {
+            const until = target.observationUntil ? `（至 ${esc(String(target.observationUntil).slice(0, 10))}）` : '';
+            return `<span class="note">${esc(T('cognition.nightly_observation_watching', '观察中'))}${until}</span>`;
+          }
+          if (target.observationStatus === 'healthy') return `<span class="note">${esc(T('cognition.nightly_observation_healthy', '观察通过'))}</span>`;
+          if (target.observationStatus === 'rolled_back') return `<span class="note">${esc(T('cognition.nightly_observation_rolled_back', '已自动回滚'))}</span>`;
+          if (target.observationStatus === 'rollback_blocked') return `<span class="note">${esc(T('cognition.nightly_observation_blocked', '回滚受阻'))}</span>`;
           if (target.status === 'awaiting_confirmation' && target.candidateId) {
             return btn(T('cognition.nightly_go_candidate', '去确认'), 'open-candidate', { small: true, data: { id: target.candidateId } });
           }
+          if (target.status === 'rolled_back') return `<span class="note">${esc(T('cognition.nightly_ontology_rolled_back', '已回滚'))}</span>`;
           if (target.status === 'applied') return `<span class="note">${esc(T('cognition.nightly_applied_ontology', '已写入本体'))}</span>`;
           return `<span class="note">${esc(T('cognition.nightly_ontology_target', '本体提案'))}</span>`;
         }
         if (target.kind === 'skill' && target.skillId) {
-          return btn(T('cognition.nightly_go_skill', '查看技能'), 'open-skill', { small: true, data: { id: target.skillId } });
+          const label = target.regression === 'rolled_back' || target.status === 'rolled_back'
+            ? T('cognition.nightly_skill_rolled_back', '已回滚')
+            : target.regression === 'healthy' ? T('cognition.nightly_observation_healthy', '观察通过')
+              : target.regression === 'watching' || target.watchUntil
+                ? `${T('cognition.nightly_observation_watching', '观察中')}${target.watchUntil ? `（至 ${String(target.watchUntil).slice(0, 10)}）` : ''}`
+                : '';
+          const statusNote = label ? `<span class="note">${esc(label)}</span> ` : '';
+          return `${statusNote}${btn(T('cognition.nightly_go_skill', '查看技能'), 'open-skill', { small: true, data: { id: target.skillId } })}`;
         }
         return '';
       }).filter(Boolean);
