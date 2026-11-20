@@ -573,21 +573,20 @@ async function evaluateNightlyRequirement(userId: string, requirement: KstarRequ
   }
 }
 
-/** When the scan already owns ontology adjustments, only cards with a skill
- * target still need the legacy nightly auto-evaluation. Cards with no readable
- * review remain with the legacy path so a malformed record is not silently lost. */
-async function ontologyOnlyEvolutionCard(userId: string, requirementId: string): Promise<boolean> {
+/** The scan owns ontology adjustments and existing-skill patches once it has
+ * succeeded. Only new-skill creation and malformed/empty cards still need the
+ * legacy nightly auto-evaluation. */
+async function legacyEvolutionCardRequired(userId: string, requirementId: string): Promise<boolean> {
   const card = await readEvolutionCard(userId, evolutionCardId(requirementId)).catch(() => null);
-  if (!card || !card.evidence.episodeIds.length) return false;
-  let sawOntology = false;
+  if (!card || !card.evidence.episodeIds.length) return true;
+  let sawReview = false;
   for (const episodeId of card.evidence.episodeIds) {
     const review = await readKstarReview(userId, episodeId).catch(() => null);
     if (!review) continue;
-    const target = reviewEvolutionTarget(review);
-    if (target === 'skill') return false;
-    if (target === 'ontology') sawOntology = true;
+    sawReview = true;
+    if (reviewEvolutionTarget(review) === 'skill' && review.skillTarget?.mode === 'new') return true;
   }
-  return sawOntology;
+  return !sawReview;
 }
 
 async function finalizeNightlyRun(
@@ -927,11 +926,11 @@ async function runNightlyEvolutionPass(
           currentRequirementId: requirement.id,
           currentTitle: boundedTitle(requirement.title || requirement.goalText),
         })).catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
-        if (cognitionScanOk && await ontologyOnlyEvolutionCard(userId, requirement.id)) {
+        if (cognitionScanOk && !(await legacyEvolutionCardRequired(userId, requirement.id))) {
           record = { ...record, items: [...record.items, {
             stage: 'evolution', requirementId: requirement.id, conversationId: requirement.conversationId,
             title: boundedTitle(requirement.title || requirement.goalText), cardId: evolutionCardId(requirement.id),
-            outcome: 'no_change', reasons: ['cognition_scan_owns_ontology'], targets: [], at: new Date().toISOString(),
+            outcome: 'no_change', reasons: ['cognition_scan_owns_adjustment'], targets: [], at: new Date().toISOString(),
           }] };
           context.processed++;
           done += 1;

@@ -158,6 +158,20 @@ describe('KSTAR nightly evolution chain', () => {
     expect(evaluatorMock.run).not.toHaveBeenCalled();
   });
 
+  it('keeps legacy evaluation for a new-skill card even when the scan succeeded', async () => {
+    const f = await seedKstarFormation();
+    const reviews = await import('../../../../src/main/features/kstar/review-service');
+    await reviews.saveKstarReviewRecord(UID, {
+      ...f.review,
+      attribution: 'skill_gap',
+      skillTarget: { mode: 'new', reason: '需要新技能。' },
+    } as Parameters<typeof reviews.saveKstarReviewRecord>[1], f.episode.evidenceRefs);
+    const scan = vi.fn(async () => ({ ok: true }));
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    await nightly.runNightlyEvolution(UID, 'manual', { ...authorizedOptions(), runCognitionScan: scan });
+    expect(evaluatorMock.run).toHaveBeenCalled();
+  });
+
   it('merges conversation and inspection receipts into staged items and counts', async () => {
     const now = new Date().toISOString();
     await seedRequirement('gconv-nightly-extract', now);
