@@ -3101,45 +3101,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
 
   // Cognition asset APIs below expose the canonical formal-asset types.
-  'cognition.scan.run': async (_args, ctx) => {
-    const { runCognitionScan } = await import('../features/cognition/scan/service');
-    const { createNightlyRunOptions } = await import('../features/kstar/nightly-authorization');
-    const options = await createNightlyRunOptions(ctx.userId);
-    return { ok: true, scan: await runCognitionScan(ctx.userId, 'manual', { runModel: options.runModel }) };
-  },
-
-  'cognition.scan.status': async (_args, ctx) => {
-    const { readCognitionScanStatus } = await import('../features/cognition/scan/service');
-    return { ok: true, ...(await readCognitionScanStatus(ctx.userId)) };
-  },
-
-  'cognition.scan.proposals.list': async (_args, ctx) => {
-    const { listOpenCognitionScanProposals } = await import('../features/cognition/scan/proposals');
-    const proposals = await listOpenCognitionScanProposals(ctx.userId);
-    return { ok: true, proposals, total: proposals.length };
-  },
-
-  'cognition.scan.proposal.resolve': async ({ id, decision } = {}, ctx) => {
-    if (typeof id !== 'string' || !safeId(id)) throw new Error('invalid cognition scan proposal id');
-    if (decision !== 'approve' && decision !== 'reject') throw new Error('invalid cognition scan proposal decision');
-    const { resolveCognitionScanProposal } = await import('../features/cognition/scan/proposals');
-    const { createNightlyRunOptions } = await import('../features/kstar/nightly-authorization');
-    const options = await createNightlyRunOptions(ctx.userId);
-    return {
-      ok: true,
-      proposal: await resolveCognitionScanProposal(ctx.userId, id, decision, {
-        scan: options.scan,
-        evalModel: options.evalModel,
-      }),
-    };
-  },
-
-  'cognition.scan.stop': async (_args, ctx) => {
-    const { stopCognitionScan, readCognitionScanStatus } = await import('../features/cognition/scan/service');
-    const stopped = await stopCognitionScan(ctx.userId);
-    return { ok: true, stopped, ...(await readCognitionScanStatus(ctx.userId)) };
-  },
-
   'cognition.assets.list': async ({ type, limit } = {}, ctx) => {
     const allowed = new Set(['cognition', 'personal', 'rule', 'template', 'skill_method', 'fact']);
     if (type !== undefined && !allowed.has(String(type))) throw new Error('invalid cognition asset type');

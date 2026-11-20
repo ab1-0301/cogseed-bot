@@ -33,7 +33,6 @@ const MAX_CONVERSATIONS = 60;
 interface ActiveScan {
   userId: string;
   runId: string;
-  controller: AbortController;
 }
 
 let activeScan: ActiveScan | null = null;
@@ -99,9 +98,8 @@ export async function runCognitionScan(
   const now = options.now || new Date();
   const startedAt = now.toISOString();
   const runId = `csr-${now.getTime()}-${randomBytes(3).toString('hex')}`;
-  const controller = new AbortController();
-  const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
-  activeScan = { userId, runId, controller };
+  const signal = options.signal ?? new AbortController().signal;
+  activeScan = { userId, runId };
 
   let state = emptyState(userId);
   let receipt = emptyReceipt(userId, runId, trigger, startedAt, null);
@@ -385,12 +383,6 @@ export async function runCognitionScan(
     }).catch(() => undefined);
     if (activeScan?.runId === runId) activeScan = null;
   }
-}
-
-export async function stopCognitionScan(userId: string): Promise<boolean> {
-  if (!safeId(userId) || activeScan?.userId !== userId) return false;
-  activeScan.controller.abort();
-  return true;
 }
 
 export async function readCognitionScanStatus(userId: string): Promise<CognitionScanStatus> {
