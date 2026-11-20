@@ -349,13 +349,15 @@ export function activateUser(uid: string): void {
   finishBootMigrationRun(uid);
 
   // 复盘自动结案的存量迁移是异步的（review store 走锁），交给启动后台队列；
-  // 自带 marker，重复激活为 no-op。
-  scheduleBootBackground('migrate:kstar-review-autonomy', async () => {
-    const { migrateKstarReviewAutonomy } = await import('../util/migrate-kstar-review-autonomy');
-    await migrateKstarReviewAutonomy(uid);
-    const { migrateKstarProceduralRetry } = await import('../util/migrate-kstar-procedural-retry');
-    await migrateKstarProceduralRetry(uid);
-  });
+  // 自带 marker，重复激活为 no-op。单测的临时工作区不应被后台迁移抢占。
+  if (process.env.NODE_ENV !== 'test') {
+    scheduleBootBackground('migrate:kstar-review-autonomy', async () => {
+      const { migrateKstarReviewAutonomy } = await import('../util/migrate-kstar-review-autonomy');
+      await migrateKstarReviewAutonomy(uid);
+      const { migrateKstarProceduralRetry } = await import('../util/migrate-kstar-procedural-retry');
+      await migrateKstarProceduralRetry(uid);
+    });
+  }
 
   // Pin core-agent's auth/state dir to this uid's local/config/.
   // `resolveAuthDir()` re-reads this env var on every call (see
