@@ -59,6 +59,14 @@ describe('KSTAR skipped-loop audit', () => {
       producedFiles: [], finalTextChars: 300,
     })).toMatchObject({ shouldAudit: true, signals: ['multi_step_task'] });
 
+    // 2026-11-19 真机事故形态：任务形「统计字数存文件」+ 4 次 bash、交付物
+    // 写在工作区外（producedFiles 为空）。bash 不是写工具（读取型 bash 常见），
+    // multi_step_task 是唯一正确信号——动词表修复后该形态必须被接住。
+    expect(audit.detectSkippedKstarWork({
+      taskShaped: true, toolCalls: 4, toolNames: ['bash'],
+      producedFiles: [], finalTextChars: 500,
+    })).toMatchObject({ shouldAudit: true, signals: ['multi_step_task'], writeTools: [] });
+
     expect(audit.detectSkippedKstarWork({
       taskShaped: false, toolCalls: 1, toolNames: ['write_file'],
       producedFiles: [], finalTextChars: 200,
