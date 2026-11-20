@@ -410,6 +410,43 @@ describe('cognition scan single chain', () => {
     expect(readSkillCognitionMetaForUser(UID, 'skill-scan-owned').cognitionOwned).toBe(false);
   });
 
+  it('supersedes a pending proposal when the target version changed', async () => {
+    await seed();
+    const model = vi.fn(async () => JSON.stringify({
+      decision: 'modify',
+      reason: '对话证据要求补充例外。',
+      evidence: ['conversation:gconv-scan'],
+      patch: { exception: '人工确认的例外。' },
+    }));
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const first = await runCognitionScan(UID, 'manual', {
+      now: new Date('2026-11-12T01:00:00.000Z'),
+      runModel: model,
+      maxSemanticAssets: 2,
+    });
+    const pending = first.proposals.find(proposal => proposal.action === 'modify' && proposal.target?.id === 'rule-scan-0')!;
+    const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+    const document = ontology.readOntologyDocument(UID);
+    const rule = document.records['rule-scan-0'];
+    expect(rule?.kind).toBe('rule');
+    await ontology.commitOntologyCommand(UID, {
+      commandId: 'manual-rule-version-bump',
+      expectedRevision: document.revision,
+      actions: [{
+        intent: 'update', recordId: 'rule-scan-0',
+        expectedVersion: rule!.kind === 'rule' ? rule!.version : 1,
+        patch: { exception: '人工确认的例外。' },
+        sourceLabel: 'manual test change',
+      }],
+    });
+
+    const second = await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T02:00:00.000Z') });
+    const { readCognitionScanProposal } = await import('../../../../src/main/features/cognition/scan/store');
+    expect((await readCognitionScanProposal(UID, pending.id))?.status).toBe('superseded');
+    expect(second.workOrders.find(order => order.asset?.id === 'rule-scan-0')?.reason)
+      .toBe('proposal_superseded');
+  });
+
   it('returns a held receipt when background learning is off', async () => {
     await seed();
     const settings = await import('../../../../src/main/features/recall/capture-settings');

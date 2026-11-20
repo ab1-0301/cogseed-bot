@@ -212,6 +212,19 @@ export async function runCognitionScan(
       const order = plan.workOrders.find((row) => row.asset
         && `${row.asset.kind}:${row.asset.id}` === key);
       if (!order) continue;
+      const entry = assets.entries.find((row) => `${row.ref.kind}:${row.ref.id}` === key);
+      if (proposal.status === 'pending_review' && proposal.targetVersion !== undefined
+        && (!entry || entry.ref.version !== proposal.targetVersion)) {
+        const superseded: CognitionProposal = {
+          ...proposal,
+          status: 'superseded',
+          resolvedAt: new Date().toISOString(),
+        };
+        await writeCognitionScanProposal(userId, superseded);
+        known.set(proposal.id, superseded);
+        if (order.conclusion === 'no_change') order.reason = 'proposal_superseded';
+        continue;
+      }
       if (proposal.status === 'pending_review') {
         // A still-open proposal is durable work, not a reason to spend model again.
         if (order.conclusion === 'no_change') {
