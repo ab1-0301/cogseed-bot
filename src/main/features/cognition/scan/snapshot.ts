@@ -70,6 +70,7 @@ function readOntologyEntries(userId: string): CognitionAssetSnapshotEntry[] {
       id,
       title: ontologyTitle(row),
       ...(typeof row.moduleId === 'string' ? { moduleId: row.moduleId } : {}),
+      ...(typeof row.typeId === 'string' ? { typeId: row.typeId } : {}),
       ...(typeof row.version === 'number' ? { version: row.version } : {}),
     };
     const requirement = normalized(row.requirement).toLowerCase();

@@ -3103,7 +3103,9 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // Cognition asset APIs below expose the canonical formal-asset types.
   'cognition.scan.run': async (_args, ctx) => {
     const { runCognitionScan } = await import('../features/cognition/scan/service');
-    return { ok: true, scan: await runCognitionScan(ctx.userId, 'manual') };
+    const { createNightlyRunOptions } = await import('../features/kstar/nightly-authorization');
+    const options = await createNightlyRunOptions(ctx.userId);
+    return { ok: true, scan: await runCognitionScan(ctx.userId, 'manual', { runModel: options.runModel }) };
   },
 
   'cognition.scan.status': async (_args, ctx) => {

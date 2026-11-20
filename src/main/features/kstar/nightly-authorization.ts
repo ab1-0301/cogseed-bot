@@ -43,7 +43,7 @@ export async function createNightlyRunOptions(userId: string): Promise<NightlyEv
   return {
     runExtraction: runNightlyExtractionStage,
     runCognitionScan: async ({ trigger, signal }) => {
-      await runCognitionScan(userId, trigger, { signal });
+      await runCognitionScan(userId, trigger, { signal, runModel });
     },
     runModel,
     evalModel: runModel,

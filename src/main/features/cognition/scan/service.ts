@@ -15,6 +15,7 @@ import {
   writeCognitionScanState,
 } from './store';
 import { readCognitionAssetSnapshot, readCognitionConversationSnapshot } from './snapshot';
+import { judgeCognitionAsset, selectSemanticOrders } from './semantic';
 import type {
   CognitionProposal,
   CognitionScanOptions,
@@ -181,6 +182,57 @@ export async function runCognitionScan(
       }));
     }
     receipt.proposals.push(...plan.proposals);
+    const semanticLimit = Number.isSafeInteger(options.maxSemanticAssets) && (options.maxSemanticAssets as number) >= 0
+      ? options.maxSemanticAssets as number : 5;
+    if (options.runModel && semanticLimit > 0 && !signal.aborted) {
+      const entries = new Map(assets.entries.map((entry) => [`${entry.ref.kind}:${entry.ref.id}`, entry]));
+      const conversationsById = new Map(conversations.conversations.map((conversation) => [conversation.id, conversation]));
+      const mergeTargets = assets.entries
+        .filter((entry) => entry.ref.kind === 'ontology' && entry.ref.typeId)
+        .map((entry) => entry.ref);
+      const selected = selectSemanticOrders(plan.workOrders, semanticLimit);
+      let consecutiveFailures = 0;
+      for (const order of selected) {
+        if (signal.aborted) break;
+        const entry = order.asset ? entries.get(`${order.asset.kind}:${order.asset.id}`) : undefined;
+        if (!entry) continue;
+        try {
+          const outcome = await judgeCognitionAsset({
+            userId,
+            order,
+            entry,
+            conversations: order.evidence.conversationIds
+              .map((id) => conversationsById.get(id))
+              .filter((row): row is NonNullable<typeof row> => Boolean(row)),
+            mergeTargets,
+            existing: known,
+            at: startedAt,
+          }, options.runModel);
+          const index = receipt.workOrders.findIndex((row) => row.id === order.id);
+          if (index >= 0) receipt.workOrders[index] = outcome.order;
+          if (outcome.proposal) {
+            receipt.proposals.push(outcome.proposal);
+            known.set(outcome.proposal.id, outcome.proposal);
+            await writeCognitionScanProposal(userId, outcome.proposal);
+          }
+          consecutiveFailures = 0;
+        } catch (error) {
+          consecutiveFailures += 1;
+          const index = receipt.workOrders.findIndex((row) => row.id === order.id);
+          if (index >= 0) receipt.workOrders[index] = { ...order, reason: 'semantic_model_failed' };
+          log.warn('cognition scan semantic judgment failed', { userId, assetId: order.asset?.id, error: (error as Error).message });
+          if (consecutiveFailures >= 3) break;
+        }
+        receipt.counts = countsFor(receipt);
+        await writeCognitionScanRun(userId, receipt);
+        await writeCognitionScanRuntime(userId, runtime({
+          phase: 'judging',
+          total: plan.workOrders.length,
+          done: receipt.workOrders.length,
+          currentAssetId: order.asset?.id,
+        }));
+      }
+    }
     if (receipt.status !== 'cancelled') {
       receipt.status = conversations.errors.length ? 'partial' : 'completed';
     }

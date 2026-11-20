@@ -14,6 +14,7 @@ export interface CognitionAssetRef {
   id: string;
   title: string;
   moduleId?: string;
+  typeId?: string;
   version?: number;
 }
 
@@ -46,6 +47,8 @@ export interface CognitionProposal {
   mergeIntoVersion?: number;
   summary: string;
   evidence: CognitionScanEvidence;
+  /** Exact evidence labels the model relied on; audit only. */
+  evidenceLabels?: string[];
   status: 'pending_review' | 'applied' | 'rejected' | 'superseded';
   createdAt: string;
   resolvedAt?: string;
@@ -101,7 +104,7 @@ export interface CognitionScanRuntime {
   trigger?: CognitionScanTrigger;
   startedAt?: string;
   finishedAt?: string;
-  phase?: 'snapshot' | 'work-orders' | 'finalizing';
+  phase?: 'snapshot' | 'work-orders' | 'judging' | 'finalizing';
   total: number;
   done: number;
   currentAssetId?: string;
@@ -130,4 +133,8 @@ export interface CognitionScanOptions {
   /** Tests and callers may inject a deterministic clock. */
   now?: Date;
   conversationLimit?: number;
+  /** Externally authorized model dispatch; absent means no semantic judgment. */
+  runModel?: (input: { systemPrompt: string; message: string }) => Promise<string>;
+  /** Per-run ceiling for semantic asset judgments. */
+  maxSemanticAssets?: number;
 }

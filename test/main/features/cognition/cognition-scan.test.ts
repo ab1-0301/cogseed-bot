@@ -223,6 +223,43 @@ describe('cognition scan single chain', () => {
     }
   });
 
+  it('lets the model propose an archive only from supplied evidence', async () => {
+    await seed();
+    const model = vi.fn(async () => JSON.stringify({
+      decision: 'archive_delete',
+      reason: '对话证据表明这条规则已经过时。',
+      evidence: ['conversation:gconv-scan'],
+    }));
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const receipt = await runCognitionScan(UID, 'manual', {
+      now: new Date('2026-11-12T01:00:00.000Z'),
+      runModel: model,
+      maxSemanticAssets: 2,
+    });
+    expect(model).toHaveBeenCalledTimes(1);
+    const semantic = receipt.proposals.find(proposal => proposal.action === 'archive_delete'
+      && proposal.target?.id === 'rule-scan-0');
+    expect(semantic).toMatchObject({ evidenceLabels: ['conversation:gconv-scan'], status: 'pending_review' });
+  });
+
+  it('rejects model evidence labels that were not supplied', async () => {
+    await seed();
+    const model = vi.fn(async () => JSON.stringify({
+      decision: 'archive_delete',
+      reason: '无依据的模型结论。',
+      evidence: ['conversation:not-supplied'],
+    }));
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const receipt = await runCognitionScan(UID, 'manual', {
+      now: new Date('2026-11-12T01:00:00.000Z'),
+      runModel: model,
+      maxSemanticAssets: 2,
+    });
+    expect(receipt.proposals.some(proposal => proposal.target?.id === 'rule-scan-0')).toBe(false);
+    expect(receipt.workOrders.find(order => order.asset?.id === 'rule-scan-0')?.reason)
+      .toBe('semantic_unknown_evidence');
+  });
+
   it('returns a held receipt when background learning is off', async () => {
     await seed();
     const settings = await import('../../../../src/main/features/recall/capture-settings');
