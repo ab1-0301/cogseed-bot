@@ -62,7 +62,33 @@ function proposalId(userId: string, asset: CognitionAssetRef, action: string, me
 
 function parseJson(raw: string): unknown {
   const text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '');
-  return JSON.parse(text) as unknown;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    // Models often add one sentence before/after the object. Extract the first
+    // balanced object instead of treating a usable answer as unparsable.
+    const start = text.indexOf('{');
+    if (start < 0) throw new Error('no json object');
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let index = start; index < text.length; index += 1) {
+      const char = text[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === '\\') escaped = true;
+        else if (char === '"') inString = false;
+        continue;
+      }
+      if (char === '"') { inString = true; continue; }
+      if (char === '{') depth += 1;
+      else if (char === '}') {
+        depth -= 1;
+        if (depth === 0) return JSON.parse(text.slice(start, index + 1)) as unknown;
+      }
+    }
+    throw new Error('unbalanced json object');
+  }
 }
 
 function normalizedReason(value: unknown): string {
@@ -77,9 +103,12 @@ function decisionFrom(raw: unknown): SemanticDecision | null {
   const evidence = Array.isArray(row.evidence)
     ? [...new Set(row.evidence.filter((value): value is string => typeof value === 'string' && value.length > 0))].slice(0, 20)
     : [];
-  if (!reason || !evidence.length) return null;
+  const decision = row.decision as SemanticDecision['decision'];
+  // "no_change" is the absence of a proposal; it needs a reason but not an
+  // evidence citation. Every actionable decision still requires supplied evidence.
+  if (!reason || (decision !== 'no_change' && !evidence.length)) return null;
   return {
-    decision: row.decision as SemanticDecision['decision'],
+    decision,
     reason,
     evidence,
     ...(typeof row.mergeTargetId === 'string' && row.mergeTargetId ? { mergeTargetId: row.mergeTargetId } : {}),
@@ -158,8 +187,10 @@ export async function judgeCognitionAsset(
     mergeCandidates: candidates,
   });
   let parsed: SemanticDecision | null = null;
+  let text = '';
   try {
-    parsed = decisionFrom(parseJson(await runModel({ systemPrompt: buildSemanticSystemPrompt(), message })));
+    text = await runModel({ systemPrompt: buildSemanticSystemPrompt(), message });
+    parsed = decisionFrom(parseJson(text));
   } catch {
     return { order: { ...input.order, reason: 'semantic_unparsable' } };
   }
