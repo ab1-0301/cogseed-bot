@@ -3101,6 +3101,22 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
 
   // Cognition asset APIs below expose the canonical formal-asset types.
+  'cognition.scan.run': async (_args, ctx) => {
+    const { runCognitionScan } = await import('../features/cognition/scan/service');
+    return { ok: true, scan: await runCognitionScan(ctx.userId, 'manual') };
+  },
+
+  'cognition.scan.status': async (_args, ctx) => {
+    const { readCognitionScanStatus } = await import('../features/cognition/scan/service');
+    return { ok: true, ...(await readCognitionScanStatus(ctx.userId)) };
+  },
+
+  'cognition.scan.stop': async (_args, ctx) => {
+    const { stopCognitionScan, readCognitionScanStatus } = await import('../features/cognition/scan/service');
+    const stopped = await stopCognitionScan(ctx.userId);
+    return { ok: true, stopped, ...(await readCognitionScanStatus(ctx.userId)) };
+  },
+
   'cognition.assets.list': async ({ type, limit } = {}, ctx) => {
     const allowed = new Set(['cognition', 'personal', 'rule', 'template', 'skill_method', 'fact']);
     if (type !== undefined && !allowed.has(String(type))) throw new Error('invalid cognition asset type');

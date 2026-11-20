@@ -1,0 +1,147 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+vi.mock('../../../../src/main/logger', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+}));
+
+const UID = 'user-cognition-scan';
+let root: string;
+let previous: string | undefined;
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-cognition-scan-'));
+  previous = process.env.COGSEED_WORKSPACE_ROOT;
+  process.env.COGSEED_WORKSPACE_ROOT = root;
+  vi.resetModules();
+});
+
+afterEach(() => {
+  if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
+  else process.env.COGSEED_WORKSPACE_ROOT = previous;
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+async function seed() {
+  const bridge = await import('../../../../src/main/features/cognition_bridge');
+  await bridge.replaceCognitionSources(UID, {
+    mode: 'unified',
+    revision: 1,
+    records: { 'ability-assets': {}, candidates: {} },
+    po: { groups: [], trash: [] },
+    pendingProjection: false,
+    migratedAt: '2026-11-12T00:00:00.000Z',
+  });
+  const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+  await ontology.commitOntologyCommand(UID, {
+    commandId: 'scan-module',
+    expectedRevision: 0,
+    actions: [{
+      intent: 'create',
+      recordId: 'mod-scan',
+      sourceLabel: 'synthetic scan fixture',
+      record: { kind: 'module', name: '扫描验证', description: 'synthetic', scope: { kind: 'personal' }, access: 'task' },
+    }],
+  });
+  for (const [index, name] of ['交付验证', '交付验证副本'].entries()) {
+    await ontology.commitOntologyCommand(UID, {
+      commandId: `scan-rule-${index}`,
+      expectedRevision: index + 1,
+      actions: [{
+        intent: 'create',
+        recordId: `rule-scan-${index}`,
+        sourceLabel: 'synthetic scan fixture',
+        record: {
+          kind: 'rule', moduleId: 'mod-scan', name, requirement: '交付前必须包含验证段。',
+          strength: 'required', condition: null, effect: { kind: 'note' }, exception: '',
+        },
+      }],
+    });
+  }
+
+  const { userSkillsDir } = await import('../../../../src/main/paths');
+  const { writeJson } = await import('../../../../src/main/storage');
+  const skillDir = path.join(userSkillsDir(UID), 'skill-scan-owned');
+  fs.mkdirSync(skillDir, { recursive: true });
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: 扫描验证技能\ndescription: synthetic\n---\n\n# body\n', 'utf8');
+  await writeJson(path.join(skillDir, '_meta.json'), { cognition_owned: true, cognition_source: 'formed' });
+  const otherDir = path.join(userSkillsDir(UID), 'tool-scan-other');
+  fs.mkdirSync(otherDir, { recursive: true });
+  fs.writeFileSync(path.join(otherDir, 'SKILL.md'), '---\nname: 工具技能\n---\n', 'utf8');
+  await writeJson(path.join(otherDir, '_meta.json'), { cognition_owned: false });
+
+  const { conversationLayout } = await import('../../../../src/main/util/project-layout');
+  const { appendJsonlAtomic } = await import('../../../../src/main/storage');
+  const layout = conversationLayout(UID, 'gconv-scan', null);
+  const now = '2026-11-12T00:00:00.000Z';
+  const conversation = {
+    ownerId: UID, conversation_id: 'gconv-scan', title: '扫描验证对话', kind: 'normal', agent_id: '', skill_id: '',
+    session_id: 'gconv-gconv-scan', created_at: now, updated_at: now,
+  };
+  await writeJson(layout.metaFile, conversation);
+  await writeJson(layout.indexFile, [conversation]);
+  await appendJsonlAtomic(layout.messageFile, {
+    id: 'msg-scan-1', ts: now, from: 'user', to: ['commander'], text: '以后交付验证要按交付验证这条规则检查。',
+  });
+}
+
+describe('cognition scan single chain', () => {
+  it('covers every in-use asset once and produces a merge proposal without writing', async () => {
+    await seed();
+    const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+    const beforeRevision = ontology.readOntologyDocument(UID).revision;
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const receipt = await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T01:00:00.000Z') });
+
+    expect(receipt.status).toBe('completed');
+    expect(receipt.snapshot).toMatchObject({ ontologyRecords: 2, skills: 1, conversations: 1, assets: 3 });
+    expect(receipt.counts).toMatchObject({ workOrders: 3, noChange: 2, proposals: 1, failed: 0 });
+
+    const assetKeys = receipt.workOrders.filter(order => order.asset)
+      .map(order => `${order.asset!.kind}:${order.asset!.id}`);
+    expect(new Set(assetKeys).size).toBe(3);
+    expect(assetKeys.sort()).toEqual(['ontology:rule-scan-0', 'ontology:rule-scan-1', 'skill:skill-scan-owned']);
+
+    const merge = receipt.workOrders.find(order => order.asset?.id === 'rule-scan-1');
+    expect(merge).toMatchObject({ conclusion: 'merge', reason: 'duplicate_rule', proposalId: expect.stringMatching(/^csp-/) });
+    expect(receipt.proposals).toHaveLength(1);
+    expect(receipt.proposals[0]).toMatchObject({
+      action: 'merge', status: 'pending_review', target: { kind: 'ontology', id: 'rule-scan-0' },
+    });
+    expect(receipt.workOrders.find(order => order.asset?.id === 'rule-scan-0')?.evidence.conversationIds)
+      .toContain('gconv-scan');
+    expect(ontology.readOntologyDocument(UID).revision).toBe(beforeRevision);
+  });
+
+  it('reuses an open proposal and does not rescan already covered conversations', async () => {
+    await seed();
+    const { runCognitionScan, readCognitionScanStatus } = await import('../../../../src/main/features/cognition/scan/service');
+    const first = await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T01:00:00.000Z') });
+    expect(first.proposals).toHaveLength(1);
+
+    const second = await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T02:00:00.000Z') });
+    expect(second.status).toBe('completed');
+    expect(second.snapshot.conversations).toBe(0);
+    expect(second.counts.proposals).toBe(0);
+    expect(second.workOrders.find(order => order.asset?.id === 'rule-scan-1')?.proposalId)
+      .toBe(first.proposals[0].id);
+
+    const status = await readCognitionScanStatus(UID);
+    expect(status.state.lastRunId).toBe(second.runId);
+    expect(status.runtime.running).toBe(false);
+    expect(status.lastRun?.runId).toBe(second.runId);
+  });
+
+  it('returns a held receipt when background learning is off', async () => {
+    await seed();
+    const settings = await import('../../../../src/main/features/recall/capture-settings');
+    await settings.updateRecallCaptureSettings(UID, { enabled: false });
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const receipt = await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T01:00:00.000Z') });
+    expect(receipt.status).toBe('held');
+    expect(receipt.reason).toBe('background_learning_disabled');
+    expect(receipt.workOrders).toHaveLength(0);
+  });
+});

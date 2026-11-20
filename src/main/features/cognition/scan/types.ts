@@ -1,0 +1,121 @@
+/**
+ * One cognition scan chain: one snapshot, one work order per in-use asset,
+ * one conclusion per work order, one receipt. Proposals are pending review;
+ * this module never writes ontology or skill content.
+ */
+export type CognitionScanTrigger = 'nightly' | 'manual' | 'catchup';
+export type CognitionScanRunStatus = 'queued' | 'running' | 'completed' | 'partial' | 'failed' | 'cancelled' | 'held';
+export type CognitionAssetKind = 'ontology' | 'skill';
+export type CognitionWorkOrderConclusion = 'no_change' | 'modify' | 'merge' | 'archive_delete' | 'create';
+export type CognitionProposalAction = Exclude<CognitionWorkOrderConclusion, 'no_change'>;
+
+export interface CognitionAssetRef {
+  kind: CognitionAssetKind;
+  id: string;
+  title: string;
+  moduleId?: string;
+  version?: number;
+}
+
+export interface CognitionScanEvidence {
+  conversationIds: string[];
+  reviewIds: string[];
+  usageReceiptIds: string[];
+  structuralIssueKeys: string[];
+}
+
+export interface CognitionWorkOrder {
+  id: string;
+  /** Null means a new piece of knowledge with no existing asset to attach to. */
+  asset: CognitionAssetRef | null;
+  conclusion: CognitionWorkOrderConclusion;
+  reason: string;
+  evidence: CognitionScanEvidence;
+  proposalId?: string;
+  at: string;
+}
+
+export interface CognitionProposal {
+  id: string;
+  workOrderId: string;
+  action: CognitionProposalAction;
+  target: CognitionAssetRef | null;
+  targetVersion?: number;
+  summary: string;
+  evidence: CognitionScanEvidence;
+  status: 'pending_review';
+  createdAt: string;
+}
+
+export interface CognitionScanSnapshotSummary {
+  ontologyRecords: number;
+  skills: number;
+  conversations: number;
+  assets: number;
+}
+
+export interface CognitionScanCounts {
+  workOrders: number;
+  noChange: number;
+  proposals: number;
+  skipped: number;
+  failed: number;
+}
+
+export interface CognitionScanReceipt {
+  schemaVersion: 1;
+  ownerId: string;
+  id: string;
+  runId: string;
+  trigger: CognitionScanTrigger;
+  startedAt: string;
+  finishedAt?: string;
+  status: CognitionScanRunStatus;
+  reason?: string;
+  window: { from: string | null; to: string };
+  snapshot: CognitionScanSnapshotSummary;
+  counts: CognitionScanCounts;
+  workOrders: CognitionWorkOrder[];
+  proposals: CognitionProposal[];
+  errors: string[];
+}
+
+export interface CognitionScanRuntime {
+  schemaVersion: 1;
+  ownerId: string;
+  id: 'runtime';
+  running: boolean;
+  runId?: string;
+  trigger?: CognitionScanTrigger;
+  startedAt?: string;
+  finishedAt?: string;
+  phase?: 'snapshot' | 'work-orders' | 'finalizing';
+  total: number;
+  done: number;
+  currentAssetId?: string;
+  stopRequested: boolean;
+  updatedAt: string;
+}
+
+export interface CognitionScanState {
+  schemaVersion: 1;
+  ownerId: string;
+  id: 'state';
+  lastSuccessfulRunAt?: string;
+  lastRunId?: string;
+  /** New conversations at or before this point were covered by a prior scan. */
+  lastConversationAt?: string;
+}
+
+export interface CognitionScanStatus {
+  state: CognitionScanState;
+  runtime: CognitionScanRuntime;
+  lastRun: CognitionScanReceipt | null;
+}
+
+export interface CognitionScanOptions {
+  signal?: AbortSignal;
+  /** Tests and callers may inject a deterministic clock. */
+  now?: Date;
+  conversationLimit?: number;
+}
