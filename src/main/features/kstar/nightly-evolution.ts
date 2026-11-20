@@ -163,7 +163,7 @@ export interface NightlyRuntimeRecord extends KstarJsonRecord {
   windowKey?: string;
   total: number;
   done: number;
-  phase?: 'conversations' | 'inspection' | 'evolution' | 'finalizing';
+  phase?: 'scan' | 'conversations' | 'inspection' | 'evolution' | 'finalizing';
   currentRequirementId?: string;
   currentTitle?: string;
   stopRequested: boolean;
@@ -766,6 +766,11 @@ async function runNightlyEvolutionPass(
     // remain until their replacement is verified.
     let cognitionScanOk = false;
     if (options.runCognitionScan && !context.abortRequested) {
+      // The scan stage can run for minutes; without its own runtime phase the
+      // console keeps showing the previous run's stale phase ("finalizing").
+      await writeRuntime(userId, runtimeRecord(userId, context, {
+        running: true, total: 0, done: 0, phase: 'scan', currentTitle: '正在扫描认知资产',
+      })).catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
       try {
         const result = await options.runCognitionScan({ trigger: context.trigger, signal: context.controller.signal });
         cognitionScanOk = Boolean(result && (result as { ok?: boolean }).ok === true);

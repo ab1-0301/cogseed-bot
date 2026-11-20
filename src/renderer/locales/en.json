@@ -11828,6 +11828,7 @@
   "cognition.nightly_stage_conversation": "Conversations",
   "cognition.nightly_stage_inspection": "Existing content",
   "cognition.nightly_stage_evolution": "Evolution catch-up",
+  "cognition.nightly_phase_scan": "Scanning cognition assets",
   "cognition.nightly_phase_conversations": "Reviewing conversations",
   "cognition.nightly_phase_inspection": "Inspecting existing content",
   "cognition.nightly_phase_evolution": "Catching up evolution cards",

@@ -149,6 +149,22 @@ describe('KSTAR nightly evolution chain', () => {
     }));
   });
 
+  it('reports the scan phase in the runtime while the scan stage runs', async () => {
+    const now = new Date().toISOString();
+    await seedRequirement('gconv-nightly-scanphase', now);
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    let observed: unknown = null;
+    const scan = vi.fn(async () => {
+      observed = (await nightly.readNightlyStatus(UID)).runtime;
+      return { ok: true };
+    });
+    await nightly.runNightlyEvolution(UID, 'manual', { ...authorizedOptions(), runCognitionScan: scan });
+    expect(scan).toHaveBeenCalled();
+    // 扫描阶段可能长达数分钟；此前 runtime 相位无人写，总控台会显示上一轮
+    // 旧相位或「正在收尾」。扫描进行中必须报 scan 相位。
+    expect(observed).toMatchObject({ running: true, phase: 'scan' });
+  });
+
   it('skips legacy ontology card evaluation when the scan owns it', async () => {
     await seedKstarFormation();
     const scan = vi.fn(async () => ({ ok: true }));

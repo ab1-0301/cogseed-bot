@@ -9257,6 +9257,7 @@
   "cognition.nightly_stage_conversation": "会話確認",
   "cognition.nightly_stage_inspection": "既存内容の検査",
   "cognition.nightly_stage_evolution": "進化の追い実行",
+  "cognition.nightly_phase_scan": "認知資産をスキャン中",
   "cognition.nightly_phase_conversations": "会話を確認中",
   "cognition.nightly_phase_inspection": "既存内容を検査中",
   "cognition.nightly_phase_evolution": "進化カードを追い実行中",

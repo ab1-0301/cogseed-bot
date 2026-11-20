@@ -11828,6 +11828,7 @@
   "cognition.nightly_stage_conversation": "检查对话",
   "cognition.nightly_stage_inspection": "巡检已有",
   "cognition.nightly_stage_evolution": "演进补跑",
+  "cognition.nightly_phase_scan": "正在扫描认知资产",
   "cognition.nightly_phase_conversations": "正在查看会话",
   "cognition.nightly_phase_inspection": "正在巡检已有内容",
   "cognition.nightly_phase_evolution": "正在补跑演进卡",
