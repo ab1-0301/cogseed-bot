@@ -111,9 +111,9 @@ export async function resolveCognitionScanProposal(
     }
     if (proposal.action === 'create') {
       const record = proposal.createRecord;
-      if (!record || (record.kind !== 'rule' && record.kind !== 'entity')
-        || typeof record.moduleId !== 'string' || typeof record.name !== 'string') {
-        throw proposalError('unsupported_create', 'create approval requires a bounded rule or entity record');
+      if (!record || !['rule', 'entity', 'assertion'].includes(String(record.kind))
+        || typeof record.moduleId !== 'string' || typeof record.name !== 'string' && record.kind !== 'assertion') {
+        throw proposalError('unsupported_create', 'create approval requires a bounded rule, entity or assertion record');
       }
       const document = readOntologyDocument(userId);
       const module = document.records[record.moduleId];
@@ -130,6 +130,18 @@ export async function resolveCognitionScanProposal(
         const type = document.records[record.typeId];
         if (!type || type.kind !== 'definition' || type.status !== 'active' || type.definitionKind !== 'type') {
           throw proposalError('target_missing', 'entity type is no longer active');
+        }
+      }
+      if (record.kind === 'assertion') {
+        if (typeof record.subjectId !== 'string' || typeof record.definitionId !== 'string') {
+          throw proposalError('unsupported_create', 'assertion create requires subjectId and definitionId');
+        }
+        const subject = document.records[record.subjectId];
+        const definition = document.records[record.definitionId];
+        if (!subject || subject.kind !== 'entity' || subject.status !== 'active'
+          || !definition || definition.kind !== 'definition' || definition.status !== 'active'
+          || definition.definitionKind !== 'attribute' || definition.valueType !== 'text') {
+          throw proposalError('target_missing', 'assertion subject or text attribute is no longer active');
         }
       }
       const commandId = `scan-${proposal.id}`;
