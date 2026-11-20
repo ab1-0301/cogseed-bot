@@ -206,7 +206,7 @@ async function seedDuplicateSkill() {
   const { writeJson } = await import('../../../../src/main/storage');
   const dir = path.join(userSkillsDir(UID), 'skill-scan-zzz-copy');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: 扫描验证技能\ndescription: synthetic\n---\n\n# body\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: 扫描验证技能\ndescription: synthetic\n---\n\n# body\n\n- 独有补充：先核对来源再交付。\n', 'utf8');
   await writeJson(path.join(dir, '_meta.json'), { cognition_owned: true, cognition_source: 'formed' });
 }
 
@@ -645,17 +645,35 @@ describe('cognition scan single chain', () => {
       .toContain('- 新步骤');
   });
 
-  it('keeps one of two identical cognition skills and removes the duplicate after approval', async () => {
+  it('merges the duplicate skill body into the keeper and removes the duplicate after approval', async () => {
     await seed();
     await seedDuplicateSkill();
     const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
     const { resolveCognitionScanProposal } = await import('../../../../src/main/features/cognition/scan/proposals');
-    const receipt = await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T01:00:00.000Z') });
-    const proposal = receipt.proposals.find(row => row.action === 'archive_delete'
+    const runModel = vi.fn(async () => JSON.stringify({
+      decision: 'merge',
+      reason: '两个技能同名同描述；把副本独有步骤并入保留方。',
+      evidence: ['structural:duplicate_skill:skill-scan-owned'],
+      mergeTargetId: 'skill-scan-owned',
+      skillPatch: { file: 'SKILL.md', find: '# body', replace: '# body\n\n- 独有补充：先核对来源再交付。' },
+    }));
+    const receipt = await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T01:00:00.000Z'), runModel });
+    const proposal = receipt.proposals.find(row => row.action === 'merge'
       && row.target?.kind === 'skill' && row.target.id === 'skill-scan-zzz-copy');
-    expect(proposal).toBeTruthy();
-    const applied = await resolveCognitionScanProposal(UID, proposal!.id, 'approve');
-    expect(applied.status).toBe('applied');
+    expect(proposal).toMatchObject({
+      action: 'merge',
+      mergeInto: { kind: 'skill', id: 'skill-scan-owned' },
+      status: 'pending_review',
+    });
+    expect(proposal!.skillPatch?.find).toBe('# body');
+
+    const applied = await resolveCognitionScanProposal(UID, proposal!.id, 'approve', {
+      scan: async () => ({ blocked: false }),
+    });
+    expect(applied).toMatchObject({ status: 'applied', resolution: { reason: 'skill_body_merged_into:skill-scan-owned' } });
+    const { userSkillsDir } = await import('../../../../src/main/paths');
+    expect(fs.readFileSync(path.join(userSkillsDir(UID), 'skill-scan-owned', 'SKILL.md'), 'utf8'))
+      .toContain('独有补充：先核对来源再交付');
     const { readSkillCognitionMetaForUser } = await import('../../../../src/main/features/skills');
     expect(readSkillCognitionMetaForUser(UID, 'skill-scan-zzz-copy').cognitionOwned).toBe(false);
     expect(readSkillCognitionMetaForUser(UID, 'skill-scan-owned').cognitionOwned).toBe(true);

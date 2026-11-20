@@ -82,6 +82,13 @@ export function buildCognitionWorkOrders(input: BuildCognitionWorkOrdersInput): 
     if (!first) { firstByDuplicate.set(entry.duplicateKey, entry); continue; }
     const order = orders.get(assetKey(entry.ref));
     if (!order) continue;
+    if (entry.ref.kind === 'skill') {
+      // 重复技能不做「只移出」：等语义研判把副本独有正文并入保留方后
+      // 再移出副本（提案在语义阶段生成，无模型则本轮无动作）。
+      order.reason = 'duplicate_skill_pending_merge';
+      order.evidence.structuralIssueKeys.push(`duplicate_skill:${first.ref.id}`);
+      continue;
+    }
     const action = entry.duplicateMode || 'archive_delete';
     const id = proposalId(input.userId, action, entry.ref, first.ref);
     const existing = previous.get(id);

@@ -17,6 +17,7 @@ import {
 import { readCognitionAssetSnapshot, readCognitionConversationSnapshot } from './snapshot';
 import { judgeCognitionAsset, extractKnowledgeFromConversation, selectSemanticCreateOrders, selectSemanticOrders } from './semantic';
 import type {
+  CognitionAssetRef,
   CognitionProposal,
   CognitionScanOptions,
   CognitionScanReceipt,
@@ -244,6 +245,14 @@ export async function runCognitionScan(
       const mergeTargets = assets.entries
         .filter((entry) => entry.ref.kind === 'ontology' && entry.ref.typeId)
         .map((entry) => entry.ref);
+      // 重复技能组：合并补丁写进保留方正文，副本在批准后移出认知。
+      const skillGroups = new Map<string, Array<{ ref: CognitionAssetRef; bodyText?: string }>>();
+      for (const entry of assets.entries) {
+        if (entry.ref.kind !== 'skill' || !entry.duplicateKey) continue;
+        const group = skillGroups.get(entry.duplicateKey) || [];
+        group.push({ ref: entry.ref, ...(entry.bodyText ? { bodyText: entry.bodyText } : {}) });
+        skillGroups.set(entry.duplicateKey, group);
+      }
       const selected = selectSemanticOrders(plan.workOrders, semanticLimit)
         .filter((order) => !order.asset || !semanticAssetsWithProposal.has(`${order.asset.kind}:${order.asset.id}`));
       let consecutiveFailures = 0;
@@ -261,6 +270,10 @@ export async function runCognitionScan(
               .filter((row): row is NonNullable<typeof row> => Boolean(row)),
             reviewEvidence: assets.reviews,
             mergeTargets,
+            ...(entry.ref.kind === 'skill' && entry.duplicateKey ? {
+              skillMergeTargets: (skillGroups.get(entry.duplicateKey) || [])
+                .filter((target) => target.ref.id !== entry.ref.id),
+            } : {}),
             existing: known,
             at: startedAt,
           }, options.runModel);

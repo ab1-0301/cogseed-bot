@@ -3208,7 +3208,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const scanDetail = (proposal: Awaited<ReturnType<typeof listOpenCognitionScanProposals>>[number]): string => {
       const target = proposal.target?.title || proposal.target?.id || '新内容';
       if (proposal.action === 'merge') {
-        return `合并：${target} → ${proposal.mergeInto?.title || proposal.mergeInto?.id || '未指定目标'}`;
+        const patchNote = proposal.skillPatch
+          ? `（正文补丁：「${short(proposal.skillPatch.find, 40)}」→「${short(proposal.skillPatch.replace, 60)}」）`
+          : '';
+        return `合并：${target} → ${proposal.mergeInto?.title || proposal.mergeInto?.id || '未指定目标'}${patchNote}`;
       }
       if (proposal.action === 'archive_delete') {
         return proposal.target?.kind === 'skill' ? `移出认知：${target}（技能包保留）` : `归档：${target}`;

@@ -84,6 +84,59 @@ export async function resolveCognitionScanProposal(
       });
       return applied;
     }
+    if (proposal.action === 'merge' && proposal.target?.kind === 'skill') {
+      if (!proposal.mergeInto || proposal.mergeInto.kind !== 'skill' || !proposal.skillPatch) {
+        throw proposalError('unsupported_target', 'skill merge approval requires a keeper skill and a body patch');
+      }
+      // 合并补丁写进保留方（skillPatch 在扫描时已按保留方正文校验过 find），
+      // 复用技能演进三道门与版本化晋升；晋升成功后再把副本移出认知。
+      const staged = await proposeSkillEvolution(userId, {
+        skillId: proposal.mergeInto.id,
+        rationale: proposal.summary,
+        patch: proposal.skillPatch,
+        evidenceRefs: [],
+      }, { ...(options.scan ? { scan: options.scan } : {}) });
+      if (staged.status !== 'staged') {
+        throw proposalError('skill_patch_rejected', staged.reasons.join(', ') || 'skill merge patch did not pass its gates');
+      }
+      const confirmed = await confirmSkillEvolution(userId, proposal.mergeInto.id, staged.proposalId, { userId }, {
+        rendererAcknowledgement: { acknowledgedAt: at },
+      });
+      if (!confirmed.confirmed) {
+        throw proposalError('skill_confirmation_failed', confirmed.reason || 'skill confirmation failed');
+      }
+      const promotion = await promoteConfirmedSkillEvolution(userId, proposal.mergeInto.id, staged.proposalId, {
+        acknowledgedAt: at,
+      }, {
+        ...(options.scan ? { scan: options.scan } : {}),
+        ...(options.evalModel ? { evalModel: options.evalModel } : {}),
+      });
+      if (!promotion.promoted) {
+        throw proposalError('skill_promotion_failed', promotion.reason || 'skill merge promotion failed');
+      }
+      const removed = await unmarkSkillCognitionForUser(userId, proposal.target.id);
+      if (!removed) {
+        throw proposalError('target_missing', 'merged duplicate skill is no longer a cognition asset');
+      }
+      const applied: CognitionProposal = {
+        ...proposal,
+        status: 'applied',
+        resolvedAt: at,
+        resolution: {
+          decision,
+          actor: options.actor || 'user',
+          at,
+          skillEvolutionProposalId: staged.proposalId,
+          ...(promotion.version ? { skillVersion: promotion.version } : {}),
+          reason: `skill_body_merged_into:${proposal.mergeInto.id}`,
+        },
+      };
+      await writeCognitionScanProposal(userId, applied);
+      log.info('cognition scan skills merged', {
+        userId, proposalId, keeper: proposal.mergeInto.id, removed: proposal.target.id, version: promotion.version,
+      });
+      return applied;
+    }
     if (proposal.action === 'merge') {
       if (!proposal.target || proposal.target.kind !== 'ontology' || !proposal.mergeInto || proposal.mergeInto.kind !== 'ontology') {
         throw proposalError('unsupported_target', 'merge approval requires two ontology targets');
