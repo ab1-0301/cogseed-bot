@@ -3254,6 +3254,13 @@ async function _enqueueBody(
       await setStatus(uid, cid, "idle");
     }
   }
+  // KSTAR 复盘的用户反应结算：对话型交付收口时复盘多为「未验证」，用户的
+  // 下一条消息是真实表态，结算一次即封口。只读复盘、改写结论，不阻塞发送。
+  if (params.fromActorId === USER_ID) {
+    void import("../kstar/review-reaction")
+      .then(({ settleReviewReactionsOnUserMessage }) => settleReviewReactionsOnUserMessage(uid, cid, text))
+      .catch(() => undefined);
+  }
 
   await seedReservedActors(uid, cid, undefined, params.isCurrent);
   const members = await readMembers(uid, cid);

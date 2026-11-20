@@ -159,6 +159,10 @@ export interface KstarSkillTarget {
 export interface KstarReviewRecord extends KstarJsonRecord {
   schemaVersion: 1;
   episodeId: string;
+  /** 会话 id（来自 episode.sessionId）；旧复盘缺省。用户下一条消息结算据此归位。 */
+  conversationId?: string;
+  /** outcome 为 unclear 的复盘等待用户下一条消息表态；结算后置 true。旧复盘缺省=不等待。 */
+  reactionSettled?: boolean;
   expectedResult?: string;
   actualResult?: string;
   deltaR: number | 'unknown';
