@@ -149,6 +149,15 @@ describe('KSTAR nightly evolution chain', () => {
     }));
   });
 
+  it('skips legacy ontology card evaluation when the scan owns it', async () => {
+    await seedKstarFormation();
+    const scan = vi.fn(async () => ({ ok: true }));
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    await nightly.runNightlyEvolution(UID, 'manual', { ...authorizedOptions(), runCognitionScan: scan });
+    expect(scan).toHaveBeenCalled();
+    expect(evaluatorMock.run).not.toHaveBeenCalled();
+  });
+
   it('merges conversation and inspection receipts into staged items and counts', async () => {
     const now = new Date().toISOString();
     await seedRequirement('gconv-nightly-extract', now);

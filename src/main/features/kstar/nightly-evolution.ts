@@ -36,6 +36,8 @@ import {
 } from './evolution-card';
 import { evaluateKstarEvolution, isEvolutionPending, isEvolutionAwaitingReviewConfirmation, reconcileEvolutionReceipts, type RunKstarEvolutionOptions } from './evolution-evaluate';
 import { backgroundModelHeldReason } from './review-inference';
+import { readKstarReview } from './review-service';
+import { reviewEvolutionTarget } from './review-target';
 import {
   conversationItem,
   type NightlyExtractionItem,
@@ -571,6 +573,23 @@ async function evaluateNightlyRequirement(userId: string, requirement: KstarRequ
   }
 }
 
+/** When the scan already owns ontology adjustments, only cards with a skill
+ * target still need the legacy nightly auto-evaluation. Cards with no readable
+ * review remain with the legacy path so a malformed record is not silently lost. */
+async function ontologyOnlyEvolutionCard(userId: string, requirementId: string): Promise<boolean> {
+  const card = await readEvolutionCard(userId, evolutionCardId(requirementId)).catch(() => null);
+  if (!card || !card.evidence.episodeIds.length) return false;
+  let sawOntology = false;
+  for (const episodeId of card.evidence.episodeIds) {
+    const review = await readKstarReview(userId, episodeId).catch(() => null);
+    if (!review) continue;
+    const target = reviewEvolutionTarget(review);
+    if (target === 'skill') return false;
+    if (target === 'ontology') sawOntology = true;
+  }
+  return sawOntology;
+}
+
 async function finalizeNightlyRun(
   userId: string,
   context: ActiveRun,
@@ -908,6 +927,19 @@ async function runNightlyEvolutionPass(
           currentRequirementId: requirement.id,
           currentTitle: boundedTitle(requirement.title || requirement.goalText),
         })).catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
+        if (cognitionScanOk && await ontologyOnlyEvolutionCard(userId, requirement.id)) {
+          record = { ...record, items: [...record.items, {
+            stage: 'evolution', requirementId: requirement.id, conversationId: requirement.conversationId,
+            title: boundedTitle(requirement.title || requirement.goalText), cardId: evolutionCardId(requirement.id),
+            outcome: 'no_change', reasons: ['cognition_scan_owns_ontology'], targets: [], at: new Date().toISOString(),
+          }] };
+          context.processed++;
+          done += 1;
+          await persistRecord();
+          await writeRuntime(userId, runtimeRecord(userId, context, { running: true, total: context.total, done, phase: 'evolution' }))
+            .catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
+          continue;
+        }
         const item: NightlyRunItem = {
           ...(await evaluateNightlyRequirement(userId, requirement, { ...options, signal: context.controller.signal,
             draftAllowance,
