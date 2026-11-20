@@ -129,6 +129,12 @@ export async function runCognitionScan(
       return receipt;
     }
 
+    try {
+      const { inspectTwoHomes } = await import('../two-homes-inspection');
+      await inspectTwoHomes(userId, { trigger: trigger === 'manual' ? 'manual' : 'nightly' });
+    } catch (error) {
+      log.warn('cognition scan inspection degraded', { userId, runId, error: (error as Error).message });
+    }
     const assets = await readCognitionAssetSnapshot(userId);
     const conversationLimit = Number.isSafeInteger(options.conversationLimit) && (options.conversationLimit as number) > 0
       ? options.conversationLimit as number : MAX_CONVERSATIONS;
