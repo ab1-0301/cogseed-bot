@@ -1,0 +1,164 @@
+/** Shared context contracts for the knowledge-agent and core-agent runners.
+ * These packets are projection views, never storage documents: the host owns
+ * scope filtering, version admission and receipt accounting. */
+
+export interface CognitionContextRequest {
+  query: string;
+  userId: string;
+  mode: CognitionContextMode;
+  sessionId?: string;
+  taskId?: string;
+  spaceId?: string | null;
+  dir?: string | null;
+  cid?: string | null;
+  agentId?: string | null;
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  attachmentPaths?: string[];
+  maxKbChunks?: number;
+  maxOntologyRecords?: number;
+  maxKstarAssets?: number;
+  tokenBudget?: number;
+  allowTools?: boolean;
+}
+
+export type CognitionContextMode = 'strict_kb' | 'kb_agent' | 'core_agent';
+
+export interface KBContextPacket {
+  query: string;
+  scope: {
+    userId: string;
+    spaceId?: string | null;
+    dir?: string | null;
+  };
+  chunks: Array<{
+    chunkId: string;
+    path: string;
+    chunkIndex: number;
+    title?: string | null;
+    text: string;
+    score: number;
+    citation: string;
+    source: 'library' | 'attachment';
+    scope: 'global' | 'space' | 'conversation';
+  }>;
+  noMaterial?: boolean;
+  reason?: 'no_material' | 'low_confidence';
+}
+
+export type OntologyContextRecordType =
+  | 'concept'
+  | 'definition'
+  | 'theorem'
+  | 'formula'
+  | 'method'
+  | 'mistake-rule'
+  | 'fact'
+  | 'rule'
+  | 'entity';
+
+export interface OntologyContextPacket {
+  query: string;
+  modules: Array<{
+    moduleId: string;
+    title: string;
+    version: number;
+    visibility: 'personal' | 'project' | 'workspace';
+  }>;
+  records: Array<{
+    recordId: string;
+    moduleId: string;
+    recordType: OntologyContextRecordType;
+    statement: string;
+    version: number;
+    citation: string;
+    confidence: number;
+  }>;
+  relations?: Array<{
+    fromRecordId: string;
+    relation: 'depends-on' | 'prerequisite' | 'applies-to' | 'conflicts-with';
+    toRecordId: string;
+  }>;
+  degradationReason?:
+    | 'ontology_empty'
+    | 'permission_filtered'
+    | 'query_error'
+    | 'disabled_by_mode';
+}
+
+export type KstarContextAssetType =
+  | 'method'
+  | 'skill'
+  | 'mistake-rule'
+  | 'checklist'
+  | 'forecast'
+  | 'fact'
+  | 'rule'
+  | 'cognition';
+
+export interface KstarContextPacket {
+  query: string;
+  applicableRules: Array<{
+    ruleId: string;
+    statement: string;
+    source: 'ontology' | 'kstar' | 'runtime';
+  }>;
+  applicableAssets: Array<{
+    assetId: string;
+    assetType: KstarContextAssetType;
+    title: string;
+    statement: string;
+    version: string;
+    citation: string;
+    confidence: number;
+    status: 'active' | 'candidate' | 'deprecated';
+    evidenceRefs: string[];
+  }>;
+  relatedPastTasks: Array<{
+    taskId: string;
+    summary: string;
+    outcome: 'success' | 'failure' | 'partial';
+    similarity: number;
+  }>;
+  forecasts: Array<{
+    forecastId: string;
+    risk: string;
+    recommendedAction: string;
+  }>;
+  evidenceRefs: string[];
+  degradationReason?:
+    | 'kstar_empty'
+    | 'permission_filtered'
+    | 'hooks_not_ready'
+    | 'seed_not_materialized'
+    | 'query_error'
+    | 'disabled_by_mode';
+}
+
+export interface UnifiedCognitionContextPacket {
+  traceId: string;
+  mode: CognitionContextMode;
+  query: string;
+  kb: KBContextPacket;
+  ontology: OntologyContextPacket;
+  kstar: KstarContextPacket;
+  citations: {
+    kb: string[];
+    ontology: string[];
+    kstar: string[];
+  };
+  receipts: {
+    readReceiptIds: string[];
+    injectionReceiptIds: string[];
+  };
+  degradation: {
+    kb?: string;
+    ontology?: string;
+    kstar?: string;
+  };
+  tokenBudget: {
+    kb: number;
+    ontology: number;
+    kstar: number;
+    total: number;
+  };
+}

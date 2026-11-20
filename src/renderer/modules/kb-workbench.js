@@ -5395,12 +5395,14 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
         _state.qaAttachments = [];
         _renderQaAttachments();
       }
-      const handle = window.cogseed.stream('kbqa.askStream', {
+      const useAgentMode = _kbQaMode === 'agent';
+      const handle = window.cogseed.stream(useAgentMode ? 'kbqa.agentStream' : 'kbqa.askStream', {
         question: q,
         space_id: _state.spaceId || null,
         // 问答检索范围跟随当前所在个人库目录（与 AI 解析/脑图一致）；整库视图时为 null。
         dir: _state.spaceId ? null : (_state.currentLib || null),
         k: 8,
+        ...(useAgentMode ? { mode: 'kb_agent', cid: null, max_kb_chunks: 8, max_ontology_records: 8, max_kstar_assets: 6 } : {}),
         attach_paths: attachPaths,
         // 脑图/测验这类产物消息没有 content，不能进模型多轮上下文
         history: _state.qaHistory.filter((m) => m.kind !== 'mindmap' && m.kind !== 'quiz').slice(0, -1),
@@ -5410,6 +5412,17 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
           : undefined,
       }, (ev) => {
         if (!ev) return;
+        if (ev.type === 'event' && ev.event?.stream === 'cognition_context' && useAgentMode) {
+          const data = ev.event.data || {};
+          const parts = [];
+          if (Number(data.kb_chunks) > 0) parts.push(`KB ${data.kb_chunks}`);
+          if (Number(data.ontology_records) > 0) parts.push(`本体 ${data.ontology_records}`);
+          if (Number(data.kstar_assets) > 0) parts.push(`KSTAR ${data.kstar_assets}`);
+          if (!parts.length) parts.push(_tr('kb.workbench.qa_context_empty', '统一上下文为空'));
+          const sysIcon = typeof window.uiIconHtml === 'function' ? window.uiIconHtml('sparkles', 'kb-qa-sysnote-icon') : '';
+          streamBody.insertAdjacentHTML('afterbegin', `<div class="kb-qa-sysnote">${sysIcon}<span>${_esc(`已读取 ${parts.join(' · ')}`)}</span></div>`);
+          box.scrollTop = box.scrollHeight;
+        }
         if (ev.type === 'delta' && ev.text) {
           text += ev.text;
           // 流式期间证据尚未下发：先走常规消解，final 会用 evidence 白名单重渲染一遍
@@ -5754,7 +5767,11 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
             <div class="kb-qa-degraded-note" id="kb-qa-degraded-note" data-wb-text="kb.workbench.qa_degraded" hidden></div>
             <div class="kb-qa-attach-strip" id="kb-qa-attach-strip" hidden></div>
             <div class="kb-qa-box">
-              <button type="button" class="kb-qa-model-chip" id="kb-qa-tools" data-wb-title="kb.workbench.qa_pick_model" title="">
+              <button type="button" class="kb-qa-model-chip kb-qa-mode-chip" id="kb-qa-mode" data-wb-title="kb.workbench.qa_mode_title" title="">
+                <span class="kb-qa-model-chip-ico">${_icon('sparkles', 'kb-qa-mode-ico')}</span>
+                <span class="kb-qa-model-chip-name" id="kb-qa-mode-name">${_esc(_tr('kb.workbench.qa_mode_strict', '严格模式'))}</span>
+              </button>
+                            <button type="button" class="kb-qa-model-chip" id="kb-qa-tools" data-wb-title="kb.workbench.qa_pick_model" title="">
                 ${_icon('brain-circuit', 'kb-qa-model-chip-ico')}
                 <span class="kb-qa-model-chip-name" id="kb-qa-model-name">${_esc(_tr('kb.workbench.qa_default_model', '默认模型'))}</span>
                 <span class="kb-qa-model-chip-caret">${_svg('chevron-down')}</span>
@@ -6346,6 +6363,8 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
     qaInputEl?.addEventListener('keyup', _syncSendState);
     _autoGrowQaInput(qaInputEl);
     _syncSendState();
+    _restoreQaModeSelection();
+    _bindQaModeChip();
     _restoreQaModelSelection();
     _renderQaModelChip();
     _refreshQaModelChipLabel();
@@ -6359,7 +6378,41 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
   // ── 问答模型配置：直接在已配置模型（设置里配好的 auth entries）中点选，
   //    无需在此填 key。选择记忆到 localStorage，重启后恢复。 ──
   const QA_MODEL_STORE_KEY = 'cogseed.kb-qa.model.entryId';
+  const QA_MODE_STORE_KEY = 'cogseed.kb-qa.mode';
   let _qaModelEntry = null; // { entryId, provider, providerLabel, model, modelName } | null（null = 默认模型）
+  let _kbQaMode = 'strict'; // { entryId, provider, providerLabel, model, modelName } | null（null = 默认模型）
+
+  function _restoreQaModeSelection() {
+    try { _kbQaMode = localStorage.getItem(QA_MODE_STORE_KEY) === 'agent' ? 'agent' : 'strict'; }
+    catch (_) { _kbQaMode = 'strict'; }
+    _renderQaModeChip();
+  }
+
+  function _renderQaModeChip() {
+    const nameEl = document.getElementById('kb-qa-mode-name');
+    if (!nameEl) return;
+    nameEl.textContent = _kbQaMode === 'agent'
+      ? _tr('kb.workbench.qa_mode_agent', '智能体模式')
+      : _tr('kb.workbench.qa_mode_strict', '严格模式');
+    const btn = document.getElementById('kb-qa-mode');
+    if (btn) btn.setAttribute('aria-pressed', _kbQaMode === 'agent' ? 'true' : 'false');
+  }
+
+  function _toggleQaMode() {
+    _kbQaMode = _kbQaMode === 'agent' ? 'strict' : 'agent';
+    try { localStorage.setItem(QA_MODE_STORE_KEY, _kbQaMode); } catch (_) {}
+    _renderQaModeChip();
+    if (typeof uiToast === 'function') {
+      uiToast(_kbQaMode === 'agent'
+        ? _tr('kb.workbench.qa_mode_agent_on', '已切换到知识库智能体模式')
+        : _tr('kb.workbench.qa_mode_strict_on', '已切换到严格资料模式'), { variant: 'success', timeoutMs: 2000 });
+    }
+  }
+
+  function _bindQaModeChip() {
+    const btn = document.getElementById('kb-qa-mode');
+    btn?.addEventListener('click', _toggleQaMode);
+  }
 
   function _restoreQaModelSelection() {
     try {

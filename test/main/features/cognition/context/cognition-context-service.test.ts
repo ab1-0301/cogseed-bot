@@ -1,0 +1,224 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('../../../../../src/main/model/core-agent/ask-materials', () => ({
+  askMaterials: vi.fn(),
+  formatEvidence: vi.fn(),
+}));
+
+vi.mock('../../../../../src/main/features/cognition/ontology/task-query', () => ({
+  runOntologyTaskQuery: vi.fn(),
+}));
+
+vi.mock('../../../../../src/main/features/recall/asset-service', () => ({
+  listAbilityAssets: vi.fn(),
+}));
+
+import { askMaterials } from '../../../../../src/main/model/core-agent/ask-materials';
+import { runOntologyTaskQuery } from '../../../../../src/main/features/cognition/ontology/task-query';
+import { listAbilityAssets } from '../../../../../src/main/features/recall/asset-service';
+import {
+  buildCognitionKBContext,
+  formatCognitionContextPrompt,
+  verifyCognitionAnswer,
+  KB_AGENT_TOOL_ALLOWLIST,
+  KB_AGENT_TOOL_DENYLIST,
+} from '../../../../../src/main/features/cognition/context/CognitionKBContextService';
+
+const askMaterialsMock = vi.mocked(askMaterials);
+const ontologyQueryMock = vi.mocked(runOntologyTaskQuery);
+const listAssetsMock = vi.mocked(listAbilityAssets);
+
+const KB_HIT = {
+  source: 'library' as const,
+  scope: 'global' as const,
+  path: 'calculus/ch3.pdf',
+  chunkIdx: 34,
+  title: '导数应用',
+  snippet: '闭区间最值需要比较驻点和端点',
+  score: 0.021,
+};
+
+const RULE_ROW = {
+  name: '闭区间最值方法',
+  requirement: '必须比较驻点和端点',
+  strength: 'required' as const,
+  match: 'matched' as const,
+  exception: '',
+  effect: { kind: 'note' as const },
+  module: { id: 'math', name: '高等数学' },
+  citation: '[[ontology:math/rule-1@2]]',
+  source: { recordId: 'rule-1', version: 2, label: 'rule', kind: 'user' as const },
+};
+
+function asset(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'asset-endpoint',
+    candidateId: 'candidate-1',
+    reviewDecisionId: 'review-1',
+    type: 'skill_method',
+    title: '闭区间最值步骤',
+    statement: '闭区间最值必须比较驻点和端点',
+    evidenceRefs: [{ kind: 'asset', id: 'task-1', taxonomyVersion: 2 }],
+    tags: ['导数'],
+    scope: 'global',
+    status: 'active',
+    lifecycleStatus: 'user_confirmed_unverified',
+    maturity: 'bud',
+    version: '3',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-02T00:00:00Z',
+    ...overrides,
+  } as any;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  askMaterialsMock.mockResolvedValue({
+    hasEvidence: true,
+    hits: [KB_HIT],
+    query: '闭区间最值',
+    summary: ['evidence ready'],
+  });
+  ontologyQueryMock.mockResolvedValue({
+    query: '闭区间最值',
+    at: '2026-11-20',
+    modules: [{ id: 'math', name: '高等数学', scope: { kind: 'personal' } }],
+    revision: 8,
+    records: {},
+    facts: [],
+    uncertainFacts: [],
+    rules: [RULE_ROW],
+    conflicts: [],
+    conflictsComplete: true,
+    searchTruncated: false,
+    truncated: { facts: 0, uncertainFacts: 0, rules: 0, modules: 0, records: 0 },
+    scopeExcluded: {
+      ownerOnly: { modules: 0, records: 0 },
+      otherScope: { modules: 0, records: 0 },
+    },
+    queryScope: 'task_topic_search_not_owner_inventory',
+    sourceCoverage: { complete: true },
+    useBoundary: 'test',
+    readRefs: [],
+  } as any);
+  listAssetsMock.mockResolvedValue([asset()]);
+});
+
+describe('CognitionKBContextService', () => {
+  it('keeps strict mode on the KB-only boundary', async () => {
+    const packet = await buildCognitionKBContext({
+      userId: 'u1',
+      query: '闭区间最值',
+      mode: 'strict_kb',
+      spaceId: null,
+      dir: 'calculus',
+    });
+    expect(packet.kb.chunks).toHaveLength(1);
+    expect(packet.kb.chunks[0].citation).toBe('calculus/ch3.pdf#chunk 34');
+    expect(packet.ontology.records).toHaveLength(0);
+    expect(packet.ontology.degradationReason).toBe('disabled_by_mode');
+    expect(packet.kstar.degradationReason).toBe('disabled_by_mode');
+    expect(ontologyQueryMock).not.toHaveBeenCalled();
+    expect(listAssetsMock).not.toHaveBeenCalled();
+  });
+
+  it('merges ontology and admitted KSTAR assets in agent mode', async () => {
+    const packet = await buildCognitionKBContext({
+      userId: 'u1',
+      query: '闭区间最值',
+      mode: 'kb_agent',
+      spaceId: 'space1',
+    });
+    expect(packet.ontology.records).toHaveLength(1);
+    expect(packet.ontology.records[0]).toMatchObject({
+      recordId: 'rule-1',
+      moduleId: 'math',
+      citation: '[[ontology:math/rule-1@2]]',
+    });
+    expect(packet.kstar.applicableAssets).toHaveLength(1);
+    expect(packet.kstar.applicableAssets[0]).toMatchObject({
+      assetId: 'asset-endpoint',
+      version: '3',
+      citation: 'kstar:asset-endpoint@3',
+      status: 'active',
+    });
+    expect(packet.citations.ontology).toContain('[[ontology:math/rule-1@2]]');
+    expect(packet.citations.kstar).toContain('kstar:asset-endpoint@3');
+    expect(formatCognitionContextPrompt(packet)).toContain('[[ontology:math/rule-1@2]]');
+  });
+
+  it('marks inferred KSTAR assets as candidates and reports an empty source', async () => {
+    listAssetsMock.mockResolvedValue([
+      asset({ id: 'asset-inferred', lifecycleStatus: 'automatically_extracted_unverified' }),
+    ]);
+    const packet = await buildCognitionKBContext({
+      userId: 'u1',
+      query: '导数 学习方法',
+      mode: 'kb_agent',
+    });
+    expect(packet.kstar.applicableAssets[0]?.status).toBe('candidate');
+    expect(formatCognitionContextPrompt(packet)).toContain('KSTAR/candidate');
+  });
+
+  it('degrades honestly when ontology and KSTAR have no usable rows', async () => {
+    ontologyQueryMock.mockResolvedValue({
+      query: 'x',
+      at: '2026-11-20',
+      modules: [],
+      revision: 1,
+      records: {},
+      facts: [],
+      uncertainFacts: [],
+      rules: [],
+      conflicts: [],
+      conflictsComplete: true,
+      searchTruncated: false,
+      truncated: { facts: 0, uncertainFacts: 0, rules: 0, modules: 0, records: 0 },
+      scopeExcluded: { ownerOnly: { modules: 0, records: 2 }, otherScope: { modules: 0, records: 0 } },
+      queryScope: 'task_topic_search_not_owner_inventory',
+      sourceCoverage: { complete: true },
+      useBoundary: 'test',
+      readRefs: [],
+    } as any);
+    listAssetsMock.mockResolvedValue([]);
+    const packet = await buildCognitionKBContext({
+      userId: 'u1',
+      query: 'x',
+      mode: 'kb_agent',
+    });
+    expect(packet.degradation).toMatchObject({
+      ontology: 'permission_filtered',
+      kstar: 'kstar_empty',
+    });
+  });
+
+  it('rejects hallucinated unified citations', async () => {
+    const packet = await buildCognitionKBContext({
+      userId: 'u1',
+      query: '闭区间最值',
+      mode: 'kb_agent',
+      spaceId: 'space1',
+    });
+    const bad = verifyCognitionAnswer(
+      '结论 [ontology:math/missing@9] 和 a.pdf#chunk 999。',
+      packet,
+    );
+    expect(bad.status).toBe('strip-citations');
+    expect(bad.hallucinatedCitations).toContain('a.pdf#chunk 999');
+    expect(bad.hallucinatedCitations).toContain('ontology:math/missing@9');
+    const good = verifyCognitionAnswer(
+      '结论 [ontology:math/rule-1@2] 和 calculus/ch3.pdf#chunk 34。',
+      packet,
+    );
+    expect(good.status).toBe('pass');
+  });
+
+  it('keeps the knowledge profile closed to high-risk tools', () => {
+    for (const tool of ['bash', 'write_file', 'edit_file', 'delete_file', 'call_connector_tool', 'p3394_send']) {
+      expect(KB_AGENT_TOOL_ALLOWLIST).not.toContain(tool);
+      expect(KB_AGENT_TOOL_DENYLIST).toContain(tool);
+    }
+    expect(KB_AGENT_TOOL_ALLOWLIST).toContain('kb_context');
+    expect(KB_AGENT_TOOL_ALLOWLIST).toContain('create_artifact');
+  });
+});

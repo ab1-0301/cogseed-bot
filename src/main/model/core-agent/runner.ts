@@ -77,6 +77,7 @@ import type { ShellApprovalInput, ShellApprovalDecision } from '../client';
 import { createOfficeTools } from './office-tools';
 import { officeCliAvailable } from '../../features/office/office_engine';
 import { createKbTools } from './kb-tools';
+import { createKbContextTool } from './cognition-context-tool';
 import { createTranscriptGlossaryTools } from './transcript-glossary-tools';
 import type { OntologyAnswerEvidenceBundle } from '../../features/recall/ontology-answer-validation';
 import { createCognitionEditTools } from './cognition-edit-tools';
@@ -1073,6 +1074,18 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(receptionMode ? { libraryOnly: true } : {}),
   }) : [];
 
+  // Unified KB + Ontology + KSTAR projection. Read-only and host-scoped; it
+  // records asset agent-read receipts when a real turn id is available.
+  const kbContextTools = uid && !params.disableTools && !receptionMode
+    ? [createKbContextTool({
+      userId: uid,
+      ...(params.spaceId ? { spaceId: params.spaceId } : {}),
+      ...(params.cid ? { cid: params.cid } : {}),
+      ...(params.turnId ? { turnId: params.turnId } : {}),
+      ...(agentId ? { agentId } : {}),
+    })]
+    : [];
+
   // 转写纠错词表工具（transcript_glossary_scan / apply / upsert / list）。
   // 会议工作流的一环：取到腾讯会议转写后先纠错，再生成纪要。
   // 纠错引擎在 features/transcript_* 里早已存在，此前只经 ipc/transcript.ts
@@ -1358,6 +1371,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...localTools,
     ...fileTools,
     ...kbTools,
+    ...kbContextTools,
     ...transcriptGlossaryTools,
     ...(uid && !params.disableTools && !receptionMode ? createCognitionCreateTools({ userId: uid, cid: params.cid, turnId: params.turnId,
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),

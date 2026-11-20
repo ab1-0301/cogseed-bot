@@ -192,6 +192,9 @@ export interface ChatOptions {
   disableTools?: boolean;
   /** Restrict tools to a read-only allowlist (anonymous worker helper use only). */
   toolAccess?: 'read-only';
+  /** Host-selected closed allowlist applied after read-only policy and before
+   * denylist. Unlike denylist, absent means "no extra allowlist narrowing". */
+  toolAllowlist?: readonly string[];
   /**
    * Run this call on an in-memory session that never writes a session file
    * (no `<sessionId>.jsonl` / `.context.json` under cloud/sessions). Used by
