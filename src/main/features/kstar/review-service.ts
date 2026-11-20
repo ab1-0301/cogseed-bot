@@ -297,6 +297,98 @@ export function isKstarReviewDraftEligible(review: KstarReviewRecord): boolean {
     && typeof review.lesson === 'string' && review.lesson.trim().length > 0;
 }
 
+export type KstarReviewSettlementAction = 'pending' | 'confirm' | 'skip';
+
+export interface KstarReviewSettlement {
+  action: KstarReviewSettlementAction;
+  fields?: Pick<KstarReviewRecord, 'reviewState' | 'reviewStatus' | 'needsConfirmation' | 'inferenceMethod'>
+    & Partial<Pick<KstarReviewRecord, 'confirmedAt' | 'deltaR' | 'deltaA' | 'outcome' | 'attribution' | 'confidence'>>;
+}
+
+function skippedReviewFields(): NonNullable<KstarReviewSettlement['fields']> {
+  return {
+    reviewState: 'unknown',
+    reviewStatus: 'skipped',
+    needsConfirmation: false,
+    inferenceMethod: 'auto',
+    deltaR: 'unknown',
+    deltaA: 'unknown',
+    outcome: 'unclear',
+    attribution: 'unclear',
+    confidence: 0,
+  };
+}
+
+/** 系统结案策略：只有「明确要求用户裁定」的复盘才留在 pending。
+ *  有可用证据的自动确认，判不出的自动跳过；两者都不阻塞下游。 */
+export function decideReviewSettlement(
+  review: Pick<KstarReviewRecord, 'needsConfirmation' | 'outcome' | 'deltaR' | 'deltaA' | 'confidence'>,
+): KstarReviewSettlement {
+  if (review.needsConfirmation === true) return { action: 'pending' };
+  const usable = review.outcome !== 'unclear'
+    && review.confidence >= 0.5
+    && (review.deltaR !== 'unknown' || review.deltaA !== 'unknown');
+  if (usable) {
+    return {
+      action: 'confirm',
+      fields: {
+        reviewState: 'confirmed',
+        reviewStatus: 'confirmed',
+        needsConfirmation: false,
+        inferenceMethod: 'auto',
+        confirmedAt: nowIso(),
+      },
+    };
+  }
+  return { action: 'skip', fields: skippedReviewFields() };
+}
+
+/** 落系统终态；pending 原样返回，不产生第二次写入。 */
+export async function settleKstarReviewForSystem(
+  userId: string,
+  review: KstarReviewRecord,
+): Promise<{ review: KstarReviewRecord; action: KstarReviewSettlementAction }> {
+  const settlement = decideReviewSettlement(review);
+  if (settlement.action === 'pending' || !settlement.fields) return { review, action: 'pending' };
+  const settled = await saveKstarReviewRecord(userId, { ...review, ...settlement.fields });
+  return { review: settled, action: settlement.action };
+}
+
+/** 结果卡长期无人回答时自动作废，避免整条演进链被一张卡永久阻塞。 */
+export async function expireStaleReviewConfirmations(
+  userId: string,
+  cutoffIso: string,
+  limit = 100,
+): Promise<number> {
+  const cutoff = Date.parse(cutoffIso);
+  const records = await listKstarJsonRecords(userId, 'reviews');
+  let expired = 0;
+  for (const raw of records) {
+    if (expired >= limit) break;
+    const episodeId = typeof raw.episodeId === 'string'
+      ? raw.episodeId
+      : typeof raw.id === 'string' && raw.id.startsWith('ksr-') ? raw.id.slice(4) : '';
+    if (!episodeId) continue;
+    let review: KstarReviewRecord | null = null;
+    try {
+      review = await readKstarReview(userId, episodeId);
+    } catch {
+      continue;
+    }
+    if (!review || review.needsConfirmation !== true) continue;
+    if (Date.parse(review.updatedAt || review.createdAt) >= cutoff) continue;
+    try {
+      await saveKstarReviewRecord(userId, { ...review, ...skippedReviewFields() });
+      expired += 1;
+    } catch (error) {
+      log.warn('kstar stale review confirmation expiry failed', {
+        userId, episodeId, error: (error as Error).message,
+      });
+    }
+  }
+  return expired;
+}
+
 export async function readKstarReview(userId: string, episodeId: string): Promise<KstarReviewRecord | null> {
   const raw = await readKstarJsonRecord(userId, 'reviews', `ksr-${episodeId}`);
   if (!raw) return null;

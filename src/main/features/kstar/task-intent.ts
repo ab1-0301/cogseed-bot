@@ -1,18 +1,10 @@
 import { createLogger } from '../../logger';
 
 /**
- * task-intent.ts — host-side task-intent detection (layer 1 of routing
- * uplift). The Commander is the router (Commander-centric), but the host
- * must not rely on the user phrasing requests as "formal tasks": ordinary
- * user wording like "审查一下 X" must still surface a routing hint.
- *
- * This is DETERMINISTIC and advisory only: detection never writes KStar
- * state and never blocks anything. It detects task-shaped user messages
- * (goal + deliverable/action signal, not greeting/thanks/status/trivia) so
- * the host can nudge the Commander to consider KStar tracking instead of
- * silently skipping it (the observed default). The one deterministic write
- * is closeOpenTaskFromClosingIntent: the user's own closing words are the
- * acceptance evidence, executed through the unified control entry.
+ * task-intent.ts — deterministic task-shape detection used by the skip
+ * audit (是否"任务形"消息但整轮没进 KSTAR 环的审计标记). Detection is
+ * advisory only and never writes KStar state, never blocks anything, and
+ * never routes a turn: the Commander decides result routing on its own.
  */
 
 const log = createLogger('kstar.task-intent');
@@ -50,15 +42,6 @@ function hasTaskSignal(text: string): boolean {
   return TASK_SIGNALS.some((pattern) => pattern.test(text)) || RESEARCH_SIGNALS.some((pattern) => pattern.test(text));
 }
 
-/** Closing intent: the user says the open task is DONE. Deterministic and
- *  checked BEFORE the trivial filter so "完成/搞定/结束" closes the open
- *  task via the finish path (requirement precipitation runs) instead of
- *  being treated as a new task or ignored as small talk. */
-const CLOSING_PATTERNS = [
-  /^(完成|搞定|结束|完结|收工|完工|做完|干完|办完|就这样|可以了|好了|行吧)(了|啦|吧|！|!|。|~|～|,|，|\.)*$/i,
-  /^(done|finished|finish|complete|completed|that'?s (it|all)|all done|wrap (it )?up|we'?re done)[!。.]*$/i,
-];
-
 const MIN_TASK_TEXT = 12;
 
 export interface TaskIntentResult {
@@ -68,19 +51,10 @@ export interface TaskIntentResult {
   reason?: string;
 }
 
-/** True when the message expresses that the current task is finished. */
-export function isClosingIntent(text: string | undefined): boolean {
-  const trimmed = String(text || '').replace(/\s+/g, ' ').trim();
-  if (!trimmed) return false;
-  return CLOSING_PATTERNS.some((pattern) => pattern.test(trimmed));
-}
-
 /** Fast deterministic filter: is this message OBVIOUSLY trivial (greeting,
- *  politeness, pure confirmation, status query, punctuation/emoji)? Only
- *  these are filtered without a model call — everything else goes to the
- *  model judgement so boundary task-shaped requests are never missed.
- *  The predicate itself writes nothing; the caller records the decision (and
- *  only once the conversation already has KStar state). */
+ *  politeness, pure confirmation, status query, punctuation/emoji)? Used by
+ *  task-shape detection and the skip audit so both agree on what counts as
+ *  trivia; it never routes a turn and never writes KStar state. */
 export function isObviouslyTrivial(text: string | undefined): boolean {
   const trimmed = String(text || '').replace(/\s+/g, ' ').trim();
   if (!trimmed) return true;
@@ -93,143 +67,10 @@ export function isObviouslyTrivial(text: string | undefined): boolean {
   return !hasTaskSignal(trimmed);
 }
 
-/** Closed set of yes/no acknowledgements. Trailing particles (了/吧/呀) and
- *  punctuation are stripped before lookup, so "不用了" and "都要吧" match. */
-const ANSWER_CONFIRMATIONS = new Set([
-  '是', '是的', '是了', '对', '对的', '好', '好的', '行', '行的', '可以', '没问题', '没错',
-  '要', '需要', '不用', '不要', '不需要', '都要', '都可以', '都行', '全要', '全都要',
-  '同意', '赞成', '支持',
-  'ok', 'okay', '嗯',
-]);
-
-/** Pure ordinal/number selection: "1", "1234", "第一"、"第三个"、
- *  "第一个和第三个"、"前两个"、"1234都需要"、"第一个就行".
- *  Grammar-only on purpose: any real word ("把这个整成 PDF") breaks it. */
-const ANSWER_SELECTION =
-  /^(前|后|第)?[0-9一二三四五六七八九十两]+(个)?([和及与、,，+\/](前|后|第)?[0-9一二三四五六七八九十两]+(个)?)*([都全](要|需要)?)?(就行|可以|吧|了)?$/;
-
-/** Selection by label: "方案一"、"选项2". Narrow on purpose — the label must
- *  be the whole message, so "方案一有问题" is not matched. */
-const ANSWER_SELECTION_BY_LABEL = /^(方案|选项)[0-9一二三四五六七八九十两]+$/;
-
-/**
- * Answer-like confirmations: short selections ("1"、"第一个和第三个") and
- * yes/no acknowledgements ("是的"、"需要"、"不用") that answer a question the
- * assistant just asked.
- *
- * Why this is its own gate rather than part of TRIVIAL_PATTERNS: these are
- * not small talk, they are substantive answers inside an ongoing
- * interaction. But they are equally not tasks, and they carry no signal that
- * could start or switch one — so routing them through the model costs a full
- * round trip (660–820ms measured) to reach the conclusion the message shape
- * already implies: no task write.
- *
- * Measured on 242 real user messages: the two earlier gates cover 21 of them
- * (closing intent 2, obviously trivial 19), this gate newly covers 16 (6.6%),
- * and 205 (84.7%) still reach the model. The two `TRIVIAL_PATTERNS` entries
- * above match the *bare* forms ("是"、"对"、"好的"), so the particle-bearing
- * forms users actually type ("是的"、"不用了"、"都要吧") fall through — that gap
- * is what this gate closes. All 16 matches on the corpus were real
- * confirmations; none was a task.
- *
- * SAFETY: this gate only ever SUPPRESSES work — the caller writes no KStar
- * task/requirement state, so an open task stays open and still gets its
- * projection injected (that path reads the lifecycle independently). A wrongly
- * matched message is therefore answered normally, it is just not routed. That
- * is the cheap failure direction.
- */
-export function isAnswerLikeConfirmation(text: string | undefined): boolean {
-  const raw = String(text || '').replace(/\s+/g, ' ').trim();
-  if (!raw) return false;
-  const trimmed = raw.replace(/[。！!？?,.，、;；:：~～]+$/u, '').replace(/[了吧呀呢]$/u, '').trim();
-  if (!trimmed || trimmed.length > 12) return false;
-  if (ANSWER_CONFIRMATIONS.has(trimmed.toLowerCase())) return true;
-  return ANSWER_SELECTION.test(trimmed) || ANSWER_SELECTION_BY_LABEL.test(trimmed);
-}
-
-/** Detect whether a user message is a task-shaped request. Kept for
- *  compatibility: the host routing line now uses isObviouslyTrivial +
- *  the model judgement; this keyword-based detector remains as a fast
- *  pre-check helper (and for tests / non-model contexts).
- *
- *  It shares `isObviouslyTrivial` rather than re-testing TRIVIAL_PATTERNS:
- *  the two must agree on what counts as trivia, or the hint line would call a
- *  message task-shaped while the gate filtered it as a greeting. */
 export function detectTaskIntent(text: string | undefined): TaskIntentResult {
   const trimmed = String(text || '').replace(/\s+/g, ' ').trim();
   if (isObviouslyTrivial(trimmed)) return { isTask: false };
   if (!hasTaskSignal(trimmed)) return { isTask: false };
   if (trimmed.length < MIN_TASK_TEXT) return { isTask: false };
   return { isTask: true, reason: 'task signal detected' };
-}
-
-/** Render the routing note appended to the Commander system prompt.
- *  Advisory only: routing is the Commander's own decision, made by the
- *  result this turn must deliver — it reasons the message in its thinking
- *  and acts via the kstar_task tool. The note marks messages that may
- *  need a verifiable result so the decision is made consciously, never as
- *  a mandate. */
-export function taskIntentHint(text: string | undefined): string {
-  try {
-    const detected = detectTaskIntent(text);
-    if (!detected.isTask) return '';
-    return [
-      '',
-      '## Host routing note',
-      'This message may require a verifiable/persistent result (reading files or documents to analyze counts). If this turn will deliver such a result, open the KSTAR loop with the kstar_task tool BEFORE the first tool call (or finish the open one); a transient answer stays direct — the decision is yours, not the host\'s.',
-      '',
-    ].join('\n');
-  } catch (error) {
-    log.warn('task intent hint degraded', { error: (error as Error).message });
-    return '';
-  }
-}
-
-/** Closed continuation grammar: only an explicit reference to the current task.
- * The caller must also verify an open requirement. Any additional/new goal
- * stays on model routing, including quoted examples and mixed requests. */
-export function isExplicitTaskContinuation(text: string | undefined): boolean {
-  const value = String(text || '').trim();
-  return /^(?:请)?(?:继续|接着)(?:处理|修复|完成|执行)?(?:当前|这个|上面的?)任务[。.!！]?$/u.test(value)
-    || /^continue (?:the )?current task[.!]?$/i.test(value);
-}
-
-/** 确定性收尾：用户自己的结束语就是验收依据（R04 验收由用户定），原文带
- *  消息 id 记入 acceptanceEvidence，走统一 finish 入口；无开放任务则无操作。 */
-export async function closeOpenTaskFromClosingIntent(
-  uid: string,
-  cid: string,
-  messageText: string | undefined,
-  sourceMessageId: string | undefined,
-  workspaceId?: string,
-): Promise<void> {
-  const { readKstarTaskLifecycle } = await import('./lifecycle-adapter');
-  const lifecycle = await readKstarTaskLifecycle(uid, cid);
-  const openRequirement = lifecycle.requirement && lifecycle.requirement.status === 'open'
-    ? lifecycle.requirement
-    : undefined;
-  if (!openRequirement) return;
-  const { executeKstarControl } = await import('./control-service');
-  const excerpt = String(messageText || '').replace(/\s+/g, ' ').trim().slice(0, 500);
-  await executeKstarControl(
-    {
-      userId: uid,
-      conversationId: cid,
-      ...(sourceMessageId ? { sourceMessageId } : {}),
-      ...(workspaceId ? { workspaceId } : {}),
-      allowedToolNames: new Set(['kstar_control']),
-    },
-    {
-      operation: 'finish',
-      idempotencyKey: `host-close-${cid}-${sourceMessageId || Date.now()}`,
-      result: {
-        finalStatus: 'completed',
-        finalText: String(messageText || '').slice(0, 4_000),
-        producedFiles: [],
-        acceptanceEvidence: [`用户收尾消息${sourceMessageId ? `（${sourceMessageId}）` : ''}：${excerpt}`],
-        closeReason: 'user_complete',
-      },
-    },
-  );
-  log.info('kstar closing intent closed open task', { requirementId: openRequirement.id });
 }

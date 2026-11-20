@@ -3,8 +3,7 @@
  *
  * 任务分量判定属于主回复：模型在自己的思考里决定「轻量问答 / 新任务 /
  * 延续当前任务」，需要开/关任务时调用本工具，宿主经 executeKstarControl
- * 执行（代码闸全保留），结果作为工具回执进入同一回合的上下文。确定性
- * 零成本过滤（问候/结束语/确认句/显式延续）仍在回合前由宿主处理。
+ * 执行（代码闸全保留），结果作为工具回执进入同一回合的上下文。
  */
 import type { AgentTool, ToolResult } from '#core-agent';
 import { executeKstarControl } from '../kstar/control-service';
@@ -346,12 +345,6 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           const goal = String(raw?.goal || '').replace(/\s+/g, ' ').trim().slice(0, 4_000);
           if (!goal) {
             return { content: '[E_KSTAR_TASK_INVALID] "open" requires a one-line goal.', isError: true };
-          }
-          if (decisionsForMessage.some((decision) => decision.kind === 'closing_intent')) {
-            return {
-              content: '[E_KSTAR_TASK_REJECTED] The user message was a closing intent; it must not open a new tracked task.',
-              isError: true,
-            };
           }
           const alreadyOpened = decisionsForMessage.some((decision) => decision.kind === 'model_tool_open');
           if (!alreadyOpened) {

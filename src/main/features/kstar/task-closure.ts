@@ -19,7 +19,7 @@ import {
 } from './episode-store';
 import { buildGroupKstarEpisode, buildRuntimeKstarEpisode, type GroupKstarEpisodeInput, type GroupKstarMessageInput, type RuntimeKstarEpisodeInput } from './episode-builder';
 import { proposeKstarCandidates } from './extraction-service';
-import { createInitialKstarReview, isKstarReviewEvolutionReady, readKstarReview, saveKstarReview, saveKstarReviewRecord } from './review-service';
+import { createInitialKstarReview, isKstarReviewEvolutionReady, readKstarReview, saveKstarReview, saveKstarReviewRecord, settleKstarReviewForSystem } from './review-service';
 import { inferKstarReview, type KstarReviewInferenceOptions, type KstarReviewInferenceResult } from './review-inference';
 import { postKstarReviewCard } from './review-card';
 import { recordKstarImprovementOutcome } from './improvement-outcome';
@@ -264,6 +264,7 @@ async function finishClosure(
         ? { ...options.forecast, knowledgeDeclarations: derivedForecast.knowledgeDeclarations }
         : options.forecast ?? derivedForecast;
       const inferred = await inferReview(userId, episode, {
+        allowProvisionalEvidenceFallback: true,
         ...(forecast ? { forecast } : {}),
         ...(options.forecastStatus ? { forecastStatus: options.forecastStatus } : {}),
         ...(options.messages?.length ? { messages: options.messages } : {}),
@@ -286,6 +287,26 @@ async function finishClosure(
         ...(Object.keys(taskSkillVersionPins).length ? { skillVersionPins: taskSkillVersionPins } : {}),
         ...(skillUsage ? { skillUsage } : {}),
       });
+      const settlement = await settleKstarReviewForSystem(userId, review);
+      review = settlement.review;
+      // 自动结案是可用的完成证据；只有这一支能触发需求收口，跳过的复盘不走
+      // 用户反馈口径（R04：不伪造用户判定）。
+      if (settlement.action === 'confirm' && episode.requirementId) {
+        try {
+          const { closeKstarRequirement } = await import('./requirement-closure');
+          await closeKstarRequirement(userId, {
+            requirementId: episode.requirementId,
+            settledReview: review,
+          });
+        } catch (error) {
+          log.warn('kstar auto requirement closure degraded', {
+            userId,
+            episodeId: episode.id,
+            requirementId: episode.requirementId,
+            error: (error as Error).message,
+          });
+        }
+      }
     } catch {
       await recordKstarFailure(userId, {
         stage: 'review_inference', errorCode: 'review_inference_failed',
@@ -297,6 +318,7 @@ async function finishClosure(
         ...(Object.keys(taskSkillVersionPins).length ? { skillVersionPins: taskSkillVersionPins } : {}),
         ...(skillUsage ? { skillUsage } : {}),
       });
+      review = (await settleKstarReviewForSystem(userId, review)).review;
     }
   }
   return reconcileKstarExtraction(userId, episode, review);
@@ -1313,6 +1335,18 @@ export async function runAutoClose(
           closeReason: 'auto_close_quiet',
         },
       }).catch(() => undefined);
+      // 静默收口没有后续模型回合，回合结束时的 drain 不会发生：必须当场补
+      // drain 把需求/任务落终局并清会话状态，否则任务永远停在 closing。
+      try {
+        const { drainKstarTaskState } = await import('./task-aggregate');
+        await drainKstarTaskState(userId, conversationId);
+      } catch (error) {
+        log.warn('kstar auto-close drain degraded', {
+          userId,
+          conversationId,
+          error: (error as Error).message,
+        });
+      }
       clearAutoCloseTimer(autoCloseKey(userId, conversationId));
       return { ok: true };
     }

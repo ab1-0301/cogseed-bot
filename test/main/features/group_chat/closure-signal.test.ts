@@ -67,23 +67,13 @@ describe('kstar_task supersede (user moved to a new request)', () => {
     )).toBe(true);
   });
 
-  it('finish without an open task reports already closed, and a closing-intent message never opens', async () => {
+  it('finish without an open task reports already closed', async () => {
     const { buildKstarTaskTool } = await import('../../../../src/main/features/group_chat/kstar-task-tool');
-    const store = await import('../../../../src/main/features/kstar/requirement-store');
     const tool = buildKstarTaskTool({ uid: 'closure-user', cid: 'cid-fresh', actorId: 'commander', turnId: 'closure-turn', sourceMessageId: 'm1' });
 
     const finish = await tool.execute({ action: 'finish', reason: '完成' });
 expect((finish as { isError?: boolean }).isError).toBe(false);
     expect(JSON.parse(finish.content)).toMatchObject({ already_closed: true });
     expect(String((finish as { content: string }).content)).toContain('No open tracked task');
-
-    // 结束语消息已被确定性层记为 closing_intent：工具必须拒绝从中开新任务。
-    await store.recordKstarRoutingDecision('closure-user', 'cid-fresh', {
-      at: new Date().toISOString(), kind: 'closing_intent', isTask: true,
-      continuation: true, reason: 'closing intent', sourceMessageId: 'm1',
-    });
-    const open = await tool.execute({ action: 'open', goal: '新任务' });
-    expect((open as { isError?: boolean }).isError).toBe(true);
-    expect(String((open as { content: string }).content)).toContain('closing intent');
   });
 });

@@ -8,6 +8,7 @@ import { createLogger } from '../../logger';
 import { readRecallCaptureSettings } from '../recall/capture-settings';
 import { resolveRecallCaptureModelCandidates } from '../recall/capture-model-selection';
 import { runRecallCaptureModel } from '../recall/capture-model-routing';
+import { scanSkillDir, scanVerdictBlocksInstall } from '../security/sentry-adapter';
 import { runNightlyExtractionStage } from './nightly-extraction';
 import type { NightlyEvolutionOptions } from './nightly-evolution';
 
@@ -23,22 +24,34 @@ export async function createNightlyRunOptions(userId: string): Promise<NightlyEv
       return [];
     });
   if (!modelCandidates.length) return {};
+  const runModel = async (input: { systemPrompt: string; message: string }) => {
+    const { result } = await runRecallCaptureModel(userId, {
+      sessionId: `kstar-evolution-${Date.now()}`,
+      budget: { jobId: EVOLUTION_BUDGET_JOB, stage: 'evolution' },
+      systemPrompt: input.systemPrompt,
+      message: input.message,
+      modelCandidates,
+      shouldContinue: async () => (await readRecallCaptureSettings(userId)).enabled,
+    });
+    if (result.meta.aborted) throw new Error('kstar evolution model cancelled');
+    if (result.meta.error) throw new Error(result.meta.error.message || 'kstar evolution model failed');
+    const text = String(result.text || '').trim();
+    if (!text) throw new Error('kstar evolution model returned empty output');
+    return text;
+  };
   return {
     runExtraction: runNightlyExtractionStage,
-    runModel: async (input) => {
-      const { result } = await runRecallCaptureModel(userId, {
-        sessionId: `kstar-evolution-${Date.now()}`,
-        budget: { jobId: EVOLUTION_BUDGET_JOB, stage: 'evolution' },
-        systemPrompt: input.systemPrompt,
-        message: input.message,
-        modelCandidates,
-        shouldContinue: async () => (await readRecallCaptureSettings(userId)).enabled,
-      });
-      if (result.meta.aborted) throw new Error('kstar evolution model cancelled');
-      if (result.meta.error) throw new Error(result.meta.error.message || 'kstar evolution model failed');
-      const text = String(result.text || '').trim();
-      if (!text) throw new Error('kstar evolution model returned empty output');
-      return text;
+    runModel,
+    evalModel: runModel,
+    modelCandidates,
+    scan: async (dir: string) => {
+      try {
+        const result = await scanSkillDir(dir, 'community');
+        const blocked = scanVerdictBlocksInstall(result.outcome);
+        return { blocked, ...(blocked ? { detail: 'security_scan_blocked' } : {}) };
+      } catch (error) {
+        return { blocked: true, detail: `security_scan_failed:${(error as Error).message}` };
+      }
     },
   };
 }

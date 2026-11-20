@@ -65,6 +65,8 @@ export interface SkillEvolutionOptions {
   modelCandidates?: readonly { provider: string; model: string }[];
   /** Task-time evolution commits immediately; nightly drafts stay manual. */
   approvalMode?: 'auto' | 'manual';
+  /** 只读效果证据（资产版本使用与结果计数），只作模型输入与卡片留痕。 */
+  effectEvidence?: string;
 }
 
 interface RegressionBinding {
@@ -293,6 +295,8 @@ export async function evolveSkillsFromReview(
         ...(actual?.promoted ? { promotedVersion: actual.version, promotedRevisionId: actual.revisionId } : {}),
         status: proposal.status === 'rolled_back' ? 'rolled_back' : actual?.promoted ? 'applied' : 'awaiting_confirmation',
         ...(autoFailure && !actual?.promoted ? { failureCode: autoFailure } : {}),
+        ...(proposal.watchUntil ? { watchUntil: proposal.watchUntil } : {}),
+        ...(proposal.regression ? { regression: proposal.regression } : {}),
       });
       if (!actual?.promoted) reasons.push(autoFailure || 'explicit_user_confirmation_required');
     } catch (error) {

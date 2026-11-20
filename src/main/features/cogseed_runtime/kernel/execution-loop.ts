@@ -1289,25 +1289,6 @@ export async function* runRuntimeExecutionLoop(
       cursor += 1;
     }
 
-    // 判断 6：每轮工具执行后与行动前冻结的预期做一次逐步比对（异步落账，
-    // 学习信号失败不影响回合；无预测快照时 deltaA 记 unknown，不伪造 0）。
-    if (toolCalls.length) {
-      void (async () => {
-        try {
-          const { appendStepComparison } = await import('../../kstar/step-comparison');
-          await appendStepComparison(request.userId, {
-            runId: request.runtimeSessionId,
-            requestId: request.requestId,
-            ...(request.traceId ? { traceId: request.traceId } : {}),
-            round,
-            actualTools: toolCalls.map((call) => ({ name: call.name, status: roundToolStatus.get(call.id) || 'unknown' })),
-          });
-        } catch {
-          // 学习信号不得破坏回合。
-        }
-      })();
-    }
-
     if (budgetNote || (toolCallBudget !== undefined && executedToolCalls >= toolCallBudget)) {
       wrappingUp = true;
       await controlRecord('budget', RUNTIME_CONTROL_TEXT.budget);

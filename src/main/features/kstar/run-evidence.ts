@@ -29,6 +29,7 @@ import {
   type ValidationRecord,
 } from '../recall/validation-service';
 import { readKstarEpisode } from './episode-store';
+import { episodeReceiptRunIds } from './reuse-turn-ids';
 import { listRecallUsage } from '../recall/usage-service';
 import {
   readKstarRequirement,
@@ -107,14 +108,6 @@ function uniqueById<T extends { id: string }>(records: T[]): T[] {
     if (!byRecordId.has(record.id)) byRecordId.set(record.id, record);
   }
   return [...byRecordId.values()];
-}
-
-function receiptRunIds(episode: KstarEpisodeRecord): string[] {
-  return episode.reuseTurnIds !== undefined
-    ? episode.reuseTurnIds
-    : episode.taskRunId
-      ? [episode.taskRunId]
-      : [];
 }
 
 function assetVersionKey(assetId: string, assetVersion: string): string {
@@ -236,7 +229,7 @@ export async function readKstarRunEvidence(
 
   const episodesByReceiptRunId = new Map<string, KstarEpisodeRecord[]>();
   for (const episode of episodes) {
-    for (const runId of receiptRunIds(episode)) {
+    for (const runId of episodeReceiptRunIds(episode)) {
       const current = episodesByReceiptRunId.get(runId) || [];
       current.push(episode);
       episodesByReceiptRunId.set(runId, current);

@@ -258,6 +258,10 @@ let kstarClosureStoppers: KstarClosureStoppers = [];
 async function startKstarClosureOrchestrators(): Promise<KstarClosureStoppers> {
   try {
     const { startAutoCloseRecovery, startGroupKstarClosure } = await import('./features/kstar/task-closure');
+    // 启动对账：修复历史上"收口已提交、终局 drain 未跑"的任务悬账（幂等）。
+    void import('./features/kstar/task-aggregate')
+      .then((m) => m.reconcileKstarClosingTasks())
+      .catch((error) => log.warn('kstar ledger reconcile unavailable', { error: (error as Error).message }));
     return [startGroupKstarClosure(), startAutoCloseRecovery()];
   } catch (error) {
     log.warn('kstar closure orchestrators unavailable', { error: (error as Error).message });

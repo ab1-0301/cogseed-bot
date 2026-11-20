@@ -49,6 +49,23 @@ export type KstarEvolutionTargetStatus =
   | 'failed'
   | 'rolled_back';
 
+export type KstarOntologyObservationStatus = 'watching' | 'healthy' | 'rolled_back' | 'rollback_blocked';
+
+/** Applied-change watch record: the system verifies effects and undoes the
+ *  original forward command when confirmed outcomes turn worse. */
+export interface KstarEvolutionOntologyObservation {
+  status: KstarOntologyObservationStatus;
+  since: string;
+  until: string;
+  commandId: string;
+  recordIds: string[];
+  recordVersions: Record<string, number>;
+  baselineRevision: number;
+  appliedRevision?: number;
+  checkedAt?: string;
+  failureCode?: string;
+}
+
 export interface KstarEvolutionOntologyTarget {
   kind: 'ontology';
   candidateId: string;
@@ -62,6 +79,7 @@ export interface KstarEvolutionOntologyTarget {
   failureCode?: string;
   /** 校验失败的具体字段/原因；旧卡片缺省。 */
   failureDetails?: Array<{ code: string; message?: string }>;
+  observation?: KstarEvolutionOntologyObservation;
 }
 
 export interface KstarEvolutionSkillTarget {
@@ -76,6 +94,8 @@ export interface KstarEvolutionSkillTarget {
   promotedRevisionId?: string;
   status: KstarEvolutionTargetStatus;
   failureCode?: string;
+  watchUntil?: string;
+  regression?: 'watching' | 'healthy' | 'rolled_back';
 }
 
 export type KstarEvolutionTarget = KstarEvolutionOntologyTarget | KstarEvolutionSkillTarget;
@@ -112,6 +132,8 @@ export interface KstarEvolutionCardRecord extends KstarJsonRecord {
   attempts: KstarEvolutionAttempt[];
   fingerprint?: string;
   evaluatedFingerprint?: string;
+  /** 程序性失败修复后的重试基线：此前的尝试保留审计，但不再计入重试上限。 */
+  retryBaselineAt?: string;
   /** Exact dispatched prompt identity; separate from the current source invalidation key. */
   currentInputFingerprint?: string;
   evaluatedInputFingerprint?: string;
@@ -131,8 +153,13 @@ export const MAX_EVOLUTION_ATTEMPTS = 3;
 
 export function isEvolutionRetryExhausted(card: KstarEvolutionCardRecord): boolean {
   if (card.status !== 'blocked' && card.status !== 'failed') return false;
+  const baseline = card.retryBaselineAt ? Date.parse(card.retryBaselineAt) : 0;
   const failedAttempts = card.attempts
-    .filter((attempt) => attempt.outcome === 'blocked' || attempt.outcome === 'failed').length;
+    .filter((attempt) => attempt.outcome === 'blocked' || attempt.outcome === 'failed')
+    .filter((attempt) => {
+      const at = Date.parse(attempt.at);
+      return !Number.isFinite(at) || at > baseline;
+    }).length;
   return failedAttempts >= MAX_EVOLUTION_ATTEMPTS;
 }
 

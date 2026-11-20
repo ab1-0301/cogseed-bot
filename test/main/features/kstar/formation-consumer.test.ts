@@ -89,7 +89,7 @@ it('reconciles intake before episode, review, card and actual receipt, without a
   expect((await f.tasks.readCogSeedTask(UID, f.host.taskId))?.runtimeRunId).toBe(f.runId);
   const reqs = await import('../../../../src/main/features/kstar/requirement-store');
   expect((await reqs.readKstarRequirement(UID, f.requirement.id))!.episodeIds).toContain(closed.episode.id);
-  expect(await c.reconcileFormationReference(UID, f.ref.referenceId)).toMatchObject({ status: 'pending', reason: 'review_confirmation_pending' });
+  expect(await c.reconcileFormationReference(UID, f.ref.referenceId)).toMatchObject({ status: 'held', reason: 'review_unusable' });
   const reviews = await import('../../../../src/main/features/kstar/review-service');
   const review = await reviews.saveKstarReviewRecord(UID, { ...f.review, id: `ksr-${closed.episode.id}`, episodeId: closed.episode.id, evidenceRefs: [f.source] });
   const cards = await import('../../../../src/main/features/kstar/evolution-card');
@@ -196,7 +196,7 @@ it('repairs factual closure when durable native evidence arrives later, appends 
   await f.tasks.updateCogSeedTask(UID, f.host.taskId, row => ({ ...row, runtimeRunId: f.runId }));
   await native.writeRuntimeRunMeta(UID, f.runId, { run_id: f.runId, request_id: f.host.requestId, runtime_session_id: f.host.runtimeSessionId, status: 'completed', created_at: f.card.createdAt });
   await native.appendRuntimeRunEvent(UID, f.runId, f.terminal);
-  expect(await c.reconcileFormationReference(UID, f.ref.referenceId)).toMatchObject({ status: 'pending', reason: 'review_confirmation_pending' });
+  expect(await c.reconcileFormationReference(UID, f.ref.referenceId)).toMatchObject({ status: 'held', reason: 'review_unusable' });
   const store = await import('../../../../src/main/features/kstar/requirement-store');
   const before = JSON.stringify(await store.readKstarRequirement(UID, f.requirement.id));
   await c.reconcileFormationReference(UID, f.ref.referenceId);
@@ -280,7 +280,7 @@ it.each(['repair', 'closure'] as const)('SPEC-r1 retries owning membership after
   await f.unchanged();
   const associated = JSON.stringify(await episodes.readKstarEpisode(UID, `kse-${f.runId}`));
   fault.mockImplementation(originalAppend);
-  expect(await c.reconcileFormationReference(UID, f.ref.referenceId)).toMatchObject({ status: 'pending', reason: 'review_confirmation_pending' });
+  expect(await c.reconcileFormationReference(UID, f.ref.referenceId)).toMatchObject({ status: 'held', reason: 'review_unusable' });
   expect((await requirements.readKstarRequirement(UID, f.requirement.id))!.episodeIds.filter(id => id === `kse-${f.runId}`)).toHaveLength(1);
   const requirement = JSON.stringify(await requirements.readKstarRequirement(UID, f.requirement.id));
   await c.reconcileFormationReference(UID, f.ref.referenceId);
@@ -329,7 +329,7 @@ it.each(['newer facts', 'foreign partial association'] as const)('SPEC-r1 preser
     expect(['pending', 'held']).toContain(result.status);
     // Either preserve the new facts while associating, or refuse the stale
     // compare. A later exact retry can bind those facts, never the old body.
-    expect(await (await consumer()).reconcileFormationReference(UID, f.ref.referenceId)).toMatchObject({ status: 'pending', reason: 'review_confirmation_pending' });
+    expect(await (await consumer()).reconcileFormationReference(UID, f.ref.referenceId)).toMatchObject({ status: 'held', reason: 'review_unusable' });
     expect((await readEpisode(UID, current.id))!.r).toEqual(newer.r);
   }
   await f.unchanged();
@@ -466,6 +466,6 @@ it('QUALITY-r1 explicit history recovery still discovers accepted references bef
   expect(reads.recordReads.mock.calls.some(([, collection]) => collection === 'formation-intake')).toBe(true);
   expect(reads.referenceReads.mock.calls.map(([, id]) => id)).toContain(reads.referenceId);
   expect((await (await submission()).readFormationSubmission(UID, f.ref.referenceId))!.consumer).toMatchObject({ runtimeRunId: f.runId,
-    reason: 'review_confirmation_pending' });
+    reason: 'review_unusable' });
   expect((await (await import('../../../../src/main/features/kstar/requirement-store')).readKstarRequirement(UID, f.requirement.id))!.episodeIds).toContain(`kse-${f.runId}`);
 });

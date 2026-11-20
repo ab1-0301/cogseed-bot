@@ -11,6 +11,8 @@ import { nowIso, safeId, writeTextAtomicSync } from '../../storage';
 import { loadCognitionStoreSync } from '../cognition_kernel/store';
 import { resolveHome } from '../cognition_kernel/home-aliases';
 import { SKILL_REFERENCE_PREFIX } from '../cognition/skill-home';
+import { isTerminalCandidate } from '../recall/candidate-service';
+import type { RecallCandidateStatus } from '../recall/candidate-service';
 
 export interface TwoHomesInspectionIssue {
   key: string;
@@ -240,6 +242,10 @@ export async function inspectTwoHomes(
 
   for (const [id, candidate] of Object.entries(candidates)) {
     result.scanned.candidates++;
+    // 已终态候选（integrated/ignored/rejected/expired）的血缘指向是历史
+    // 账本：旧资产退役后悬空属预期，不是待办。曾因此每轮重复上报 8 条
+    // "晋升/改进对象不存在"，审批面永远清不掉。
+    if (isTerminalCandidate(String(candidate.status ?? '') as RecallCandidateStatus)) continue;
     const mergedInto = typeof candidate.mergedInto === 'string' ? candidate.mergedInto : '';
     if (mergedInto && !Object.hasOwn(candidates, mergedInto)) {
       issue({ key: `candidate-merge:${id}`, kind: 'candidate_lineage_dangling', severity: 'medium',

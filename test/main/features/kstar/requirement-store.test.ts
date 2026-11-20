@@ -310,7 +310,7 @@ describe('KSTAR Phase 2 requirement/task store', () => {
 describe('routing decisions do not materialise task state on their own', () => {
   const decision = (reason: string) => ({
     at: '2026-09-18T00:00:00.000Z',
-    kind: 'answer_confirmation' as const,
+    kind: 'model_tool_finish' as const,
     isTask: false,
     reason,
   });
@@ -336,7 +336,7 @@ describe('routing decisions do not materialise task state on their own', () => {
     const { store } = await storeModules();
     await store.recordKstarRoutingDecision('user-a', 'cid-open', {
       at: '2026-09-18T00:00:00.000Z',
-      kind: 'model_judged',
+      kind: 'model_tool_open',
       isTask: true,
       continuation: false,
       reason: 'opened',
@@ -346,10 +346,10 @@ describe('routing decisions do not materialise task state on their own', () => {
       requireExistingState: true,
     });
 
-    // The trace reads routingDecisions to label its `routing` nodes, so an
-    // answer-like confirmation mid-task must still be attributable.
+    // The trace reads routingDecisions to label its `routing` nodes, so a
+    // mid-task model-tool decision must still be attributable.
     expect(result?.routingDecisions).toHaveLength(2);
-    expect(result?.routingDecisions?.[1]).toMatchObject({ kind: 'answer_confirmation', isTask: false });
+    expect(result?.routingDecisions?.[1]).toMatchObject({ kind: 'model_tool_finish', isTask: false });
   });
 
   it('materialises by default, preserving the existing call contract', async () => {
@@ -359,53 +359,29 @@ describe('routing decisions do not materialise task state on their own', () => {
     expect(fs.existsSync(paths.kstarConversationTaskStatePath('user-a', 'cid-default'))).toBe(true);
   });
 
-  it('keeps every kind the type allows, including a judge failure', async () => {
+  it('drops retired host-gate kinds on write, so dead routing words cannot return', async () => {
     const { store, types } = await storeModules();
-    // The allowlist is derived from KSTAR_ROUTING_KINDS. If the two ever drift,
-    // the kind is stripped on the way to disk and the trace can never show it —
-    // which is exactly what happened to `answer_confirmation`.
-    const result = await store.recordKstarRoutingDecision('user-a', 'cid-failed', {
+    // The allowlist is derived from KSTAR_ROUTING_KINDS and now holds only the
+    // live model-tool kinds. The retired host gates and the removed judge
+    // kinds have no writer left, so writing one must be stripped on the way
+    // to disk.
+    await store.recordKstarRoutingDecision('user-a', 'cid-retired', {
       at: '2026-09-18T00:00:00.000Z',
-      kind: 'routing_failed',
-      isTask: false,
-      reason: 'routing judge unavailable (timeout)',
-    });
-    expect(result?.routingDecisions).toHaveLength(1);
-    expect(result?.routingDecisions?.[0]).toMatchObject({ kind: 'routing_failed', reason: 'routing judge unavailable (timeout)' });
-    expect(types.KSTAR_ROUTING_KINDS).toContain('routing_failed');
-  });
-
-  it('keeps the two formerly silent gates, so the distribution is countable', async () => {
-    const { store, types } = await storeModules();
-    // `obviously_trivial` short-circuited with no record and no log at all,
-    // and `routing_unavailable` was logged but never persisted — so the gate
-    // distribution could not be counted. Both now go through the same
-    // allowlist, which is why the store must keep them.
-    await store.recordKstarRoutingDecision('user-a', 'cid-gates', {
-      at: '2026-09-18T00:00:00.000Z',
-      kind: 'model_judged',
+      kind: 'model_tool_open',
       isTask: true,
       continuation: false,
       reason: 'opened',
     });
-    const afterTrivial = await store.recordKstarRoutingDecision('user-a', 'cid-gates', {
-      at: '2026-09-18T00:00:01.000Z',
-      kind: 'obviously_trivial',
-      isTask: false,
-      reason: 'obviously trivial (greeting/status/emoji); no model call',
-    }, { requireExistingState: true });
-    const afterUnavailable = await store.recordKstarRoutingDecision('user-a', 'cid-gates', {
-      at: '2026-09-18T00:00:02.000Z',
-      kind: 'routing_unavailable',
-      isTask: false,
-      reason: 'no configured model; routing not possible',
-    }, { requireExistingState: true });
-
-    expect(afterTrivial?.routingDecisions).toHaveLength(2);
-    expect(afterUnavailable?.routingDecisions?.map((decision) => decision.kind))
-      .toEqual(['model_judged', 'obviously_trivial', 'routing_unavailable']);
-    expect(types.KSTAR_ROUTING_KINDS).toContain('obviously_trivial');
-    expect(types.KSTAR_ROUTING_KINDS).toContain('routing_unavailable');
+    for (const retired of ['closing_intent', 'obviously_trivial', 'answer_confirmation', 'explicit_continuation', 'model_judged', 'routing_failed', 'routing_unavailable']) {
+      const after = await store.recordKstarRoutingDecision('user-a', 'cid-retired', {
+        at: '2026-09-18T00:00:01.000Z',
+        kind: retired,
+        isTask: false,
+        reason: 'retired gate',
+      } as never, { requireExistingState: true });
+      expect(after?.routingDecisions ?? []).toHaveLength(1);
+    }
+    expect(types.KSTAR_ROUTING_KINDS).toEqual(['model_tool_open', 'model_tool_finish', 'model_tool_abandon']);
   });
 
   it('drops a kind that is not in the type, so the list stays the source of truth', async () => {
