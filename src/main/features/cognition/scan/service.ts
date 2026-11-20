@@ -15,7 +15,7 @@ import {
   writeCognitionScanState,
 } from './store';
 import { readCognitionAssetSnapshot, readCognitionConversationSnapshot } from './snapshot';
-import { judgeCognitionAsset, extractRuleFromConversation, selectSemanticCreateOrders, selectSemanticOrders } from './semantic';
+import { judgeCognitionAsset, extractKnowledgeFromConversation, selectSemanticCreateOrders, selectSemanticOrders } from './semantic';
 import type {
   CognitionProposal,
   CognitionScanOptions,
@@ -306,7 +306,7 @@ export async function runCognitionScan(
           .find((row): row is NonNullable<typeof row> => Boolean(row));
         if (!conversation) continue;
         try {
-          const outcome = await extractRuleFromConversation({
+          const outcome = await extractKnowledgeFromConversation({
             userId,
             order,
             conversation,

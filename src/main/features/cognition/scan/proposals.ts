@@ -111,14 +111,26 @@ export async function resolveCognitionScanProposal(
     }
     if (proposal.action === 'create') {
       const record = proposal.createRecord;
-      if (!record || record.kind !== 'rule' || typeof record.moduleId !== 'string'
-        || typeof record.name !== 'string' || typeof record.requirement !== 'string') {
-        throw proposalError('unsupported_create', 'create approval requires a bounded rule record');
+      if (!record || (record.kind !== 'rule' && record.kind !== 'entity')
+        || typeof record.moduleId !== 'string' || typeof record.name !== 'string') {
+        throw proposalError('unsupported_create', 'create approval requires a bounded rule or entity record');
       }
       const document = readOntologyDocument(userId);
       const module = document.records[record.moduleId];
       if (!module || module.kind !== 'module' || module.status !== 'active') {
         throw proposalError('target_missing', 'create module is no longer active');
+      }
+      if (record.kind === 'rule' && typeof record.requirement !== 'string') {
+        throw proposalError('unsupported_create', 'rule create requires a requirement');
+      }
+      if (record.kind === 'entity') {
+        if (typeof record.typeId !== 'string' || typeof record.description !== 'string') {
+          throw proposalError('unsupported_create', 'entity create requires typeId and description');
+        }
+        const type = document.records[record.typeId];
+        if (!type || type.kind !== 'definition' || type.status !== 'active' || type.definitionKind !== 'type') {
+          throw proposalError('target_missing', 'entity type is no longer active');
+        }
       }
       const commandId = `scan-${proposal.id}`;
       const recordId = `scan-${proposal.id.slice(4)}`;

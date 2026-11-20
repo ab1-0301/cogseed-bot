@@ -151,6 +151,24 @@ async function seedSkillReview() {
   });
 }
 
+async function seedEntityType() {
+  const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+  await ontology.commitOntologyCommand(UID, {
+    commandId: 'scan-person-type-create',
+    expectedRevision: 3,
+    actions: [{
+      intent: 'create',
+      recordId: 'def-person-scan',
+      sourceLabel: 'synthetic scan fixture',
+      record: {
+        kind: 'definition', moduleId: 'mod-scan', name: '人员类型', description: '', definitionKind: 'type',
+        subjectTypes: [], objectTypes: [], valueType: 'text', cardinality: 'one', cardinalityAnchor: 'subject',
+        access: 'task',
+      },
+    }],
+  });
+}
+
 describe('cognition scan single chain', () => {
   it('covers every in-use asset once and produces an archive proposal without writing', async () => {
     await seed();
@@ -445,6 +463,41 @@ describe('cognition scan single chain', () => {
     expect((await readCognitionScanProposal(UID, pending.id))?.status).toBe('superseded');
     expect(second.workOrders.find(order => order.asset?.id === 'rule-scan-0')?.reason)
       .toBe('proposal_superseded');
+  });
+
+  it('extracts a new entity from an unmatched conversation and creates it unresolved', async () => {
+    await seed();
+    await seedEntityType();
+    await seedUnmatchedConversation();
+    const model = vi.fn(async () => JSON.stringify({
+      decision: 'create',
+      reason: '用户明确提到项目负责人张三。',
+      evidence: ['conversation:gconv-new-rule'],
+      item: {
+        kind: 'entity', moduleId: 'mod-scan', typeId: 'def-person-scan',
+        name: '张三', description: '项目负责人', aliases: ['张工'],
+      },
+    }));
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const { resolveCognitionScanProposal } = await import('../../../../src/main/features/cognition/scan/proposals');
+    const receipt = await runCognitionScan(UID, 'manual', {
+      now: new Date('2026-11-12T01:00:00.000Z'),
+      runModel: model,
+      maxSemanticAssets: 0,
+      maxSemanticCreates: 2,
+    });
+    const create = receipt.proposals.find(proposal => proposal.action === 'create'
+      && proposal.createRecord?.kind === 'entity');
+    expect(create).toMatchObject({
+      createRecord: { kind: 'entity', moduleId: 'mod-scan', typeId: 'def-person-scan', identityStatus: 'unresolved' },
+    });
+    const applied = await resolveCognitionScanProposal(UID, create!.id, 'approve');
+    expect(applied.status).toBe('applied');
+    const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+    const entity = Object.values(ontology.readOntologyDocument(UID).records)
+      .find(record => record.kind === 'entity' && record.name === '张三');
+    expect(entity?.kind).toBe('entity');
+    if (entity?.kind === 'entity') expect(entity.identityStatus).toBe('unresolved');
   });
 
   it('returns a held receipt when background learning is off', async () => {
