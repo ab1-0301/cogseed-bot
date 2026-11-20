@@ -20,6 +20,7 @@ import {
 import { RECALL_CANDIDATE_TERMINAL_ERROR_CODE } from '../recall/candidate-capabilities';
 import { assertProductionCandidateTarget } from '../recall/production-target';
 import { buildCognitionInbox, groupCognitionInbox, type CognitionInboxItem } from './candidate-inbox';
+import { resolveCognitionScanProposal } from './scan/proposals';
 
 // 治理分组从本桶透出：IPC 层经 cognition.* 统一取件，
 // 不再开第二条 import 路径。
@@ -31,6 +32,7 @@ const log = createLogger('cognition.inbox');
  *  是**稳定契约**（同样的事实必须算出同样的 id，否则前端
  *  列表会闪）——所以这里按前缀分发，而不是重新算一遍"这条待办是什么"。 */
 const CANDIDATE_ITEM_PREFIXES = ['candidate:', 'conflict:', 'ineligible:', 'evidence:'] as const;
+const SCAN_ITEM_PREFIX = 'scan:';
 export interface CognitionInboxResolveInput {
   id?: unknown;
   action?: unknown;
@@ -64,7 +66,7 @@ export type CognitionInboxResolveErrorCode =
 export interface CognitionInboxResolveResult {
   ok: true;
   /** 实际被动到的对象类型与状态，供前端原地更新。 */
-  target: 'recall_candidate';
+  target: 'recall_candidate' | 'cognition_scan_proposal';
   status: string;
 }
 
@@ -92,6 +94,16 @@ export async function resolveCognitionInboxItem(
   const action = typeof input.action === 'string' ? input.action : '';
   const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim() : undefined;
   if (!id) throw inboxResolveError('invalid_item_id', '待办 id 不能为空');
+
+  if (id.startsWith(SCAN_ITEM_PREFIX)) {
+    const proposalId = id.slice(SCAN_ITEM_PREFIX.length);
+    if (!safeId(proposalId)) throw inboxResolveError('invalid_item_id', `待办 id 里的扫描提案编号不合法：${proposalId}`);
+    if (action !== 'approve' && action !== 'reject') {
+      throw inboxResolveError('unsupported_action', '扫描调整只支持批准或拒绝。');
+    }
+    const proposal = await resolveCognitionScanProposal(userId, proposalId, action === 'approve' ? 'approve' : 'reject');
+    return { ok: true, target: 'cognition_scan_proposal', status: proposal.status };
+  }
 
   const candidatePrefix = CANDIDATE_ITEM_PREFIXES.find((prefix) => id.startsWith(prefix));
   if (candidatePrefix) {

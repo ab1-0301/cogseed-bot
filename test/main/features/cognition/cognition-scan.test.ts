@@ -156,6 +156,15 @@ describe('cognition scan single chain', () => {
     expect(after.workOrders.some(order => order.asset?.id === 'rule-scan-1')).toBe(false);
   });
 
+  it('routes a scan inbox item through the one inbox decision channel', async () => {
+    await seed();
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const first = await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T01:00:00.000Z') });
+    const { resolveCognitionInboxItem } = await import('../../../../src/main/features/cognition/inbox-adapter');
+    const result = await resolveCognitionInboxItem(UID, { id: `scan:${first.proposals[0].id}`, action: 'approve' });
+    expect(result).toMatchObject({ ok: true, target: 'cognition_scan_proposal', status: 'applied' });
+  });
+
   it('returns a held receipt when background learning is off', async () => {
     await seed();
     const settings = await import('../../../../src/main/features/recall/capture-settings');

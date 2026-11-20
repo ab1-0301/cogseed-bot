@@ -114,6 +114,25 @@
         .slice(0, 4)
         .map(other => other.key);
     }
+    if (!runFilter) {
+      for (const item of (S.inbox || []).filter(entry => entry.kind === 'scan_adjustment')) {
+        const at = String(item.at || '');
+        attention.push({
+          key: 'inbox:' + item.id,
+          title: item.title,
+          detail: item.detail || '',
+          scope: '',
+          rawAt: at,
+          at: fmtDate(at),
+          result: T('cognition.activity_operation_update', '建议更新'),
+          route: { inboxId: item.id },
+          candidateIds: [],
+          kind: 'update',
+          source: 'scan',
+          assetIds: item.assetIds || [],
+        });
+      }
+    }
     return { attention, done, excludedCount: excluded.size };
   }
   NS.activityModel = activityModel;
@@ -255,20 +274,24 @@
       .map(assetId => (S.assets || []).find(asset => String(asset.id) === String(assetId)))
       .filter(Boolean);
     const category = item.findingCategory;
-    const categoryLabel = category === 'duplicate' ? T('cognition.activity_inbox_duplicate', '疑似重复')
-      : category === 'conflict' ? T('cognition.activity_inbox_conflict', '类型冲突')
-        : category === 'outdated' ? T('cognition.activity_inbox_outdated', '长期未更新')
-          : T('cognition.activity_inbox_type', '巡检发现');
-    const pair = category === 'duplicate' || category === 'conflict';
+    const scanAdjustment = item.kind === 'scan_adjustment';
+    const categoryLabel = scanAdjustment ? T('cognition.scan_adjustment_title', '认知资产调整')
+      : category === 'duplicate' ? T('cognition.activity_inbox_duplicate', '疑似重复')
+        : category === 'conflict' ? T('cognition.activity_inbox_conflict', '类型冲突')
+          : category === 'outdated' ? T('cognition.activity_inbox_outdated', '长期未更新')
+            : T('cognition.activity_inbox_type', '巡检发现');
+    const pair = !scanAdjustment && (category === 'duplicate' || category === 'conflict');
     const cards = assets.map(asset => `<div class="ca-inbox-asset">
       <strong>${esc(asset.title || asset.id)}</strong>
       <p class="note">${esc(String(asset.statement || '').slice(0, 240))}</p>
       <p class="note">${esc(T('cognition.activity_inbox_saved_version', '保存版本 v{n}', { n: String(asset.activeVersion || asset.version || '') }))}</p>
       ${pair && !processed ? `<div class="actions">${btn(T('cognition.activity_inbox_keep', '保留这条'), 'activity-inbox', { small: true, data: { id: item.id, action: 'keep', target: asset.id } })}${btn(T('cognition.activity_inbox_merge', '合并到这条'), 'activity-inbox', { small: true, data: { id: item.id, action: 'merge', target: asset.id } })}</div>` : ''}
     </div>`).join('');
-    const actions = category === 'outdated'
-      ? `<div class="actions actions-right">${assets[0] ? btn(T('cognition.activity_inbox_open', '去资产详情'), 'go-inbox-asset', { id: assets[0].id, small: true }) : ''}${btn(T('cognition.activity_defer', '稍后处理'), 'activity-inbox', { small: true, data: { id: item.id, action: 'defer' } })}${btn(T('cognition.inbox_action_reject', '不再提醒'), 'activity-inbox', { small: true, data: { id: item.id, action: 'reject' } })}</div>`
-      : `<div class="actions actions-right">${btn(T('cognition.activity_defer', '稍后处理'), 'activity-inbox', { small: true, data: { id: item.id, action: 'defer' } })}${btn(T('cognition.inbox_action_reject', '不再提醒'), 'activity-inbox', { small: true, data: { id: item.id, action: 'reject' } })}</div>`;
+    const actions = scanAdjustment
+      ? `<div class="actions actions-right">${btn(T('cognition.scan_adjustment_approve', '批准并归档'), 'activity-inbox', { small: true, primary: true, data: { id: item.id, action: 'approve' } })}${btn(T('cognition.inbox_action_reject', '不再提醒'), 'activity-inbox', { small: true, danger: true, data: { id: item.id, action: 'reject' } })}</div>`
+      : category === 'outdated'
+        ? `<div class="actions actions-right">${assets[0] ? btn(T('cognition.activity_inbox_open', '去资产详情'), 'go-inbox-asset', { id: assets[0].id, small: true }) : ''}${btn(T('cognition.activity_defer', '稍后处理'), 'activity-inbox', { small: true, data: { id: item.id, action: 'defer' } })}${btn(T('cognition.inbox_action_reject', '不再提醒'), 'activity-inbox', { small: true, data: { id: item.id, action: 'reject' } })}</div>`
+        : `<div class="actions actions-right">${btn(T('cognition.activity_defer', '稍后处理'), 'activity-inbox', { small: true, data: { id: item.id, action: 'defer' } })}${btn(T('cognition.inbox_action_reject', '不再提醒'), 'activity-inbox', { small: true, data: { id: item.id, action: 'reject' } })}</div>`;
     const related = (row.relatedSuggestionIds || []).length
       ? `<p class="note">${esc(T('cognition.activity_inbox_related', '这处内容还有 {n} 条可能相关的建议；处理前可先核对它们。', { n: String(row.relatedSuggestionIds.length) }))}</p>`
       : '';
@@ -659,7 +682,8 @@
           activityDrawer = false;
           NS.toast(action === 'reject' ? T('cognition.inbox_action_dismiss', '已不再提醒')
             : action === 'defer' ? T('cognition.activity_deferred_saved', '已标记稍后处理，仍保留在需要关注中。')
-              : T('common.done', '已完成'), 'success');
+              : action === 'approve' ? T('cognition.scan_adjustment_approved', '已批准并归档')
+                : T('common.done', '已完成'), 'success');
           await NS.loadRoute();
           NS.notify();
         } catch (error) {

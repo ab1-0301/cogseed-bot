@@ -3232,9 +3232,24 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     // 让「items + total」在认知资产各读口上是同一个契约，渲染层不必按页
     // 记住哪个口有 total、哪个没有。
     const items = await cognition.listCognitionInbox(ctx.userId);
+    const { listOpenCognitionScanProposals } = await import('../features/cognition/scan/proposals');
+    const scanItems = (await listOpenCognitionScanProposals(ctx.userId)).map((proposal) => ({
+      id: `scan:${proposal.id}`,
+      kind: 'scan_adjustment' as const,
+      urgency: 'confirm' as const,
+      title: proposal.summary,
+      ...(proposal.target ? {
+        assetId: proposal.target.id,
+        assetIds: [proposal.target.id],
+        detail: `目标：${proposal.target.title}`,
+      } : {}),
+      actions: ['approve', 'reject'] as const,
+      at: proposal.createdAt,
+    }));
+    const all = [...items, ...scanItems];
     // 治理分组：加法返回。旧渲染层/读失败侧拿不到 groups
     // 时按 items 平铺——降级路径在渲染层有测试钉着。
-    return { ok: true, items, total: items.length, groups: cognition.groupCognitionInbox(items) };
+    return { ok: true, items: all, total: all.length, groups: cognition.groupCognitionInbox(all) };
   },
 
   // 待办处置通道：入参 id 就是
