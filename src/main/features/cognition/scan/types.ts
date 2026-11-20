@@ -47,7 +47,9 @@ export interface CognitionProposal {
   mergeIntoVersion?: number;
   /** Bounded ontology patch; validated again inside the approval writer. */
   patch?: Record<string, unknown>;
-  /** Rule record created only after approval. */
+  /** Bounded SKILL patch; the approval writer runs the existing three gates. */
+  skillPatch?: { file: string; find?: string; replace?: string; content?: string };
+  /** Rule/entity/assertion record created only after approval. */
   createRecord?: Record<string, unknown>;
   summary: string;
   evidence: CognitionScanEvidence;
@@ -62,6 +64,8 @@ export interface CognitionProposal {
     at: string;
     commandId?: string;
     ontologyRevision?: number;
+    skillEvolutionProposalId?: string;
+    skillVersion?: string;
     reason?: string;
   };
 }

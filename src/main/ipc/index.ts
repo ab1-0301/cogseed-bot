@@ -3123,7 +3123,15 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (typeof id !== 'string' || !safeId(id)) throw new Error('invalid cognition scan proposal id');
     if (decision !== 'approve' && decision !== 'reject') throw new Error('invalid cognition scan proposal decision');
     const { resolveCognitionScanProposal } = await import('../features/cognition/scan/proposals');
-    return { ok: true, proposal: await resolveCognitionScanProposal(ctx.userId, id, decision) };
+    const { createNightlyRunOptions } = await import('../features/kstar/nightly-authorization');
+    const options = await createNightlyRunOptions(ctx.userId);
+    return {
+      ok: true,
+      proposal: await resolveCognitionScanProposal(ctx.userId, id, decision, {
+        scan: options.scan,
+        evalModel: options.evalModel,
+      }),
+    };
   },
 
   'cognition.scan.stop': async (_args, ctx) => {

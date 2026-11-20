@@ -3,6 +3,12 @@ import { safeId } from '../../../storage';
 import { fileEditLock } from '../../../util/locks';
 import { unmarkSkillCognitionForUser } from '../skill-home';
 import { commitOntologyCommand } from '../ontology/service';
+import {
+  confirmSkillEvolution,
+  promoteConfirmedSkillEvolution,
+  proposeSkillEvolution,
+} from '../../skill_evolution/service';
+import type { SkillEvalRunModel } from '../../skill_evolution/eval-runner';
 import { readOntologyDocument } from '../ontology/service';
 import { cognitionScanProposalPath } from './paths';
 import { listCognitionScanProposals, readCognitionScanProposal, writeCognitionScanProposal } from './store';
@@ -11,6 +17,12 @@ import type { CognitionProposal } from './types';
 const log = createLogger('cognition.scan.proposals');
 
 export type CognitionScanProposalDecision = 'approve' | 'reject';
+
+export interface CognitionScanProposalResolveOptions {
+  actor?: 'user' | 'system';
+  scan?: (dir: string) => Promise<{ blocked: boolean; detail?: string }>;
+  evalModel?: SkillEvalRunModel;
+}
 
 function proposalError(code: string, message: string): Error & { code: string } {
   return Object.assign(new Error(message), { code });
@@ -31,7 +43,7 @@ export async function resolveCognitionScanProposal(
   userId: string,
   proposalId: string,
   decision: CognitionScanProposalDecision,
-  options: { actor?: 'user' | 'system' } = {},
+  options: CognitionScanProposalResolveOptions = {},
 ): Promise<CognitionProposal> {
   if (!safeId(userId) || !safeId(proposalId)) throw new Error('invalid cognition scan proposal reference');
   if (decision !== 'approve' && decision !== 'reject') throw new Error('invalid cognition scan proposal decision');
@@ -106,6 +118,51 @@ export async function resolveCognitionScanProposal(
       await writeCognitionScanProposal(userId, applied);
       log.info('cognition scan proposal merged', {
         userId, proposalId, source: proposal.target.id, target: proposal.mergeInto.id, revision: ontologyRevision,
+      });
+      return applied;
+    }
+    if (proposal.action === 'modify' && proposal.target?.kind === 'skill' && proposal.skillPatch) {
+      const skillId = proposal.target.id;
+      const staged = await proposeSkillEvolution(userId, {
+        skillId,
+        rationale: proposal.summary,
+        patch: proposal.skillPatch,
+        evidenceRefs: [],
+      }, { ...(options.scan ? { scan: options.scan } : {}) });
+      if (staged.status !== 'staged') {
+        throw proposalError('skill_patch_rejected', staged.reasons.join(', ') || 'skill patch did not pass its gates');
+      }
+      const confirmed = await confirmSkillEvolution(userId, skillId, staged.proposalId, { userId }, {
+        rendererAcknowledgement: { acknowledgedAt: at },
+      });
+      if (!confirmed.confirmed) {
+        throw proposalError('skill_confirmation_failed', confirmed.reason || 'skill confirmation failed');
+      }
+      const promotion = await promoteConfirmedSkillEvolution(userId, skillId, staged.proposalId, {
+        acknowledgedAt: at,
+      }, {
+        ...(options.scan ? { scan: options.scan } : {}),
+        ...(options.evalModel ? { evalModel: options.evalModel } : {}),
+      });
+      if (!promotion.promoted) {
+        throw proposalError('skill_promotion_failed', promotion.reason || 'skill promotion failed');
+      }
+      const applied: CognitionProposal = {
+        ...proposal,
+        status: 'applied',
+        resolvedAt: at,
+        resolution: {
+          decision,
+          actor: options.actor || 'user',
+          at,
+          skillEvolutionProposalId: staged.proposalId,
+          ...(promotion.version ? { skillVersion: promotion.version } : {}),
+          reason: 'skill_patch_promoted',
+        },
+      };
+      await writeCognitionScanProposal(userId, applied);
+      log.info('cognition scan skill patch promoted', {
+        userId, proposalId, skillId, version: promotion.version, evolutionProposalId: staged.proposalId,
       });
       return applied;
     }

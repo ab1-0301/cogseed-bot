@@ -21,6 +21,8 @@ export interface CognitionAssetSnapshotEntry {
   duplicateKey?: string;
   duplicateMode?: 'archive_delete' | 'merge';
   ontologyKind?: string;
+  /** Skill body for bounded patch drafting; never persisted in the receipt. */
+  bodyText?: string;
   usageReceiptIds: string[];
   reviewIds: string[];
   structuralIssueKeys: string[];
@@ -119,8 +121,11 @@ function readSkillEntries(userId: string): CognitionAssetSnapshotEntry[] {
   for (const skillId of names) {
     if (!readSkillCognitionMetaForUser(userId, skillId).cognitionOwned) continue;
     let frontmatter: ReturnType<typeof parseSkillFrontmatter> = {};
+    let bodyText = '';
     try {
-      frontmatter = parseSkillFrontmatter(fs.readFileSync(path.join(userSkillsDir(userId), skillId, 'SKILL.md'), 'utf8'));
+      const text = fs.readFileSync(path.join(userSkillsDir(userId), skillId, 'SKILL.md'), 'utf8');
+      frontmatter = parseSkillFrontmatter(text);
+      bodyText = text.slice(0, 8_000);
     } catch {
       // A broken skill body is still an asset with a directory identity.
     }
@@ -129,6 +134,7 @@ function readSkillEntries(userId: string): CognitionAssetSnapshotEntry[] {
     entries.push({
       ref: { kind: 'skill', id: skillId, title },
       matchText: `${title} ${description}`,
+      ...(bodyText ? { bodyText } : {}),
       usageReceiptIds: [],
       reviewIds: [],
       structuralIssueKeys: [],

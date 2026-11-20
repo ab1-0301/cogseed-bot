@@ -67,6 +67,10 @@ async function seed() {
   fs.mkdirSync(skillDir, { recursive: true });
   fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: 扫描验证技能\ndescription: synthetic\n---\n\n# body\n', 'utf8');
   await writeJson(path.join(skillDir, '_meta.json'), { cognition_owned: true, cognition_source: 'formed' });
+  fs.mkdirSync(path.join(skillDir, 'evals'), { recursive: true });
+  await writeJson(path.join(skillDir, 'evals', 'evals.json'), {
+    cases: [{ id: 'smoke', kind: 'prompt', input: 'synthetic', expected: 'synthetic' }],
+  });
   const otherDir = path.join(userSkillsDir(UID), 'tool-scan-other');
   fs.mkdirSync(otherDir, { recursive: true });
   fs.writeFileSync(path.join(otherDir, 'SKILL.md'), '---\nname: 工具技能\n---\n', 'utf8');
@@ -563,6 +567,41 @@ describe('cognition scan single chain', () => {
     const assertion = Object.values(ontology.readOntologyDocument(UID).records)
       .find(record => record.kind === 'assertion' && record.subjectId === 'entity-person-scan');
     expect(assertion?.kind).toBe('assertion');
+  });
+
+  it('promotes a bounded SKILL patch through the existing gates after approval', async () => {
+    await seed();
+    await seedSkillReview();
+    const model = vi.fn(async ({ message }: { message: string }) => {
+      const input = JSON.parse(message) as { asset?: { kind?: string } };
+      if (input.asset?.kind === 'skill') {
+        return JSON.stringify({
+          decision: 'modify',
+          reason: '复盘要求补充新步骤。',
+          evidence: ['review:ksr-skill-scan'],
+          skillPatch: { file: 'SKILL.md', find: '# body', replace: '# body\n\n- 新步骤' },
+        });
+      }
+      return JSON.stringify({ decision: 'no_change', reason: '保持现状。' });
+    });
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const { resolveCognitionScanProposal } = await import('../../../../src/main/features/cognition/scan/proposals');
+    const receipt = await runCognitionScan(UID, 'manual', {
+      now: new Date('2026-11-12T01:00:00.000Z'),
+      runModel: model,
+      maxSemanticAssets: 2,
+    });
+    const proposal = receipt.proposals.find(row => row.action === 'modify' && row.target?.kind === 'skill');
+    expect(proposal).toMatchObject({
+      skillPatch: { file: 'SKILL.md', find: '# body' },
+    });
+    const applied = await resolveCognitionScanProposal(UID, proposal!.id, 'approve', {
+      scan: async () => ({ blocked: false }),
+    });
+    expect(applied).toMatchObject({ status: 'applied', resolution: { reason: 'skill_patch_promoted' } });
+    const { userSkillsDir } = await import('../../../../src/main/paths');
+    expect(fs.readFileSync(path.join(userSkillsDir(UID), 'skill-scan-owned', 'SKILL.md'), 'utf8'))
+      .toContain('- 新步骤');
   });
 
   it('returns a held receipt when background learning is off', async () => {
