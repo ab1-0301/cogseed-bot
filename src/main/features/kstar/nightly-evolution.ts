@@ -133,7 +133,7 @@ export interface NightlyEvolutionOptions extends RunKstarEvolutionOptions {
   /** Externally authorized extraction adapter; configuration/draft quota never grants model fees. */
   runExtraction?: (userId: string, options: RunNightlyExtractionOptions) => Promise<NightlyExtractionResult>;
   /** Production injects the one cognition-scan stage; tests that omit it stay focused. */
-  runCognitionScan?: (input: { trigger: NightlyTrigger; signal?: AbortSignal }) => Promise<void>;
+  runCognitionScan?: (input: { trigger: NightlyTrigger; signal?: AbortSignal }) => Promise<{ ok: boolean } | void>;
 }
 
 export interface NightlyRunRecord extends KstarJsonRecord, EvolutionRunProgress {
@@ -746,9 +746,11 @@ async function runNightlyEvolutionPass(
     // The one cognition scan runs inside this same nightly/manual pass. It is a
     // separate stage, not a second nightly job; the legacy KSTAR stages below
     // remain until their replacement is verified.
+    let cognitionScanOk = false;
     if (options.runCognitionScan && !context.abortRequested) {
       try {
-        await options.runCognitionScan({ trigger: context.trigger, signal: context.controller.signal });
+        const result = await options.runCognitionScan({ trigger: context.trigger, signal: context.controller.signal });
+        cognitionScanOk = Boolean(result && (result as { ok?: boolean }).ok === true);
       } catch (error) {
         log.warn('cognition scan stage failed', {
           userId, runId: context.runId, error: (error as Error).message,
@@ -802,6 +804,7 @@ async function runNightlyEvolutionPass(
         extraction = await options.runExtraction(userId, {
           trigger: context.trigger,
           signal: context.controller.signal,
+          skipInspection: cognitionScanOk,
           onProgress: (progress) => {
             if (context.controller.signal.aborted) return;
             const inspection = progress.inspection;

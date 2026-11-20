@@ -4178,6 +4178,8 @@ export async function runNightlyCaptureSweep(
      * sweep; re-acquiring that lane for each capture would deadlock. */
     parentHoldsModelLane?: boolean;
     reviewDay?: { key: string; start: Date; end: Date };
+    /** The caller's cognition scan already refreshed this inspection pass. */
+    skipInspection?: boolean;
     onProgress?: (progress: RecallNightlySweepProgress) => void;
   } = {},
 ): Promise<RecallNightlySweepRun> {
@@ -4538,7 +4540,7 @@ export async function runNightlyCaptureSweep(
     await persist();
 
     let inspectionFailed = false;
-    if (await canContinue()) {
+    if (!options.skipInspection && await canContinue()) {
       try {
         const { inspectTwoHomes } = await import('../cognition/two-homes-inspection');
         const twoHomes = await inspectTwoHomes(userId, { signal, trigger: 'nightly' });

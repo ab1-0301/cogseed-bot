@@ -138,11 +138,14 @@ describe('KSTAR nightly evolution chain', () => {
   it('runs the cognition scan inside the same nightly/manual pass', async () => {
     const now = new Date().toISOString();
     await seedRequirement('gconv-nightly-scan', now);
-    const scan = vi.fn(async () => undefined);
+    const scan = vi.fn(async () => ({ ok: true }));
     const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
     await nightly.runNightlyEvolution(UID, 'manual', { ...authorizedOptions(), runCognitionScan: scan });
     expect(scan).toHaveBeenCalledWith(expect.objectContaining({
       trigger: 'manual', signal: expect.any(AbortSignal),
+    }));
+    expect(extractionMock.run).toHaveBeenCalledWith(UID, expect.objectContaining({
+      skipInspection: true,
     }));
   });
 
