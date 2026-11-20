@@ -1,7 +1,7 @@
 import { createLogger } from '../../../logger';
 import { safeId } from '../../../storage';
 import { fileEditLock } from '../../../util/locks';
-import { unmarkSkillCognitionForUser } from '../skill-home';
+import { markSkillCognitionForUser, unmarkSkillCognitionForUser } from '../skill-home';
 import { commitOntologyCommand } from '../ontology/service';
 import {
   confirmSkillEvolution,
@@ -223,13 +223,49 @@ export async function resolveCognitionScanProposal(
     }
     if (proposal.action === 'create') {
       const record = proposal.createRecord;
-      if (!record || !['rule', 'entity', 'assertion'].includes(String(record.kind))
-        || !record.moduleId || typeof record.moduleId !== 'string'
-        || (record.kind !== 'assertion' && typeof record.name !== 'string')) {
-        throw proposalError('unsupported_create', 'create approval requires a bounded rule, entity or assertion record');
+      if (!record || !['rule', 'entity', 'assertion', 'skill'].includes(String(record.kind))
+        || (record.kind !== 'assertion' && record.kind !== 'skill' && typeof record.name !== 'string')
+        || (record.kind !== 'skill' && (typeof record.moduleId !== 'string' || !record.moduleId))) {
+        throw proposalError('unsupported_create', 'create approval requires a bounded rule, entity, assertion or skill record');
       }
+      if (record.kind === 'skill') {
+        // 新技能走技能库的用户创建通道（等同手动建技能），再按常规纳入认知；
+        // 不伪造 KSTAR 形成出处，批准动作本身就是来源。
+        const skillId = typeof record.skillId === 'string' ? record.skillId : '';
+        const name = typeof record.name === 'string' ? record.name : '';
+        const description = typeof record.description === 'string' ? record.description : '';
+        const body = typeof record.body === 'string' ? record.body : '';
+        if (!/^[a-z0-9][a-z0-9-]{1,63}$/.test(skillId) || !name || !description || body.length < 40) {
+          throw proposalError('unsupported_create', 'skill create requires a slug, display name, description and a body');
+        }
+        const { createCustomSkillForUser, writeCustomSkillFileCheckedForUser } = await import('../../skills');
+        const created = await createCustomSkillForUser(userId, skillId, description);
+        if (!created) throw proposalError('unsupported_create', 'skill package could not be created');
+        const written = writeCustomSkillFileCheckedForUser(userId, skillId, 'SKILL.md',
+          `---\nname: ${name}\ndescription: ${description}\n---\n\n${body}\n`);
+        if (!written.ok) throw proposalError('unsupported_create', `skill body was rejected: ${written.reason}`);
+        if (!(await markSkillCognitionForUser(userId, skillId, 'manual'))) {
+          throw proposalError('unsupported_create', 'skill could not be joined to cognition');
+        }
+        const applied: CognitionProposal = {
+          ...proposal,
+          status: 'applied',
+          resolvedAt: at,
+          resolution: {
+            decision,
+            actor: options.actor || 'user',
+            at,
+            reason: `skill_created_from_scan:${skillId}`,
+          },
+        };
+        await writeCognitionScanProposal(userId, applied);
+        log.info('cognition scan skill created', { userId, proposalId, skillId });
+        return applied;
+      }
+      const moduleId = typeof record.moduleId === 'string' ? record.moduleId : '';
+      if (!moduleId) throw proposalError('unsupported_create', 'create requires a module id');
       const document = readOntologyDocument(userId);
-      const module = document.records[record.moduleId];
+      const module = document.records[moduleId];
       if (!module || module.kind !== 'module' || module.status !== 'active') {
         throw proposalError('target_missing', 'create module is no longer active');
       }

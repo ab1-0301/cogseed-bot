@@ -11,11 +11,14 @@ const UID = 'user-cognition-scan';
 let root: string;
 let previous: string | undefined;
 
-beforeEach(() => {
+beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-cognition-scan-'));
   previous = process.env.COGSEED_WORKSPACE_ROOT;
   process.env.COGSEED_WORKSPACE_ROOT = root;
   vi.resetModules();
+  // 技能包创建模板读语言偏好，需要激活用户上下文。
+  const users = await import('../../../../src/main/features/users');
+  users.activateUser(UID);
 });
 
 afterEach(() => {
@@ -677,6 +680,41 @@ describe('cognition scan single chain', () => {
     const { readSkillCognitionMetaForUser } = await import('../../../../src/main/features/skills');
     expect(readSkillCognitionMetaForUser(UID, 'skill-scan-zzz-copy').cognitionOwned).toBe(false);
     expect(readSkillCognitionMetaForUser(UID, 'skill-scan-owned').cognitionOwned).toBe(true);
+  });
+
+  it('proposes a new skill from an unmatched conversation and creates it after approval', async () => {
+    await seed();
+    await seedUnmatchedConversation();
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const { resolveCognitionScanProposal } = await import('../../../../src/main/features/cognition/scan/proposals');
+    const runModel = vi.fn(async ({ systemPrompt }: { systemPrompt: string }) => (
+      String(systemPrompt).includes('extract at most one reusable knowledge item')
+        ? JSON.stringify({
+          decision: 'create',
+          reason: '对话给出一套可复用的报表做法。',
+          evidence: ['conversation:gconv-new-rule'],
+          item: {
+            kind: 'skill',
+            skillId: 'report-method',
+            name: '报表做法',
+            description: '季度报表的固定整理流程',
+            body: '1. 导出原始明细。\n2. 按部门汇总。\n3. 汇总表右端加一列环比。\n4. 备注口径与数据截止日。',
+          },
+        })
+        : JSON.stringify({ decision: 'no_change', reason: 'no adjustment needed' })
+    ));
+    const receipt = await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T01:00:00.000Z'), runModel });
+    const proposal = receipt.proposals.find(row => row.action === 'create' && row.createRecord?.kind === 'skill');
+    expect(proposal).toBeTruthy();
+    expect(proposal!.createRecord).toMatchObject({ skillId: 'report-method', name: '报表做法' });
+
+    const applied = await resolveCognitionScanProposal(UID, proposal!.id, 'approve');
+    expect(applied).toMatchObject({ status: 'applied', resolution: { reason: 'skill_created_from_scan:report-method' } });
+    const { userSkillsDir } = await import('../../../../src/main/paths');
+    expect(fs.readFileSync(path.join(userSkillsDir(UID), 'report-method', 'SKILL.md'), 'utf8'))
+      .toContain('环比');
+    const { readSkillCognitionMetaForUser } = await import('../../../../src/main/features/skills');
+    expect(readSkillCognitionMetaForUser(UID, 'report-method').cognitionOwned).toBe(true);
   });
 
   it('returns a held receipt when background learning is off', async () => {

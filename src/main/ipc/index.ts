@@ -3224,7 +3224,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         return `修改：${target}（字段：${fields}）`;
       }
       const record = proposal.createRecord || {};
-      const label = record.kind === 'entity' ? '实体' : record.kind === 'assertion' ? '断言' : '规则';
+      const label = record.kind === 'entity' ? '实体' : record.kind === 'assertion' ? '断言'
+        : record.kind === 'skill' ? '技能' : '规则';
       return `新增${label}：${short(record.name || record.requirement || record.description || record.value, 80)}`;
     };
     const scanItems = (await listOpenCognitionScanProposals(ctx.userId)).map((proposal) => ({
