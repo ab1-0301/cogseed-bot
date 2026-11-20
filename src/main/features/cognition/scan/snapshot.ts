@@ -266,6 +266,10 @@ export async function readCognitionConversationSnapshot(
     } catch (error) {
       errors.push(`conversation_unavailable:${cid}:${(error as Error).message}`);
     }
+    // A conversation touched without new message content (rename, open) is not
+    // new dialogue. Scanning input requires at least one readable new message;
+    // an empty work order would only burn the semantic extraction budget.
+    if (!messages.length) continue;
     conversations.push({
       id: cid,
       title: normalized(conversation.title) || cid,

@@ -257,6 +257,35 @@ describe('cognition scan single chain', () => {
     expect(status.lastRun?.runId).toBe(second.runId);
   });
 
+  it('ignores a touched conversation that gained no new messages', async () => {
+    await seed();
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T01:00:00.000Z') });
+
+    // 会话只被触碰（如改标题）：updated_at 前移但没有任何新消息，不算新对话，
+    // 不应进入扫描输入，更不应占用语义抽取预算。
+    const { conversationLayout } = await import('../../../../src/main/util/project-layout');
+    const { readJson, writeJson } = await import('../../../../src/main/storage');
+    const layout = conversationLayout(UID, 'gconv-scan', null);
+    const touched = '2026-11-12T02:30:00.000Z';
+    const meta = await readJson<Record<string, unknown>>(layout.metaFile);
+    await writeJson(layout.metaFile, { ...meta, updated_at: touched });
+    const index = await readJson<unknown[]>(layout.indexFile);
+    await writeJson(layout.indexFile, (Array.isArray(index) ? index : []).map((row) => (
+      row && typeof row === 'object' && (row as Record<string, unknown>).conversation_id === 'gconv-scan'
+        ? { ...(row as Record<string, unknown>), updated_at: touched }
+        : row
+    )));
+    // 真实改名走 chats 写入口会失效列表缓存；直接改盘后同样失效，模拟同一路径。
+    const { invalidateConversationCaches } = await import('../../../../src/main/features/chats');
+    invalidateConversationCaches(UID);
+
+    const second = await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T03:00:00.000Z') });
+    expect(second.status).toBe('completed');
+    expect(second.snapshot.conversations).toBe(0);
+    expect(second.workOrders.filter(order => !order.asset)).toHaveLength(0);
+  });
+
   it('applies an approved archive proposal through the ontology command layer', async () => {
     await seed();
     const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
