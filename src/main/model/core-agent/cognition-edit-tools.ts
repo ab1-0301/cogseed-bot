@@ -22,7 +22,7 @@ export function createCognitionEditTools(host: CognitionEditHost): AgentTool[] {
       moduleId: { type: 'string', description: 'organize 的整理范围：此前盘点得到的正式本体模块 ID。省略时要求用户原话明确整理本体（全局范围）。' },
       commandId: { type: 'string', description: 'undo 要撤销的整理命令回执 id（organize 返回的 commandId）。' },
       organizeActions: { type: 'array', maxItems: 50, items: { type: 'object', properties: {
-        intent: { type: 'string', enum: ['update', 'archive', 'restore', 'merge'] },
+        intent: { type: 'string', enum: ['update', 'archive', 'restore', 'merge', 'purge'], description: 'purge：彻底擦除该记录的正文与全部历史（不可恢复），只在用户明确要求「彻底删除/物理删除」这条记录时使用；活动模块与定义类记录必须先归档才能 purge。' },
         recordId: { type: 'string' }, expectedVersion: { type: 'integer', minimum: 1 },
         patch: { type: 'object', additionalProperties: true, description: 'update 的新字段值；事实不能整条覆盖，用 correct/change。' },
         targetId: { type: 'string', description: 'merge 的目标身份。' }, expectedTargetVersion: { type: 'integer', minimum: 1 },

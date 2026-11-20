@@ -8,11 +8,13 @@ import * as path from 'node:path';
 import { createLogger } from '../../logger';
 import { safeId } from '../../storage';
 import {
+  deleteCustomSkillForUser,
   getCustomSkillForUser,
   listCognitionSkillsForUser,
   readSkillCognitionMetaForUser,
   writeSkillFileForEditCheckedForUser,
 } from '../skills';
+import { unmarkSkillCognitionForUser } from './skill-home';
 import { readCurrentSkillVersionForUser, readSkillVersionEnvelope } from '../skills/version-store';
 import type { CognitionEditHost } from './edit-service';
 
@@ -29,6 +31,8 @@ export interface CognitionSkillEditInput {
   find?: string;
   replace?: string;
   content?: string;
+  /** 用户明确要求彻底删除该认知技能包时置 true：物理删除包与版本，不可恢复。 */
+  delete?: boolean;
   mode?: 'apply_if_authorized' | 'propose';
   reason: string;
 }
@@ -123,6 +127,17 @@ export async function editCognitionSkill(
   }
   if (explicitlyDeclined(taskText, input.skillId, skill.name)) {
     return blocked(input.skillId, '用户明确表示不要修改这个技能');
+  }
+
+  if (input.delete) {
+    if ((input.mode || 'apply_if_authorized') !== 'apply_if_authorized') {
+      return blocked(input.skillId, '删除不可预览；用户明确要求时才能执行');
+    }
+    await unmarkSkillCognitionForUser(userId, input.skillId);
+    const deleted = await deleteCustomSkillForUser(userId, input.skillId);
+    return deleted
+      ? { status: 'applied', skillId: input.skillId, reason: '技能包已物理删除（含版本，不可恢复）' }
+      : blocked(input.skillId, '技能包删除失败');
   }
 
   const file = (input.file || 'SKILL.md').trim();

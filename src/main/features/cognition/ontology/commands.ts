@@ -19,6 +19,7 @@ export type OntologyAction =
   | { intent: 'undo_merge'; recordId: string; expectedVersion: number; mergeCommandId: string; sourceLabel: string }
   | { intent: 'archive'; recordId: string; expectedVersion: number; sourceLabel: string }
   | { intent: 'delete'; recordId: string; expectedVersion: number; sourceLabel: string }
+  | { intent: 'purge'; recordId: string; expectedVersion: number; sourceLabel: string }
   | { intent: 'change'; recordId: string; expectedVersion: number; effectiveFrom: string; certainty?: 'confirmed' | 'inferred' | 'unknown'; object?: OntologyValue; subjectId?: string; sourceLabel: string }
   | { intent: 'correct'; recordId: string; expectedVersion: number; certainty?: 'confirmed' | 'inferred' | 'unknown'; object?: OntologyValue; subjectId?: string; sourceLabel: string };
 export interface OntologyCommand { commandId: string; expectedRevision: number; actions: OntologyAction[] }
@@ -33,6 +34,7 @@ const commandSchema = z.object({ commandId: key, expectedRevision: z.number().in
     z.object({ intent: z.literal('update'), ...target, patch: z.record(z.unknown()) }).strict(),
     z.object({ intent: z.literal('archive'), ...target }).strict(),
     z.object({ intent: z.literal('delete'), ...target }).strict(),
+    z.object({ intent: z.literal('purge'), ...target }).strict(),
     z.object({ intent: z.literal('restore'), ...target }).strict(),
     z.object({ intent: z.literal('merge'), ...target, targetId: key, expectedTargetVersion: z.number().int().positive() }).strict(),
     z.object({ intent: z.literal('undo_command'), ...target, originalCommandId: key }).strict(),
@@ -271,6 +273,7 @@ function assertSummaryPoints(doc: OntologyDocument, module: Extract<OntologyReco
     }
   }
 }
+import { scrubOntologyRecord } from './purge';
 export interface OntologyCommandOutcome { document: OntologyDocument; receipt: OntologyReceipt; duplicate: boolean }
 /** Editing authorship is not a replacement source grant. Keep the previous
  * candidate/asset chain on successors, lifecycle changes and merge redirects. */
@@ -439,6 +442,17 @@ export function applyOntologyCommand(current: OntologyDocument, input: unknown, 
       if ([...doc.history].reverse().find(row => row.after.id === before.id)?.intent === 'merge_source')
         throw new OntologyError('invalid_intent', 'merged identities require undo_merge to restore their references');
       save({ ...before, status: 'active', source, version: before.version + 1, updatedAt: recordedAt }, action.intent, before);
+    } else if (action.intent === 'purge') {
+      // 对话内用户明确要求彻底删除：正文与历史一并擦除（骨架留清除标记），
+      // 复用资产退役的 scrub 语义；活动结构先归档，避免整树被掏空。
+      if (before.status === 'active' && (before.kind === 'module' || before.kind === 'definition'))
+        throw new OntologyError('invalid_intent', 'active structure records must be archived before purge');
+      for (const entry of doc.history) {
+        if (entry.after?.id === before.id) entry.after = scrubOntologyRecord(entry.after, before.id);
+        if (entry.before?.id === before.id) entry.before = scrubOntologyRecord(entry.before, before.id);
+      }
+      const scrubbed = scrubOntologyRecord(before, before.id);
+      save({ ...scrubbed, status: 'archived', version: before.version + 1, updatedAt: recordedAt }, 'purged', scrubOntologyRecord(before, before.id));
     } else if (action.intent === 'archive' || action.intent === 'delete') {
       save({ ...before, status: 'archived', source, version: before.version + 1, updatedAt: recordedAt }, action.intent, before);
     } else {

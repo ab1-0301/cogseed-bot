@@ -17,6 +17,7 @@ export function createCognitionSkillEditTools(host: CognitionEditHost): AgentToo
         find: { type: 'string', description: '要替换的原文片段，必须在目标文件里唯一出现。' },
         replace: { type: 'string', description: '替换后的文本；与 find 成对使用。' },
         content: { type: 'string', description: '整篇新正文；与 find/replace 二选一。' },
+        delete: { type: 'boolean', description: '仅在用户明确要求彻底删除该技能包（物理删除、不可恢复）时传 true；其余字段可省略，删除动作仍受「用户点名 + 明确指令」门禁。' },
         mode: { type: 'string', enum: ['apply_if_authorized', 'propose'],
           description: '用户明确要求修改时用 apply_if_authorized（缺省）；只预览、暂不保存用 propose。' },
         reason: { type: 'string', description: '本次修改原因，不能替代用户指令。' },
