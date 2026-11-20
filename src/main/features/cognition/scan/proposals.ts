@@ -169,7 +169,8 @@ export async function resolveCognitionScanProposal(
     if (proposal.action === 'create') {
       const record = proposal.createRecord;
       if (!record || !['rule', 'entity', 'assertion'].includes(String(record.kind))
-        || typeof record.moduleId !== 'string' || typeof record.name !== 'string' && record.kind !== 'assertion') {
+        || !record.moduleId || typeof record.moduleId !== 'string'
+        || (record.kind !== 'assertion' && typeof record.name !== 'string')) {
         throw proposalError('unsupported_create', 'create approval requires a bounded rule, entity or assertion record');
       }
       const document = readOntologyDocument(userId);
