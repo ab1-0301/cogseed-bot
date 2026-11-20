@@ -35,9 +35,11 @@ export async function listOpenCognitionScanProposals(userId: string): Promise<Co
 }
 
 /**
- * A human decision is the only write path for scan proposals. Archive is the
- * first supported action; merge/create/modify remain pending until their
- * command translation exists, and are never silently approximated.
+ * A human decision is the only write path for scan proposals. Approve applies
+ * the action through the owning command layer: ontology archive/merge/modify/
+ * create via commitOntologyCommand, skill removal via the cognition unmark
+ * channel, skill patches via the existing evolution gates. Baseline versions
+ * are re-checked at apply time; a changed asset fails with baseline_changed.
  */
 export async function resolveCognitionScanProposal(
   userId: string,
