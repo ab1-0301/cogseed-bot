@@ -137,6 +137,20 @@ async function seedUnmatchedConversation() {
   });
 }
 
+async function seedSkillReview() {
+  const { kstarRecordPath } = await import('../../../../src/main/features/kstar/paths');
+  const { writeJson } = await import('../../../../src/main/storage');
+  const now = '2026-11-12T00:00:00.000Z';
+  await writeJson(kstarRecordPath(UID, 'reviews', 'ksr-skill-scan'), {
+    schemaVersion: 1, ownerId: UID, id: 'ksr-skill-scan', episodeId: 'kse-skill-scan',
+    skillUsage: { 'skill-scan-owned': { skillId: 'skill-scan-owned', version: '1' } },
+    lesson: '这个技能已经被新的做法替代。', reason: '技能使用效果变差。',
+    outcome: 'worse_than_expected', attribution: 'skill_gap', confidence: 0.9,
+    reviewState: 'confirmed', reviewStatus: 'confirmed', evidenceRefs: [],
+    createdAt: now, updatedAt: now,
+  });
+}
+
 describe('cognition scan single chain', () => {
   it('covers every in-use asset once and produces an archive proposal without writing', async () => {
     await seed();
@@ -367,6 +381,33 @@ describe('cognition scan single chain', () => {
     expect(model).toHaveBeenCalledTimes(1);
     expect(receipt.workOrders.find(order => order.asset?.id === 'rule-scan-0')?.reason)
       .toBe('semantic_no_change');
+  });
+
+  it('removes a cognition skill after an approved archive proposal', async () => {
+    await seed();
+    await seedSkillReview();
+    const model = vi.fn(async ({ message }: { message: string }) => {
+      const input = JSON.parse(message) as { asset?: { kind?: string } };
+      if (input.asset?.kind === 'skill') {
+        return JSON.stringify({
+          decision: 'archive_delete', reason: '复盘显示该技能已被替代。', evidence: ['review:ksr-skill-scan'],
+        });
+      }
+      return JSON.stringify({ decision: 'no_change', reason: '保持现状。' });
+    });
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const { resolveCognitionScanProposal } = await import('../../../../src/main/features/cognition/scan/proposals');
+    const receipt = await runCognitionScan(UID, 'manual', {
+      now: new Date('2026-11-12T01:00:00.000Z'),
+      runModel: model,
+      maxSemanticAssets: 2,
+    });
+    const proposal = receipt.proposals.find(row => row.action === 'archive_delete' && row.target?.kind === 'skill');
+    expect(proposal).toMatchObject({ target: { id: 'skill-scan-owned' } });
+    const applied = await resolveCognitionScanProposal(UID, proposal!.id, 'approve');
+    expect(applied.status).toBe('applied');
+    const { readSkillCognitionMetaForUser } = await import('../../../../src/main/features/skills');
+    expect(readSkillCognitionMetaForUser(UID, 'skill-scan-owned').cognitionOwned).toBe(false);
   });
 
   it('returns a held receipt when background learning is off', async () => {

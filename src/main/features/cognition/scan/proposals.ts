@@ -1,6 +1,7 @@
 import { createLogger } from '../../../logger';
 import { safeId } from '../../../storage';
 import { fileEditLock } from '../../../util/locks';
+import { unmarkSkillCognitionForUser } from '../skill-home';
 import { commitOntologyCommand } from '../ontology/service';
 import { readOntologyDocument } from '../ontology/service';
 import { cognitionScanProposalPath } from './paths';
@@ -48,6 +49,26 @@ export async function resolveCognitionScanProposal(
       };
       await writeCognitionScanProposal(userId, rejected);
       return rejected;
+    }
+    if (proposal.action === 'archive_delete' && proposal.target?.kind === 'skill') {
+      const removed = await unmarkSkillCognitionForUser(userId, proposal.target.id);
+      if (!removed) throw proposalError('target_missing', 'skill is no longer a cognition asset');
+      const applied: CognitionProposal = {
+        ...proposal,
+        status: 'applied',
+        resolvedAt: at,
+        resolution: {
+          decision,
+          actor: options.actor || 'user',
+          at,
+          reason: 'skill_cognition_removed',
+        },
+      };
+      await writeCognitionScanProposal(userId, applied);
+      log.info('cognition scan skill removed from cognition', {
+        userId, proposalId, skillId: proposal.target.id,
+      });
+      return applied;
     }
     if (proposal.action === 'merge') {
       if (!proposal.target || proposal.target.kind !== 'ontology' || !proposal.mergeInto || proposal.mergeInto.kind !== 'ontology') {
