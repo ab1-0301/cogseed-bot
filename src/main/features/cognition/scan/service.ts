@@ -182,6 +182,26 @@ export async function runCognitionScan(
       }));
     }
     receipt.proposals.push(...plan.proposals);
+    const semanticAssetsWithProposal = new Set<string>();
+    for (const proposal of known.values()) {
+      if (!proposal.target) continue;
+      const key = `${proposal.target.kind}:${proposal.target.id}`;
+      const order = plan.workOrders.find((row) => row.asset
+        && `${row.asset.kind}:${row.asset.id}` === key);
+      if (!order) continue;
+      if (proposal.status === 'pending_review') {
+        // A still-open proposal is durable work, not a reason to spend model again.
+        if (order.conclusion === 'no_change') {
+          order.conclusion = proposal.action;
+          order.reason = proposal.summary;
+          order.proposalId = proposal.id;
+        }
+        semanticAssetsWithProposal.add(key);
+      } else {
+        semanticAssetsWithProposal.add(key);
+        if (order.conclusion === 'no_change') order.reason = `proposal_${proposal.status}`;
+      }
+    }
     const semanticLimit = Number.isSafeInteger(options.maxSemanticAssets) && (options.maxSemanticAssets as number) >= 0
       ? options.maxSemanticAssets as number : 5;
     if (options.runModel && semanticLimit > 0 && !signal.aborted) {
@@ -190,7 +210,8 @@ export async function runCognitionScan(
       const mergeTargets = assets.entries
         .filter((entry) => entry.ref.kind === 'ontology' && entry.ref.typeId)
         .map((entry) => entry.ref);
-      const selected = selectSemanticOrders(plan.workOrders, semanticLimit);
+      const selected = selectSemanticOrders(plan.workOrders, semanticLimit)
+        .filter((order) => !order.asset || !semanticAssetsWithProposal.has(`${order.asset.kind}:${order.asset.id}`));
       let consecutiveFailures = 0;
       for (const order of selected) {
         if (signal.aborted) break;

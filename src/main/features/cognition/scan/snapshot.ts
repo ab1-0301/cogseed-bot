@@ -20,6 +20,7 @@ export interface CognitionAssetSnapshotEntry {
   /** Active rules/entities with the same key are adjustment candidates. */
   duplicateKey?: string;
   duplicateMode?: 'archive_delete' | 'merge';
+  ontologyKind?: string;
   usageReceiptIds: string[];
   reviewIds: string[];
   structuralIssueKeys: string[];
@@ -87,6 +88,7 @@ function readOntologyEntries(userId: string): CognitionAssetSnapshotEntry[] {
       usageReceiptIds: [],
       reviewIds: [],
       structuralIssueKeys: [],
+      ontologyKind: String(row.kind),
       ...duplicate,
     });
   }

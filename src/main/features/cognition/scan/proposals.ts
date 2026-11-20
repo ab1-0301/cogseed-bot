@@ -88,6 +88,49 @@ export async function resolveCognitionScanProposal(
       });
       return applied;
     }
+    if (proposal.action === 'modify') {
+      if (!proposal.target || proposal.target.kind !== 'ontology' || !proposal.patch) {
+        throw proposalError('unsupported_target', 'modify approval requires an ontology target and patch');
+      }
+      const document = readOntologyDocument(userId);
+      const record = document.records[proposal.target.id];
+      if (!record) throw proposalError('target_missing', 'target is no longer available');
+      if (record.status !== 'active') throw proposalError('target_not_active', 'target is no longer active');
+      if (proposal.targetVersion !== undefined && record.version !== proposal.targetVersion) {
+        throw proposalError('baseline_changed', 'target changed since the scan; run the scan again');
+      }
+      const allowed = record.kind === 'rule'
+        ? new Set(['name', 'requirement', 'conversationGuidance', 'applicableWhen', 'forbiddenWhen', 'exception'])
+        : record.kind === 'entity' ? new Set(['description', 'aliases']) : new Set<string>();
+      const keys = Object.keys(proposal.patch);
+      if (!keys.length || keys.some((key) => !allowed.has(key))) {
+        throw proposalError('unsupported_patch', 'patch fields are not allowed for this asset');
+      }
+      const commandId = `scan-${proposal.id}`;
+      const receipt = await commitOntologyCommand(userId, {
+        commandId,
+        expectedRevision: document.revision,
+        actions: [{
+          intent: 'update',
+          recordId: proposal.target.id,
+          expectedVersion: record.version,
+          patch: proposal.patch,
+          sourceLabel: `Cognition scan approval ${proposal.id}`,
+        }],
+      });
+      const ontologyRevision = receipt.receipt?.revision ?? readOntologyDocument(userId).revision;
+      const applied: CognitionProposal = {
+        ...proposal,
+        status: 'applied',
+        resolvedAt: at,
+        resolution: { decision, actor: options.actor || 'user', at, commandId, ontologyRevision },
+      };
+      await writeCognitionScanProposal(userId, applied);
+      log.info('cognition scan proposal modified', {
+        userId, proposalId, target: proposal.target.id, revision: ontologyRevision,
+      });
+      return applied;
+    }
     if (proposal.action !== 'archive_delete') {
       throw proposalError('unsupported_action', 'this proposal action has no approval translator yet');
     }

@@ -45,6 +45,8 @@ export interface CognitionProposal {
   /** Merge source archives into this surviving asset. */
   mergeInto?: CognitionAssetRef;
   mergeIntoVersion?: number;
+  /** Bounded ontology patch; validated again inside the approval writer. */
+  patch?: Record<string, unknown>;
   summary: string;
   evidence: CognitionScanEvidence;
   /** Exact evidence labels the model relied on; audit only. */

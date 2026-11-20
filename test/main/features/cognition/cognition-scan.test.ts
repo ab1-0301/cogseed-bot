@@ -260,6 +260,31 @@ describe('cognition scan single chain', () => {
       .toBe('semantic_unknown_evidence');
   });
 
+  it('applies a bounded semantic modify patch through the ontology command layer', async () => {
+    await seed();
+    const model = vi.fn(async () => JSON.stringify({
+      decision: 'modify',
+      reason: '对话证据要求补充截图。',
+      evidence: ['conversation:gconv-scan'],
+      patch: { requirement: '交付前必须包含验证段和截图。' },
+    }));
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const { resolveCognitionScanProposal } = await import('../../../../src/main/features/cognition/scan/proposals');
+    const receipt = await runCognitionScan(UID, 'manual', {
+      now: new Date('2026-11-12T01:00:00.000Z'),
+      runModel: model,
+      maxSemanticAssets: 2,
+    });
+    const proposal = receipt.proposals.find(row => row.action === 'modify' && row.target?.id === 'rule-scan-0');
+    expect(proposal).toMatchObject({ patch: { requirement: '交付前必须包含验证段和截图。' } });
+    const applied = await resolveCognitionScanProposal(UID, proposal!.id, 'approve');
+    expect(applied.status).toBe('applied');
+    const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+    const rule = ontology.readOntologyDocument(UID).records['rule-scan-0'];
+    expect(rule?.kind).toBe('rule');
+    if (rule?.kind === 'rule') expect(rule.requirement).toBe('交付前必须包含验证段和截图。');
+  });
+
   it('returns a held receipt when background learning is off', async () => {
     await seed();
     const settings = await import('../../../../src/main/features/recall/capture-settings');
