@@ -4,16 +4,19 @@ import { createLogger } from '../../../logger';
 import { safeId } from '../../../storage';
 import { readRecallCaptureSettings } from '../../recall/capture-settings';
 import {
+  listCognitionScanProposals,
   readCognitionScanLastRun,
   readCognitionScanRuntime,
   readCognitionScanState,
   writeCognitionScanLastRun,
+  writeCognitionScanProposal,
   writeCognitionScanRun,
   writeCognitionScanRuntime,
   writeCognitionScanState,
 } from './store';
 import { readCognitionAssetSnapshot, readCognitionConversationSnapshot } from './snapshot';
 import type {
+  CognitionProposal,
   CognitionScanOptions,
   CognitionScanReceipt,
   CognitionScanRuntime,
@@ -138,15 +141,20 @@ export async function runCognitionScan(
     receipt.errors.push(...conversations.errors);
     receipt.counts.skipped = conversations.skipped;
 
+    const ledger: CognitionProposal[] = await listCognitionScanProposals(userId).catch(() => []);
     const previous = await readCognitionScanLastRun(userId).catch(() => null);
+    const known = new Map<string, CognitionProposal>();
+    for (const proposal of ledger) known.set(proposal.id, proposal);
+    for (const proposal of previous?.proposals || []) if (!known.has(proposal.id)) known.set(proposal.id, proposal);
     const plan = buildCognitionWorkOrders({
       userId,
       runId,
       at: startedAt,
       assets: assets.entries,
       conversations: conversations.conversations,
-      previousProposals: previous?.proposals || [],
+      previousProposals: [...known.values()],
     });
+    for (const proposal of plan.proposals) await writeCognitionScanProposal(userId, proposal);
     receipt.counts.workOrders = plan.workOrders.length;
     await writeCognitionScanRun(userId, receipt);
     await writeCognitionScanRuntime(userId, runtime({

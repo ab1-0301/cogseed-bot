@@ -27,3 +27,11 @@ export function cognitionScanStatePath(userId: string): string {
 export function cognitionScanLastRunPath(userId: string): string {
   return path.join(cognitionScanRoot(userId), 'last-run.json');
 }
+
+export function cognitionScanProposalPath(userId: string, proposalId: string): string {
+  return path.join(cognitionScanRoot(userId), 'proposals', `${segment(proposalId, 'proposal id')}.json`);
+}
+
+export function cognitionScanProposalsDir(userId: string): string {
+  return path.join(cognitionScanRoot(userId), 'proposals');
+}

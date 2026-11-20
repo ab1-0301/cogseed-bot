@@ -1,11 +1,16 @@
+import * as fs from 'node:fs/promises';
+
 import { readJson, safeId, writeJson } from '../../../storage';
 import {
   cognitionScanLastRunPath,
+  cognitionScanProposalPath,
+  cognitionScanProposalsDir,
   cognitionScanRunPath,
   cognitionScanRuntimePath,
   cognitionScanStatePath,
 } from './paths';
 import type {
+  CognitionProposal,
   CognitionScanReceipt,
   CognitionScanRuntime,
   CognitionScanState,
@@ -82,4 +87,50 @@ export async function writeCognitionScanLastRun(userId: string, receipt: Cogniti
   if (!safeId(userId)) throw new Error('invalid cognition scan user');
   assertReceipt(receipt, userId, receipt.runId);
   await writeJson(cognitionScanLastRunPath(userId), receipt);
+}
+
+function assertProposal(value: unknown, userId: string, proposalId: string): asserts value is CognitionProposal {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('malformed cognition scan proposal');
+  const row = value as Record<string, unknown>;
+  if (row.id !== proposalId
+    || typeof row.workOrderId !== 'string' || typeof row.action !== 'string'
+    || typeof row.summary !== 'string' || typeof row.status !== 'string'
+    || typeof row.createdAt !== 'string') throw new Error('malformed cognition scan proposal');
+}
+
+export async function readCognitionScanProposal(userId: string, proposalId: string): Promise<CognitionProposal | null> {
+  if (!safeId(userId) || !safeId(proposalId)) throw new Error('invalid cognition scan proposal reference');
+  const value = await readJson(cognitionScanProposalPath(userId, proposalId));
+  if (!value || Object.keys(value).length === 0) return null;
+  assertProposal(value, userId, proposalId);
+  return value;
+}
+
+export async function writeCognitionScanProposal(userId: string, proposal: CognitionProposal): Promise<void> {
+  if (!safeId(userId) || !safeId(proposal.id)) throw new Error('invalid cognition scan proposal reference');
+  assertProposal(proposal, userId, proposal.id);
+  await writeJson(cognitionScanProposalPath(userId, proposal.id), proposal);
+}
+
+export async function listCognitionScanProposals(userId: string): Promise<CognitionProposal[]> {
+  if (!safeId(userId)) throw new Error('invalid cognition scan user');
+  let names: string[] = [];
+  try {
+    names = (await fs.readdir(cognitionScanProposalsDir(userId)))
+      .filter((name) => name.endsWith('.json'))
+      .map((name) => name.slice(0, -5))
+      .filter((id) => safeId(id));
+  } catch {
+    return [];
+  }
+  const proposals: CognitionProposal[] = [];
+  for (const id of names) {
+    try {
+      const proposal = await readCognitionScanProposal(userId, id);
+      if (proposal) proposals.push(proposal);
+    } catch {
+      // A corrupt proposal must not hide the rest of the approval queue.
+    }
+  }
+  return proposals;
 }

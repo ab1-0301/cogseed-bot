@@ -43,8 +43,17 @@ export interface CognitionProposal {
   targetVersion?: number;
   summary: string;
   evidence: CognitionScanEvidence;
-  status: 'pending_review';
+  status: 'pending_review' | 'applied' | 'rejected' | 'superseded';
   createdAt: string;
+  resolvedAt?: string;
+  resolution?: {
+    decision: 'approve' | 'reject';
+    actor: 'user' | 'system';
+    at: string;
+    commandId?: string;
+    ontologyRevision?: number;
+    reason?: string;
+  };
 }
 
 export interface CognitionScanSnapshotSummary {

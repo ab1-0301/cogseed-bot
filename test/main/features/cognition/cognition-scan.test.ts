@@ -88,7 +88,7 @@ async function seed() {
 }
 
 describe('cognition scan single chain', () => {
-  it('covers every in-use asset once and produces a merge proposal without writing', async () => {
+  it('covers every in-use asset once and produces an archive proposal without writing', async () => {
     await seed();
     const ontology = await import('../../../../src/main/features/cognition/ontology/service');
     const beforeRevision = ontology.readOntologyDocument(UID).revision;
@@ -104,11 +104,11 @@ describe('cognition scan single chain', () => {
     expect(new Set(assetKeys).size).toBe(3);
     expect(assetKeys.sort()).toEqual(['ontology:rule-scan-0', 'ontology:rule-scan-1', 'skill:skill-scan-owned']);
 
-    const merge = receipt.workOrders.find(order => order.asset?.id === 'rule-scan-1');
-    expect(merge).toMatchObject({ conclusion: 'merge', reason: 'duplicate_rule', proposalId: expect.stringMatching(/^csp-/) });
+    const duplicate = receipt.workOrders.find(order => order.asset?.id === 'rule-scan-1');
+    expect(duplicate).toMatchObject({ conclusion: 'archive_delete', reason: 'duplicate_rule', proposalId: expect.stringMatching(/^csp-/) });
     expect(receipt.proposals).toHaveLength(1);
     expect(receipt.proposals[0]).toMatchObject({
-      action: 'merge', status: 'pending_review', target: { kind: 'ontology', id: 'rule-scan-0' },
+      action: 'archive_delete', status: 'pending_review', target: { kind: 'ontology', id: 'rule-scan-1' },
     });
     expect(receipt.workOrders.find(order => order.asset?.id === 'rule-scan-0')?.evidence.conversationIds)
       .toContain('gconv-scan');
@@ -132,6 +132,28 @@ describe('cognition scan single chain', () => {
     expect(status.state.lastRunId).toBe(second.runId);
     expect(status.runtime.running).toBe(false);
     expect(status.lastRun?.runId).toBe(second.runId);
+  });
+
+  it('applies an approved archive proposal through the ontology command layer', async () => {
+    await seed();
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const { listOpenCognitionScanProposals, resolveCognitionScanProposal } = await import('../../../../src/main/features/cognition/scan/proposals');
+    const first = await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T01:00:00.000Z') });
+    const open = await listOpenCognitionScanProposals(UID);
+    expect(open).toHaveLength(1);
+    expect(open[0].id).toBe(first.proposals[0].id);
+
+    const applied = await resolveCognitionScanProposal(UID, open[0].id, 'approve');
+    expect(applied).toMatchObject({ status: 'applied', resolution: { decision: 'approve', actor: 'user' } });
+    expect(applied.resolution?.ontologyRevision).toBeGreaterThan(0);
+
+    const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+    expect(ontology.readOntologyDocument(UID).records['rule-scan-1']?.status).toBe('archived');
+
+    const after = await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T03:00:00.000Z') });
+    expect(after.snapshot.assets).toBe(2);
+    expect(after.counts.proposals).toBe(0);
+    expect(after.workOrders.some(order => order.asset?.id === 'rule-scan-1')).toBe(false);
   });
 
   it('returns a held receipt when background learning is off', async () => {

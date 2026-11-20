@@ -77,19 +77,26 @@ export function buildCognitionWorkOrders(input: BuildCognitionWorkOrdersInput): 
     if (!first) { firstByDuplicate.set(entry.duplicateKey, entry); continue; }
     const order = orders.get(assetKey(entry.ref));
     if (!order) continue;
-    const id = proposalId(input.userId, 'merge', entry.ref, first.ref);
-    order.conclusion = 'merge';
-    order.reason = 'duplicate_rule';
+    const id = proposalId(input.userId, 'archive_delete', entry.ref, first.ref);
+    const existing = previous.get(id);
+    order.reason = existing ? `proposal_${existing.status}` : 'duplicate_rule';
+    if (existing?.status === 'pending_review') {
+      order.conclusion = 'archive_delete';
+      order.proposalId = id;
+      order.evidence.structuralIssueKeys.push(`duplicate_rule:${first.ref.id}`);
+      continue;
+    }
+    if (existing) continue;
+    order.conclusion = 'archive_delete';
     order.proposalId = id;
     order.evidence.structuralIssueKeys.push(`duplicate_rule:${first.ref.id}`);
-    if (previous.has(id)) continue;
     proposals.push({
       id,
       workOrderId: order.id,
-      action: 'merge',
-      target: first.ref,
-      ...(first.ref.version !== undefined ? { targetVersion: first.ref.version } : {}),
-      summary: `「${entry.ref.title}」与「${first.ref.title}」内容重复，建议合并。`,
+      action: 'archive_delete',
+      target: entry.ref,
+      ...(entry.ref.version !== undefined ? { targetVersion: entry.ref.version } : {}),
+      summary: `「${entry.ref.title}」与「${first.ref.title}」内容重复，建议归档这一条。`,
       evidence: order.evidence,
       status: 'pending_review',
       createdAt: input.at,

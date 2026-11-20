@@ -3111,6 +3111,19 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok: true, ...(await readCognitionScanStatus(ctx.userId)) };
   },
 
+  'cognition.scan.proposals.list': async (_args, ctx) => {
+    const { listOpenCognitionScanProposals } = await import('../features/cognition/scan/proposals');
+    const proposals = await listOpenCognitionScanProposals(ctx.userId);
+    return { ok: true, proposals, total: proposals.length };
+  },
+
+  'cognition.scan.proposal.resolve': async ({ id, decision } = {}, ctx) => {
+    if (typeof id !== 'string' || !safeId(id)) throw new Error('invalid cognition scan proposal id');
+    if (decision !== 'approve' && decision !== 'reject') throw new Error('invalid cognition scan proposal decision');
+    const { resolveCognitionScanProposal } = await import('../features/cognition/scan/proposals');
+    return { ok: true, proposal: await resolveCognitionScanProposal(ctx.userId, id, decision) };
+  },
+
   'cognition.scan.stop': async (_args, ctx) => {
     const { stopCognitionScan, readCognitionScanStatus } = await import('../features/cognition/scan/service');
     const stopped = await stopCognitionScan(ctx.userId);

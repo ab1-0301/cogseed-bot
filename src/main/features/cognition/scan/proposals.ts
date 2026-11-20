@@ -1,0 +1,95 @@
+import { createLogger } from '../../../logger';
+import { safeId } from '../../../storage';
+import { fileEditLock } from '../../../util/locks';
+import { commitOntologyCommand } from '../ontology/service';
+import { readOntologyDocument } from '../ontology/service';
+import { cognitionScanProposalPath } from './paths';
+import { listCognitionScanProposals, readCognitionScanProposal, writeCognitionScanProposal } from './store';
+import type { CognitionProposal } from './types';
+
+const log = createLogger('cognition.scan.proposals');
+
+export type CognitionScanProposalDecision = 'approve' | 'reject';
+
+function proposalError(code: string, message: string): Error & { code: string } {
+  return Object.assign(new Error(message), { code });
+}
+
+/** Only currently reviewable proposals belong on the approval surface. */
+export async function listOpenCognitionScanProposals(userId: string): Promise<CognitionProposal[]> {
+  if (!safeId(userId)) throw new Error('invalid cognition scan user');
+  return (await listCognitionScanProposals(userId)).filter((proposal) => proposal.status === 'pending_review');
+}
+
+/**
+ * A human decision is the only write path for scan proposals. Archive is the
+ * first supported action; merge/create/modify remain pending until their
+ * command translation exists, and are never silently approximated.
+ */
+export async function resolveCognitionScanProposal(
+  userId: string,
+  proposalId: string,
+  decision: CognitionScanProposalDecision,
+  options: { actor?: 'user' | 'system' } = {},
+): Promise<CognitionProposal> {
+  if (!safeId(userId) || !safeId(proposalId)) throw new Error('invalid cognition scan proposal reference');
+  if (decision !== 'approve' && decision !== 'reject') throw new Error('invalid cognition scan proposal decision');
+  return fileEditLock(`${cognitionScanProposalPath(userId, proposalId)}.resolve`).runExclusive(async () => {
+    const proposal = await readCognitionScanProposal(userId, proposalId);
+    if (!proposal) throw proposalError('proposal_missing', 'proposal is unavailable');
+    if (proposal.status !== 'pending_review') throw proposalError('proposal_not_pending', 'proposal is already resolved');
+    const at = new Date().toISOString();
+    if (decision === 'reject') {
+      const rejected: CognitionProposal = {
+        ...proposal,
+        status: 'rejected',
+        resolvedAt: at,
+        resolution: { decision, actor: options.actor || 'user', at },
+      };
+      await writeCognitionScanProposal(userId, rejected);
+      return rejected;
+    }
+    if (proposal.action !== 'archive_delete') {
+      throw proposalError('unsupported_action', 'this proposal action has no approval translator yet');
+    }
+    if (!proposal.target || proposal.target.kind !== 'ontology') {
+      throw proposalError('unsupported_target', 'archive approval requires an ontology target');
+    }
+    const document = readOntologyDocument(userId);
+    const record = document.records[proposal.target.id];
+    if (!record) throw proposalError('target_missing', 'target is no longer available');
+    if (record.status !== 'active') throw proposalError('target_not_active', 'target is no longer active');
+    if (proposal.targetVersion !== undefined && record.version !== proposal.targetVersion) {
+      throw proposalError('baseline_changed', 'target changed since the scan; run the scan again');
+    }
+    const commandId = `scan-${proposal.id}`;
+    const receipt = await commitOntologyCommand(userId, {
+      commandId,
+      expectedRevision: document.revision,
+      actions: [{
+        intent: 'archive',
+        recordId: proposal.target.id,
+        expectedVersion: record.version,
+        sourceLabel: `Cognition scan approval ${proposal.id}`,
+      }],
+    });
+    const ontologyRevision = receipt.receipt?.revision ?? readOntologyDocument(userId).revision;
+    const applied: CognitionProposal = {
+      ...proposal,
+      status: 'applied',
+      resolvedAt: at,
+      resolution: {
+        decision,
+        actor: options.actor || 'user',
+        at,
+        commandId,
+        ontologyRevision,
+      },
+    };
+    await writeCognitionScanProposal(userId, applied);
+    log.info('cognition scan proposal applied', {
+      userId, proposalId, action: proposal.action, target: proposal.target.id, revision: ontologyRevision,
+    });
+    return applied;
+  });
+}
