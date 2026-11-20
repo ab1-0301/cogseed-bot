@@ -88,6 +88,42 @@ export async function resolveCognitionScanProposal(
       });
       return applied;
     }
+    if (proposal.action === 'create') {
+      const record = proposal.createRecord;
+      if (!record || record.kind !== 'rule' || typeof record.moduleId !== 'string'
+        || typeof record.name !== 'string' || typeof record.requirement !== 'string') {
+        throw proposalError('unsupported_create', 'create approval requires a bounded rule record');
+      }
+      const document = readOntologyDocument(userId);
+      const module = document.records[record.moduleId];
+      if (!module || module.kind !== 'module' || module.status !== 'active') {
+        throw proposalError('target_missing', 'create module is no longer active');
+      }
+      const commandId = `scan-${proposal.id}`;
+      const recordId = `scan-${proposal.id.slice(4)}`;
+      const receipt = await commitOntologyCommand(userId, {
+        commandId,
+        expectedRevision: document.revision,
+        actions: [{
+          intent: 'create',
+          recordId,
+          record,
+          sourceLabel: `Cognition scan approval ${proposal.id}`,
+        }],
+      });
+      const ontologyRevision = receipt.receipt?.revision ?? readOntologyDocument(userId).revision;
+      const applied: CognitionProposal = {
+        ...proposal,
+        status: 'applied',
+        resolvedAt: at,
+        resolution: { decision, actor: options.actor || 'user', at, commandId, ontologyRevision },
+      };
+      await writeCognitionScanProposal(userId, applied);
+      log.info('cognition scan proposal created', {
+        userId, proposalId, recordId, revision: ontologyRevision,
+      });
+      return applied;
+    }
     if (proposal.action === 'modify') {
       if (!proposal.target || proposal.target.kind !== 'ontology' || !proposal.patch) {
         throw proposalError('unsupported_target', 'modify approval requires an ontology target and patch');

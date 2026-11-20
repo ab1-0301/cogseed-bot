@@ -120,6 +120,23 @@ async function seedDuplicateEntities() {
   }
 }
 
+async function seedUnmatchedConversation() {
+  const { conversationLayout } = await import('../../../../src/main/util/project-layout');
+  const { readJson, writeJson, appendJsonlAtomic } = await import('../../../../src/main/storage');
+  const layout = conversationLayout(UID, 'gconv-new-rule', null);
+  const now = '2026-11-12T00:00:00.000Z';
+  const conversation = {
+    ownerId: UID, conversation_id: 'gconv-new-rule', title: '新规则对话', kind: 'normal', agent_id: '', skill_id: '',
+    session_id: 'gconv-gconv-new-rule', created_at: now, updated_at: now,
+  };
+  const existing = await readJson<unknown[]>(layout.indexFile);
+  await writeJson(layout.indexFile, [...(Array.isArray(existing) ? existing : []), conversation]);
+  await writeJson(layout.metaFile, conversation);
+  await appendJsonlAtomic(layout.messageFile, {
+    id: 'msg-new-rule', ts: now, from: 'user', to: ['commander'], text: '以后做报表都要加一列环比。',
+  });
+}
+
 describe('cognition scan single chain', () => {
   it('covers every in-use asset once and produces an archive proposal without writing', async () => {
     await seed();
@@ -283,6 +300,39 @@ describe('cognition scan single chain', () => {
     const rule = ontology.readOntologyDocument(UID).records['rule-scan-0'];
     expect(rule?.kind).toBe('rule');
     if (rule?.kind === 'rule') expect(rule.requirement).toBe('交付前必须包含验证段和截图。');
+  });
+
+  it('extracts a new rule from an unmatched conversation and creates it after approval', async () => {
+    await seed();
+    await seedUnmatchedConversation();
+    const model = vi.fn(async () => JSON.stringify({
+      decision: 'create',
+      reason: '用户明确提出以后做报表都要加环比。',
+      evidence: ['conversation:gconv-new-rule'],
+      rule: {
+        moduleId: 'mod-scan', name: '报表环比',
+        requirement: '做报表时都要加一列环比。', strength: 'default', exception: '',
+      },
+    }));
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const { resolveCognitionScanProposal } = await import('../../../../src/main/features/cognition/scan/proposals');
+    const receipt = await runCognitionScan(UID, 'manual', {
+      now: new Date('2026-11-12T01:00:00.000Z'),
+      runModel: model,
+      maxSemanticAssets: 0,
+      maxSemanticCreates: 2,
+    });
+    const create = receipt.proposals.find(proposal => proposal.action === 'create');
+    expect(create).toMatchObject({
+      createRecord: { kind: 'rule', moduleId: 'mod-scan', requirement: '做报表时都要加一列环比。' },
+      evidenceLabels: ['conversation:gconv-new-rule'],
+    });
+    const applied = await resolveCognitionScanProposal(UID, create!.id, 'approve');
+    expect(applied.status).toBe('applied');
+    const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+    const created = Object.values(ontology.readOntologyDocument(UID).records)
+      .find(record => record.kind === 'rule' && record.requirement === '做报表时都要加一列环比。');
+    expect(created?.kind).toBe('rule');
   });
 
   it('returns a held receipt when background learning is off', async () => {

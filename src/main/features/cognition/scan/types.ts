@@ -47,6 +47,8 @@ export interface CognitionProposal {
   mergeIntoVersion?: number;
   /** Bounded ontology patch; validated again inside the approval writer. */
   patch?: Record<string, unknown>;
+  /** Rule record created only after approval. */
+  createRecord?: Record<string, unknown>;
   summary: string;
   evidence: CognitionScanEvidence;
   /** Exact evidence labels the model relied on; audit only. */
@@ -139,4 +141,6 @@ export interface CognitionScanOptions {
   runModel?: (input: { systemPrompt: string; message: string }) => Promise<string>;
   /** Per-run ceiling for semantic asset judgments. */
   maxSemanticAssets?: number;
+  /** Per-run ceiling for new-rule extraction from unmatched conversations. */
+  maxSemanticCreates?: number;
 }

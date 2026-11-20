@@ -15,7 +15,7 @@ import {
   writeCognitionScanState,
 } from './store';
 import { readCognitionAssetSnapshot, readCognitionConversationSnapshot } from './snapshot';
-import { judgeCognitionAsset, selectSemanticOrders } from './semantic';
+import { judgeCognitionAsset, extractRuleFromConversation, selectSemanticCreateOrders, selectSemanticOrders } from './semantic';
 import type {
   CognitionProposal,
   CognitionScanOptions,
@@ -183,7 +183,24 @@ export async function runCognitionScan(
     }
     receipt.proposals.push(...plan.proposals);
     const semanticAssetsWithProposal = new Set<string>();
+    const semanticConversationsWithProposal = new Set<string>();
     for (const proposal of known.values()) {
+      if (!proposal.target && proposal.action === 'create' && proposal.evidence.conversationIds.length) {
+        for (const conversationId of proposal.evidence.conversationIds) {
+          const order = plan.workOrders.find((row) => !row.asset
+            && row.evidence.conversationIds.includes(conversationId));
+          if (!order) continue;
+          if (proposal.status === 'pending_review') {
+            order.conclusion = 'create';
+            order.reason = proposal.summary;
+            order.proposalId = proposal.id;
+          } else if (order.conclusion === 'no_change') {
+            order.reason = `proposal_${proposal.status}`;
+          }
+          semanticConversationsWithProposal.add(conversationId);
+        }
+        continue;
+      }
       if (!proposal.target) continue;
       const key = `${proposal.target.kind}:${proposal.target.id}`;
       const order = plan.workOrders.find((row) => row.asset
@@ -251,6 +268,54 @@ export async function runCognitionScan(
           total: plan.workOrders.length,
           done: receipt.workOrders.length,
           currentAssetId: order.asset?.id,
+        }));
+      }
+    }
+    const createLimit = Number.isSafeInteger(options.maxSemanticCreates) && (options.maxSemanticCreates as number) >= 0
+      ? options.maxSemanticCreates as number : 3;
+    if (options.runModel && createLimit > 0 && !signal.aborted) {
+      const conversationsById = new Map(conversations.conversations.map((conversation) => [conversation.id, conversation]));
+      const selected = selectSemanticCreateOrders(plan.workOrders, createLimit)
+        .filter((order) => order.evidence.conversationIds
+          .some((id) => !semanticConversationsWithProposal.has(id)));
+      let consecutiveFailures = 0;
+      for (const order of selected) {
+        if (signal.aborted) break;
+        const conversation = order.evidence.conversationIds
+          .map((id) => conversationsById.get(id))
+          .find((row): row is NonNullable<typeof row> => Boolean(row));
+        if (!conversation) continue;
+        try {
+          const outcome = await extractRuleFromConversation({
+            userId,
+            order,
+            conversation,
+            existing: known,
+            at: startedAt,
+          }, options.runModel);
+          const index = receipt.workOrders.findIndex((row) => row.id === order.id);
+          if (index >= 0) receipt.workOrders[index] = outcome.order;
+          if (outcome.proposal) {
+            receipt.proposals.push(outcome.proposal);
+            known.set(outcome.proposal.id, outcome.proposal);
+            semanticConversationsWithProposal.add(conversation.id);
+            await writeCognitionScanProposal(userId, outcome.proposal);
+          }
+          consecutiveFailures = 0;
+        } catch (error) {
+          consecutiveFailures += 1;
+          const index = receipt.workOrders.findIndex((row) => row.id === order.id);
+          if (index >= 0) receipt.workOrders[index] = { ...order, reason: 'semantic_model_failed' };
+          log.warn('cognition scan create extraction failed', { userId, conversationId: conversation.id, error: (error as Error).message });
+          if (consecutiveFailures >= 3) break;
+        }
+        receipt.counts = countsFor(receipt);
+        await writeCognitionScanRun(userId, receipt);
+        await writeCognitionScanRuntime(userId, runtime({
+          phase: 'judging',
+          total: plan.workOrders.length,
+          done: receipt.workOrders.length,
+          currentAssetId: 'conversation',
         }));
       }
     }
