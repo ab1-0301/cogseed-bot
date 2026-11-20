@@ -135,6 +135,17 @@ describe('KSTAR nightly evolution chain', () => {
       && row.targets.every(target => target.status === 'awaiting_confirmation'))).toBe(true);
   });
 
+  it('runs the cognition scan inside the same nightly/manual pass', async () => {
+    const now = new Date().toISOString();
+    await seedRequirement('gconv-nightly-scan', now);
+    const scan = vi.fn(async () => undefined);
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    await nightly.runNightlyEvolution(UID, 'manual', { ...authorizedOptions(), runCognitionScan: scan });
+    expect(scan).toHaveBeenCalledWith(expect.objectContaining({
+      trigger: 'manual', signal: expect.any(AbortSignal),
+    }));
+  });
+
   it('merges conversation and inspection receipts into staged items and counts', async () => {
     const now = new Date().toISOString();
     await seedRequirement('gconv-nightly-extract', now);

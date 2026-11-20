@@ -9,6 +9,7 @@ import { readRecallCaptureSettings } from '../recall/capture-settings';
 import { resolveRecallCaptureModelCandidates } from '../recall/capture-model-selection';
 import { runRecallCaptureModel } from '../recall/capture-model-routing';
 import { scanSkillDir, scanVerdictBlocksInstall } from '../security/sentry-adapter';
+import { runCognitionScan } from '../cognition/scan/service';
 import { runNightlyExtractionStage } from './nightly-extraction';
 import type { NightlyEvolutionOptions } from './nightly-evolution';
 
@@ -41,6 +42,9 @@ export async function createNightlyRunOptions(userId: string): Promise<NightlyEv
   };
   return {
     runExtraction: runNightlyExtractionStage,
+    runCognitionScan: async ({ trigger, signal }) => {
+      await runCognitionScan(userId, trigger, { signal });
+    },
     runModel,
     evalModel: runModel,
     modelCandidates,

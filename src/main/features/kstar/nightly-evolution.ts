@@ -132,6 +132,8 @@ export interface NightlyEvolutionOptions extends RunKstarEvolutionOptions {
   limit?: number;
   /** Externally authorized extraction adapter; configuration/draft quota never grants model fees. */
   runExtraction?: (userId: string, options: RunNightlyExtractionOptions) => Promise<NightlyExtractionResult>;
+  /** Production injects the one cognition-scan stage; tests that omit it stay focused. */
+  runCognitionScan?: (input: { trigger: NightlyTrigger; signal?: AbortSignal }) => Promise<void>;
 }
 
 export interface NightlyRunRecord extends KstarJsonRecord, EvolutionRunProgress {
@@ -740,6 +742,18 @@ async function runNightlyEvolutionPass(
       await sweepSkillObservations(userId, now.getTime());
     } catch (error) {
       log.warn('kstar skill observation sweep degraded', { userId, error: (error as Error).message });
+    }
+    // The one cognition scan runs inside this same nightly/manual pass. It is a
+    // separate stage, not a second nightly job; the legacy KSTAR stages below
+    // remain until their replacement is verified.
+    if (options.runCognitionScan && !context.abortRequested) {
+      try {
+        await options.runCognitionScan({ trigger: context.trigger, signal: context.controller.signal });
+      } catch (error) {
+        log.warn('cognition scan stage failed', {
+          userId, runId: context.runId, error: (error as Error).message,
+        });
+      }
     }
     const requirements = (await listKstarRequirements(userId)).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     const pending: Array<{ requirement: KstarRequirementRecord; attempts: number }> = [];
