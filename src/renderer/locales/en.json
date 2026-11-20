@@ -10601,6 +10601,7 @@
   "cognition.activity_inbox_type": "Inspection finding",
   "cognition.scan_adjustment_title": "Cognition asset adjustment",
   "cognition.scan_adjustment_approve": "Approve and write",
+  "cognition.scan_adjustment_reject": "Reject",
   "cognition.scan_adjustment_approved": "Approved and written",
   "cognition.activity_inbox_duplicate": "Possible duplicate",
   "cognition.activity_inbox_conflict": "Type conflict",

@@ -7974,6 +7974,7 @@
   "cognition.activity_inbox_type": "Achado da inspeção",
   "cognition.scan_adjustment_title": "Ajuste de ativo de cognição",
   "cognition.scan_adjustment_approve": "Aprovar e gravar",
+  "cognition.scan_adjustment_reject": "Rejeitar",
   "cognition.scan_adjustment_approved": "Aprovado e gravado",
   "cognition.activity_inbox_duplicate": "Possível duplicata",
   "cognition.activity_inbox_conflict": "Conflito de tipo",

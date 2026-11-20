@@ -10601,6 +10601,7 @@
   "cognition.activity_inbox_type": "巡检发现",
   "cognition.scan_adjustment_title": "认知资产调整",
   "cognition.scan_adjustment_approve": "批准并写入",
+  "cognition.scan_adjustment_reject": "拒绝",
   "cognition.scan_adjustment_approved": "已批准并写入",
   "cognition.activity_inbox_duplicate": "疑似重复",
   "cognition.activity_inbox_conflict": "类型冲突",
