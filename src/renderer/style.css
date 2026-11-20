@@ -30964,6 +30964,8 @@ body.kb-wb-resizing .kb-wb-divider { z-index: var(--z-popover); }
   white-space: nowrap; overflow: hidden; transition: background .15s, border-color .15s;
 }
 .kb-qa-model-chip:hover { background: var(--kb-hover); border-color: var(--kb-border); }
+.kb-qa-mode-chip { max-width: 112px; }
+.kb-qa-mode-chip[aria-pressed="true"] { color: var(--kb-accent); border-color: color-mix(in srgb, var(--kb-accent) 35%, transparent); background: color-mix(in srgb, var(--kb-accent) 8%, transparent); }
 .kb-qa-model-chip-ico { width: 14px; height: 14px; flex: none; }
 .kb-qa-model-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kb-qa-model-chip-caret { flex: none; display: inline-flex; color: var(--kb-text3); }

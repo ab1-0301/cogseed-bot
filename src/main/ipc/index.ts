@@ -24,6 +24,7 @@ import * as users from '../features/users';
 import * as chats from '../features/chats';
 import * as conversationAside from '../features/conversation_aside';
 import * as kbQa from '../features/kb_qa';
+import * as kbQaAgent from '../features/kb_qa_agent';
 import * as kbSummary from '../features/kb_summary';
 import * as kbMindmap from '../features/kb_mindmap';
 import * as kbQuiz from '../features/kb_quiz';
@@ -7310,6 +7311,48 @@ const streamHandlers: Record<string, StreamHandler> = {
       for await (const event of events) {
         if (signal.aborted) return;
         yield event as { type: string; text?: string };
+      }
+    } catch (err) {
+      yield { type: 'error', text: (err as Error).message };
+    }
+  },
+
+  // Knowledge-agent mode shares the CogSeed AgentRunner under a scoped profile.
+  // It is not a nested model call: this entry starts the same runtime with a
+  // closed KB tool allowlist and unified KB/Ontology/KSTAR context projection.
+  'kbqa.agentStream': async function* ({ space_id, dir, question, cid, mode: mode_input, attach_paths, history, model, max_kb_chunks, max_ontology_records, max_kstar_assets }, ctx, signal) {
+    const q = String(question ?? '').trim();
+    if (!q) {
+      yield { type: 'error', text: 'empty question' };
+      return;
+    }
+    const dirScoped = typeof dir === 'string' && dir.trim() ? dir.trim().replace(/^\/+|\/+$/g, '') || null : null;
+    const modeRaw = typeof mode_input === 'string' ? mode_input : 'kb_agent';
+    const mode = modeRaw === 'strict_kb' || modeRaw === 'core_agent' ? modeRaw : 'kb_agent';
+    const mo = (model && typeof model === 'object'
+      && typeof (model as { provider?: unknown }).provider === 'string'
+      && (model as { provider?: unknown }).provider
+      && typeof (model as { model?: unknown }).model === 'string'
+      && (model as { model?: unknown }).model)
+      ? { provider: (model as { provider: string }).provider, model: (model as { model: string }).model }
+      : undefined;
+    try {
+      const events = kbQaAgent.kbAgentStream(ctx.userId, {
+        query: q,
+        spaceId: space_id ? String(space_id) : null,
+        dir: dirScoped,
+        cid: cid ? String(cid) : null,
+        mode,
+        attachPaths: Array.isArray(attach_paths) ? attach_paths.filter((p: unknown) => typeof p === 'string') : undefined,
+        history: Array.isArray(history) ? history.filter((h: any) => h && (h.role === 'user' || h.role === 'assistant') && typeof h.content === 'string') : undefined,
+        ...(mo ? { model: mo } : {}),
+        ...(Number.isFinite(Number(max_kb_chunks)) ? { maxKbChunks: Number(max_kb_chunks) } : {}),
+        ...(Number.isFinite(Number(max_ontology_records)) ? { maxOntologyRecords: Number(max_ontology_records) } : {}),
+        ...(Number.isFinite(Number(max_kstar_assets)) ? { maxKstarAssets: Number(max_kstar_assets) } : {}),
+      });
+      for await (const event of events) {
+        if (signal.aborted) return;
+        yield event;
       }
     } catch (err) {
       yield { type: 'error', text: (err as Error).message };
