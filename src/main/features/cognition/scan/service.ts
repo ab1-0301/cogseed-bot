@@ -248,6 +248,7 @@ export async function runCognitionScan(
             conversations: order.evidence.conversationIds
               .map((id) => conversationsById.get(id))
               .filter((row): row is NonNullable<typeof row> => Boolean(row)),
+            reviewEvidence: assets.reviews,
             mergeTargets,
             existing: known,
             at: startedAt,

@@ -26,10 +26,20 @@ export interface CognitionAssetSnapshotEntry {
   structuralIssueKeys: string[];
 }
 
+export interface CognitionReviewEvidence {
+  id: string;
+  outcome: string;
+  attribution: string;
+  confidence: number;
+  lesson: string;
+  reason: string;
+}
+
 export interface CognitionAssetSnapshot {
   entries: CognitionAssetSnapshotEntry[];
   ontologyRecords: number;
   skills: number;
+  reviews: Record<string, CognitionReviewEvidence>;
 }
 
 export interface CognitionConversationSnapshot {
@@ -140,11 +150,44 @@ export async function readCognitionAssetSnapshot(userId: string): Promise<Cognit
     listKstarJsonRecords(userId, 'reviews').catch(() => []),
   ]);
   const report = readTwoHomesInspectionReport(userId);
+  const reviewEvidence: Record<string, CognitionReviewEvidence> = {};
+  for (const review of reviews) {
+    if (typeof review.id !== 'string' || !safeId(review.id)) continue;
+    const row = review as Record<string, unknown>;
+    const lesson = typeof row.lesson === 'string' ? row.lesson.slice(0, 2_000) : '';
+    const reason = typeof row.reason === 'string' ? row.reason.slice(0, 2_000) : '';
+    if (!lesson && !reason) continue;
+    reviewEvidence[review.id] = {
+      id: review.id,
+      outcome: String(row.outcome || ''),
+      attribution: String(row.attribution || ''),
+      confidence: typeof row.confidence === 'number' ? row.confidence : 0,
+      lesson,
+      reason,
+    };
+  }
   for (const entry of entries) {
     if (entry.ref.kind === 'ontology') {
       entry.usageReceiptIds.push(...ontologyReceipts
         .filter((receipt) => receipt.recordId === entry.ref.id)
         .map((receipt) => receipt.id));
+      for (const review of reviews) {
+        if (typeof review.id !== 'string' || !reviewEvidence[review.id]) continue;
+        const row = review as Record<string, unknown>;
+        const audit = row.knowledgeAudit as {
+          ontologyRead?: unknown;
+          declared?: { refs?: Array<{ kind?: unknown; id?: unknown }> };
+        } | undefined;
+        const referenced = new Set<string>();
+        if (Array.isArray(audit?.ontologyRead)) {
+          for (const id of audit.ontologyRead) if (typeof id === 'string') referenced.add(id);
+        }
+        for (const ref of audit?.declared?.refs || []) {
+          if (ref.kind !== 'ontology' || typeof ref.id !== 'string') continue;
+          referenced.add(ref.id.split('/').pop() || ref.id);
+        }
+        if (referenced.has(entry.ref.id)) entry.reviewIds.push(review.id);
+      }
     } else {
       entry.usageReceiptIds.push(...assetReceipts
         .filter((receipt) => receipt.assetId === entry.ref.id)
@@ -165,6 +208,7 @@ export async function readCognitionAssetSnapshot(userId: string): Promise<Cognit
     entries,
     ontologyRecords: ontologyEntries.length,
     skills: skillEntries.length,
+    reviews: reviewEvidence,
   };
 }
 

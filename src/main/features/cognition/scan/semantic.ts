@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { readOntologyDocument } from '../ontology/service';
-import type { CognitionAssetSnapshotEntry } from './snapshot';
+import type { CognitionAssetSnapshotEntry, CognitionReviewEvidence } from './snapshot';
 import type {
   CognitionAssetRef,
   CognitionProposal,
@@ -19,6 +19,7 @@ export interface SemanticJudgeInput {
   order: CognitionWorkOrder;
   entry: CognitionAssetSnapshotEntry;
   conversations: SemanticConversationEvidence[];
+  reviewEvidence: Record<string, CognitionReviewEvidence>;
   mergeTargets: CognitionAssetRef[];
   existing: ReadonlyMap<string, CognitionProposal>;
   at: string;
@@ -102,7 +103,10 @@ function evidenceLines(input: SemanticJudgeInput): { lines: string[]; labels: Se
   }
   for (const id of input.order.evidence.reviewIds) {
     labels.add(`review:${id}`);
-    lines.push(`review:${id}`);
+    const detail = input.reviewEvidence[id];
+    lines.push(`review:${id} | ${detail
+      ? `${detail.outcome} / ${detail.attribution} / confidence=${detail.confidence} / ${detail.lesson || detail.reason}`
+      : 'no retained review text'}`);
   }
   for (const key of input.order.evidence.structuralIssueKeys) {
     labels.add(`structural:${key}`);
