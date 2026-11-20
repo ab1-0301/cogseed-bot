@@ -395,12 +395,18 @@ export async function stopCognitionScan(userId: string): Promise<boolean> {
 
 export async function readCognitionScanStatus(userId: string): Promise<CognitionScanStatus> {
   if (!safeId(userId)) throw new Error('invalid cognition scan user');
-  const [state, runtime, lastRun] = await Promise.all([
+  const [state, runtime, lastRunRecord, ledger] = await Promise.all([
     readCognitionScanState(userId).catch(() => null),
     readCognitionScanRuntime(userId).catch(() => null),
     readCognitionScanLastRun(userId).catch(() => null),
+    listCognitionScanProposals(userId).catch((): CognitionProposal[] => []),
   ]);
   const base = state || emptyState(userId);
+  const byId = new Map<string, CognitionProposal>();
+  for (const proposal of ledger) byId.set(proposal.id, proposal);
+  const lastRun = lastRunRecord
+    ? { ...lastRunRecord, proposals: lastRunRecord.proposals.map((proposal) => byId.get(proposal.id) || proposal) }
+    : null;
   return {
     state: base,
     runtime: runtime || emptyRuntime(userId),

@@ -682,7 +682,7 @@
           activityDrawer = false;
           NS.toast(action === 'reject' ? T('cognition.inbox_action_dismiss', '已不再提醒')
             : action === 'defer' ? T('cognition.activity_deferred_saved', '已标记稍后处理，仍保留在需要关注中。')
-              : action === 'approve' ? T('cognition.scan_adjustment_approved', '已批准并归档')
+              : action === 'approve' ? T('cognition.scan_adjustment_approved', '已批准并写入')
                 : T('common.done', '已完成'), 'success');
           await NS.loadRoute();
           NS.notify();

@@ -272,6 +272,9 @@ describe('cognition scan single chain', () => {
 
     const ontology = await import('../../../../src/main/features/cognition/ontology/service');
     expect(ontology.readOntologyDocument(UID).records['rule-scan-1']?.status).toBe('archived');
+    const { readCognitionScanStatus } = await import('../../../../src/main/features/cognition/scan/service');
+    const statusAfter = await readCognitionScanStatus(UID);
+    expect(statusAfter.lastRun?.proposals.find(p => p.id === open[0].id)?.status).toBe('applied');
 
     const after = await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T03:00:00.000Z') });
     expect(after.snapshot.assets).toBe(2);
