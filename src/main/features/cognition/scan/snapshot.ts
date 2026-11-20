@@ -6,6 +6,10 @@ import { readJsonl, safeId } from '../../../storage';
 import { conversationLayout } from '../../../util/project-layout';
 import * as chats from '../../chats';
 import { parseSkillFrontmatter, readSkillCognitionMetaForUser } from '../../skills';
+import { listKstarJsonRecords } from '../../kstar/episode-store';
+import { listAssetUsageReceipts } from '../../recall/asset-usage-receipt';
+import { readTwoHomesInspectionReport } from '../two-homes-inspection';
+import { listOntologyUsageReceipts } from '../ontology/usage-receipt';
 import { readOntologyDocument } from '../ontology/service';
 import type { CognitionAssetRef } from './types';
 
@@ -16,6 +20,9 @@ export interface CognitionAssetSnapshotEntry {
   /** Active rules/entities with the same key are adjustment candidates. */
   duplicateKey?: string;
   duplicateMode?: 'archive_delete' | 'merge';
+  usageReceiptIds: string[];
+  reviewIds: string[];
+  structuralIssueKeys: string[];
 }
 
 export interface CognitionAssetSnapshot {
@@ -76,6 +83,9 @@ function readOntologyEntries(userId: string): CognitionAssetSnapshotEntry[] {
     entries.push({
       ref,
       matchText: `${ref.title} ${ontologyMatchText(row)}`,
+      usageReceiptIds: [],
+      reviewIds: [],
+      structuralIssueKeys: [],
       ...duplicate,
     });
   }
@@ -106,6 +116,9 @@ function readSkillEntries(userId: string): CognitionAssetSnapshotEntry[] {
     entries.push({
       ref: { kind: 'skill', id: skillId, title },
       matchText: `${title} ${description}`,
+      usageReceiptIds: [],
+      reviewIds: [],
+      structuralIssueKeys: [],
     });
   }
   return entries;
@@ -113,12 +126,40 @@ function readSkillEntries(userId: string): CognitionAssetSnapshotEntry[] {
 
 /** Read every in-use knowledge body: active ontology knowledge records and
  * cognition-owned skills. The snapshot is the only asset input of one scan. */
-export function readCognitionAssetSnapshot(userId: string): CognitionAssetSnapshot {
+export async function readCognitionAssetSnapshot(userId: string): Promise<CognitionAssetSnapshot> {
   if (!safeId(userId)) throw new Error('invalid cognition scan user');
   const ontologyEntries = readOntologyEntries(userId);
   const skillEntries = readSkillEntries(userId);
+  const entries = [...ontologyEntries, ...skillEntries];
+  const [ontologyReceipts, assetReceipts, reviews] = await Promise.all([
+    listOntologyUsageReceipts(userId).catch(() => []),
+    listAssetUsageReceipts(userId).catch(() => []),
+    listKstarJsonRecords(userId, 'reviews').catch(() => []),
+  ]);
+  const report = readTwoHomesInspectionReport(userId);
+  for (const entry of entries) {
+    if (entry.ref.kind === 'ontology') {
+      entry.usageReceiptIds.push(...ontologyReceipts
+        .filter((receipt) => receipt.recordId === entry.ref.id)
+        .map((receipt) => receipt.id));
+    } else {
+      entry.usageReceiptIds.push(...assetReceipts
+        .filter((receipt) => receipt.assetId === entry.ref.id)
+        .map((receipt) => receipt.id));
+      entry.reviewIds.push(...reviews
+        .filter((review) => {
+          const usage = (review as Record<string, unknown>).skillUsage;
+          return usage && typeof usage === 'object' && Object.hasOwn(usage as Record<string, unknown>, entry.ref.id)
+            && typeof review.id === 'string';
+        })
+        .map((review) => review.id));
+    }
+    entry.structuralIssueKeys.push(...(report?.issues || [])
+      .filter((issue) => issue.status === 'open' && issue.key.includes(entry.ref.id))
+      .map((issue) => issue.key));
+  }
   return {
-    entries: [...ontologyEntries, ...skillEntries],
+    entries,
     ontologyRecords: ontologyEntries.length,
     skills: skillEntries.length,
   };

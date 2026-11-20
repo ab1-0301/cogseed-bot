@@ -65,7 +65,12 @@ export function buildCognitionWorkOrders(input: BuildCognitionWorkOrdersInput): 
       asset: entry.ref,
       conclusion: 'no_change',
       reason: 'no_adjustment_signal',
-      evidence: emptyEvidence(),
+      evidence: {
+        conversationIds: [],
+        reviewIds: [...entry.reviewIds],
+        usageReceiptIds: [...entry.usageReceiptIds],
+        structuralIssueKeys: [...entry.structuralIssueKeys],
+      },
       at: input.at,
     });
   }

@@ -128,7 +128,7 @@ export async function runCognitionScan(
       return receipt;
     }
 
-    const assets = readCognitionAssetSnapshot(userId);
+    const assets = await readCognitionAssetSnapshot(userId);
     const conversationLimit = Number.isSafeInteger(options.conversationLimit) && (options.conversationLimit as number) > 0
       ? options.conversationLimit as number : MAX_CONVERSATIONS;
     const conversations = await readCognitionConversationSnapshot(userId, state.lastConversationAt || null, conversationLimit);
