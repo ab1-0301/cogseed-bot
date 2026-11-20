@@ -36,6 +36,8 @@ import {
 } from './evolution-card';
 import { evaluateKstarEvolution, isEvolutionPending, isEvolutionAwaitingReviewConfirmation, reconcileEvolutionReceipts, type RunKstarEvolutionOptions } from './evolution-evaluate';
 import { backgroundModelHeldReason } from './review-inference';
+import { readKstarReview } from './review-service';
+import { reviewEvolutionTarget } from './review-target';
 import {
   conversationItem,
   type NightlyExtractionItem,
@@ -132,6 +134,8 @@ export interface NightlyEvolutionOptions extends RunKstarEvolutionOptions {
   limit?: number;
   /** Externally authorized extraction adapter; configuration/draft quota never grants model fees. */
   runExtraction?: (userId: string, options: RunNightlyExtractionOptions) => Promise<NightlyExtractionResult>;
+  /** Production injects the one cognition-scan stage; tests that omit it stay focused. */
+  runCognitionScan?: (input: { trigger: NightlyTrigger; signal?: AbortSignal }) => Promise<{ ok: boolean } | void>;
 }
 
 export interface NightlyRunRecord extends KstarJsonRecord, EvolutionRunProgress {
@@ -159,7 +163,7 @@ export interface NightlyRuntimeRecord extends KstarJsonRecord {
   windowKey?: string;
   total: number;
   done: number;
-  phase?: 'conversations' | 'inspection' | 'evolution' | 'finalizing';
+  phase?: 'scan' | 'conversations' | 'inspection' | 'evolution' | 'finalizing';
   currentRequirementId?: string;
   currentTitle?: string;
   stopRequested: boolean;
@@ -569,6 +573,22 @@ async function evaluateNightlyRequirement(userId: string, requirement: KstarRequ
   }
 }
 
+/** The scan owns ontology adjustments and existing-skill patches once it has
+ * succeeded. Only new-skill creation and malformed/empty cards still need the
+ * legacy nightly auto-evaluation. */
+async function legacyEvolutionCardRequired(userId: string, requirementId: string): Promise<boolean> {
+  const card = await readEvolutionCard(userId, evolutionCardId(requirementId)).catch(() => null);
+  if (!card || !card.evidence.episodeIds.length) return true;
+  let sawReview = false;
+  for (const episodeId of card.evidence.episodeIds) {
+    const review = await readKstarReview(userId, episodeId).catch(() => null);
+    if (!review) continue;
+    sawReview = true;
+    if (reviewEvolutionTarget(review) === 'skill' && review.skillTarget?.mode === 'new') return true;
+  }
+  return !sawReview;
+}
+
 async function finalizeNightlyRun(
   userId: string,
   context: ActiveRun,
@@ -741,6 +761,25 @@ async function runNightlyEvolutionPass(
     } catch (error) {
       log.warn('kstar skill observation sweep degraded', { userId, error: (error as Error).message });
     }
+    // The one cognition scan runs inside this same nightly/manual pass. It is a
+    // separate stage, not a second nightly job; the legacy KSTAR stages below
+    // remain until their replacement is verified.
+    let cognitionScanOk = false;
+    if (options.runCognitionScan && !context.abortRequested) {
+      // The scan stage can run for minutes; without its own runtime phase the
+      // console keeps showing the previous run's stale phase ("finalizing").
+      await writeRuntime(userId, runtimeRecord(userId, context, {
+        running: true, total: 0, done: 0, phase: 'scan', currentTitle: '正在扫描认知资产',
+      })).catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
+      try {
+        const result = await options.runCognitionScan({ trigger: context.trigger, signal: context.controller.signal });
+        cognitionScanOk = Boolean(result && (result as { ok?: boolean }).ok === true);
+      } catch (error) {
+        log.warn('cognition scan stage failed', {
+          userId, runId: context.runId, error: (error as Error).message,
+        });
+      }
+    }
     const requirements = (await listKstarRequirements(userId)).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     const pending: Array<{ requirement: KstarRequirementRecord; attempts: number }> = [];
     for (let requirement of requirements) {
@@ -788,6 +827,7 @@ async function runNightlyEvolutionPass(
         extraction = await options.runExtraction(userId, {
           trigger: context.trigger,
           signal: context.controller.signal,
+          skipInspection: cognitionScanOk,
           onProgress: (progress) => {
             if (context.controller.signal.aborted) return;
             const inspection = progress.inspection;
@@ -891,6 +931,19 @@ async function runNightlyEvolutionPass(
           currentRequirementId: requirement.id,
           currentTitle: boundedTitle(requirement.title || requirement.goalText),
         })).catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
+        if (cognitionScanOk && !(await legacyEvolutionCardRequired(userId, requirement.id))) {
+          record = { ...record, items: [...record.items, {
+            stage: 'evolution', requirementId: requirement.id, conversationId: requirement.conversationId,
+            title: boundedTitle(requirement.title || requirement.goalText), cardId: evolutionCardId(requirement.id),
+            outcome: 'no_change', reasons: ['cognition_scan_owns_adjustment'], targets: [], at: new Date().toISOString(),
+          }] };
+          context.processed++;
+          done += 1;
+          await persistRecord();
+          await writeRuntime(userId, runtimeRecord(userId, context, { running: true, total: context.total, done, phase: 'evolution' }))
+            .catch((error) => log.warn('kstar nightly runtime update failed', { userId, error: (error as Error).message }));
+          continue;
+        }
         const item: NightlyRunItem = {
           ...(await evaluateNightlyRequirement(userId, requirement, { ...options, signal: context.controller.signal,
             draftAllowance,

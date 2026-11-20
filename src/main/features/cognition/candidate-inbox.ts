@@ -66,7 +66,9 @@ export type CognitionInboxKind =
    * **只是建议**——巡检不改任何资产，用户自己去处理或标"不管它"。
    * 呈现分组待 specs/010 落地，这里只带发现类别。
    */
-  | 'inspection_finding';
+  | 'inspection_finding'
+  /** One cognition-scan adjustment proposal, approved/rejected in place. */
+  | 'scan_adjustment';
 
 /**
  * `confirm` = 需要用户明确点头才继续；`low_disturbance` = 列出来即可，
@@ -94,7 +96,8 @@ export type CognitionInboxAction =
   | 'claim'
   | 'set_boundary'
   | 'keep'
-  | 'merge';
+  | 'merge'
+  | 'approve';
 
 export interface CognitionInboxItem {
   /** 稳定 id：同一件事重复计算要得到同一个 id，否则前端列表会闪。 */
@@ -118,6 +121,8 @@ export interface CognitionInboxItem {
   findingCategory?: 'duplicate' | 'outdated' | 'conflict';
   /** 缺边界规则**当前**的条件（仅 `rule_boundary_missing` 带，供就地表单预填）。 */
   boundary?: { applicableWhen: readonly string[]; forbiddenWhen: readonly string[] };
+  /** Sort stamp for scan adjustments; absent on legacy items. */
+  at?: string;
 }
 
 /**
@@ -203,6 +208,7 @@ const INBOX_ACTIONS: Record<CognitionInboxKind, readonly CognitionInboxAction[]>
   asset_change_pending: ['accept', 'defer', 'reject'],
   cleanup_uncertain: ['reject', 'defer'],
   inspection_finding: ['reject', 'defer'],
+  scan_adjustment: ['approve', 'reject'],
 };
 
 /**
@@ -226,11 +232,13 @@ const URGENCY: Record<CognitionInboxKind, CognitionInboxUrgency> = {
   asset_change_pending: 'confirm',
   cleanup_uncertain: 'low_disturbance',
   inspection_finding: 'low_disturbance',
+  scan_adjustment: 'confirm',
 };
 
 /** 排序权重：先要人点头的，再低打扰的；同级按 kind 稳定排序。 */
 const KIND_ORDER: CognitionInboxKind[] = [
   'classification_conflict',
+  'scan_adjustment',
   'rule_scope_changed',
   'source_unavailable',
   'skill_upgrade_suggested',

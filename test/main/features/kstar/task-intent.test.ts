@@ -51,6 +51,26 @@ describe('KStar task-shape detection (skip audit only)', () => {
   });
 });
 
+describe('stats-shaped requests', () => {
+  it('detects count/aggregate tasks that produce a deliverable', () => {
+    // Real incident 2026-11-19: this exact shape was not task-shaped, so the
+    // skip audit missed a delivered file written via bash.
+    expect(
+      detectTaskIntent(
+        '帮我统计这个目录下每个 md 文件的字符数，按文件名列成一张表并给出总数，保存到 /tmp/统计.md',
+      ).isTask,
+    ).toBe(true);
+    expect(detectTaskIntent('汇总一下本月的支出，给我一张表').isTask).toBe(true);
+    expect(detectTaskIntent('盘点一下仓库里哪些依赖没人用了').isTask).toBe(true);
+    expect(detectTaskIntent('把这两份报价核算一下，算个总价').isTask).toBe(true);
+    expect(detectTaskIntent('帮我数一下日志里有多少个错误').isTask).toBe(true);
+  });
+
+  it('does not match stats-word prefixes inside unrelated english words', () => {
+    expect(detectTaskIntent('我看了下英国的 country 数据').isTask).toBe(false); // count\b must not match country
+  });
+});
+
 describe('interrogative research requests over documents', () => {
   it('detects the real mid-conversation research request', () => {
     const message = '这个应该改造然后下线了，你看过opensource目录下的实施权威文件吗，里面有核心思想，你看下';

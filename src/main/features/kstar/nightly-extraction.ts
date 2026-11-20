@@ -60,6 +60,8 @@ export interface RunNightlyExtractionOptions {
   trigger: NightlyExtractionTrigger;
   signal?: AbortSignal;
   onProgress?: (progress: RecallNightlySweepProgress) => void;
+  /** The cognition scan already refreshed two-homes inspection this pass. */
+  skipInspection?: boolean;
 }
 
 const EMPTY_COUNTS: NightlyExtractionCounts = {
@@ -189,6 +191,7 @@ export async function runNightlyExtractionStage(
       // this sweep; capture tasks must run inside it instead of queueing for it.
       parentHoldsModelLane: true,
       ...(reviewDay ? { reviewDay } : {}),
+      ...(options.skipInspection ? { skipInspection: true } : {}),
       ...(options.onProgress ? { onProgress: options.onProgress } : {}),
     });
     if (!run.ran) return emptyResult((run as { reason?: string }).reason);

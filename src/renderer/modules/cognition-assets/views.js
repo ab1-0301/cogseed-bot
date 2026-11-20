@@ -1688,7 +1688,8 @@
     const total = Number(runtime.total) || 0;
     const done = Number(runtime.done) || 0;
     const phaseLabel = runtime.stopRequested ? T('cognition.nightly_stopping', '正在停止…')
-      : runtime.phase === 'conversations' ? T('cognition.nightly_phase_conversations', '正在查看会话')
+      : runtime.phase === 'scan' ? T('cognition.nightly_phase_scan', '正在扫描认知资产')
+        : runtime.phase === 'conversations' ? T('cognition.nightly_phase_conversations', '正在查看会话')
         : runtime.phase === 'inspection' ? T('cognition.nightly_phase_inspection', '正在巡检已有内容')
           : runtime.phase === 'evolution' ? T('cognition.nightly_phase_evolution', '正在补跑演进卡')
             : T('cognition.nightly_phase_finalizing', '正在收尾');

@@ -135,6 +135,59 @@ describe('KSTAR nightly evolution chain', () => {
       && row.targets.every(target => target.status === 'awaiting_confirmation'))).toBe(true);
   });
 
+  it('runs the cognition scan inside the same nightly/manual pass', async () => {
+    const now = new Date().toISOString();
+    await seedRequirement('gconv-nightly-scan', now);
+    const scan = vi.fn(async () => ({ ok: true }));
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    await nightly.runNightlyEvolution(UID, 'manual', { ...authorizedOptions(), runCognitionScan: scan });
+    expect(scan).toHaveBeenCalledWith(expect.objectContaining({
+      trigger: 'manual', signal: expect.any(AbortSignal),
+    }));
+    expect(extractionMock.run).toHaveBeenCalledWith(UID, expect.objectContaining({
+      skipInspection: true,
+    }));
+  });
+
+  it('reports the scan phase in the runtime while the scan stage runs', async () => {
+    const now = new Date().toISOString();
+    await seedRequirement('gconv-nightly-scanphase', now);
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    let observed: unknown = null;
+    const scan = vi.fn(async () => {
+      observed = (await nightly.readNightlyStatus(UID)).runtime;
+      return { ok: true };
+    });
+    await nightly.runNightlyEvolution(UID, 'manual', { ...authorizedOptions(), runCognitionScan: scan });
+    expect(scan).toHaveBeenCalled();
+    // 扫描阶段可能长达数分钟；此前 runtime 相位无人写，总控台会显示上一轮
+    // 旧相位或「正在收尾」。扫描进行中必须报 scan 相位。
+    expect(observed).toMatchObject({ running: true, phase: 'scan' });
+  });
+
+  it('skips legacy ontology card evaluation when the scan owns it', async () => {
+    await seedKstarFormation();
+    const scan = vi.fn(async () => ({ ok: true }));
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    await nightly.runNightlyEvolution(UID, 'manual', { ...authorizedOptions(), runCognitionScan: scan });
+    expect(scan).toHaveBeenCalled();
+    expect(evaluatorMock.run).not.toHaveBeenCalled();
+  });
+
+  it('keeps legacy evaluation for a new-skill card even when the scan succeeded', async () => {
+    const f = await seedKstarFormation();
+    const reviews = await import('../../../../src/main/features/kstar/review-service');
+    await reviews.saveKstarReviewRecord(UID, {
+      ...f.review,
+      attribution: 'skill_gap',
+      skillTarget: { mode: 'new', reason: '需要新技能。' },
+    } as Parameters<typeof reviews.saveKstarReviewRecord>[1], f.episode.evidenceRefs);
+    const scan = vi.fn(async () => ({ ok: true }));
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+    await nightly.runNightlyEvolution(UID, 'manual', { ...authorizedOptions(), runCognitionScan: scan });
+    expect(evaluatorMock.run).toHaveBeenCalled();
+  });
+
   it('merges conversation and inspection receipts into staged items and counts', async () => {
     const now = new Date().toISOString();
     await seedRequirement('gconv-nightly-extract', now);

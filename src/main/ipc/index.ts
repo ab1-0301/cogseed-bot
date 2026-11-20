@@ -3203,9 +3203,49 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     // 让「items + total」在认知资产各读口上是同一个契约，渲染层不必按页
     // 记住哪个口有 total、哪个没有。
     const items = await cognition.listCognitionInbox(ctx.userId);
+    const { listOpenCognitionScanProposals } = await import('../features/cognition/scan/proposals');
+    const short = (value: unknown, limit: number): string => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
+    const scanDetail = (proposal: Awaited<ReturnType<typeof listOpenCognitionScanProposals>>[number]): string => {
+      const target = proposal.target?.title || proposal.target?.id || '新内容';
+      if (proposal.action === 'merge') {
+        const patchNote = proposal.skillPatch
+          ? `（正文补丁：「${short(proposal.skillPatch.find, 40)}」→「${short(proposal.skillPatch.replace, 60)}」）`
+          : '';
+        return `合并：${target} → ${proposal.mergeInto?.title || proposal.mergeInto?.id || '未指定目标'}${patchNote}`;
+      }
+      if (proposal.action === 'archive_delete') {
+        return proposal.target?.kind === 'skill' ? `移出认知：${target}（技能包保留）` : `归档：${target}`;
+      }
+      if (proposal.action === 'modify') {
+        if (proposal.skillPatch) {
+          return `修改 SKILL.md：「${short(proposal.skillPatch.find, 60)}」→「${short(proposal.skillPatch.replace, 80)}」`;
+        }
+        const fields = proposal.patch ? Object.keys(proposal.patch).join('、') : '内容';
+        return `修改：${target}（字段：${fields}）`;
+      }
+      const record = proposal.createRecord || {};
+      const label = record.kind === 'entity' ? '实体' : record.kind === 'assertion' ? '断言'
+        : record.kind === 'skill' ? '技能' : '规则';
+      return `新增${label}：${short(record.name || record.requirement || record.description || record.value, 80)}`;
+    };
+    const scanItems = (await listOpenCognitionScanProposals(ctx.userId)).map((proposal) => ({
+      id: `scan:${proposal.id}`,
+      kind: 'scan_adjustment' as const,
+      urgency: 'confirm' as const,
+      title: proposal.summary,
+      ...(proposal.target ? { assetId: proposal.target.id } : {}),
+      assetIds: [...new Set([
+        ...(proposal.target ? [proposal.target.id] : []),
+        ...(proposal.mergeInto ? [proposal.mergeInto.id] : []),
+      ])],
+      detail: scanDetail(proposal),
+      actions: ['approve', 'reject'] as const,
+      at: proposal.createdAt,
+    }));
+    const all = [...items, ...scanItems];
     // 治理分组：加法返回。旧渲染层/读失败侧拿不到 groups
     // 时按 items 平铺——降级路径在渲染层有测试钉着。
-    return { ok: true, items, total: items.length, groups: cognition.groupCognitionInbox(items) };
+    return { ok: true, items: all, total: all.length, groups: cognition.groupCognitionInbox(all) };
   },
 
   // 待办处置通道：入参 id 就是

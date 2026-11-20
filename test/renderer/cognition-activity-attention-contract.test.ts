@@ -70,6 +70,23 @@ describe('系统活动真实需要关注合同', () => {
     expect(loaded.ns.activityModel().attention.map((row: any) => row.key)).toEqual(['candidate:first', 'candidate:second']);
   });
 
+  it('扫描调整项进入关注列表并渲染批准写入动作', () => {
+    const loaded = loadCognitionAssets({
+      candidates: [],
+      inbox: [{
+        id: 'scan:csp-test', kind: 'scan_adjustment', urgency: 'confirm',
+        title: '「重复规则」建议归档', detail: '目标：重复规则', assetIds: ['rule-x'],
+        actions: ['approve', 'reject'], at: '2026-11-20T04:00:00Z',
+      }],
+    }, { name: 'activity' });
+    expect(loaded.ns.activityModel().attention.map((row: any) => row.key)).toEqual(['inbox:scan:csp-test']);
+    loaded.store.route.inboxId = 'scan:csp-test';
+    const html = loaded.render();
+    expect(html).toContain('认知资产调整');
+    expect(html).toContain('批准并写入');
+    expect(html).toContain('data-act="activity-inbox"');
+  });
+
   it('短而完整的来源原句不会被六字下限挡在需要关注之外', () => {
     const ready = candidate('short');
     ready.captureProvenance.valueJudgment.evidence[0].quote = '默认中文';
