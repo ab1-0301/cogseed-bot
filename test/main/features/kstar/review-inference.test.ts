@@ -111,8 +111,51 @@ describe('KSTAR review inference', () => {
     expect(capturedMessage).toContain('Decision log rule');
   });
 
-  it('uses strict model analysis for a completed task without objective verification', async () => {
+  it('downgrades a dialogue-only success claim that has no verifiable evidence', async () => {
     const inference = await import('../../../../src/main/features/kstar/review-inference');
+    const runModel = vi.fn(async () => JSON.stringify({
+      outcome: 'met_expected',
+      attribution: 'unclear',
+      deltaR: 0,
+      deltaA: 0,
+      reason: 'The reply says the request was fully handled.',
+      confidence: 0.9,
+      needsConfirmation: false,
+    }));
+
+    // 纯对话交付：没有产出文件、没有核对记录，模型只能读到自己的回复。
+    const result = await inference.inferKstarReview('user-a', episode({
+      r: { status: 'completed', finalText: '已按你的要求处理完毕。', producedFiles: [] },
+    }), { runModel });
+
+    expect(result.review).toMatchObject({
+      outcome: 'unclear',
+      deltaR: 'unknown',
+      confidence: expect.any(Number),
+    });
+    expect(result.review.confidence).toBeLessThanOrEqual(0.4);
+    expect(result.review.reason).toContain('unverified');
+    // 自述不能进学习原料：置信度低于沉淀闸门且 outcome 不是达成。
+    expect(result.review.outcome).not.toBe('met_expected');
+  });
+
+  it('keeps a model success claim when the task produced an artifact', async () => {
+    const inference = await import('../../../../src/main/features/kstar/review-inference');
+    const runModel = vi.fn(async () => JSON.stringify({
+      outcome: 'met_expected',
+      attribution: 'unclear',
+      deltaR: 0,
+      deltaA: 0,
+      reason: 'The report was produced and matches the request.',
+      confidence: 0.85,
+      needsConfirmation: false,
+    }));
+
+    const result = await inference.inferKstarReview('user-a', episode(), { runModel });
+    expect(result.review).toMatchObject({ outcome: 'met_expected', confidence: 0.85 });
+  });
+
+  it('uses strict model analysis for a completed task without objective verification', async () => {    const inference = await import('../../../../src/main/features/kstar/review-inference');
     const runModel = vi.fn(async () => JSON.stringify({
       outcome: 'worse_than_expected',
       attribution: 'skill_gap',

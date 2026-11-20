@@ -204,6 +204,30 @@ function completionEvidenceMet(requirement?: KstarReviewRequirementContext): boo
   return kinds.includes('artifact') || kinds.includes('check');
 }
 
+/** A dialogue-only delivery (no produced artifact, no check record) leaves the
+ *  reviewer reading the assistant's own reply. A success claim there is
+ *  self-certification: downgrade it to unverified so the learning loop never
+ *  treats one as a confirmed outcome. */
+function enforceVerifiableOutcome(
+  parsed: ParsedModelReview,
+  episode: KstarEpisodeRecord,
+  requirement?: KstarReviewRequirementContext,
+): ParsedModelReview {
+  const verifiable = episode.r.producedFiles.length > 0
+    || verificationSucceeded(episode.r.verification)
+    || completionEvidenceMet(requirement);
+  if (verifiable) return parsed;
+  if (parsed.outcome !== 'met_expected' && parsed.outcome !== 'better_than_expected') return parsed;
+  return {
+    ...parsed,
+    outcome: 'unclear',
+    deltaR: 'unknown',
+    deltaA: 'unknown',
+    confidence: Math.min(parsed.confidence, 0.4),
+    reason: `${parsed.reason ? `${parsed.reason} ` : ''}Downgraded to unverified: no produced artifact or check record backs this success claim.`,
+  };
+}
+
 function unknownInference(
   episode: KstarEpisodeRecord,
   attributionDetails?: KstarAttributionDetail,
@@ -318,6 +342,7 @@ function inferenceSystemPrompt(): string {
     'knowledgeAudits is the per-snapshot lossless audit: evaluate each declaration only against its own context and revision. contextVerified=false remains unverified. Never transfer a positive read or checked-empty receipt between snapshots; legacy none is not checked-empty. The singular knowledgeAudit is compatibility only when this array is present. This audit grants no host acceptance, settled source/grant, permanent publication or model budget.',
     'Known cognition-reuse turns are a subset of the aggregate, not proof of all skill turns. When skillCoverage.membershipComplete is false, retain exact positive reads as observations, but do not infer absence or exclude a declared revision from other turns; the overall skill audit stays partial even with a complete signal scan.',
     'When verification.forecastCheck is present, it is the executor\'s own closing calibration: any not_met signal means the outcome cannot be met_expected, and unknown means unverified rather than success. Evidence with kind reply_excerpt refers to a locatable fragment of the delivered reply; artifact refers to a produced file or write receipt.',
+    'A completed delivery with no produced artifact and no check record is unverified: the reply text is the assistant\'s own claim. Never mark met_expected or better_than_expected from the reply alone — use unclear; a deterministic gate enforces this.',
     // 正文一等规范（2026-09-29 根治冗长）：lesson 直接成为资产正文，按正文
     // 规范生成——知识本体两三句、不带会话细节；入池闸门仍机器把关兜底。
     'Lesson body discipline: state the reusable knowledge itself in one to three sentences, at most 200 characters — no conversation ids, no local file paths, no step-by-step incident narrative of this one run (those belong in "reason").',
@@ -479,7 +504,9 @@ export async function inferKstarReview(
           ...(referencedAssets.length ? { referencedAssets } : {}),
         });
         const text = await runModel({ systemPrompt: inferenceSystemPrompt(), message });
-        const parsed = parseKstarReviewInference(text, episode.evidenceRefs);
+        const parsed = enforceVerifiableOutcome(
+          parseKstarReviewInference(text, episode.evidenceRefs), episode, options.requirement,
+        );
         // 语言硬闸（确定性，不依赖模型自觉）：提示词已要求 lesson 与任务同语言，
         // 但模型会不遵守（实机观测：中文任务产出英文 lesson 两次）。主导脚本
         // 不匹配的 lesson 直接丢弃——宁可没有 lesson（回退确定性模板），也不让
@@ -620,7 +647,9 @@ export async function inferKstarReview(
       ...(referencedAssets.length ? { referencedAssets } : {}),
     });
     const text = await authorizedModel({ systemPrompt: inferenceSystemPrompt(), message });
-    const parsed = parseKstarReviewInference(text, episode.evidenceRefs);
+    const parsed = enforceVerifiableOutcome(
+      parseKstarReviewInference(text, episode.evidenceRefs), episode, options.requirement,
+    );
     // Same self-evolution semantics as the forecast path: no user pause.
     return {
       review: {
