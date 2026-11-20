@@ -25,8 +25,8 @@ const TRIVIAL_PATTERNS = [
 
 /** Task-shaped signals: goal verbs + deliverable nouns. */
 const TASK_SIGNALS = [
-  /(审查|分析|检查|修复|实现|开发|编写|创建|生成|总结|调研|评估|设计|重构|优化|迁移|部署|测试|验证|对比|梳理|整理|翻译|解释|排查|调试|构建|写|做|完成|处理|解决|研究|规划|评审|验收|输出|提交|推送)/,
-  /(report|review|analy|fix|implement|build|create|write|design|refactor|optimize|migrate|deploy|test|verify|investigat|debug|summar|draft|prepare|audit|evaluate|research|plan|document)/i,
+  /(审查|分析|检查|修复|实现|开发|编写|创建|生成|总结|调研|评估|设计|重构|优化|迁移|部署|测试|验证|对比|梳理|整理|翻译|解释|排查|调试|构建|写|做|完成|处理|解决|研究|规划|评审|验收|输出|提交|推送|统计|汇总|盘点|核算|数一下|数一数)/,
+  /(report|review|analy|fix|implement|build|create|write|design|refactor|optimize|migrate|deploy|test|verify|investigat|debug|summar|draft|prepare|audit|evaluate|research|plan|document|tally|calculat|count(s|ed|ing)?\b)/i,
 ];
 
 /** 文档型研究请求：问句形态（「你看过…文件吗」「你看下这份文档」）同样是有
