@@ -339,6 +339,10 @@ export async function runCognitionScan(
         }));
       }
     }
+    if (signal.aborted) {
+      receipt.status = 'cancelled';
+      receipt.reason = 'cancelled';
+    }
     if (receipt.status !== 'cancelled') {
       receipt.status = conversations.errors.length ? 'partial' : 'completed';
     }
