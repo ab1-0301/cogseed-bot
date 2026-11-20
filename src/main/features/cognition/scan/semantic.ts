@@ -187,17 +187,36 @@ export async function judgeCognitionAsset(
     mergeCandidates: candidates,
   });
   let parsed: SemanticDecision | null = null;
-  let text = '';
-  try {
-    text = await runModel({ systemPrompt: buildSemanticSystemPrompt(), message });
-    parsed = decisionFrom(parseJson(text));
-  } catch {
-    return { order: { ...input.order, reason: 'semantic_unparsable' } };
+  let lastReason = 'semantic_unparsable';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const systemPrompt = attempt === 0
+      ? buildSemanticSystemPrompt()
+      : `${buildSemanticSystemPrompt()}\n\nREPAIR: the previous output was invalid. Use ONLY these evidence labels: ${[...labels].slice(0, 40).join(', ')}. Return one strict JSON object with no prose.`;
+    let text = '';
+    try {
+      text = await runModel({ systemPrompt, message });
+    } catch {
+      lastReason = 'semantic_model_failed';
+      break;
+    }
+    try {
+      parsed = decisionFrom(parseJson(text));
+    } catch {
+      lastReason = 'semantic_unparsable';
+      continue;
+    }
+    if (!parsed) {
+      lastReason = 'semantic_unparsable';
+      continue;
+    }
+    if (parsed.evidence.some((label) => !labels.has(label))) {
+      lastReason = 'semantic_unknown_evidence';
+      parsed = null;
+      continue;
+    }
+    break;
   }
-  if (!parsed) return { order: { ...input.order, reason: 'semantic_unparsable' } };
-  if (parsed.evidence.some((label) => !labels.has(label))) {
-    return { order: { ...input.order, reason: 'semantic_unknown_evidence' } };
-  }
+  if (!parsed) return { order: { ...input.order, reason: lastReason } };
   if (parsed.decision === 'no_change') {
     return { order: { ...input.order, reason: 'semantic_no_change' } };
   }

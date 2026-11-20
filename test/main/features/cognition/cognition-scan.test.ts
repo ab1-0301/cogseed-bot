@@ -335,6 +335,40 @@ describe('cognition scan single chain', () => {
     expect(created?.kind).toBe('rule');
   });
 
+  it('repairs an invalid evidence label once instead of dropping the judgment', async () => {
+    await seed();
+    const model = vi.fn()
+      .mockResolvedValueOnce(JSON.stringify({
+        decision: 'archive_delete', reason: '第一次引用了不存在的证据。', evidence: ['conversation:not-supplied'],
+      }))
+      .mockResolvedValueOnce(JSON.stringify({
+        decision: 'archive_delete', reason: '第二次改用本单证据。', evidence: ['conversation:gconv-scan'],
+      }));
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const receipt = await runCognitionScan(UID, 'manual', {
+      now: new Date('2026-11-12T01:00:00.000Z'),
+      runModel: model,
+      maxSemanticAssets: 2,
+    });
+    expect(model).toHaveBeenCalledTimes(2);
+    expect(receipt.proposals.find(proposal => proposal.target?.id === 'rule-scan-0')?.summary)
+      .toContain('第二次改用本单证据');
+  });
+
+  it('extracts a JSON object even when the model adds prose', async () => {
+    await seed();
+    const model = vi.fn(async () => '结论如下：\n```json\n{"decision":"no_change","reason":"证据不足，保持现状。"}\n```\n完成。');
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const receipt = await runCognitionScan(UID, 'manual', {
+      now: new Date('2026-11-12T01:00:00.000Z'),
+      runModel: model,
+      maxSemanticAssets: 2,
+    });
+    expect(model).toHaveBeenCalledTimes(1);
+    expect(receipt.workOrders.find(order => order.asset?.id === 'rule-scan-0')?.reason)
+      .toBe('semantic_no_change');
+  });
+
   it('returns a held receipt when background learning is off', async () => {
     await seed();
     const settings = await import('../../../../src/main/features/recall/capture-settings');
