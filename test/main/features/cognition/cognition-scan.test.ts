@@ -201,6 +201,15 @@ async function seedAssertionTargets() {
   });
 }
 
+async function seedDuplicateSkill() {
+  const { userSkillsDir } = await import('../../../../src/main/paths');
+  const { writeJson } = await import('../../../../src/main/storage');
+  const dir = path.join(userSkillsDir(UID), 'skill-scan-zzz-copy');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: 扫描验证技能\ndescription: synthetic\n---\n\n# body\n', 'utf8');
+  await writeJson(path.join(dir, '_meta.json'), { cognition_owned: true, cognition_source: 'formed' });
+}
+
 describe('cognition scan single chain', () => {
   it('covers every in-use asset once and produces an archive proposal without writing', async () => {
     await seed();
@@ -602,6 +611,22 @@ describe('cognition scan single chain', () => {
     const { userSkillsDir } = await import('../../../../src/main/paths');
     expect(fs.readFileSync(path.join(userSkillsDir(UID), 'skill-scan-owned', 'SKILL.md'), 'utf8'))
       .toContain('- 新步骤');
+  });
+
+  it('keeps one of two identical cognition skills and removes the duplicate after approval', async () => {
+    await seed();
+    await seedDuplicateSkill();
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const { resolveCognitionScanProposal } = await import('../../../../src/main/features/cognition/scan/proposals');
+    const receipt = await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T01:00:00.000Z') });
+    const proposal = receipt.proposals.find(row => row.action === 'archive_delete'
+      && row.target?.kind === 'skill' && row.target.id === 'skill-scan-zzz-copy');
+    expect(proposal).toBeTruthy();
+    const applied = await resolveCognitionScanProposal(UID, proposal!.id, 'approve');
+    expect(applied.status).toBe('applied');
+    const { readSkillCognitionMetaForUser } = await import('../../../../src/main/features/skills');
+    expect(readSkillCognitionMetaForUser(UID, 'skill-scan-zzz-copy').cognitionOwned).toBe(false);
+    expect(readSkillCognitionMetaForUser(UID, 'skill-scan-owned').cognitionOwned).toBe(true);
   });
 
   it('returns a held receipt when background learning is off', async () => {

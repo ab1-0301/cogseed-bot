@@ -135,6 +135,9 @@ function readSkillEntries(userId: string): CognitionAssetSnapshotEntry[] {
       ref: { kind: 'skill', id: skillId, title },
       matchText: `${title} ${description}`,
       ...(bodyText ? { bodyText } : {}),
+      ...(title && description
+        ? { duplicateKey: `skill\u0000${title.toLowerCase()}\u0000${description.toLowerCase()}`, duplicateMode: 'archive_delete' as const }
+        : {}),
       usageReceiptIds: [],
       reviewIds: [],
       structuralIssueKeys: [],
