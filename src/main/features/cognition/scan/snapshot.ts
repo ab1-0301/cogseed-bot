@@ -13,8 +13,9 @@ export interface CognitionAssetSnapshotEntry {
   ref: CognitionAssetRef;
   /** Read-only matching text from the asset body; never persisted in the receipt. */
   matchText: string;
-  /** Active rules with the same key are merge candidates. */
+  /** Active rules/entities with the same key are adjustment candidates. */
   duplicateKey?: string;
+  duplicateMode?: 'archive_delete' | 'merge';
 }
 
 export interface CognitionAssetSnapshot {
@@ -65,12 +66,17 @@ function readOntologyEntries(userId: string): CognitionAssetSnapshotEntry[] {
       ...(typeof row.version === 'number' ? { version: row.version } : {}),
     };
     const requirement = normalized(row.requirement).toLowerCase();
+    const entityName = normalized(row.name).toLowerCase();
+    const duplicate = row.kind === 'rule' && typeof row.moduleId === 'string' && requirement
+      ? { duplicateKey: `${row.moduleId}\u0000rule\u0000${requirement}`, duplicateMode: 'archive_delete' as const }
+      : row.kind === 'entity' && row.identityStatus === 'confirmed'
+        && typeof row.moduleId === 'string' && typeof row.typeId === 'string' && entityName
+        ? { duplicateKey: `${row.moduleId}\u0000entity\u0000${row.typeId}\u0000${entityName}\u0000${String(row.access || '')}`, duplicateMode: 'merge' as const }
+        : {};
     entries.push({
       ref,
       matchText: `${ref.title} ${ontologyMatchText(row)}`,
-      ...(row.kind === 'rule' && typeof row.moduleId === 'string' && requirement
-        ? { duplicateKey: `${row.moduleId}\u0000${requirement}` }
-        : {}),
+      ...duplicate,
     });
   }
   return entries;

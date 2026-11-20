@@ -49,6 +49,45 @@ export async function resolveCognitionScanProposal(
       await writeCognitionScanProposal(userId, rejected);
       return rejected;
     }
+    if (proposal.action === 'merge') {
+      if (!proposal.target || proposal.target.kind !== 'ontology' || !proposal.mergeInto || proposal.mergeInto.kind !== 'ontology') {
+        throw proposalError('unsupported_target', 'merge approval requires two ontology targets');
+      }
+      const document = readOntologyDocument(userId);
+      const source = document.records[proposal.target.id];
+      const target = document.records[proposal.mergeInto.id];
+      if (!source || !target) throw proposalError('target_missing', 'one merge target is no longer available');
+      if (source.status !== 'active' || target.status !== 'active') throw proposalError('target_not_active', 'merge targets must both be active');
+      if ((proposal.targetVersion !== undefined && source.version !== proposal.targetVersion)
+        || (proposal.mergeIntoVersion !== undefined && target.version !== proposal.mergeIntoVersion)) {
+        throw proposalError('baseline_changed', 'merge targets changed since the scan; run the scan again');
+      }
+      const commandId = `scan-${proposal.id}`;
+      const receipt = await commitOntologyCommand(userId, {
+        commandId,
+        expectedRevision: document.revision,
+        actions: [{
+          intent: 'merge',
+          recordId: proposal.target.id,
+          expectedVersion: source.version,
+          targetId: proposal.mergeInto.id,
+          expectedTargetVersion: target.version,
+          sourceLabel: `Cognition scan approval ${proposal.id}`,
+        }],
+      });
+      const ontologyRevision = receipt.receipt?.revision ?? readOntologyDocument(userId).revision;
+      const applied: CognitionProposal = {
+        ...proposal,
+        status: 'applied',
+        resolvedAt: at,
+        resolution: { decision, actor: options.actor || 'user', at, commandId, ontologyRevision },
+      };
+      await writeCognitionScanProposal(userId, applied);
+      log.info('cognition scan proposal merged', {
+        userId, proposalId, source: proposal.target.id, target: proposal.mergeInto.id, revision: ontologyRevision,
+      });
+      return applied;
+    }
     if (proposal.action !== 'archive_delete') {
       throw proposalError('unsupported_action', 'this proposal action has no approval translator yet');
     }

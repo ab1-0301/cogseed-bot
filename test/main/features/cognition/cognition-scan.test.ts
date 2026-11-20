@@ -87,6 +87,39 @@ async function seed() {
   });
 }
 
+async function seedDuplicateEntities() {
+  const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+  await ontology.commitOntologyCommand(UID, {
+    commandId: 'scan-person-type',
+    expectedRevision: 3,
+    actions: [{
+      intent: 'create',
+      recordId: 'def-person-scan',
+      sourceLabel: 'synthetic scan fixture',
+      record: {
+        kind: 'definition', moduleId: 'mod-scan', name: '人员类型', description: '', definitionKind: 'type',
+        subjectTypes: [], objectTypes: [], valueType: 'text', cardinality: 'one', cardinalityAnchor: 'subject',
+        access: 'task',
+      },
+    }],
+  });
+  for (const [index, id] of ['entity-scan-a', 'entity-scan-b'].entries()) {
+    await ontology.commitOntologyCommand(UID, {
+      commandId: `scan-entity-${index}`,
+      expectedRevision: 4 + index,
+      actions: [{
+        intent: 'create',
+        recordId: id,
+        sourceLabel: 'synthetic scan fixture',
+        record: {
+          kind: 'entity', moduleId: 'mod-scan', typeId: 'def-person-scan', name: '张三',
+          description: '', aliases: [], identityStatus: 'confirmed', access: 'task',
+        },
+      }],
+    });
+  }
+}
+
 describe('cognition scan single chain', () => {
   it('covers every in-use asset once and produces an archive proposal without writing', async () => {
     await seed();
@@ -163,6 +196,31 @@ describe('cognition scan single chain', () => {
     const { resolveCognitionInboxItem } = await import('../../../../src/main/features/cognition/inbox-adapter');
     const result = await resolveCognitionInboxItem(UID, { id: `scan:${first.proposals[0].id}`, action: 'approve' });
     expect(result).toMatchObject({ ok: true, target: 'cognition_scan_proposal', status: 'applied' });
+  });
+
+  it('proposes and applies an entity merge through the ontology command layer', async () => {
+    await seed();
+    await seedDuplicateEntities();
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const { resolveCognitionScanProposal } = await import('../../../../src/main/features/cognition/scan/proposals');
+    const receipt = await runCognitionScan(UID, 'manual', { now: new Date('2026-11-12T01:00:00.000Z') });
+    const merge = receipt.proposals.find(proposal => proposal.action === 'merge');
+    expect(merge).toMatchObject({
+      target: { kind: 'ontology', id: 'entity-scan-b' },
+      mergeInto: { kind: 'ontology', id: 'entity-scan-a' },
+    });
+
+    const applied = await resolveCognitionScanProposal(UID, merge!.id, 'approve');
+    expect(applied.status).toBe('applied');
+    const ontology = await import('../../../../src/main/features/cognition/ontology/service');
+    const doc = ontology.readOntologyDocument(UID);
+    expect(doc.records['entity-scan-b']?.status).toBe('archived');
+    const surviving = doc.records['entity-scan-a'];
+    expect(surviving?.kind).toBe('entity');
+    if (surviving?.kind === 'entity') {
+      expect(surviving.version).toBeGreaterThan(1);
+      expect(surviving.aliases).not.toContain('entity-scan-b');
+    }
   });
 
   it('returns a held receipt when background learning is off', async () => {

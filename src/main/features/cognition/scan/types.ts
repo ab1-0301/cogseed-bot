@@ -41,6 +41,9 @@ export interface CognitionProposal {
   action: CognitionProposalAction;
   target: CognitionAssetRef | null;
   targetVersion?: number;
+  /** Merge source archives into this surviving asset. */
+  mergeInto?: CognitionAssetRef;
+  mergeIntoVersion?: number;
   summary: string;
   evidence: CognitionScanEvidence;
   status: 'pending_review' | 'applied' | 'rejected' | 'superseded';

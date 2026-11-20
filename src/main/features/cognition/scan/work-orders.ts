@@ -77,26 +77,35 @@ export function buildCognitionWorkOrders(input: BuildCognitionWorkOrdersInput): 
     if (!first) { firstByDuplicate.set(entry.duplicateKey, entry); continue; }
     const order = orders.get(assetKey(entry.ref));
     if (!order) continue;
-    const id = proposalId(input.userId, 'archive_delete', entry.ref, first.ref);
+    const action = entry.duplicateMode || 'archive_delete';
+    const id = proposalId(input.userId, action, entry.ref, first.ref);
     const existing = previous.get(id);
-    order.reason = existing ? `proposal_${existing.status}` : 'duplicate_rule';
-    if (existing?.status === 'pending_review') {
-      order.conclusion = 'archive_delete';
-      order.proposalId = id;
-      order.evidence.structuralIssueKeys.push(`duplicate_rule:${first.ref.id}`);
+    if (existing) {
+      order.reason = `proposal_${existing.status}`;
+      if (existing.status === 'pending_review') {
+        order.conclusion = action === 'merge' ? 'merge' : 'archive_delete';
+        order.proposalId = id;
+        order.evidence.structuralIssueKeys.push(`${action === 'merge' ? 'duplicate_entity' : 'duplicate_rule'}:${first.ref.id}`);
+      }
       continue;
     }
-    if (existing) continue;
-    order.conclusion = 'archive_delete';
+    order.conclusion = action === 'merge' ? 'merge' : 'archive_delete';
+    order.reason = action === 'merge' ? 'duplicate_entity' : 'duplicate_rule';
     order.proposalId = id;
-    order.evidence.structuralIssueKeys.push(`duplicate_rule:${first.ref.id}`);
+    order.evidence.structuralIssueKeys.push(`${action === 'merge' ? 'duplicate_entity' : 'duplicate_rule'}:${first.ref.id}`);
     proposals.push({
       id,
       workOrderId: order.id,
-      action: 'archive_delete',
+      action,
       target: entry.ref,
       ...(entry.ref.version !== undefined ? { targetVersion: entry.ref.version } : {}),
-      summary: `「${entry.ref.title}」与「${first.ref.title}」内容重复，建议归档这一条。`,
+      ...(action === 'merge' ? {
+        mergeInto: first.ref,
+        ...(first.ref.version !== undefined ? { mergeIntoVersion: first.ref.version } : {}),
+      } : {}),
+      summary: action === 'merge'
+        ? `「${entry.ref.title}」与「${first.ref.title}」是同一实体，建议合并到后者。`
+        : `「${entry.ref.title}」与「${first.ref.title}」内容重复，建议归档这一条。`,
       evidence: order.evidence,
       status: 'pending_review',
       createdAt: input.at,
