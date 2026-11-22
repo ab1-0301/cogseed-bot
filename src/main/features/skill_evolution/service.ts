@@ -299,8 +299,7 @@ export async function proposeSkillEvolution(
 ): Promise<SkillEvolutionResult> {
   if (!safeId(userId)) throw new Error('invalid user');
   if (!safeId(input.skillId)) throw new Error('invalid skill id');
-  // E1 按血统判定，不按目录位置：导入线与 Hub fork 的副本也落在同一目录，
-  // 只看「目录里有 SKILL.md」会把第三方内容当成自建放行。
+  // E1 按归属判定：cloud/skills 下的自建技能都可演进；导入/复制只是来源标记。
   if (!isSelfBuiltSkillForUser(userId, input.skillId)) throw new Error('custom skill not found (only self-built skills may evolve)');
   if (!isPatchableFile(input.patch.file)) throw new Error('patch may only touch SKILL.md or references/*.md (scripts/* and evals/evals.json are also allowed)');
 

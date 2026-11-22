@@ -206,9 +206,8 @@ describe('ipc cognition channels', () => {
     expect(rollback).toMatchObject({ ok: true, result: { restoredFromVersion: '1' } });
   });
 
-  it('认知技能归属通道：纳入与移出走 cognition.skills.*，非法 id 被拒', async () => {
+  it('认知技能归属通道：纳入走 cognition.skills.mark，非法 id 被拒', async () => {
     expect((await call('cognition.skills.mark', { skillId: 'cognition-asset-template', source: 'manual' })).ok).toBe(true);
-    expect((await call('cognition.skills.unmark', { skillId: 'cognition-asset-template' })).ok).toBe(true);
     expect((await call('cognition.skills.mark', { skillId: '../bad' })).ok).toBe(false);
   });
 

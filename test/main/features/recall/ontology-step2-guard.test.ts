@@ -50,9 +50,8 @@ describe('IPC 通道登记一致性', () => {
       'cognition.assets.read',
       'cognition.assets.versions.list',
       'cognition.assets.usage.list',
-      // 认知技能归属：纳入/移出只写标记与本体指针，不新建技能存储。
+      // 认知技能归属：纳入只写标记与本体指针，不新建技能存储。
       'cognition.skills.mark',
-      'cognition.skills.unmark',
       // 技能库版本读取与回滚：属于技能包生命周期，不属于认知归属。
       'skills.versions.summary',
       'skills.versions.diff',

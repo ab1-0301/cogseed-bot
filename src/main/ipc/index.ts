@@ -3174,12 +3174,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok };
   },
 
-  'cognition.skills.unmark': async ({ skillId } = {}, ctx) => {
-    if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
-    const { unmarkSkillCognitionForUser } = await import('../features/cognition/skill-home');
-    const ok = await unmarkSkillCognitionForUser(ctx.userId, skillId);
-    return { ok };
-  },
 
   /** 认知技能的使用效果：只读最近 7 天的调用与出错计数。 */
   'cognition.skillUsage': async (_args, ctx) => {

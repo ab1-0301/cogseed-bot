@@ -438,7 +438,7 @@ export interface SkillCogSeedMeta {
   };
   status?: string;
   state?: string;
-  /** 认知技能 归属标记；只写自建技能侧车，不写 SKILL.md frontmatter。 */
+  /** 自建技能默认 true；创建形式只是来源标记。只写侧车，不写 SKILL.md frontmatter。 */
   cognition_owned?: boolean;
   cognition_source?: SkillCognitionSource;
   [key: string]: unknown;
@@ -624,8 +624,8 @@ function writeSkillCogSeedMetaSync(dir: string, patch: SkillCogSeedMeta): void {
     if (clean) next.state = clean;
     else delete next.state;
   }
-  // 认知归属是显式三态：true / false / 未写。false 必须落盘，启动对账才能
-  // 区分「用户明确不要」与「旧数据还没迁移」，不会反复推导或复活指针。
+  // 自建技能默认 cognition_owned=true；false 只用于删除/合并前的临时归档，
+  // 技能包删除后启动对账不再恢复。旧数据的 false 由对账一次性迁移为 true。
   if (Object.prototype.hasOwnProperty.call(patch, 'cognition_owned')) {
     next.cognition_owned = patch.cognition_owned === true;
   }
@@ -647,7 +647,7 @@ function _stripSkillSidecarDescriptions(meta: SkillCogSeedMeta): SkillCogSeedMet
 
 export interface SkillCognitionMeta {
   cognitionOwned: boolean;
-  /** false 表示旧数据尚无显式标记；启动对账只对这类数据做一次性推导。 */
+  /** 旧数据可能尚无显式标记；启动对账会把所有自建技能迁移为 true。 */
   hasMarker: boolean;
   cognitionSource?: SkillCognitionSource;
 }
@@ -691,21 +691,19 @@ function writeSkillCogSeedMetaFullSync(dir: string, meta: SkillCogSeedMeta): voi
 
 /**
  * Stamp `forked_from` onto a forked custom skill's sidecar (specs/010 FR-057).
- *
- * Same read-merge-write shape as `markSkillImportDraftSync`: `writeSkillCogSeedMetaSync` only
- * carries the keys it knows about, and this one is deliberately not one of them — the fork
- * provenance is written here, in one place, and by nothing else.
+ * fork 出来的副本就是自建认知技能；forked_from 只留来源，不影响归属和演进。
  */
 export function markSkillForkedFromSync(
   dir: string,
   forkedFrom: { content_id: string; version: string },
 ): void {
   const current = readSkillCogSeedMetaSync(dir);
-  const next: SkillCogSeedMeta = { ...current, forked_from: forkedFrom };
-  // fork 出来的是新的能力副本，不继承认知归属；否则同一内容会出现第二个
-  // 认知条目。需要时由用户在认知页手动纳入。
-  delete next.cognition_owned;
-  delete next.cognition_source;
+  const next: SkillCogSeedMeta = {
+    ...current,
+    forked_from: forkedFrom,
+    cognition_owned: true,
+    cognition_source: 'manual',
+  };
   writeJsonSync(skillMetaFile(dir), next);
 }
 
@@ -718,10 +716,10 @@ function markSkillImportDraftSync(dir: string, source: 'url' | 'dir'): void {
       source,
       created_at: nowIso(),
     },
+    // 导入的技能也是自建认知技能；_import 只留来源，不影响归属。
+    cognition_owned: true,
+    cognition_source: 'manual',
   };
-  // 导入的是第三方内容，不是用户认知；不让源树里的归属标记带进来。
-  delete next.cognition_owned;
-  delete next.cognition_source;
   writeJsonSync(skillMetaFile(dir), next);
 }
 
@@ -734,22 +732,16 @@ function isMarkedImportDraftDirSync(dir: string): boolean {
 }
 
 /**
- * 自建技能判定（判断 E1）：只有本机自己建的技能包允许自进化。
- *
- * 只看「技能目录里有 SKILL.md」不够——导入线的技能写在同一个目录下，
- * 会把第三方内容当成自建放行。导入草稿标记与 Hub fork 记录都是第三方
- * 血统的证据，一律排除。
+ * 自建技能判定（判断 E1）：cloud/skills 下的技能包都是自建认知技能。
+ * 导入/复制只是来源标记，不影响归属和演进；外部/全局与 Agent 私有
+ * 不在该目录，自然排除。
  */
 export function isSelfBuiltSkillForUser(userId: string, skillId: string): boolean {
   if (!safeId(userId) || !safeId(skillId)) return false;
   const dir = customSkillDirForUser(userId, skillId);
   try {
-    if (!fs.statSync(path.join(dir, 'SKILL.md')).isFile()) return false;
+    return fs.statSync(path.join(dir, 'SKILL.md')).isFile();
   } catch { return false; }
-  const meta = readSkillCogSeedMetaSync(dir);
-  if (meta._import) return false;
-  if (meta.forked_from) return false;
-  return true;
 }
 
 function clearSkillImportDraftMarkerSyncForUser(userId: string, skillId: string): void {
@@ -1807,6 +1799,8 @@ async function _createCustomSkillIn(
   const metaPatch: SkillCogSeedMeta = {
     ...(category && String(category).trim() ? { category } : {}),
     status: 'approved',
+    cognition_owned: true,
+    cognition_source: 'manual',
   };
   if (_hasSkillSidecarPatch(metaPatch)) writeSkillCogSeedMetaSync(d, metaPatch);
   // Force-stamp mtime to "now" so the sync engine's tombstone resurrection

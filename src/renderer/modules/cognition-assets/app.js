@@ -59,7 +59,7 @@
 
     'nightly-toggle', 'nightly-run-now', 'nightly-run-stop', 'nightly-model-remove', 'nightly-model-up', 'nightly-model-down', 'nightly-model-reset', 'nightly-window-save', 'nightly-window-reset',
     // 认知技能归属：只改标记与本体指针，不新建技能存储。
-    'skill-cognition-mark', 'skill-cognition-unmark', 'skill-evolution-rollback', 'skill-evolution-confirm', 'skill-evolution-promote',
+    'skill-cognition-mark', 'skill-evolution-rollback', 'skill-evolution-confirm', 'skill-evolution-promote',
 
     // 「记一条」保存：走 recall.candidates.save 产生候选。
   ]);
@@ -239,20 +239,6 @@
             const response = await window.cogseed.invoke('cognition.skills.mark', { skillId: id, source: 'manual' });
             if (!response || response.ok !== true) throw new Error(T('cognition.skill_mark_failed', '纳入认知技能失败'));
             NS.toast(T('cognition.skill_mark_done', '已纳入认知技能'));
-            await reloadSkillHomeState();
-            break;
-          }
-          case 'skill-cognition-unmark': {
-            if (!id) break;
-            const confirmed = await uiConfirm({
-              message: T('cognition.skill_unmark_confirm', '移出认知技能不会删除技能包，仍可在「技能库」使用。确定移出？'),
-              okLabel: T('cognition.skill_unmark_ok', '移出'),
-              cancelLabel: T('common.cancel', '取消'),
-            });
-            if (!confirmed) break;
-            const response = await window.cogseed.invoke('cognition.skills.unmark', { skillId: id });
-            if (!response || response.ok !== true) throw new Error(T('cognition.skill_unmark_failed', '移出认知技能失败'));
-            NS.toast(T('cognition.skill_unmark_done', '已移出认知技能，技能包仍保留'));
             await reloadSkillHomeState();
             break;
           }
