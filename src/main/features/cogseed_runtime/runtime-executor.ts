@@ -3,6 +3,7 @@ import { PC_ROOT } from '../../paths';
 import { createCogSeedRuntimeProvider } from '../cogseed_backend/model-provider';
 import { cogseedConnectorManager } from '../cogseed_backend/connector-manager';
 import { cogseedKbManager } from '../cogseed_backend/cogseed-kb-store';
+import { appendActionSnapshots, appendRuntimeObservationRef, listActionSnapshots } from '../kstar/action-snapshot';
 import { DEFAULT_RUNTIME_KERNEL_CONFIG, COGSEED_RUNTIME_TOOL_POLICY } from './kernel/config';
 import { appendRuntimeExecutionMetric } from './kernel/metrics-store';
 import { createExecutionTiming } from '../../util/execution-timing';
@@ -162,11 +163,9 @@ export function createNativeRuntimeExecutor(deps: NativeRuntimeExecutorDeps = {}
       ...(toolRunner ? { toolRunner } : {}),
       maxToolRounds: deps.maxToolRounds ?? maxToolRoundsForRuntimeRequest(request),
       forecastSink: async ({ request: kernelRequest, envelope, frozenAt }) => {
-        const { appendActionSnapshots } = await import('../kstar/action-snapshot');
         await appendActionSnapshots(kernelRequest.userId, kernelRequest, envelope, { frozenAt });
       },
       memoryExtractor: async ({ request: kernelRequest, finalText }) => {
-        const { appendRuntimeObservationRef, listActionSnapshots } = await import('../kstar/action-snapshot');
         const snapshots = await listActionSnapshots(kernelRequest.userId, kernelRequest.runtimeSessionId);
         await appendRuntimeObservationRef(kernelRequest.userId, {
           runtimeSessionId: kernelRequest.runtimeSessionId,
