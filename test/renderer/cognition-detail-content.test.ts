@@ -7,6 +7,23 @@ const asset = { id: 'synthetic-detail', title: '来源核对规则', type: 'cogn
 const proposal = { id: 'synthetic-proposal', assetId: asset.id, baselineVersion: '2', state: 'pending', fields: ['value'], payload: { value: '用于正式评审和交付检查。' }, beforeValues: { value: asset.value }, reason: 'Synthetic evidence', createdAt: '2026-01-01T00:00:00Z' };
 
 describe('shared complete cognition content', () => {
+  it('shows the source-backed scope and treats old KSTAR general fallbacks as unrecorded', () => {
+    const loaded = loadCognitionAssets({ assets: [asset] });
+    const workflow = {
+      ...asset, type: 'skill_method', scope: 'general', applicableWhen: undefined,
+      evidenceRefs: [{ kind: 'execution', id: 'kse-legacy-workflow' }],
+    };
+    const legacy = loaded.ui.cognitionContentFields(workflow, { part: 'boundary' });
+    expect(legacy).toContain('范围未记录');
+    expect(legacy).not.toContain('跨任务通用');
+    const migrated = loaded.ui.cognitionContentFields({
+      ...workflow, scope: '安排周末出游', applicableWhen: ['安排周末出游'],
+    }, { part: 'boundary' });
+    expect(migrated).toContain('安排周末出游');
+    expect(migrated).toContain('演练');
+    expect(loaded.ui.cognitionContentFields({ ...workflow, origin: 'manual' })).toContain('跨任务通用');
+  });
+
   it('shows absent purpose and boundaries without borrowing another version or inventing permission', () => {
     const loaded = loadCognitionAssets({ assets: [asset] });
     const html = loaded.ui.cognitionContentFields({ statement: '旧内容' });
