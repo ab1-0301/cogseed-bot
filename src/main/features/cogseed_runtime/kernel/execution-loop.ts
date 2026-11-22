@@ -59,6 +59,7 @@ export interface RuntimeExecutionLoopDeps {
   maxModelRetries?: number;
   /** In-turn tool-history budget. Past `maxChars`, the oldest results are excerpted. */
   toolHistoryBudget?: { maxChars: number; headChars: number; tailChars: number; keepRecent: number };
+  softPromptContextChars?: number;
   maxPromptContextChars?: number;
   maxMemoryInjectionChars?: number;
   contextAssembler?: (request: RuntimeKernelRequest) => Promise<AssembledRuntimeContext> | AssembledRuntimeContext;
@@ -722,6 +723,7 @@ export async function* runRuntimeExecutionLoop(
       const pressure = buildPressureCheckpoint({ rawRecords: rawRows,
         records: current.replayRecords, rawIndices: current.replayRawIndices, messages,
         scopeHash, requestId: request.requestId, system: prompt.system, tools: requestTools,
+        softMaxChars: deps.softPromptContextChars ?? DEFAULT_RUNTIME_KERNEL_CONFIG.softPromptContextChars,
         maxChars: deps.maxPromptContextChars ?? DEFAULT_RUNTIME_KERNEL_CONFIG.maxPromptContextChars,
         historyBudget, previousReplacement: current.replacement });
       if (pressure) {
