@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 
 import * as paths from '../../../../src/main/paths';
 import { COGSEED_RUNTIME_TOOL_POLICY } from '../../../../src/main/features/cogseed_runtime/kernel/config';
@@ -165,6 +166,42 @@ describe('CogSeed Runtime native executor', () => {
 // Production uses the PR control tool. Historical textual-envelope harnesses
 // remain in kernel/prediction-loop.test.ts with explicit dependency injection.
 describe('production native forecast and intent wiring', () => {
+  it('writes a forecast with the production worker CommonJS TypeScript loader', async () => {
+    const helper = `
+      const { createNativeRuntimeExecutor } = require('./src/main/features/cogseed_runtime/runtime-executor.ts');
+      const { listActionSnapshots } = require('./src/main/features/kstar/action-snapshot.ts');
+      const { TOOL_CATALOG } = require('./src/main/features/cogseed_runtime/kernel/tools/catalog.ts');
+      const request = JSON.parse(process.argv[1]);
+      let round = 0;
+      const executor = createNativeRuntimeExecutor({ modelAdapter: { async *stream() {
+        if (round++ === 0) yield { type: 'tool_call', call: { id: 'f1', name: 'kstar_forecast', arguments: {
+          knowledge: { basis: 'not_applicable' },
+          actions: [{ action: 'write report', expectedResult: 'report exists' }],
+        } } };
+        else yield { type: 'delta', text: 'done' };
+        yield { type: 'done' };
+      } }, toolRunnerFactory: () => ({ catalog: TOOL_CATALOG, async run() { throw new Error('unexpected tool'); } }) });
+      (async () => {
+        for await (const event of executor(request)) {
+          if (event.type === 'error') throw new Error(event.error);
+        }
+        const snapshots = await listActionSnapshots(request.user_id, request.runtime_session_id);
+        process.stdout.write(JSON.stringify(snapshots.map(snapshot => snapshot.aHat.plan)));
+      })().catch(error => {
+        process.stderr.write(String(error.stack || error));
+        process.exitCode = 1;
+      });
+    `;
+    const child = spawnSync(process.env.COGSEED_TEST_NODE || 'node',
+      ['--require', 'tsx/cjs', '-e', helper, JSON.stringify(request({ execution_route: 'joint-v1' }))],
+      { cwd: process.cwd(), encoding: 'utf8', timeout: 10_000,
+        env: { ...process.env, COGSEED_LOG_CONSOLE_TARGET: 'stderr', ELECTRON_RUN_AS_NODE: '1' } });
+
+    expect(child.error).toBeUndefined();
+    expect(child.status, child.stderr).toBe(0);
+    expect(JSON.parse(child.stdout)).toEqual([['write report']]);
+  });
+
   it('uses only kstar_forecast and persists every mutation intent without the old protocol', async () => {
     const { readRuntimeIntents } = await import('../../../../src/main/features/cogseed_runtime/kernel/intent-journal');
     const { listActionSnapshots } = await import('../../../../src/main/features/kstar/action-snapshot');
