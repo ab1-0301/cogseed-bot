@@ -2,6 +2,7 @@
  * These packets are projection views, never storage documents: the host owns
  * scope filtering, version admission and receipt accounting. */
 import type { MathCandidateGraph } from '../../kb_agent/graph/math-graph-types';
+import type { MathQueryUnderstanding } from '../../kb_agent/math/query-understanding';
 
 export interface CognitionContextRequest {
   query: string;
@@ -146,6 +147,7 @@ export interface UnifiedCognitionContextPacket {
   kb: KBContextPacket;
   ontology: OntologyContextPacket;
   kstar: KstarContextPacket;
+  intent?: MathQueryUnderstanding;
   /** Optional GraphRAG-derived candidate / approved subgraph. It is bounded and
    *  must never be confused with confirmed ontology. */
   mathGraph?: MathCandidateGraph;
