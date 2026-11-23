@@ -345,8 +345,10 @@ function personalBotRoutinesHtml(routines, state) {
       '<div class="chat-side-workbench-task-head">',
       '<span class="chat-side-workbench-task-title">' + _pbEsc(routine.title || routine.routineId) + '</span>',
       uiStatusPill({
-        label: routine.enabled ? t('personal_bot.routine_enabled') : t('personal_bot.routine_disabled'),
-        tone: routine.enabled ? 'success' : 'neutral',
+        label: routine.pausedReason
+          ? t(`personal_bot.routine_paused_${routine.pausedReason}`)
+          : (routine.enabled ? t('personal_bot.routine_enabled') : t('personal_bot.routine_disabled')),
+        tone: routine.pausedReason ? 'attention' : (routine.enabled ? 'success' : 'neutral'),
       }),
       '</div>',
       '<div class="chat-side-workbench-meta">',

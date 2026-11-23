@@ -11992,5 +11992,7 @@
   "personal_bot.routine_replay_confirm": "补跑这条例程最近一次错过的触发点？",
   "personal_bot.routine_replay_none": "没有可补的触发点",
   "personal_bot.routine_replay_done": "已补跑",
-  "personal_bot.routine_replay_failed": "补跑失败"
+  "personal_bot.routine_replay_failed": "补跑失败",
+  "personal_bot.routine_paused_device_changed": "已暂停：设备已更换",
+  "personal_bot.routine_paused_timezone_changed": "已暂停：时区已变"
 }

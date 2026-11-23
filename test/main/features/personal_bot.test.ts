@@ -345,6 +345,19 @@ describe('personal bot: routine projection', () => {
     expect(row).toMatchObject({ missedRunPolicy: 'run_once', backgroundConfirmed: true });
   });
 
+  it('marks a routine paused when the device or timezone moved away', async () => {
+    const personalBot = await loadPersonalBot();
+    const rows = personalBot.projectPersonalBotRoutines([
+      routine({ id: 'at_ab000011', device_id: 'device-old' }),
+      routine({ id: 'at_ab000012', personal_bot: { agentId: 'dev-progress', timezone: 'UTC' } }),
+      routine({ id: 'at_ab000013', device_id: 'device-now', personal_bot: { agentId: 'dev-progress', timezone: 'Asia/Shanghai' } }),
+    ] as any, 'dev-progress', { currentDeviceId: 'device-now', currentTimezone: 'Asia/Shanghai' });
+    const byId = new Map(rows.map((row) => [row.routineId, row]));
+    expect(byId.get('at_ab000011')?.pausedReason).toBe('device_changed');
+    expect(byId.get('at_ab000012')?.pausedReason).toBe('timezone_changed');
+    expect(byId.get('at_ab000013')?.pausedReason).toBeUndefined();
+  });
+
   it('rejects an invalid Bot id', async () => {
     const personalBot = await loadPersonalBot();
     expect(personalBot.projectPersonalBotRoutines([routine()] as any, '../x')).toEqual([]);

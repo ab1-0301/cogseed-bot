@@ -11992,5 +11992,7 @@
   "personal_bot.routine_replay_confirm": "Replay the most recent missed trigger point for this routine?",
   "personal_bot.routine_replay_none": "Nothing to replay",
   "personal_bot.routine_replay_done": "Replayed",
-  "personal_bot.routine_replay_failed": "Replay failed"
+  "personal_bot.routine_replay_failed": "Replay failed",
+  "personal_bot.routine_paused_device_changed": "Paused: device changed",
+  "personal_bot.routine_paused_timezone_changed": "Paused: timezone changed"
 }

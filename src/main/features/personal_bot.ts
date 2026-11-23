@@ -183,6 +183,15 @@ export interface PersonalBotRoutineSummary {
   backgroundConfirmed: boolean;
   scheduleType: string;
   lastRunAt?: string;
+  /** 为什么这条例程现在不会触发；缺失表示按计划正常。 */
+  pausedReason?: 'device_changed' | 'timezone_changed';
+}
+
+export interface PersonalBotRoutineProjectionContext {
+  /** 当前设备的稳定标识（与本机不符 = 设备已更换）。 */
+  currentDeviceId?: string;
+  /** 当前系统 IANA 时区（与绑定不符 = 时区已变）。 */
+  currentTimezone?: string;
 }
 
 /**
@@ -197,6 +206,7 @@ export function projectPersonalBotRoutines(
     title?: string;
     content?: string;
     enabled?: boolean;
+    device_id?: string;
     personal_bot?: {
       agentId: string;
       timezone: string;
@@ -207,6 +217,7 @@ export function projectPersonalBotRoutines(
     last_run_at?: string;
   }>,
   agentId: string,
+  context: PersonalBotRoutineProjectionContext = {},
 ): PersonalBotRoutineSummary[] {
   if (!safeId(agentId)) return [];
   return tasks
@@ -223,7 +234,21 @@ export function projectPersonalBotRoutines(
       backgroundConfirmed: task.personal_bot!.background_confirmed === true,
       scheduleType: task.schedule?.type || '',
       ...(task.last_run_at ? { lastRunAt: task.last_run_at } : {}),
+      // 设备或时区变了就不再按原计划跑；这里只如实标出原因，暂停/重绑仍由用户确认。
+      ...(pauseReasonOf(task, context) ? { pausedReason: pauseReasonOf(task, context)! } : {}),
     }));
+}
+
+function pauseReasonOf(
+  task: { device_id?: string; personal_bot?: { timezone: string } },
+  context: PersonalBotRoutineProjectionContext,
+): 'device_changed' | 'timezone_changed' | undefined {
+  if (task.device_id && context.currentDeviceId && task.device_id !== context.currentDeviceId) {
+    return 'device_changed';
+  }
+  const bound = task.personal_bot?.timezone || '';
+  if (bound && context.currentTimezone && bound !== context.currentTimezone) return 'timezone_changed';
+  return undefined;
 }
 
 /** 某个 Bot 的例程（读既有自动任务记录，不另建存储）。 */
@@ -232,9 +257,15 @@ export async function listPersonalBotRoutines(
   agentId: unknown,
 ): Promise<PersonalBotRoutineSummary[]> {
   const agent = await resolvePersonalBotAgent(userId, agentId);
-  const { listTasks } = await import('./auto_tasks');
+  const { listTasks, getCurrentDevice } = await import('./auto_tasks');
   const tasks = await listTasks(userId);
-  return projectPersonalBotRoutines(tasks as never, agent.agent_id);
+  return projectPersonalBotRoutines(tasks as never, agent.agent_id, {
+    ...(getCurrentDevice().id ? { currentDeviceId: getCurrentDevice().id } : {}),
+    ...(() => {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+      return tz ? { currentTimezone: tz } : {};
+    })(),
+  });
 }
 
 /** 某个 Bot 的会话历史，按最近活动倒序。 */

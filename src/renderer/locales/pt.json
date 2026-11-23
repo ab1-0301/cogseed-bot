@@ -9494,5 +9494,7 @@
   "personal_bot.routine_replay_confirm": "Repetir o ponto de disparo perdido mais recente desta rotina?",
   "personal_bot.routine_replay_none": "Nada para repetir",
   "personal_bot.routine_replay_done": "Repetido",
-  "personal_bot.routine_replay_failed": "Falha ao repetir"
+  "personal_bot.routine_replay_failed": "Falha ao repetir",
+  "personal_bot.routine_paused_device_changed": "Pausada: dispositivo alterado",
+  "personal_bot.routine_paused_timezone_changed": "Pausada: fuso horário alterado"
 }

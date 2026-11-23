@@ -9494,5 +9494,7 @@
   "personal_bot.routine_replay_confirm": "この例程の直近の未実行分を補いますか？",
   "personal_bot.routine_replay_none": "補える実行はありません",
   "personal_bot.routine_replay_done": "補いました",
-  "personal_bot.routine_replay_failed": "補えませんでした"
+  "personal_bot.routine_replay_failed": "補えませんでした",
+  "personal_bot.routine_paused_device_changed": "停止中：デバイスが変更",
+  "personal_bot.routine_paused_timezone_changed": "停止中：タイムゾーンが変更"
 }
