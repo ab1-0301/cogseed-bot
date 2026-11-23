@@ -111,6 +111,8 @@
 | 确认规则（`aa-d386…` v2，「代码注释惯例」）→ 面板规则区显示「生效中 / 版本 2 / 来源任务 / 撤销」 | 通过 |
 | 用该 Bot **新开一条会话**发任务 → 任务完成，`cogseed.task.evidence.assets` 里就是这次注入的 `aa-d386… v2`（channel=runtime） | 通过 |
 
+| 两个 Bot 各自打开 → 最新会话不同、会话历史无交集、规则无交集，各自只看到自己的任务 | 通过 |
+
 最后两条合起来就是 FR-08 的完整串：用户确认的版本 → 新会话真的注入了同一版本。撤销后不再注入由 `personal-bot-rule-injection.test.ts` 覆盖（未在真机重跑）。
 
 该网页任务本身以 `failed` 结束（`errorCode=runtime_current_receipt_authorization_required`，4 次工具调用均已成功）。这是 Runtime 侧的授权要求，与本分支无关，但记录在此以免被误读成"任务完成"。
