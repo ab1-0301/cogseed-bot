@@ -168,6 +168,70 @@ function sessionSummary(conversation: Conversation): PersonalBotSessionSummary {
   };
 }
 
+/** Renderer 可见的例程摘要（只读；启用/改配置仍走既有自动任务入口）。 */
+export interface PersonalBotRoutineSummary {
+  routineId: string;
+  title: string;
+  enabled: boolean;
+  timezone: string;
+  missedRunPolicy: string;
+  backgroundConfirmed: boolean;
+  scheduleType: string;
+  lastRunAt?: string;
+}
+
+/**
+ * 从自动任务记录里挑出属于这个 Bot 的例程。
+ *
+ * 纯投影：不解析调度、不判断到点，只把既有字段摊平成界面能直接显示的形状。
+ * 没有 `personal_bot` 配置段的自动任务不属于任何 Bot，不会出现在这里。
+ */
+export function projectPersonalBotRoutines(
+  tasks: ReadonlyArray<{
+    id: string;
+    title?: string;
+    content?: string;
+    enabled?: boolean;
+    personal_bot?: {
+      agentId: string;
+      timezone: string;
+      missed_run_policy?: string;
+      background_confirmed?: boolean;
+    };
+    schedule?: { type?: string };
+    last_run_at?: string;
+  }>,
+  agentId: string,
+): PersonalBotRoutineSummary[] {
+  if (!safeId(agentId)) return [];
+  return tasks
+    .filter((task) => task.personal_bot && task.personal_bot.agentId === agentId)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((task) => ({
+      routineId: task.id,
+      title: (task.title && task.title.trim()) || (task.content || '').trim().slice(0, 60) || task.id,
+      enabled: task.enabled !== false,
+      timezone: task.personal_bot!.timezone,
+      missedRunPolicy: task.personal_bot!.missed_run_policy === 'run_once' || task.personal_bot!.missed_run_policy === 'ask'
+        ? task.personal_bot!.missed_run_policy
+        : 'skip',
+      backgroundConfirmed: task.personal_bot!.background_confirmed === true,
+      scheduleType: task.schedule?.type || '',
+      ...(task.last_run_at ? { lastRunAt: task.last_run_at } : {}),
+    }));
+}
+
+/** 某个 Bot 的例程（读既有自动任务记录，不另建存储）。 */
+export async function listPersonalBotRoutines(
+  userId: string,
+  agentId: unknown,
+): Promise<PersonalBotRoutineSummary[]> {
+  const agent = await resolvePersonalBotAgent(userId, agentId);
+  const { listTasks } = await import('./auto_tasks');
+  const tasks = await listTasks(userId);
+  return projectPersonalBotRoutines(tasks as never, agent.agent_id);
+}
+
 /** 某个 Bot 的会话历史，按最近活动倒序。 */
 export async function listPersonalBotSessions(
   userId: string,

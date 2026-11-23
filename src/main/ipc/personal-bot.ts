@@ -111,6 +111,10 @@ export const invokeHandlers: Record<string, Handler> = {
     ...(typeof payload.errorCode === 'string' && payload.errorCode ? { errorCode: payload.errorCode } : {}),
   }),
 
+  'personal_bot.routines': async (payload, ctx) => ({
+    routines: await personalBot.listPersonalBotRoutines(ctx.userId, payload.agentId),
+  }),
+
   'personal_bot.binding': async (payload, ctx) => ({
     binding: await personalBot.getPersonalBotBinding(ctx.userId, String(payload.cid || '')),
   }),

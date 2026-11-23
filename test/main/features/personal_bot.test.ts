@@ -295,6 +295,54 @@ describe('personal bot: binding lookup', () => {
   });
 });
 
+describe('personal bot: routine projection', () => {
+  const routine = (over: Record<string, unknown> = {}) => ({
+    id: 'at_ab000001',
+    title: '周报',
+    content: '整理本周合入',
+    enabled: true,
+    schedule: { type: 'weekly' },
+    personal_bot: { agentId: 'dev-progress', timezone: 'Asia/Shanghai' },
+    ...over,
+  });
+
+  it('only projects routines that belong to this Bot', async () => {
+    const personalBot = await loadPersonalBot();
+    const rows = personalBot.projectPersonalBotRoutines([
+      routine(),
+      routine({ id: 'at_ab000002', personal_bot: { agentId: 'other-bot', timezone: 'UTC' } }),
+      routine({ id: 'at_ab000003', personal_bot: undefined }),
+    ] as any, 'dev-progress');
+    expect(rows.map((row) => row.routineId)).toEqual(['at_ab000001']);
+  });
+
+  it('defaults the missed-run policy to skip and falls back to content for a title', async () => {
+    const personalBot = await loadPersonalBot();
+    const [row] = personalBot.projectPersonalBotRoutines([
+      routine({ title: '   ', personal_bot: { agentId: 'dev-progress', timezone: 'Asia/Shanghai', missed_run_policy: 'whatever' } }),
+    ] as any, 'dev-progress');
+    expect(row).toMatchObject({
+      title: '整理本周合入',
+      missedRunPolicy: 'skip',
+      backgroundConfirmed: false,
+      scheduleType: 'weekly',
+    });
+  });
+
+  it('keeps an explicit policy and background confirmation', async () => {
+    const personalBot = await loadPersonalBot();
+    const [row] = personalBot.projectPersonalBotRoutines([
+      routine({ personal_bot: { agentId: 'dev-progress', timezone: 'Asia/Shanghai', missed_run_policy: 'run_once', background_confirmed: true } }),
+    ] as any, 'dev-progress');
+    expect(row).toMatchObject({ missedRunPolicy: 'run_once', backgroundConfirmed: true });
+  });
+
+  it('rejects an invalid Bot id', async () => {
+    const personalBot = await loadPersonalBot();
+    expect(personalBot.projectPersonalBotRoutines([routine()] as any, '../x')).toEqual([]);
+  });
+});
+
 describe('personal bot: send routing', () => {
   it('hands the conversation floor to the Bot when opened', async () => {
     const personalBot = await loadPersonalBot();
