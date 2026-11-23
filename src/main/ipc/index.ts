@@ -4322,12 +4322,16 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     };
   },
 
-  /** 「转为认知技能」：把一份 Hub 官方副本派生为认知副本，原件保留、两份并存。
-   *  后果提示由渲染层展示并取得确认（FR-054），主进程只校验 confirmed。 */
-  'skills.forkToCustom': async ({ contentId, confirmed } = {}, ctx) => {
+  /** 「转为认知技能」：把一份官方原件（Hub 市场副本或系统自带能力）派生为认知副本，
+   *  原件保留、两份并存。后果提示由渲染层展示并取得确认（FR-054），主进程只校验 confirmed。
+   *  source 缺省为市场；系统自带能力传 source:'system'，contentId 即系统技能 id。 */
+  'skills.forkToCustom': async ({ contentId, confirmed, source } = {}, ctx) => {
     if (typeof contentId !== 'string' || !contentId) throw new Error('invalid content id');
-    const { forkOfficialSkillToCustom } = await import('../features/marketplace/fork-to-custom');
-    return { result: await forkOfficialSkillToCustom(ctx.userId, contentId, { confirmed: confirmed === true }) };
+    const fork = await import('../features/marketplace/fork-to-custom');
+    const result = source === 'system'
+      ? await fork.forkSystemSkillToCustom(ctx.userId, contentId, { confirmed: confirmed === true })
+      : await fork.forkOfficialSkillToCustom(ctx.userId, contentId, { confirmed: confirmed === true });
+    return { result };
   },
 
   'skills.admit': async ({ skillId }, ctx) => {

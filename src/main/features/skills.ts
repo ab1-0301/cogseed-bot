@@ -420,13 +420,13 @@ export interface SkillChatMeta { session_id?: string; [k: string]: unknown }
 export interface SkillCogSeedMeta {
   category?: string;
   /**
-   * Provenance of a skill forked out of a Hub official copy (specs/010 FR-057).
-   *
-   * Written once, at fork time, and **never read back by lifecycle logic** in iteration one:
-   * nothing re-links the fork to Hub through it, so Hub updates, disable and usage events
-   * cannot reach the copy. Client-only — it never travels to Hub.
+   * Provenance of a skill forked from an official original (Hub marketplace copy or
+   * system built-in capability). `source` defaults to marketplace when absent; system
+   * forks carry `source:'system'` and `version` is the system manifest `update_at`.
+   * Read by contribution origin prefill and nightly upstream-integration detection.
+   * Hub updates/disable/usage still cannot reach the copy (its id differs from content_id).
    */
-  forked_from?: { content_id: string; version: string };
+  forked_from?: { content_id: string; version: string; source?: 'marketplace' | 'system' };
   descriptions?: { zh?: string; en?: string; [lang: string]: string | undefined };
   description_zh?: string;
   description_en?: string;
@@ -695,7 +695,7 @@ function writeSkillCogSeedMetaFullSync(dir: string, meta: SkillCogSeedMeta): voi
  */
 export function markSkillForkedFromSync(
   dir: string,
-  forkedFrom: { content_id: string; version: string },
+  forkedFrom: { content_id: string; version: string; source?: 'marketplace' | 'system' },
 ): void {
   const current = readSkillCogSeedMetaSync(dir);
   const next: SkillCogSeedMeta = {
@@ -711,12 +711,16 @@ export function markSkillForkedFromSync(
 export function readSkillForkedFromForUser(
   userId: string,
   skillId: string,
-): { content_id: string; version: string } | null {
+): { content_id: string; version: string; source?: 'marketplace' | 'system' } | null {
   if (!safeId(userId) || !safeId(skillId)) return null;
   const forked = readSkillCogSeedMetaSync(customSkillDirForUser(userId, skillId)).forked_from;
   if (!forked || typeof forked.content_id !== 'string' || typeof forked.version !== 'string') return null;
   if (!forked.content_id || !forked.version) return null;
-  return { content_id: forked.content_id, version: forked.version };
+  return {
+    content_id: forked.content_id,
+    version: forked.version,
+    ...(forked.source === 'system' ? { source: 'system' as const } : {}),
+  };
 }
 
 /** 上游整合晋升后把副本的派生基线推进到已整合版本，避免重复提案同一更新。 */

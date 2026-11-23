@@ -119,6 +119,16 @@ async function landOfficialCopy(version = '1.0.0', manifestVersion = version): P
   await landCurrentInstall(version, manifestVersion);
 }
 
+/** 落一份系统技能本机镜像 + 清单（update_at 作派生基线）。 */
+async function landSystemSkill(id = 'sys-protocol', updateAt: number | string = 100): Promise<void> {
+  const dir = paths.userSystemSkillDir(UID, id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${id}\ndescription: system protocol\n---\n\n# body\n`, 'utf8');
+  const manifestFile = paths.userSystemSkillsManifestFile(UID);
+  fs.mkdirSync(path.dirname(manifestFile), { recursive: true });
+  fs.writeFileSync(manifestFile, JSON.stringify([{ id, update_at: updateAt }]), 'utf8');
+}
+
 function customDir(id: string): string {
   return path.join(paths.userSkillsDir(UID), id);
 }
@@ -498,6 +508,39 @@ describe('Phase 9 派生为自定义 Skill（FR-054–FR-060）', () => {
       expect(code).toContain('export function assertCustomSkillIdAvailable');
       // 既有三处（create / rename / commander create）与自动纠正都仍在同一层。
       expect((code.match(/skills\.errors\.builtin_conflict/g) || []).length).toBeGreaterThanOrEqual(3);
+    });
+  });
+
+  describe('系统自带能力派生（原件保留，source:system）', () => {
+    it('派生后系统原件仍在，认知副本带 source:system 与后缀名', async () => {
+      await landSystemSkill('sys-protocol', 100);
+
+      const result = await fork.forkSystemSkillToCustom(UID, 'sys-protocol', { confirmed: true });
+
+      expect(result.customId).toBe('sys-protocol-my-version');
+      expect(result.forkedFrom).toEqual({ content_id: 'sys-protocol', version: '100', source: 'system' });
+      expect(fs.existsSync(paths.userSystemSkillDir(UID, 'sys-protocol'))).toBe(true);
+      expect(fs.existsSync(customDir(result.customId))).toBe(true);
+      expect(sidecarOf(result.customId).forked_from).toEqual({ content_id: 'sys-protocol', version: '100', source: 'system' });
+      const { readSkillCognitionMetaForUser } = await import('../../../../src/main/features/skills');
+      expect(readSkillCognitionMetaForUser(UID, result.customId).cognitionOwned).toBe(true);
+    });
+
+    it('未确认或无系统源时拒绝，不动磁盘', async () => {
+      await expect(fork.forkSystemSkillToCustom(UID, 'sys-protocol')).rejects.toThrow();
+      await landSystemSkill('sys-protocol', 100);
+      await expect(fork.forkSystemSkillToCustom(UID, 'sys-protocol', { confirmed: false })).rejects.toThrow();
+      await expect(fork.forkSystemSkillToCustom(UID, 'absent-sys', { confirmed: true })).rejects.toThrow();
+      expect(fs.existsSync(customDir('sys-protocol-my-version'))).toBe(false);
+    });
+
+    it('系统派生不锁贡献来源 derived_from_hub', async () => {
+      await landSystemSkill('sys-protocol', 100);
+      const result = await fork.forkSystemSkillToCustom(UID, 'sys-protocol', { confirmed: true });
+      const { prefillOrigin } = await import('../../../../src/main/features/contribution/declarations');
+      const prefill = prefillOrigin({ dir: customDir(result.customId) } as never);
+      expect(prefill.locked).toBe(false);
+      expect(prefill.type).toBeNull();
     });
   });
 });

@@ -47,6 +47,7 @@ import {
   userMarketplaceDir,
   userMarketplaceForkIntentFile,
   userSkillsDir,
+  userSystemSkillDir,
 } from '../../paths';
 import { NAME_DISPLAY_MAX_UNITS } from '../../util/name-limit';
 import { installedVersionOf } from './installed-version';
@@ -72,6 +73,8 @@ function forkBaseName(originalName: string): string {
 export interface ForkedFrom {
   content_id: string;
   version: string;
+  /** 缺省为市场（Hub）派生；系统自带能力派生标 system，version 为系统清单 update_at。 */
+  source?: 'marketplace' | 'system';
 }
 
 export interface ForkToCustomResult {
@@ -244,6 +247,53 @@ export async function forkOfficialSkillToCustom(
   // ⑤ 派生已完成，意图不再需要。
   clearForkIntent(uid, contentId);
   log.info('forked official copy to custom skill (official retained)', { contentId, version, customId });
+  return { ok: true, customId, name: customId, forkedFrom, renamed: customId !== originalName };
+}
+
+/**
+ * 把一份系统自带能力派生为认知 Skill，原件保留、两份并存。
+ *
+ * 系统技能不在 marketplace 树下，没有 Hub 版本副本；源是本机系统镜像
+ * `local/system/skills/<id>`，基线版本取系统清单 `update_at`（上游更新由安装包
+ * 刷新镜像体现，区别于市场的 semver 比较）。系统源始终在本机，无需意图日志恢复，
+ * 崩溃残留由启动期 `.fork-*` 清理兜底。派生副本标 `forked_from.source:'system'`，
+ * 贡献来源不锁 derived_from_hub。
+ */
+export async function forkSystemSkillToCustom(
+  uid: string,
+  skillId: string,
+  opts: { confirmed?: boolean } = {},
+): Promise<ForkToCustomResult> {
+  if (!uid) throw new Error('uid required');
+  if (!skillId) throw new Error('skillId required');
+  if (opts.confirmed !== true) throw new Error(t('skills.errors.fork_not_confirmed'));
+
+  const treeDir = userSystemSkillDir(uid, skillId);
+  if (!fs.existsSync(path.join(treeDir, 'SKILL.md'))) throw new Error(t('skills.errors.fork_source_unavailable'));
+  const { readSystemSkillUpdateAt } = await import('../system_skills');
+  const updateAt = readSystemSkillUpdateAt(uid, skillId);
+  if (!updateAt) throw new Error(t('skills.errors.fork_source_unavailable'));
+
+  let originalName = '';
+  try { originalName = readSkillNameFromTree(treeDir); }
+  catch { throw new Error(t('skills.errors.fork_source_unavailable')); }
+  if (!originalName) throw new Error(t('skills.errors.fork_source_unavailable'));
+
+  const skills = await import('../skills');
+  const nameError = skills.validateSkillName(originalName);
+  if (nameError) throw new Error(nameError);
+  const customId = skills.reserveFreeCustomSkillId(forkBaseName(originalName));
+  const forkedFrom: ForkedFrom = { content_id: skillId, version: updateAt, source: 'system' };
+
+  const staging = await stageForkTree(uid, treeDir, customId);
+  try {
+    await promoteForkStaging(staging, customId, forkedFrom);
+  } catch (err) {
+    await fsp.rm(staging, { recursive: true, force: true }).catch(() => { /* residue */ });
+    log.warn('fork system skill to custom failed', { skillId, updateAt, error: (err as Error).message });
+    throw err;
+  }
+  log.info('forked system skill to custom skill (original retained)', { skillId, updateAt, customId });
   return { ok: true, customId, name: customId, forkedFrom, renamed: customId !== originalName };
 }
 

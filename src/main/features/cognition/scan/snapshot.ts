@@ -1,13 +1,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { userMarketplaceSkillDir, userSkillsDir } from '../../../paths';
+import { userMarketplaceSkillDir, userSkillsDir, userSystemSkillDir } from '../../../paths';
 import { readJsonl, safeId } from '../../../storage';
 import { conversationLayout } from '../../../util/project-layout';
 import * as chats from '../../chats';
 import { parseSkillFrontmatter, readSkillCognitionMetaForUser, readSkillForkedFromForUser } from '../../skills';
 import { installedVersionOf, isContentDisabled } from '../../marketplace/installed-version';
 import { compareMarketplaceSemver } from '../../marketplace-update-policy';
+import { readPackagedSystemSkillUpdateAt } from '../../system_skills';
 import { listKstarJsonRecords } from '../../kstar/episode-store';
 import { listAssetUsageReceipts } from '../../recall/asset-usage-receipt';
 import { readTwoHomesInspectionReport } from '../two-homes-inspection';
@@ -117,6 +118,17 @@ function readOntologyEntries(userId: string): CognitionAssetSnapshotEntry[] {
 function readUpstreamUpdate(userId: string, skillId: string): CognitionAssetSnapshotEntry['upstreamUpdate'] {
   const forked = readSkillForkedFromForUser(userId, skillId);
   if (!forked) return undefined;
+  // 系统自带能力：上游是安装包随附版本，按清单 update_at 判更新（区别于市场 semver）。
+  if (forked.source === 'system') {
+    const upstreamAt = readPackagedSystemSkillUpdateAt(forked.content_id);
+    if (!upstreamAt || upstreamAt === forked.version) return undefined;
+    let systemBody = '';
+    try {
+      systemBody = fs.readFileSync(path.join(userSystemSkillDir(userId, forked.content_id), 'SKILL.md'), 'utf8').slice(0, 8_000);
+    } catch { return undefined; }
+    if (!systemBody) return undefined;
+    return { contentId: forked.content_id, fromVersion: forked.version, toVersion: upstreamAt, upstreamBodyText: systemBody };
+  }
   const installed = installedVersionOf(userId, forked.content_id);
   if (!installed || compareMarketplaceSemver(forked.version, installed) >= 0) return undefined;
   if (isContentDisabled(userId, forked.content_id)) return undefined;
