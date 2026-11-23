@@ -8,6 +8,7 @@ import { createLogger } from '../../../logger';
 import { askMaterials } from '../../../model/core-agent/ask-materials';
 import { runOntologyTaskQuery } from '../ontology/task-query';
 import type { OntologyQueryFactRow, OntologyQueryRuleRow } from '../ontology/task-query';
+import { analyzeMathQuery } from '../../kb_agent/math/query-understanding';
 import { listAbilityAssets } from '../../recall/asset-service';
 import type { RecallAbilityAssetRecord } from '../../recall/candidate-service';
 import { evaluateAssetRuntimeEligibility } from '../runtime-eligibility';
@@ -317,6 +318,11 @@ function contextAsText(packet: UnifiedCognitionContextPacket): string {
 }
 
 export function formatCognitionContextPrompt(packet: UnifiedCognitionContextPacket): string {
+  const intentLines = packet.intent ? [
+    `- intent: ${packet.intent.intent}`,
+    ...(packet.intent.problemType ? [`- problemType: ${packet.intent.problemType}`] : []),
+    ...(packet.intent.concepts.length ? [`- concepts: ${packet.intent.concepts.join(', ')}`] : []),
+  ] : [];
   const kbLines = packet.kb.chunks.map(chunk =>
     `- [KB] ${chunk.citation} score=${chunk.score.toFixed(4)}\n  ${chunk.text}`,
   );
@@ -348,6 +354,7 @@ export function formatCognitionContextPrompt(packet: UnifiedCognitionContextPack
   return [
     '## Unified cognition context',
     'Use only the evidence below for factual claims. Cite each claim with the exact marker.',
+    intentLines.length ? ['Query understanding:', ...intentLines].join('\n') : '',
     packet.kb.noMaterial ? 'KB: no material.' : ['KB evidence:', ...kbLines].join('\n'),
     packet.ontology.records.length ? ['Ontology evidence:', ...ontologyLines].join('\n') : `Ontology: unavailable${packet.ontology.degradationReason ? ` (${packet.ontology.degradationReason})` : ''}.`,
     packet.kstar.applicableAssets.length ? ['KSTAR experience:', ...kstarLines].join('\n') : `KSTAR: unavailable${packet.kstar.degradationReason ? ` (${packet.kstar.degradationReason})` : ''}.`,
@@ -378,6 +385,7 @@ export async function buildCognitionKBContext(
   deps: BuildCognitionContextDeps = {},
 ): Promise<UnifiedCognitionContextPacket> {
   const now = deps.now ? deps.now() : new Date();
+  const understanding = analyzeMathQuery(input.query);
   const [kbResult, ontologyPacket, kstarPacket, mathGraphResult] = await Promise.all([
     (deps.askMaterials || askMaterials)({
       userId: input.userId,
@@ -395,6 +403,7 @@ export async function buildCognitionKBContext(
           userId: input.userId,
           domain: 'math-calculus',
           query: input.query,
+          seedLabels: [understanding.problemType, ...understanding.concepts].filter(Boolean),
           maxNodes: 12,
           maxHops: 1,
           maxEdges: 20,
@@ -411,6 +420,7 @@ export async function buildCognitionKBContext(
     traceId: input.traceId ?? randomUUID(),
     mode: input.mode,
     query: input.query,
+    intent: understanding,
     kb,
     ontology: ontologyPacket,
     kstar: kstarPacket,
