@@ -27,6 +27,7 @@ import {
 const askMaterialsMock = vi.mocked(askMaterials);
 const ontologyQueryMock = vi.mocked(runOntologyTaskQuery);
 const listAssetsMock = vi.mocked(listAbilityAssets);
+const readKstarExperienceMock = vi.fn();
 const retrieveGraphMock = vi.fn();
 const recordTraceMock = vi.fn();
 
@@ -135,6 +136,7 @@ beforeEach(() => {
   listAssetsMock.mockResolvedValue([asset()]);
   retrieveGraphMock.mockResolvedValue(MATH_GRAPH);
   recordTraceMock.mockReset();
+  readKstarExperienceMock.mockReset().mockResolvedValue({ relatedPastTasks: [], forecasts: [] });
 });
 
 describe('CognitionKBContextService', () => {
@@ -166,6 +168,7 @@ describe('CognitionKBContextService', () => {
       taskRunId: 'kbqa-test',
     }, {
       retrieveMathGraph: retrieveGraphMock,
+      readKstarExperience: readKstarExperienceMock,
       recordTrace: recordTraceMock,
     });
     expect(recordTraceMock).toHaveBeenCalledTimes(1);
@@ -207,9 +210,96 @@ describe('CognitionKBContextService', () => {
       userId: 'u1',
       query: '导数 学习方法',
       mode: 'kb_agent',
-    }, { retrieveMathGraph: retrieveGraphMock });
+    }, { retrieveMathGraph: retrieveGraphMock, readKstarExperience: readKstarExperienceMock });
     expect(packet.kstar.applicableAssets[0]?.status).toBe('candidate');
     expect(formatCognitionContextPrompt(packet)).toContain('KSTAR/candidate');
+  });
+
+  it('injects related KSTAR tasks and forecasts with citations and evidence', async () => {
+    listAssetsMock.mockResolvedValue([]);
+    readKstarExperienceMock.mockResolvedValue({
+      relatedPastTasks: [{
+        taskId: 'task-past',
+        requirementId: 'req-past',
+        title: '端点比较练习',
+        summary: '上次遗漏了端点比较，之后已修正。',
+        outcome: 'failure',
+        similarity: 0.8,
+        problemType: 'closed-interval-extrema',
+        citation: 'kstar:requirement/req-past',
+        evidenceRefs: ['task:task-past'],
+      }],
+      forecasts: [{
+        forecastId: 'forecast-past',
+        requirementId: 'req-past',
+        risk: '容易忘记比较端点',
+        recommendedAction: '先求驻点，再比较端点和驻点值。',
+        status: 'active',
+        confidence: 0.8,
+        evidenceRefs: ['forecast:forecast-past'],
+        citation: 'kstar:forecast/forecast-past',
+      }],
+    });
+    const packet = await buildCognitionKBContext({
+      userId: 'u1',
+      query: '求闭区间最大值和最小值',
+      mode: 'kb_agent',
+      cid: 'conversation-now',
+    }, {
+      retrieveMathGraph: retrieveGraphMock,
+      readKstarExperience: readKstarExperienceMock,
+    });
+
+    expect(readKstarExperienceMock).toHaveBeenCalledWith(expect.objectContaining({
+      userId: 'u1',
+      cid: 'conversation-now',
+      problemType: 'closed-interval-extrema',
+      concepts: expect.arrayContaining(['闭区间', '最值', '端点']),
+    }));
+    expect(packet.kstar.relatedPastTasks[0]).toMatchObject({
+      taskId: 'task-past',
+      outcome: 'failure',
+      citation: 'kstar:requirement/req-past',
+    });
+    expect(packet.kstar.forecasts[0]).toMatchObject({
+      forecastId: 'forecast-past',
+      status: 'active',
+      citation: 'kstar:forecast/forecast-past',
+    });
+    expect(packet.kstar.evidenceRefs).toEqual(expect.arrayContaining([
+      'task:task-past',
+      'forecast:forecast-past',
+    ]));
+    expect(packet.citations.kstar).toEqual(expect.arrayContaining([
+      'kstar:requirement/req-past',
+      'kstar:forecast/forecast-past',
+    ]));
+    expect(packet.receipts.injectionReceiptIds).toEqual(expect.arrayContaining([
+      'kstar-inject:kstar:requirement/req-past',
+      'kstar-inject:kstar:forecast/forecast-past',
+    ]));
+    const prompt = formatCognitionContextPrompt(packet);
+    expect(prompt).toContain('KSTAR past/failure');
+    expect(prompt).toContain('KSTAR forecast/active');
+    expect(prompt).toContain('kstar:forecast/forecast-past');
+  });
+
+  it('propagates an honest KSTAR no-related-task degradation', async () => {
+    listAssetsMock.mockResolvedValue([]);
+    readKstarExperienceMock.mockResolvedValue({
+      relatedPastTasks: [],
+      forecasts: [],
+      degradationReason: 'no_related_task',
+    });
+    const packet = await buildCognitionKBContext({
+      userId: 'u1',
+      query: '求导数',
+      mode: 'kb_agent',
+    }, {
+      retrieveMathGraph: retrieveGraphMock,
+      readKstarExperience: readKstarExperienceMock,
+    });
+    expect(packet.kstar.degradationReason).toBe('no_related_task');
   });
 
   it('degrades honestly when ontology and KSTAR have no usable rows', async () => {
