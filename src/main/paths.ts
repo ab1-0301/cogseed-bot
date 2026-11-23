@@ -169,6 +169,12 @@ export const userPersonalBotCloudDir  = (uid: string) => path.join(userCloudRoot
 export const userPersonalBotRulesFile = (uid: string, agentId: string) =>
   path.join(userPersonalBotCloudDir(uid), 'rules', `${agentId}.json`);
 
+/** P3394 单次委派：父任务、对端、协议任务号与幂等键的绑定（可同步）。 */
+export const userPersonalBotDelegationsDir = (uid: string) =>
+  path.join(userPersonalBotCloudDir(uid), 'delegations');
+export const userPersonalBotDelegationFile = (uid: string, parentTaskId: string) =>
+  path.join(userPersonalBotDelegationsDir(uid), `${parentTaskId}.json`);
+
 /** 个人 Bot 例程的派发记录：机器本地（换机不继承"这个触发点已经派过"）。 */
 export const userPersonalBotLocalDir = (uid: string) => path.join(userLocalRoot(uid), 'personal_bot');
 export const userPersonalBotRoutineRunsFile = (uid: string) =>

@@ -15,7 +15,7 @@
 | A5 · KSTAR 规则复用 | 主进程 + 面板列举/撤销已完成；确认入口未做 | `features/personal_bot_rules.ts`、`runtime-asset-context.ts` 装配钩子、`personal_bot.{list,confirm,revoke}_rule` |
 | B2 · 例程派发记录与配置 | 核心与调度接线已做；漏跑界面未做 | `features/personal_bot_routine_runs.ts`、`AutoTask.personal_bot` 可选配置段 |
 | B1 · 托盘驻留 | 能力投影与 IPC 已做；例程页展示未做 | `background_run.ts::describeBackgroundCapability`、`personal_bot.background`；偏好本身复用既有 `prefs.getCloseToTray` |
-| C1 · P3394 委派 | 未做 | — |
+| C1 · P3394 委派 | 绑定/去重/载荷护栏已做；发送接线与界面未做 | `features/personal_bot_delegation.ts` |
 
 ## 2. 三个关键结论
 
@@ -47,6 +47,8 @@
 
 未验证：真实 Electron 里的入口点击、面板展开与产物打开（本会话无法启动桌面应用，也没有做真机走查）；端到端首轮落到 runtime 的链路目前由既有 `followup-routing` 用例与本次定向用例间接背书，尚未在真机跑一次完整任务。面板已注册进 `chat-side-host` 并有纯渲染与宿主契约用例，但**视觉与交互验收仍待补**。
 
+**委派是一笔只能收一次的账。** 绑定（父任务 → 对端 → 协议任务号 → 幂等键）先落盘再发出；同一个终态事件重复回传只应用一次；终态不可被后到的不同结果覆盖；超时/断线停在待核对并沿用原协议任务号查询，而不是新开一个。载荷另有护栏：本机路径、`file://` 与私有资产引用一律拒发，且只记录被拒字段名、不记录值。
+
 **"关窗口还能不能跑"要如实回答。** 只有"平台支持 + 托盘真的起来了 + 用户开着最小化到托盘"三者同时成立才敢说会继续调度；托盘创建失败（图标缺失、原生创建抛错）时 `startBackgroundRun` 会退回 noop，能力投影据此回答 `tray_unavailable`，而不是照着偏好撒谎。
 
 **例程去重靠"先落盘再派发"。** 同一触发点（`routineId + plannedAtUtc`）只允许占位一次；占位失败就不派发，宁可这次不跑也不跑两次。重启后只核对 `reserved` / `dispatched` 记录：查到原任务补 `taskId`，确认没发出就关闭该触发点，确认不了就停在 `awaiting_reconciliation`——只能查，不能重发。人工试跑用不同 source，不消耗下一个计划触发点。
@@ -58,7 +60,7 @@
 3. **A4 真机验收**：用一个公开网页任务核对页面/快照证据与隔离浏览器生命周期；文件任务确认不起浏览器实例；用两批合成发版材料跑一次 JSON+Markdown 逐项核对（Skill 已具备确定性校验，缺的是端到端跑一遍）。
 4. **B2 剩余**：漏跑策略 UI 与「恢复后补跑/问我」入口；设备变更后的暂停与重新绑定；唤醒（resume）后的 `reconcileRoutineRuns` 接线。
 5. **B1 界面**：例程页展示 `personal_bot.background` 的真实能力（平台不支持 / 托盘没起来 / 偏好关着 / 会继续调度），启用每条例程时确认后台派发并写 `background_confirmed`。
-6. **C1**：P3394 单次委派。
+6. **C1 接线**：把 `bindDelegation` 接到既有 `sendAndWait` 之前的落盘步骤，把对端终态事件接进 `applyDelegationReceipt`；能力声明（查询/取消）不同的对端要分别显示；界面上的「发给谁/发什么」确认页。
 
 ## 5. 回退
 
