@@ -336,6 +336,11 @@ export const userKbDir           = (uid: string) => path.join(userLocalContextsD
 export const userKbVectorDbPath  = (uid: string) => path.join(userKbDir(uid), 'vector.db');
 export const userKbConfigPath    = (uid: string) => path.join(userKbDir(uid), 'config.json');
 
+// Candidate / approved Math Knowledge Graphs are machine-private because the
+// evidence may point at local KB chunks and graph extraction can be personal.
+export const userMathGraphDir        = (uid: string) => path.join(userLocalRoot(uid), 'math-graph');
+export const userMathGraphDbPath     = (uid: string) => path.join(userMathGraphDir(uid), 'math-graph.db');
+
 // Cross-session memory
 export const userMemoryDir   = (uid: string) => path.join(userCloudRoot(uid), 'memory');
 export const userMemoryFile  = (uid: string) => path.join(userMemoryDir(uid), 'MEMORY.md'); // shared/project tier
