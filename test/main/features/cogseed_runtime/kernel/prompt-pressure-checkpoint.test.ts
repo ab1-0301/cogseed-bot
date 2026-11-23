@@ -92,6 +92,75 @@ it('moves the checkpoint for ordinary stable prose only at global pressure and c
  expect(JSON.stringify(payloads[0].messages)).not.toContain('old-0:');
 });
 
+it('bounds old assistant prose before the hard cap and keeps the projection after reload', async () => {
+ const oldReply = 'Old reply starts. ' + 'OLD_ASSISTANT_MIDDLE '.repeat(425) + 'Old reply ends.';
+ const olderRequest = row('user', 'Original requirement (retain every word).', { request_id: 'req-original' });
+ const olderReply = row('assistant', oldReply, { request_id: 'req-original' });
+ const recent = ['Use the exact ID ALPHA-49.', 'Keep the draft and wait for confirmation.'];
+ await seed([olderRequest, olderReply,
+  ...recent.flatMap((text, i) => [row('user', `Recent request ${i}`, { request_id: `req-recent-${i}` }),
+   row('assistant', text, { request_id: `req-recent-${i}` })])]);
+ const file = path.join(root, 'raw.jsonl');
+ const rawBefore = await fs.readFile(file, 'utf8');
+ const payloads: RuntimeModelRequest[] = [];
+ const limits = { softPromptContextChars: 10000 };
+
+ await collect(createRuntimeSessionRunner(deps(payloads, limits)).run(req()));
+
+ const first = payloads[0].messages!;
+ const text = first.map(message => message.content).join('\n');
+ expect(text).not.toContain('OLD_ASSISTANT_MIDDLE '.repeat(100));
+ for (const value of ['Original requirement (retain every word).', 'Old reply starts.', 'Old reply ends.', ...recent]) expect(text).toContain(value);
+ expect(first.at(-1)?.content).toContain('Continue safely.');
+ expect(restorePromptEpoch(await rows()).epoch).toBe(1);
+ expect((await fs.readFile(file, 'utf8')).startsWith(rawBefore)).toBe(true);
+
+ await fs.rm(path.join(root, 'prompt-projections'), { recursive: true, force: true });
+ await collect(createRuntimeSessionRunner(deps(payloads, limits)).run(req('reloaded')));
+ expect(payloads[1].messages!.slice(0, first.length)).toEqual(first);
+ expect(restorePromptEpoch(await rows()).epoch).toBe(1);
+});
+
+it('does not shorten large user input merely to reach the soft budget', async () => {
+ const oldRequest = 'Older explicit user constraint: ' + 'ORIGINAL_USER_TEXT '.repeat(425);
+ await seed([row('user', oldRequest, { request_id: 'req-original' }), row('assistant', 'Acknowledged.', { request_id: 'req-original' })]);
+ const payloads: RuntimeModelRequest[] = [];
+ await collect(createRuntimeSessionRunner(deps(payloads, { softPromptContextChars: 10000 })).run(req()));
+ expect(payloads[0].messages!.some(message => message.content === oldRequest)).toBe(true);
+ expect(restorePromptEpoch(await rows()).epoch).toBe(0);
+});
+
+it.each(['tool', 'confirmation'] as const)('keeps the existing epoch for soft pressure with a %s receipt', async kind => {
+ const oldReply = 'FULL_OLDER_ASSISTANT_TEXT '.repeat(380);
+ const receipt = kind === 'tool'
+  ? tool('unknown', 'Unknown external action', { name: 'call_connector_tool', result: { content: 'Unknown external action', execution: { outcome: 'unknown', reasonCode: 'runtime_tool_timeout' } } })
+  : row('system', 'Pending user confirmation', { control: { kind: 'confirmation', version: 1 } });
+ await seed([row('user', 'Old request', { request_id: 'req-original' }), row('assistant', oldReply, { request_id: 'req-original' }),
+  receipt, row('user', 'Recent request one', { request_id: 'req-recent-one' }), row('user', 'Recent request two', { request_id: 'req-recent-two' })]);
+ const payloads: RuntimeModelRequest[] = [];
+ await collect(createRuntimeSessionRunner(deps(payloads, { softPromptContextChars: 10000 })).run(req()));
+ expect(payloads[0].messages!.some(message => message.content === oldReply)).toBe(true);
+ expect(restorePromptEpoch(await rows()).epoch).toBe(0);
+});
+
+it('keeps hard-checkpoint omissions when a later tool result is pruned under the cap', async () => {
+ await seed([row('user', 'OMITTED_USER_MARKER ' + 'x'.repeat(4500)), row('assistant', 'OMITTED_ASSISTANT_MARKER ' + 'y'.repeat(5000))]);
+ const payloads: RuntimeModelRequest[] = [];
+ await collect(createRuntimeSessionRunner(deps(payloads, { maxPromptContextChars: 6000 })).run(req('hard')));
+ expect(payloads[0].messages!.some(message => message.content.includes('OMITTED_'))).toBe(false);
+ await appendNativeSessionRecord(uid, sid, tool('later-large', 'HEAD ' + 'EARLIER_TOOL_BODY '.repeat(400) + 'TAIL'));
+ await appendNativeSessionRecord(uid, sid, tool('later-recent', 'KEEP_RECENT_TOOL_BODY'));
+
+ await collect(createRuntimeSessionRunner(deps(payloads, { maxPromptContextChars: 25000 })).run(req('prune-after-hard')));
+
+ const next = payloads[1].messages!;
+ expect(next.some(message => message.content.includes('OMITTED_'))).toBe(false);
+ expect(next.some(message => message.content.startsWith('## Runtime history checkpoint'))).toBe(true);
+ expect(next.some(message => message.content.includes('[tool result middle omitted:'))).toBe(true);
+ expect(next.some(message => message.content.includes('KEEP_RECENT_TOOL_BODY'))).toBe(true);
+ expect(next.at(-1)?.content).toContain('Continue safely.');
+});
+
 it('retains whole tool pairs and structured unknown, confirmation and real write references', async () => {
  const unknown = tool('unknown', 'UNKNOWN receipt', { name: 'call_connector_tool', input: { confirmation_token: 'TOKEN' }, result: { content: 'UNKNOWN receipt', execution: { outcome: 'unknown', reasonCode: 'runtime_tool_timeout' } } });
  const write = tool('write', 'written /fixture/deliverable.md', { name: 'write_file', input: { path: '/fixture/deliverable.md', content: 'DATA' }, result: { content: 'written /fixture/deliverable.md', persistedOutput: { ref: 'write_file.' + 'a'.repeat(64), path: '/fixture/receipt', size: 20, sourceStatus: 'complete' } } });

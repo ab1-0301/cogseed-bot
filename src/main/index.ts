@@ -1979,6 +1979,7 @@ if (!gotLock) {
 
     configureBootAdmission({
       isRuntimeBusy: () => {
+        if (cogseedBackend.cogseedRuntimeController.hasActiveWork()) return true;
         try {
           // CJS require intentionally shares bus.ts's global Symbol-backed
           // runtime map with the normal send path.

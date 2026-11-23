@@ -139,6 +139,100 @@ function runtimeFrom(events: RuntimeEventEnvelope[]): CogSeedAgentRuntimeFacade 
 }
 
 describe('CogSeed Runtime controller', () => {
+  it('defers idle background admission while a standalone task is preparing to launch', async () => {
+    const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
+    const { configureBootAdmission, scheduleBootBackground } = await import('../../../../src/main/util/boot_init');
+    const { fileEditLock } = await import('../../../../src/main/util/locks');
+    const controller = trackController(createCogSeedRuntimeController({ runtime: runtimeFrom([]) }));
+    const launchLock = fileEditLock(`cogseed-runtime-launch-recovery-user:${USER}`);
+    const release = await launchLock.acquire();
+    const admission = Promise.withResolvers<void>();
+    const backgroundStarted = vi.fn();
+    configureBootAdmission({ isRuntimeBusy: () => {
+      admission.resolve();
+      return controller.hasActiveWork();
+    } });
+    const launch = controller.startCogSeedTask(USER, {
+      requestId: 'req-foreground-preparation', task: 'Prepare without a conversation.',
+    });
+    const background = scheduleBootBackground('model-job-during-foreground-preparation', backgroundStarted, 0, {
+      resourceClass: 'model', preferIdle: true, recentActivityMs: 0, admissionPollMs: 10,
+    });
+
+    try {
+      await settleWithin(admission.promise);
+      expect(backgroundStarted).not.toHaveBeenCalled();
+    } finally {
+      release();
+      try {
+        const task = await launch;
+        await controller.waitForTaskTurn(USER, task.taskId);
+        await settleWithin(background.promise);
+      } finally {
+        background.cancel();
+        configureBootAdmission();
+      }
+    }
+    expect(backgroundStarted).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a standalone foreground turn start during background work and defers the next background job', async () => {
+    const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
+    const { configureBootAdmission, scheduleBootBackground } = await import('../../../../src/main/util/boot_init');
+    const { readCogSeedTask } = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const order: string[] = [];
+    const firstBackground = Promise.withResolvers<void>();
+    const foreground = Promise.withResolvers<void>();
+    const admissionAfterFirst = Promise.withResolvers<void>();
+    const runtime: CogSeedAgentRuntimeFacade = {
+      async *run(_userId, input) {
+        order.push('foreground-start');
+        await foreground.promise;
+        order.push('foreground-finish');
+        yield { type: 'result', request_id: input.request_id, runtime_session_id: input.runtime_session_id,
+          status: 'completed', text: 'done' };
+      },
+      async shutdown() {},
+    };
+    const controller = trackController(createCogSeedRuntimeController({ runtime }));
+    configureBootAdmission({ isRuntimeBusy: () => {
+      if (order.includes('first-background-finish')) admissionAfterFirst.resolve();
+      return controller.hasActiveWork();
+    } });
+    const admission = { resourceClass: 'model', preferIdle: true, recentActivityMs: 0, admissionPollMs: 10 } as const;
+    const first = scheduleBootBackground('first-model-job', async () => {
+      order.push('first-background-start');
+      await firstBackground.promise;
+      order.push('first-background-finish');
+    }, 0, admission);
+    const second = scheduleBootBackground('second-model-job', () => { order.push('second-background-start'); }, 0, admission);
+
+    try {
+      await eventually(() => expect(order).toEqual(['first-background-start']));
+      const task = await controller.startCogSeedTask(USER, {
+        requestId: 'req-standalone-foreground', task: 'Run outside a Group Chat projection.',
+      });
+      await eventually(() => expect(order).toEqual(['first-background-start', 'foreground-start']));
+      firstBackground.resolve();
+      await settleWithin(admissionAfterFirst.promise);
+      expect(order).toEqual(['first-background-start', 'foreground-start', 'first-background-finish']);
+
+      foreground.resolve();
+      await controller.waitForTaskTurn(USER, task.taskId);
+      await settleWithin(second.promise);
+      expect(order).toEqual([
+        'first-background-start', 'foreground-start', 'first-background-finish', 'foreground-finish', 'second-background-start',
+      ]);
+      await expect(readCogSeedTask(USER, task.taskId)).resolves.toMatchObject({ status: 'completed' });
+    } finally {
+      firstBackground.resolve();
+      foreground.resolve();
+      first.cancel();
+      second.cancel();
+      configureBootAdmission();
+    }
+  });
+
   it('starts one planned task in place and single-flights concurrent launch attempts', async () => {
     const runtime = runtimeFrom([]);
     const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');

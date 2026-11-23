@@ -145,6 +145,7 @@ export interface PressureCheckpointInput {
   requestId: string;
   system: string;
   tools: unknown;
+  softMaxChars?: number;
   maxChars: number;
   previousReplacement?: RuntimeCheckpointReplacement;
   historyBudget: { maxChars: number; headChars: number; tailChars: number; keepRecent: number };
@@ -172,47 +173,93 @@ function checkpointFact(row: NativeRuntimeTurnRecord, rawIndex: number): object 
     ...(effect ? { input: Object.fromEntries(Object.entries(t.input).filter(([key]) => !['content', 'text', 'body', 'patch', 'old_string', 'new_string'].includes(key))), receipt: r.content } : {}) };
 }
 
-/** Two deterministic stages: bound older observations, then advance a prefix
- * checkpoint dropping old prose. The current explicit request is mandatory.
- * Returns null below pressure, preserving every byte and the current epoch. */
+function buildReplacement(input: PressureCheckpointInput, messages: RuntimePromptMessage[],
+  recordMessages: NonNullable<RuntimeCheckpointReplacement['recordMessages']>): RuntimeCheckpointReplacement {
+  const sourceRecordIds = [...new Set(input.records.flatMap((row, i) => [
+    ...(row.tool ? [input.rawIndices[i]] : []), ...(row.prompt_block?.sourceRecordIds ?? []),
+  ]))].sort((a, b) => a - b);
+  return { coverage: { throughRawRecord: input.rawRecords.length, sourceDigest: rawPromptSourceDigest(input.rawRecords), scopeHash: input.scopeHash, rendererVersion: PROMPT_RENDERER_VERSION },
+    messages, messageDigests: messages.map(message => promptTextDigest(stablePromptJson(message))), sourceRecordIds, recordMessages };
+}
+
+/** Rewrite only already visible assistant blocks, never rehydrate a covered
+ * raw row. Keep the current request and the two preceding user turns intact. */
+function excerptHistoricalReplies(input: PressureCheckpointInput, currentCost: number): ReturnType<typeof buildPressureCheckpoint> {
+  const softMax = input.softMaxChars;
+  if (!softMax || softMax >= input.maxChars || currentCost <= softMax) return null;
+  // Tool observations and confirmations share the durable read epoch. A
+  // prose-only change must not invalidate their read keys or receipt status.
+  if (input.rawRecords.some(row => row.tool || row.control?.kind === 'confirmation')) return null;
+  const previous = input.previousReplacement;
+  if (previous && !previous.recordMessages) return null;
+  const protectedStart = input.rawIndices.filter(index => input.rawRecords[index].role === 'user').slice(-3)[0];
+  const tail = input.rawIndices.filter(index => index >= (previous?.coverage.throughRawRecord ?? 0));
+  const offset = previous?.messages.length ?? 0;
+  if (protectedStart === undefined || offset + tail.length !== input.messages.length) return null;
+  const recordMessages = [...(previous?.recordMessages ?? []), ...tail.map((rawIndex, i) => ({ rawIndex, messageIndex: offset + i }))];
+  const messages = [...input.messages];
+  const losses: ProjectionLoss[] = [];
+  // A minimum saving avoids creating a new cache epoch for tiny differences.
+  const minimumSaving = 4_096;
+  for (const { rawIndex, messageIndex } of recordMessages) {
+    if (rawIndex >= protectedStart) break;
+    const row = input.rawRecords[rawIndex];
+    const message = messages[messageIndex];
+    if (row.role !== 'assistant' || row.request_id === input.requestId || message.role !== 'assistant'
+      || message.content.length < 2_000) continue;
+    const head = message.content.slice(0, 1_200).replace(/[\uD800-\uDBFF]$/u, '');
+    const tailText = message.content.slice(-600).replace(/^[\uDC00-\uDFFF]/u, '');
+    const content = `${head}\n[Earlier assistant response excerpted; the original remains in the conversation.]\n${tailText}`;
+    messages[messageIndex] = { role: 'assistant', content };
+    losses.push({ rawIndex, retainedChars: content.length });
+  }
+  if (!losses.length || currentCost - runtimePromptCost(input.system, input.tools, messages) < minimumSaving) return null;
+  return { losses, replacement: buildReplacement(input, messages, recordMessages) };
+}
+
+const HISTORY_CHECKPOINT_SUMMARY: RuntimePromptMessage = {
+  role: 'user',
+  content: '## Runtime history checkpoint\nOlder conversation omitted under pressure. Use host receipts for facts; task completion and approval remain unverified. Retrieve original text only through currently authorized tools.',
+};
+
+/** Prefer a bounded excerpt of old replies under soft pressure. The hard cap
+ * still protects the current explicit request and mandatory host receipts. */
 export function buildPressureCheckpoint(input: PressureCheckpointInput): { replacement: RuntimeCheckpointReplacement; losses: ProjectionLoss[] } | null {
   const { historyBudget: b } = input;
   const toolChars = input.messages.filter(m => m.content.includes('<runtime-tool-result ')).reduce((n, m) => n + m.content.length, 0);
   // History maxChars is the established soft excerpt trigger; recent pairs
   // and mandatory facts may exceed it. maxPromptContextChars is the hard cap.
   const fits = (messages: readonly RuntimePromptMessage[]) => runtimePromptCost(input.system, input.tools, messages) <= input.maxChars;
-  if (runtimePromptCost(input.system, input.tools, input.messages) <= input.maxChars && (b.maxChars <= 0 || toolChars <= b.maxChars)) return null;
-  const tools = input.records.flatMap((r, i) => r.tool ? [i] : []);
-  const older = new Set(tools.slice(0, Math.max(0, tools.length - Math.max(0, b.keepRecent))));
-  const facts = input.records.flatMap((row, i) => { const fact = checkpointFact(row, input.rawIndices[i]); return fact ? [fact] : []; });
-  const factMessage: RuntimePromptMessage[] = facts.length ? [{ role: 'user', content: '## Runtime checkpoint facts (host receipts; completion is not inferred)\n' + stablePromptJson(facts) }] : [];
-  const originals = input.records.map(row => row.prompt_block?.message ?? renderRuntimePromptRecord(row)!);
-  const projected = input.records.map((row, i) => row.tool && older.has(i)
-    ? { role: 'user' as const, content: boundRuntimeToolObservation(row, b.headChars, b.tailChars) }
-    : originals[i]);
+  const currentCost = runtimePromptCost(input.system, input.tools, input.messages);
+  const inputFits = currentCost <= input.maxChars;
+  if (inputFits && (b.maxChars <= 0 || toolChars <= b.maxChars)) return excerptHistoricalReplies(input, currentCost);
   // Only the current replacement tells us what a covered coordinate now
-  // represents. Cumulative epoch losses may describe an earlier withdrawal.
+  // represents. A covered coordinate missing from the map stays omitted.
   const previous = input.previousReplacement;
   const represented = new Map(previous?.recordMessages?.map(ref => [ref.rawIndex, previous.messages[ref.messageIndex]]) ?? []);
-  const newExcerpt = input.records.some((row, i) => {
-    if (!row.tool || !older.has(i)) return false;
-    const rawIndex = input.rawIndices[i];
-    const current = previous?.recordMessages !== undefined && rawIndex < previous.coverage.throughRawRecord
-      ? represented.get(rawIndex) : originals[i]; // legacy is unknown; final equality guards a no-op
-    return !!current && projected[i].content.length < current.content.length;
+  const covered = previous?.recordMessages ? previous.coverage.throughRawRecord : 0;
+  const visible = input.rawIndices.flatMap((rawIndex, i) => rawIndex >= covered || represented.has(rawIndex) ? [i] : []);
+  const tools = visible.filter(i => input.records[i].tool);
+  const older = new Set(tools.slice(0, Math.max(0, tools.length - Math.max(0, b.keepRecent))));
+  const originals = input.records.map(row => row.prompt_block?.message ?? renderRuntimePromptRecord(row)!);
+  const current = originals.map((message, i) => represented.get(input.rawIndices[i]) ?? message);
+  const projected = current.map((message, i) => {
+    if (!older.has(i)) return message;
+    const content = boundRuntimeToolObservation(input.records[i], b.headChars, b.tailChars);
+    return content.length < message.content.length ? { role: 'user' as const, content } : message;
   });
-  let retainedIndices = new Set(input.records.map((_row, i) => i));
-  let messages: RuntimePromptMessage[] = projected;
-  // A soft threshold alone never changes the view when no older body can shrink.
-  if (fits(input.messages) && !newExcerpt) return null;
+  if (inputFits && ![...older].some(i => projected[i] !== current[i])) return excerptHistoricalReplies(input, currentCost);
   // Facts are required even at the excerpt-only stage (unknown is not error).
-  messages = [...factMessage, ...messages];
+  const facts = input.records.flatMap((row, i) => { const fact = checkpointFact(row, input.rawIndices[i]); return fact ? [fact] : []; });
+  const factMessage: RuntimePromptMessage[] = facts.length ? [{ role: 'user', content: '## Runtime checkpoint facts (host receipts; completion is not inferred)\n' + stablePromptJson(facts) }] : [];
+  const summary = previous?.messages[0]?.content === HISTORY_CHECKPOINT_SUMMARY.content ? [HISTORY_CHECKPOINT_SUMMARY] : [];
+  let retained = visible;
+  let messages = [...summary, ...factMessage, ...retained.map(i => projected[i])];
   if (!fits(messages)) {
     const recent = new Set([...(b.keepRecent > 0 ? tools.slice(-b.keepRecent) : []), input.records.length - 1]);
     const mandatory = (row: NativeRuntimeTurnRecord) => row.request_id === input.requestId && row.role === 'user';
-    const summary: RuntimePromptMessage = { role: 'user', content: '## Runtime history checkpoint\nOlder conversation omitted under pressure. Use host receipts for facts; task completion and approval remain unverified. Retrieve original text only through currently authorized tools.' };
-    retainedIndices = new Set(input.records.flatMap((row, i) => mandatory(row) || recent.has(i) ? [i] : []));
-    messages = [summary, ...factMessage, ...projected.filter((_message, i) => retainedIndices.has(i))];
+    retained = visible.filter(i => mandatory(input.records[i]) || recent.has(i));
+    messages = [HISTORY_CHECKPOINT_SUMMARY, ...factMessage, ...retained.map(i => projected[i])];
     // Recent observation pairs and the current user request remain intact.
     // A hard-cap failure must stop before another dispatch.
   }
@@ -220,12 +267,11 @@ export function buildPressureCheckpoint(input: PressureCheckpointInput): { repla
   // Also covers legacy controls without coordinate loss receipts: a retry
   // proposing identical canonical messages must not advance the read epoch.
   if (stablePromptJson(messages) === stablePromptJson(input.messages)) return null;
+  const retainedIndices = new Set(retained);
   const losses = input.rawIndices.flatMap((rawIndex, i) => !retainedIndices.has(i)
     ? [{ rawIndex, retainedChars: 0 }] : projected[i].content !== originals[i].content
       ? [{ rawIndex, retainedChars: projected[i].content.length }] : []);
   const messageOffset = messages.length - retainedIndices.size;
-  const recordMessages = [...retainedIndices].map((i, index) => ({ rawIndex: input.rawIndices[i], messageIndex: messageOffset + index }));
-  const sourceRecordIds = [...new Set(input.records.flatMap((row, i) => [...(row.tool ? [input.rawIndices[i]] : []), ...(row.prompt_block?.sourceRecordIds ?? [])]))].sort((a, b) => a - b);
-  return { losses, replacement: { coverage: { throughRawRecord: input.rawRecords.length, sourceDigest: rawPromptSourceDigest(input.rawRecords), scopeHash: input.scopeHash, rendererVersion: PROMPT_RENDERER_VERSION }, messages,
-    messageDigests: messages.map(m => promptTextDigest(stablePromptJson(m))), sourceRecordIds, recordMessages } };
+  const recordMessages = retained.map((i, index) => ({ rawIndex: input.rawIndices[i], messageIndex: messageOffset + index }));
+  return { losses, replacement: buildReplacement(input, messages, recordMessages) };
 }
