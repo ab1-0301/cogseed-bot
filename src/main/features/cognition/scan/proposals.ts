@@ -2,6 +2,7 @@ import { createLogger } from '../../../logger';
 import { safeId } from '../../../storage';
 import { fileEditLock } from '../../../util/locks';
 import { markSkillCognitionForUser, unmarkSkillCognitionForUser } from '../skill-home';
+import { advanceSkillForkedFromVersionForUser, deleteCustomSkillForUser } from '../../skills';
 import { commitOntologyCommand } from '../ontology/service';
 import {
   confirmSkillEvolution,
@@ -37,8 +38,8 @@ export async function listOpenCognitionScanProposals(userId: string): Promise<Co
 /**
  * A human decision is the only write path for scan proposals. Approve applies
  * the action through the owning command layer: ontology archive/merge/modify/
- * create via commitOntologyCommand, skill removal via the cognition unmark
- * channel, skill patches via the existing evolution gates. Baseline versions
+ * create via commitOntologyCommand, skill removal by deleting the package,
+ * skill patches via the existing evolution gates. Baseline versions
  * are re-checked at apply time; a changed asset fails with baseline_changed.
  */
 export async function resolveCognitionScanProposal(
@@ -67,6 +68,8 @@ export async function resolveCognitionScanProposal(
     if (proposal.action === 'archive_delete' && proposal.target?.kind === 'skill') {
       const removed = await unmarkSkillCognitionForUser(userId, proposal.target.id);
       if (!removed) throw proposalError('target_missing', 'skill is no longer a cognition asset');
+      const deleted = await deleteCustomSkillForUser(userId, proposal.target.id);
+      if (!deleted) throw proposalError('target_missing', 'skill package could not be deleted');
       const applied: CognitionProposal = {
         ...proposal,
         status: 'applied',
@@ -75,11 +78,11 @@ export async function resolveCognitionScanProposal(
           decision,
           actor: options.actor || 'user',
           at,
-          reason: 'skill_cognition_removed',
+          reason: 'skill_deleted',
         },
       };
       await writeCognitionScanProposal(userId, applied);
-      log.info('cognition scan skill removed from cognition', {
+      log.info('cognition scan skill deleted', {
         userId, proposalId, skillId: proposal.target.id,
       });
       return applied;
@@ -118,6 +121,8 @@ export async function resolveCognitionScanProposal(
       if (!removed) {
         throw proposalError('target_missing', 'merged duplicate skill is no longer a cognition asset');
       }
+      const deleted = await deleteCustomSkillForUser(userId, proposal.target.id);
+      if (!deleted) throw proposalError('target_missing', 'merged duplicate skill package could not be deleted');
       const applied: CognitionProposal = {
         ...proposal,
         status: 'applied',
@@ -202,6 +207,10 @@ export async function resolveCognitionScanProposal(
       if (!promotion.promoted) {
         throw proposalError('skill_promotion_failed', promotion.reason || 'skill promotion failed');
       }
+      // 上游整合晋升后把副本派生基线推进到已整合版本，避免重复提案同一更新。
+      if (proposal.upstream) {
+        advanceSkillForkedFromVersionForUser(userId, skillId, proposal.upstream.toVersion);
+      }
       const applied: CognitionProposal = {
         ...proposal,
         status: 'applied',
@@ -212,7 +221,9 @@ export async function resolveCognitionScanProposal(
           at,
           skillEvolutionProposalId: staged.proposalId,
           ...(promotion.version ? { skillVersion: promotion.version } : {}),
-          reason: 'skill_patch_promoted',
+          reason: proposal.upstream
+            ? `upstream_integrated:${proposal.upstream.contentId}@${proposal.upstream.toVersion}`
+            : 'skill_patch_promoted',
         },
       };
       await writeCognitionScanProposal(userId, applied);

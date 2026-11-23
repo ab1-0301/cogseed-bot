@@ -198,7 +198,7 @@ export async function markSkillCognitionForUser(
   return true;
 }
 
-/** 移出认知资产：归档指针，技能包、版本和执行能力全部保留。 */
+/** 删除/合并前归档指针；不提供“移出认知但保留技能”的状态。 */
 export async function unmarkSkillCognitionForUser(userId: string, skillId: string): Promise<boolean> {
   if (!safeId(userId) || !safeId(skillId)) return false;
   if (!setSkillCognitionMetaForUser(userId, skillId, { cognitionOwned: false })) return false;
@@ -206,9 +206,9 @@ export async function unmarkSkillCognitionForUser(userId: string, skillId: strin
   return true;
 }
 
-/** 启动对账：只维护已纳入认知的自建技能指针。旧数据没有标记时按一次性规则
- *  推导：带旧资产 refs 的迁移技能和 `skill-*` 形成技能进认知，其余工具技能
- *  归入技能库；随后立即写死标记，后续不再推导。 */
+/** 启动对账：所有自建技能都是认知技能。补标记、建指针、同步启停；
+ *  旧数据没有标记或明确 false 的，一次性迁移为 true。来源按旧资产 refs、
+ *  形成前缀、手动推导；技能包删除后指针归档。 */
 export async function reconcileSkillReferencesForUser(userId: string): Promise<number> {
   if (!safeId(userId)) return 0;
   let skillIds: string[] = [];
@@ -224,31 +224,18 @@ export async function reconcileSkillReferencesForUser(userId: string): Promise<n
   let changed = 0;
   const present = new Set(skillIds);
   for (const skillId of skillIds) {
-    let meta = readSkillCognitionMetaForUser(userId, skillId);
-    if (!meta.hasMarker) {
+    const meta = readSkillCognitionMetaForUser(userId, skillId);
+    if (!meta.cognitionOwned) {
       const ref = readSkillReferenceRecord(userId, skillId);
       const legacyRef = ref?.kind === 'reference'
         && ref.status === 'active'
         && ref.source.kind === 'legacy'
         && (ref.source.refs?.length ?? 0) > 0;
-      const formed = skillId.startsWith('skill-');
-      if (legacyRef) {
-        setSkillCognitionMetaForUser(userId, skillId, { cognitionOwned: true, cognitionSource: 'migrated' });
-        meta = { cognitionOwned: true, hasMarker: true, cognitionSource: 'migrated' };
-        changed += 1;
-      } else if (formed) {
-        setSkillCognitionMetaForUser(userId, skillId, { cognitionOwned: true, cognitionSource: 'formed' });
-        meta = { cognitionOwned: true, hasMarker: true, cognitionSource: 'formed' };
-        changed += 1;
-      } else {
-        setSkillCognitionMetaForUser(userId, skillId, { cognitionOwned: false });
-        meta = { cognitionOwned: false, hasMarker: true };
-        changed += 1;
-      }
-    }
-    if (!meta.cognitionOwned) {
-      if (await setSkillReferenceStatus(userId, skillId, 'archived')) changed += 1;
-      continue;
+      const source: SkillCognitionSource = meta.cognitionSource === 'migrated' || meta.cognitionSource === 'formed'
+        ? meta.cognitionSource
+        : legacyRef ? 'migrated' : skillId.startsWith('skill-') ? 'formed' : 'manual';
+      setSkillCognitionMetaForUser(userId, skillId, { cognitionOwned: true, cognitionSource: source });
+      changed += 1;
     }
     const outcome = await upsertSkillReference(userId, { skillId });
     if (outcome === 'created' || outcome === 'updated') changed += 1;

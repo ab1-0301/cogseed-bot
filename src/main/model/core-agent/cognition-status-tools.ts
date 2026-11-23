@@ -13,7 +13,7 @@ import { nowIso, safeId } from '../../storage';
 import { logErrorRef, maskId } from '../../util/log-redact';
 import { listCognitionInbox } from '../../features/cognition';
 import { readOntologyView } from '../../features/cognition/ontology/service';
-import { listCognitionSkillsForUser } from '../../features/skills';
+import { listSkillCapabilityIndexForUser } from '../../features/skills';
 import { listKstarRequirements } from '../../features/kstar/requirement-store';
 import {
   evolutionCardId,
@@ -179,21 +179,21 @@ async function readAssetSection(userId: string): Promise<Record<string, unknown>
 
   let skills: Record<string, unknown>;
   try {
-    const listings = await listCognitionSkillsForUser(userId);
+    const listings = await listSkillCapabilityIndexForUser(userId);
     skills = {
       total: listings.length,
-      items: listings
-        .map((listing) => ({
-          id: listing.id,
-          name: bounded(listing.name, 200),
-          enabled: listing.enabled,
-          description: bounded(listing.description_zh || listing.description_en, 160),
-        }))
-        .sort((a, b) => a.id.localeCompare(b.id)),
+      items: listings.map((listing) => ({
+        id: listing.id,
+        name: bounded(listing.name, 200),
+        source: listing.source,
+        enabled: listing.enabled,
+        description: bounded(listing.description_zh || listing.description_en, 160),
+        ...(listing.cognitionOwned ? { cognition: true } : {}),
+      })),
     };
   } catch (error) {
     degraded.push('skills');
-    skills = { total: null, items: [], error: '认知技能读取失败' };
+    skills = { total: null, items: [], error: '技能索引读取失败' };
     log.warn('cognition status skill read failed', { userId: maskId(userId), error: logErrorRef(error as Error) });
   }
 
@@ -338,7 +338,8 @@ function createStatusTool(opts: CognitionStatusToolsOpts): AgentTool {
     name: 'read_cognition_status',
     executionMode: 'parallel',
     description:
-      '只读读取认知资产与 KSTAR 链路的现状。sections 可选：assets=本体模块/记录计数与认知技能；'
+      '只读读取认知资产与 KSTAR 链路的现状。sections 可选：assets=本体模块/记录计数与全来源技能索引'
+      + '（自建/平台/随包/外部/系统自带，只给名称与描述，认知技能标 cognition）；'
       + 'inbox=与「待我处理」同一份待确认清单（含可用动作）；'
       + 'kstar=最近需求、收口判定（forecastCheck）与复盘结论；'
       + 'nightly=夜间 KSTAR 演进子线（上次运行计数与演进卡）。'

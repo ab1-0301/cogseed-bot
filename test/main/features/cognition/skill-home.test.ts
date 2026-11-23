@@ -59,7 +59,7 @@ describe('skill-home — 本体侧指针带「何时用一句」', () => {
     expect(home.readSkillReferences(uid)[0].record).toMatchObject({ description: '新的一句话' });
   });
 
-  it('reconciles only marked cognition skills on boot', async () => {
+  it('reconciles all custom skills as cognition on boot', async () => {
     const alphaDir = seedSkill('alpha-skill', '甲');
     seedSkill('beta-skill', '乙');
     fs.writeFileSync(path.join(alphaDir, '_meta.json'), JSON.stringify({
@@ -73,12 +73,12 @@ describe('skill-home — 本体侧指针带「何时用一句」', () => {
 
     expect(changed).toBeGreaterThan(0);
     expect(again).toBe(0);
-    expect(home.readSkillReferences(uid).map((entry) => entry.skillId)).toEqual(['alpha-skill']);
+    expect(home.readSkillReferences(uid).map((entry) => entry.skillId).sort()).toEqual(['alpha-skill', 'beta-skill']);
     const betaMeta = JSON.parse(fs.readFileSync(path.join(tmpDir, uid, 'cloud', 'skills', 'beta-skill', '_meta.json'), 'utf8'));
-    expect(betaMeta.cognition_owned).toBe(false);
+    expect(betaMeta.cognition_owned).toBe(true);
   });
 
-  it('boot migration derives legacy/formed ownership once and archives utility refs', async () => {
+  it('boot migration derives legacy/formed ownership and keeps utility skills cognition', async () => {
     seedSkill('legacy-template', '迁移模板');
     seedSkill('rmb-utility', '工具');
     const home = await import('../../../../src/main/features/cognition/skill-home');
@@ -90,10 +90,10 @@ describe('skill-home — 本体侧指针带「何时用一句」', () => {
     const legacyMeta = JSON.parse(fs.readFileSync(path.join(tmpDir, uid, 'cloud', 'skills', 'legacy-template', '_meta.json'), 'utf8'));
     const utilityMeta = JSON.parse(fs.readFileSync(path.join(tmpDir, uid, 'cloud', 'skills', 'rmb-utility', '_meta.json'), 'utf8'));
     expect(legacyMeta).toMatchObject({ cognition_owned: true, cognition_source: 'migrated' });
-    expect(utilityMeta.cognition_owned).toBe(false);
-    expect(home.readSkillReferences(uid).map((entry) => entry.skillId)).toEqual(['legacy-template']);
+    expect(utilityMeta).toMatchObject({ cognition_owned: true, cognition_source: 'manual' });
+    expect(home.readSkillReferences(uid).map((entry) => entry.skillId).sort()).toEqual(['legacy-template', 'rmb-utility']);
     const store = JSON.parse(fs.readFileSync(path.join(tmpDir, uid, 'cloud', 'cognition', 'cognition-store.json'), 'utf8'));
-    expect(store.ontology.records['ref-skill-rmb-utility'].status).toBe('archived');
+    expect(store.ontology.records['ref-skill-rmb-utility'].status).toBe('active');
   });
 
   it('mark/unmark only change marker and pointer, never delete the package', async () => {

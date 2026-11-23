@@ -50,14 +50,15 @@ describe('IPC 通道登记一致性', () => {
       'cognition.assets.read',
       'cognition.assets.versions.list',
       'cognition.assets.usage.list',
-      // 认知技能归属：纳入/移出只写标记与本体指针，不新建技能存储。
+      // 认知技能归属：纳入只写标记与本体指针，不新建技能存储。
       'cognition.skills.mark',
-      'cognition.skills.unmark',
       // 技能库版本读取与回滚：属于技能包生命周期，不属于认知归属。
       'skills.versions.summary',
       'skills.versions.diff',
       'skills.versions.rollback.preview',
       'skills.versions.rollback',
+      // 「转为认知技能」：Hub 官方副本派生为认知副本，原件保留两份并存。
+      'skills.forkToCustom',
       // Manual automation execution uses the existing authenticated IPC router.
       'autoTasks.runNow',
       // Agent replies cite workspace files as inline code (often `.../<dir>/<file>`);

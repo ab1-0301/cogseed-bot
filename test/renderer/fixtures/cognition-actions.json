@@ -527,13 +527,6 @@
       "pending": true
     },
     {
-      "act": "skill-cognition-unmark",
-      "module": "cognition-assets",
-      "ipc": "cognition.skills.unmark",
-      "write": true,
-      "pending": true
-    },
-    {
       "act": "nightly-run-now",
       "module": "cognition-assets",
       "ipc": "kstar.nightly.run",

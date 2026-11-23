@@ -273,7 +273,7 @@
   "workspace.picker_title": "Pick a workspace directory",
   "skills.errors.security_blocked": "The security check did not pass; import cancelled",
   "skills.errors.security_unavailable": "The security check is unavailable; import cancelled",
-  "skills.fork.consequence": "Once converted to your version you can edit it, but it no longer updates automatically and is no longer affected by Hub disabling.",
+  "skills.fork.consequence": "Once converted to your version you can edit it independently; it no longer updates automatically and is unaffected by Hub disabling. The official copy is kept and continues to update.",
   "errors.message_edit_invalid_target": "This user message is no longer available to edit.",
   "errors.message_edit_running": "Wait for the current reply to finish before editing a message.",
   "errors.message_edit_prepare_failed": "The conversation could not be prepared for message editing. Saved history was left unchanged.",

@@ -29,11 +29,16 @@ export type SignalType =
   | 'agent_dispatched';  // T0: commander dispatched ready plan steps (candidates + dispatched)
 
 /** Which skill catalog produced a `skill_advertised` / `skill_invoked` signal.
- *  Three values, not two — `A.custom` (cloud/skills/) and `A.platform`
- *  (local/marketplace/skills/) live at different roots and patch suggester
- *  treats them differently (cloud edit vs marketplace republish). `B` is
- *  the agent's own SkillStore (`cloud/agents/<aid>/skills/`). */
-export type SkillSystem = 'A.custom' | 'A.platform' | 'B';
+ *  `A.custom` (cloud/skills/) and `A.platform` (local/marketplace/skills/) live
+ *  at different roots and patch suggester treats them differently (cloud edit
+ *  vs marketplace republish). `B` is the agent's own SkillStore
+ *  (`cloud/agents/<aid>/skills/`). `system` (local/system/skills/) and
+ *  `external` (~/.claude/skills、~/.codex/skills) are read-only capabilities:
+ *  usage is recorded for attribution, but they are not cognition knowledge and
+ *  do not self-evolve. */
+export type SkillSystem = 'A.custom' | 'A.platform' | 'B' | 'system' | 'external';
+
+export const SKILL_SYSTEMS: readonly SkillSystem[] = ['A.custom', 'A.platform', 'B', 'system', 'external'];
 
 /** How a skill body was reached. `bash_path`: the shell command referenced a
  *  concrete skill package path (read/execute via bash), emitted after success. */

@@ -273,7 +273,7 @@
   "workspace.picker_title": "选择工作区目录",
   "skills.errors.security_blocked": "安全检查未通过，已取消导入",
   "skills.errors.security_unavailable": "安全检查暂不可用，已取消导入",
-  "skills.fork.consequence": "转为你的版本后可以修改，但不再自动更新，也不受 Hub 停用影响",
+  "skills.fork.consequence": "转为你的版本后可独立修改，不再自动更新、不受 Hub 停用影响；官方版保留并继续更新",
   "errors.message_edit_invalid_target": "这条用户消息已无法编辑。",
   "errors.message_edit_running": "请等当前回复完成后再编辑消息。",
   "errors.message_edit_prepare_failed": "无法为消息编辑准备会话，已保存的历史记录未改变。",

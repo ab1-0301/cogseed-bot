@@ -276,7 +276,7 @@
   "workspace.picker_title": "Escolha um diretório de espaço de trabalho",
   "skills.errors.security_blocked": "A verificação de segurança não passou; importação cancelada",
   "skills.errors.security_unavailable": "A verificação de segurança está indisponível; importação cancelada",
-  "skills.fork.consequence": "Depois de converter para a sua versão pode editá-la, mas deixa de ser atualizada automaticamente e não é afetada pela desativação no Hub.",
+  "skills.fork.consequence": "Depois de converter para a sua versão pode editá-la independentemente; deixa de ser atualizada automaticamente e não é afetada pela desativação no Hub. A cópia oficial é mantida e continua a ser atualizada.",
   "errors.message_edit_invalid_target": "Esta mensagem do usuário não está mais disponível para edição.",
   "errors.message_edit_running": "Aguarde a resposta atual terminar antes de editar uma mensagem.",
   "errors.message_edit_prepare_failed": "Não foi possível preparar a conversa para edição. O histórico salvo não foi alterado.",

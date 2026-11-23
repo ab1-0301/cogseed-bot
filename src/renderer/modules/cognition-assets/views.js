@@ -1216,7 +1216,7 @@
         <p class="note">${esc(T('cognition.skill_home_version', '当前版本'))}：${esc(versionLabel(selected))} · ${esc(T('cognition.skill_home_status', '状态'))}：${esc(statusLabel(selected.status))}</p>
         ${selectedSource ? `<p class="note">${esc(T('cognition.skill_inclusion_source', '纳入方式'))}：${esc(selectedSource)}</p>` : ''}
         ${selectedVersionHint ? `<p class="note">${esc(selectedVersionHint)}</p>` : ''}
-        <div class="ca-skill-detail-actions">${btn(T('cognition.skill_manage_library', '去技能库管理'), 'skill-cognition-manage', { id: selected.id, small: true })}${btn(T('cognition.skill_unmark', '移出认知技能'), 'skill-cognition-unmark', { id: selected.id, small: true, danger: true })}</div>
+        <div class="ca-skill-detail-actions">${btn(T('cognition.skill_manage_library', '去技能库管理'), 'skill-cognition-manage', { id: selected.id, small: true })}</div>
         <section class="ca-detail-section"><h3 class="ca-detail-section-title">${esc(T('cognition.skill_usage_title', '用得怎么样'))}</h3><p class="note">${esc(selectedUsage)}</p></section>
         <section class="ca-detail-section"><h3 class="ca-detail-section-title">${esc(T('cognition.skill_evolution_title', '演进记录'))}</h3>${selectedEvolutionRows || `<p class="note">${esc(T('cognition.skill_evolution_empty', '还没有演进记录'))}</p>`}</section>
         <p class="note">${esc(T('cognition.skill_home_edit_hint', '正文与安装在「技能库」管理；这里只看归属、本体登记、演进和使用情况。'))}</p></aside>`

@@ -61,7 +61,7 @@ import { sensitivePathReasons } from '../../features/local_access_policy';
 import { requestBashDecision } from './bash-permissions';
 import { macosTccSensitivePath } from '../../util/macos-tcc';
 import { parseSkillPath } from '../../features/expert_signals/skill_path';
-import type { SkillInvokeTrigger } from '../../features/expert_signals/types';
+import type { SkillInvokeTrigger, SkillSystem } from '../../features/expert_signals/types';
 import type { SkillBodyReadEvidence } from '../../features/expert_signals';
 import { isSkillEnabled } from '../../features/component_enabled';
 import { recordRead } from './read-tracker';
@@ -135,11 +135,11 @@ export interface FileToolsOpts {
    *  Empty / missing → default-scope workspace. */
   projectId?: string;
   /** Fires when `read_file` resolves to a SKILL.md path under one of the
-   *  three skill roots (System A.custom / A.platform / B). Bus collects
+   *  skill roots (A.custom / A.platform / B / system / external). Bus collects
    *  per turn for the `skill_invoked` signal. Pure callback — exceptions
    *  swallowed, never blocks the tool result. Historical pins require final
    *  inline delivery confirmation; standalone callers get no usage pin. */
-  onSkillInvoked?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B', trigger: SkillInvokeTrigger, evidence?: SkillBodyReadEvidence) => void;
+  onSkillInvoked?: (skill_id: string, system: SkillSystem, trigger: SkillInvokeTrigger, evidence?: SkillBodyReadEvidence) => void;
   /** Host-only handoff to the runner's final result transformer. The closure
    *  retains this read's snapshot, not the current file. `true` means the
    *  original result survived the delivery policy intact; previews are false.

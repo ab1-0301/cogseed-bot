@@ -3174,12 +3174,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { ok };
   },
 
-  'cognition.skills.unmark': async ({ skillId } = {}, ctx) => {
-    if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
-    const { unmarkSkillCognitionForUser } = await import('../features/cognition/skill-home');
-    const ok = await unmarkSkillCognitionForUser(ctx.userId, skillId);
-    return { ok };
-  },
 
   /** 认知技能的使用效果：只读最近 7 天的调用与出错计数。 */
   'cognition.skillUsage': async (_args, ctx) => {
@@ -4227,7 +4221,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'skills.list': async ({ force } = {}, ctx) => {
     if (force === true || force === '1') skills.clearSkillListCacheForUser(ctx.userId);
-    return { skills: await skills.listSkillsForUser(ctx.userId) };
+    return { skills: await skills.listSkillsForLibrary(ctx.userId) };
   },
 
   'skills.read': async ({ source, id, file = 'SKILL.md' }, ctx) => {
@@ -4326,6 +4320,18 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       ok: true,
       ...await rollbackSkillEvolutionForKstar(ctx.userId, skillId, proposalId, 'user rollback from cognition skill page'),
     };
+  },
+
+  /** 「转为认知技能」：把一份官方原件（Hub 市场副本或系统自带能力）派生为认知副本，
+   *  原件保留、两份并存。后果提示由渲染层展示并取得确认（FR-054），主进程只校验 confirmed。
+   *  source 缺省为市场；系统自带能力传 source:'system'，contentId 即系统技能 id。 */
+  'skills.forkToCustom': async ({ contentId, confirmed, source } = {}, ctx) => {
+    if (typeof contentId !== 'string' || !contentId) throw new Error('invalid content id');
+    const fork = await import('../features/marketplace/fork-to-custom');
+    const result = source === 'system'
+      ? await fork.forkSystemSkillToCustom(ctx.userId, contentId, { confirmed: confirmed === true })
+      : await fork.forkOfficialSkillToCustom(ctx.userId, contentId, { confirmed: confirmed === true });
+    return { result };
   },
 
   'skills.admit': async ({ skillId }, ctx) => {

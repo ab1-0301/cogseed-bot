@@ -37,25 +37,27 @@ function seedSkill(withEvals = true): string {
 
 const okScan = async () => ({ blocked: false, detail: 'pass' });
 
-describe('skill_evolution — 只有自建技能可进化（E1）', () => {
-  it('导入的技能带 _import 标记时不放行', async () => {
+describe('skill_evolution — 自建技能可进化（E1 按归属）', () => {
+  it('导入的技能带 _import 标记也放行', async () => {
     const dir = seedSkill();
     fs.writeFileSync(path.join(dir, '_meta.json'), JSON.stringify({ _import: { draft: true, source: 'dir', created_at: '2026-11-10T00:00:00Z' } }));
     const { proposeSkillEvolution } = await import('../../../../../src/main/features/skill_evolution/service');
-    await expect(proposeSkillEvolution(uid, {
-      skillId: 'alpha-skill', rationale: '试图改导入技能',
+    const result = await proposeSkillEvolution(uid, {
+      skillId: 'alpha-skill', rationale: '改导入技能',
       patch: { file: 'SKILL.md', find: '原始正文。', replace: '替换。' },
-    }, { scan: okScan })).rejects.toThrow(/self-built/);
+    }, { scan: okScan });
+    expect(result.status).toBe('staged');
   });
 
-  it('从 Hub fork 的副本同样不算自建', async () => {
+  it('从 Hub fork 的副本也算自建', async () => {
     const dir = seedSkill();
     fs.writeFileSync(path.join(dir, '_meta.json'), JSON.stringify({ forked_from: { content_id: 'c1', version: '1' } }));
     const { proposeSkillEvolution } = await import('../../../../../src/main/features/skill_evolution/service');
-    await expect(proposeSkillEvolution(uid, {
-      skillId: 'alpha-skill', rationale: '试图改 fork 副本',
+    const result = await proposeSkillEvolution(uid, {
+      skillId: 'alpha-skill', rationale: '改 fork 副本',
       patch: { file: 'SKILL.md', find: '原始正文。', replace: '替换。' },
-    }, { scan: okScan })).rejects.toThrow(/self-built/);
+    }, { scan: okScan });
+    expect(result.status).toBe('staged');
   });
 });
 

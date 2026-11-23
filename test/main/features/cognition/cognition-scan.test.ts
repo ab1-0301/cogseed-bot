@@ -158,6 +158,24 @@ async function seedSkillReview() {
   });
 }
 
+const UPSTREAM_CONTENT_ID = 'a1b2c3d4e5f6';
+
+/** 副本挂派生来源（基线 fromVersion），官方原件已装 toVersion 且正文新增一步。 */
+async function seedUpstreamUpdate(fromVersion = '1.0.0', toVersion = '2.0.0') {
+  const { userSkillsDir, userMarketplaceSkillDir } = await import('../../../../src/main/paths');
+  const { writeJson } = await import('../../../../src/main/storage');
+  const skillDir = path.join(userSkillsDir(UID), 'skill-scan-owned');
+  await writeJson(path.join(skillDir, '_meta.json'), {
+    cognition_owned: true, cognition_source: 'manual',
+    forked_from: { content_id: UPSTREAM_CONTENT_ID, version: fromVersion },
+  });
+  const officialDir = userMarketplaceSkillDir(UID, UPSTREAM_CONTENT_ID);
+  fs.mkdirSync(officialDir, { recursive: true });
+  fs.writeFileSync(path.join(officialDir, 'SKILL.md'),
+    '---\nname: 扫描验证技能\ndescription: synthetic\n---\n\n# body\n\n- 上游新步骤\n', 'utf8');
+  await writeJson(path.join(officialDir, '_install.json'), { version: toVersion, published_at: 1, installed_at: Date.now() });
+}
+
 async function seedEntityType() {
   const ontology = await import('../../../../src/main/features/cognition/ontology/service');
   await ontology.commitOntologyCommand(UID, {
@@ -646,6 +664,78 @@ describe('cognition scan single chain', () => {
     const { userSkillsDir } = await import('../../../../src/main/paths');
     expect(fs.readFileSync(path.join(userSkillsDir(UID), 'skill-scan-owned', 'SKILL.md'), 'utf8'))
       .toContain('- 新步骤');
+  });
+
+  it('integrates an upstream update through the gates and advances the fork baseline', async () => {
+    await seed();
+    await seedUpstreamUpdate('1.0.0', '2.0.0');
+    const { readCognitionAssetSnapshot } = await import('../../../../src/main/features/cognition/scan/snapshot');
+    const snapshot = await readCognitionAssetSnapshot(UID);
+    const entry = snapshot.entries.find(row => row.ref.id === 'skill-scan-owned');
+    expect(entry?.upstreamUpdate).toMatchObject({
+      contentId: UPSTREAM_CONTENT_ID, fromVersion: '1.0.0', toVersion: '2.0.0',
+    });
+
+    const model = vi.fn(async ({ message }: { message: string }) => {
+      const input = JSON.parse(message) as { asset?: { kind?: string }; upstream?: { toVersion?: string } };
+      if (input.asset?.kind === 'skill' && input.upstream) {
+        return JSON.stringify({
+          decision: 'modify',
+          reason: '上游新增步骤，整合进副本并保留副本结构。',
+          evidence: [`structural:upstream_update:${UPSTREAM_CONTENT_ID}`],
+          skillPatch: { file: 'SKILL.md', find: '# body', replace: '# body\n\n- 上游新步骤（整合）' },
+        });
+      }
+      return JSON.stringify({ decision: 'no_change', reason: '保持现状。' });
+    });
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const { resolveCognitionScanProposal } = await import('../../../../src/main/features/cognition/scan/proposals');
+    const receipt = await runCognitionScan(UID, 'manual', {
+      now: new Date('2026-11-12T01:00:00.000Z'), runModel: model, maxSemanticAssets: 2,
+    });
+    const proposal = receipt.proposals.find(row => row.action === 'modify' && row.target?.kind === 'skill' && row.upstream);
+    expect(proposal).toMatchObject({
+      upstream: { contentId: UPSTREAM_CONTENT_ID, fromVersion: '1.0.0', toVersion: '2.0.0' },
+      skillPatch: { file: 'SKILL.md', find: '# body' },
+      status: 'pending_review',
+    });
+    const applied = await resolveCognitionScanProposal(UID, proposal!.id, 'approve', {
+      scan: async () => ({ blocked: false }),
+    });
+    expect(applied).toMatchObject({
+      status: 'applied', resolution: { reason: `upstream_integrated:${UPSTREAM_CONTENT_ID}@2.0.0` },
+    });
+    const { userSkillsDir } = await import('../../../../src/main/paths');
+    expect(fs.readFileSync(path.join(userSkillsDir(UID), 'skill-scan-owned', 'SKILL.md'), 'utf8'))
+      .toContain('- 上游新步骤（整合）');
+    const { readSkillForkedFromForUser } = await import('../../../../src/main/features/skills');
+    expect(readSkillForkedFromForUser(UID, 'skill-scan-owned')).toEqual({ content_id: UPSTREAM_CONTENT_ID, version: '2.0.0' });
+  });
+
+  it('advances the fork baseline when the upstream update is judged no_change', async () => {
+    await seed();
+    await seedUpstreamUpdate('1.0.0', '2.0.0');
+    const model = vi.fn(async () => JSON.stringify({ decision: 'no_change', reason: '上游变更已覆盖，无需整合。' }));
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const receipt = await runCognitionScan(UID, 'manual', {
+      now: new Date('2026-11-12T01:00:00.000Z'), runModel: model, maxSemanticAssets: 2,
+    });
+    expect(receipt.proposals.some(row => row.upstream)).toBe(false);
+    const { readSkillForkedFromForUser } = await import('../../../../src/main/features/skills');
+    expect(readSkillForkedFromForUser(UID, 'skill-scan-owned')).toEqual({ content_id: UPSTREAM_CONTENT_ID, version: '2.0.0' });
+    const { readCognitionAssetSnapshot } = await import('../../../../src/main/features/cognition/scan/snapshot');
+    const snapshot = await readCognitionAssetSnapshot(UID);
+    expect(snapshot.entries.find(row => row.ref.id === 'skill-scan-owned')?.upstreamUpdate).toBeUndefined();
+  });
+
+  it('does not flag an upstream integration when the original has not advanced', async () => {
+    await seed();
+    await seedUpstreamUpdate('2.0.0', '2.0.0');
+    const { readCognitionAssetSnapshot } = await import('../../../../src/main/features/cognition/scan/snapshot');
+    const snapshot = await readCognitionAssetSnapshot(UID);
+    const entry = snapshot.entries.find(row => row.ref.id === 'skill-scan-owned');
+    expect(entry?.upstreamUpdate).toBeUndefined();
+    expect(entry?.structuralIssueKeys.some(key => key.startsWith('upstream_update:'))).toBe(false);
   });
 
   it('merges the duplicate skill body into the keeper and removes the duplicate after approval', async () => {

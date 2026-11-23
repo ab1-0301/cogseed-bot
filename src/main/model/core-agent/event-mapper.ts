@@ -31,8 +31,8 @@
 import { createLogger } from '../../logger';
 import { t } from '../../i18n';
 import type { StreamEvent } from '../client';
-import { parseSkillPath } from '../../features/expert_signals/skill_path';
-import { userAgentsDir, userMarketplaceAgentsDir, userSystemSkillsDir } from '../../paths';
+import { parseSkillPath, type SkillSystem } from '../../features/expert_signals/skill_path';
+import { userAgentsDir, userMarketplaceAgentsDir } from '../../paths';
 import { providerLabel } from '../provider_catalog';
 import * as path from 'node:path';
 
@@ -54,7 +54,7 @@ export interface MapCoreAgentEventsOptions {
 export interface SkillReadEventMetadata {
   skill_id: string;
   skill_name: string;
-  skill_system: 'A.custom' | 'A.platform' | 'B' | 'system';
+  skill_system: SkillSystem;
 }
 
 export interface AgentReadEventMetadata {
@@ -233,13 +233,12 @@ export function skillReadMetadataForToolStart(
 function parseHiddenSkillReadPath(
   absPath: string,
   uid: string,
-): { system: 'system' | 'B'; skill_id: string } | null {
+): { system: 'B'; skill_id: string } | null {
   const abs = path.resolve(absPath);
   if (path.basename(abs) !== 'SKILL.md') return null;
 
-  const system = _skillSegmentsUnderRoot(abs, userSystemSkillsDir(uid), 1);
-  if (system) return { system: 'system', skill_id: system[0] };
-
+  // System built-in roots are classified by parseSkillPath() itself; only the
+  // owner-private roots below are absent from that parser.
   // Platform/builtin agent-private skills:
   // <uid>/local/marketplace/agents/<aid>/skills/<sid>/SKILL.md
   const platformPrivate = _skillSegmentsUnderRoot(abs, userMarketplaceAgentsDir(uid), 3);

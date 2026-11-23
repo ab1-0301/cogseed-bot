@@ -79,7 +79,7 @@ import { markdownToPdf, htmlToPdf } from '../../util/md-to-pdf';
 import { uniquifyPath, renderRenameSignal } from '../../util/uniquify-path';
 import { canonicalizePath, isPathAllowed } from '../../util/path-sandbox';
 import { skillReferencesInText } from '../../features/expert_signals/skill_path';
-import type { SkillInvokeTrigger } from '../../features/expert_signals/types';
+import type { SkillInvokeTrigger, SkillSystem } from '../../features/expert_signals/types';
 import { kindOf } from '../../features/file_indexer';
 import { getWorkspacePath } from '../../features/user_workspace';
 import {
@@ -178,7 +178,7 @@ export interface LocalToolsOpts {
   /** Fires after a successful bash command references concrete skill package
    *  paths; the bus turns each (system, skill_id) into a `skill_invoked`
    *  signal with trigger `bash_path`. */
-  onSkillInvoked?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B', trigger: SkillInvokeTrigger) => void;
+  onSkillInvoked?: (skill_id: string, system: SkillSystem, trigger: SkillInvokeTrigger) => void;
   /** Extra roots that read tools may expose but local execution must never
    *  mutate. This is a deny-only lane: it does not make paths readable or
    *  writable for localTools, and it overrides all-files access modes. */

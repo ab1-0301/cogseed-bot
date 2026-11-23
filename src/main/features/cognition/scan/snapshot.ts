@@ -1,11 +1,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { userSkillsDir } from '../../../paths';
+import { userMarketplaceSkillDir, userSkillsDir, userSystemSkillDir } from '../../../paths';
 import { readJsonl, safeId } from '../../../storage';
 import { conversationLayout } from '../../../util/project-layout';
 import * as chats from '../../chats';
-import { parseSkillFrontmatter, readSkillCognitionMetaForUser } from '../../skills';
+import { parseSkillFrontmatter, readSkillCognitionMetaForUser, readSkillForkedFromForUser } from '../../skills';
+import { installedVersionOf, isContentDisabled } from '../../marketplace/installed-version';
+import { compareMarketplaceSemver } from '../../marketplace-update-policy';
+import { readPackagedSystemSkillUpdateAt } from '../../system_skills';
 import { listKstarJsonRecords } from '../../kstar/episode-store';
 import { listAssetUsageReceipts } from '../../recall/asset-usage-receipt';
 import { readTwoHomesInspectionReport } from '../two-homes-inspection';
@@ -23,6 +26,9 @@ export interface CognitionAssetSnapshotEntry {
   ontologyKind?: string;
   /** Skill body for bounded patch drafting; never persisted in the receipt. */
   bodyText?: string;
+  /** The official original has a newer installed version than this copy's fork baseline;
+   *  carries the upstream body for integration drafting. Never persisted in the receipt. */
+  upstreamUpdate?: { contentId: string; fromVersion: string; toVersion: string; upstreamBodyText: string };
   usageReceiptIds: string[];
   reviewIds: string[];
   structuralIssueKeys: string[];
@@ -107,6 +113,33 @@ function readOntologyEntries(userId: string): CognitionAssetSnapshotEntry[] {
   return entries;
 }
 
+/** Detect a cognition copy whose official original has moved ahead of its fork baseline.
+ *  Pure read: the upstream body is supplied for integration drafting, never written here. */
+function readUpstreamUpdate(userId: string, skillId: string): CognitionAssetSnapshotEntry['upstreamUpdate'] {
+  const forked = readSkillForkedFromForUser(userId, skillId);
+  if (!forked) return undefined;
+  // 系统自带能力：上游是安装包随附版本，按清单 update_at 判更新（区别于市场 semver）。
+  if (forked.source === 'system') {
+    const upstreamAt = readPackagedSystemSkillUpdateAt(forked.content_id);
+    if (!upstreamAt || upstreamAt === forked.version) return undefined;
+    let systemBody = '';
+    try {
+      systemBody = fs.readFileSync(path.join(userSystemSkillDir(userId, forked.content_id), 'SKILL.md'), 'utf8').slice(0, 8_000);
+    } catch { return undefined; }
+    if (!systemBody) return undefined;
+    return { contentId: forked.content_id, fromVersion: forked.version, toVersion: upstreamAt, upstreamBodyText: systemBody };
+  }
+  const installed = installedVersionOf(userId, forked.content_id);
+  if (!installed || compareMarketplaceSemver(forked.version, installed) >= 0) return undefined;
+  if (isContentDisabled(userId, forked.content_id)) return undefined;
+  let upstreamBodyText = '';
+  try {
+    upstreamBodyText = fs.readFileSync(path.join(userMarketplaceSkillDir(userId, forked.content_id), 'SKILL.md'), 'utf8').slice(0, 8_000);
+  } catch { return undefined; }
+  if (!upstreamBodyText) return undefined;
+  return { contentId: forked.content_id, fromVersion: forked.version, toVersion: installed, upstreamBodyText };
+}
+
 function readSkillEntries(userId: string): CognitionAssetSnapshotEntry[] {
   let names: string[] = [];
   try {
@@ -131,16 +164,18 @@ function readSkillEntries(userId: string): CognitionAssetSnapshotEntry[] {
     }
     const title = normalized(frontmatter.name) || skillId;
     const description = normalized(frontmatter.description_zh || frontmatter.description);
+    const upstreamUpdate = readUpstreamUpdate(userId, skillId);
     entries.push({
       ref: { kind: 'skill', id: skillId, title },
       matchText: `${title} ${description}`,
       ...(bodyText ? { bodyText } : {}),
+      ...(upstreamUpdate ? { upstreamUpdate } : {}),
       ...(title && description
         ? { duplicateKey: `skill\u0000${title.toLowerCase()}\u0000${description.toLowerCase()}`, duplicateMode: 'archive_delete' as const }
         : {}),
       usageReceiptIds: [],
       reviewIds: [],
-      structuralIssueKeys: [],
+      structuralIssueKeys: upstreamUpdate ? [`upstream_update:${upstreamUpdate.contentId}`] : [],
     });
   }
   return entries;

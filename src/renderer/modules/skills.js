@@ -623,6 +623,12 @@ function _isSkillPlatformInstalled(s) {
   return !!s && !s.ownerAgent && _skillSource(s.source) === 'marketplace';
 }
 
+/** 只读列出的自带技能：随包平台技能（bundled）与系统自带技能（source==='system'）。
+ *  看得到、可转为认知技能，但不给停用 / 卸载 / 更新（2026-10-21「不列出」改「只读列出」）。 */
+function _isSkillReadOnlyInstalled(s) {
+  return !!s && !s.ownerAgent && (s.bundled === true || s.readOnly === true || _skillSource(s.source) === 'system');
+}
+
 /** 引用这个技能、且当前启用的智能体名（停用 / 卸载前提示用，spec FR-027）。 */
 async function _skillDependentAgentNames(skillId) {
   // 摘要版缓存（`summary=1`）不保证带 skill_list，此时取完整列表。
@@ -666,11 +672,13 @@ async function _uninstallCatalogSkill(skillId) {
 /** 已安装的技能（spec FR-014～016）：只列从平台安装的（含原随包内容）。
  *  一行头部（返回 · 状态筛选 · 搜索）、整宽列表、需要处理的排前面，卸载收在「⋯」里。 */
 function _skillInstalledRow(sk, lang) {
-  const updateRow = _skillCatalogUpdateRow(sk);
+  const readOnly = _isSkillReadOnlyInstalled(sk);
+  const updateRow = readOnly ? null : _skillCatalogUpdateRow(sk);
   const hubDisabled = _isHubSkillDisabled(sk);
   const withheld = _isSkillWithheld(sk);
   const name = String(sk.name || sk.id || '');
   const pills = [];
+  if (readOnly) pills.push({ label: t('skills.readonly_chip'), tone: 'neutral' });
   if (updateRow) pills.push({ label: t('catalog.update_chip'), tone: 'attention' });
   if (hubDisabled) pills.push({ label: t('marketplace.state_disabled'), tone: 'attention' });
   if (withheld) pills.push({ label: t('skills.security_withheld'), tone: 'attention' });
@@ -678,8 +686,9 @@ function _skillInstalledRow(sk, lang) {
     id: sk.id,
     name,
     desc: String(pickDesc(sk, lang) || '').trim(),
-    // 与智能体一致：被 Hub 停用就算「已停用」（开关显示为关、计入「已停用」筛选）。
-    enabled: sk.enabled !== false && !hubDisabled,
+    readOnly,
+    // 只读技能恒为启用（不给停用）；其余与智能体一致：被 Hub 停用就算「已停用」。
+    enabled: readOnly ? true : (sk.enabled !== false && !hubDisabled),
     updateVersion: updateRow ? String(updateRow.version || '') || '?' : '',
     hubDisabled: !!hubDisabled,
     blocked: hubDisabled || withheld,
@@ -737,17 +746,23 @@ function _renderSkillsInstalledView(list, { gridEl, emptyEl, chipsHost }) {
       const action = actionEl && actionEl.dataset.catalogRowAction;
       if (action === 'toggle') {
         e.stopPropagation();
-        if (row && row.hubDisabled) return;
+        if (row && (row.hubDisabled || row.readOnly)) return;
         void _flipSkillEnabled(id, !(row && row.enabled));
         return;
       }
       if (action === 'more') {
         e.stopPropagation();
         const items = [{ id: 'detail', label: t('catalog.menu_detail') }];
-        if (row && row.updateVersion) items.push({ id: 'update', label: t('catalog.menu_update', { version: row.updateVersion }) });
-        items.push({ id: 'uninstall', label: t('catalog.uninstall'), danger: true });
+        if (row && row.readOnly) {
+          // 只读自带技能：只能看详情和转为认知技能，不给更新 / 卸载。
+          items.push({ id: 'fork', label: t('skills.fork_to_cognition') });
+        } else {
+          if (row && row.updateVersion) items.push({ id: 'update', label: t('catalog.menu_update', { version: row.updateVersion }) });
+          items.push({ id: 'uninstall', label: t('catalog.uninstall'), danger: true });
+        }
         catalogOpenRowMenu(actionEl, items, (pick) => {
           if (pick === 'detail') _openSkillCatalogPopup(id, source());
+          else if (pick === 'fork') void _forkSkillToCognition(source(), id);
           else if (pick === 'update') {
             const sk = (_skillsCache || []).find((x) => x && x.id === id);
             const updateRow = sk ? _skillCatalogUpdateRow(sk) : null;
@@ -926,7 +941,8 @@ function _openSkillCatalogPopup(id, source, catalogRow) {
   const sid = String(src.id || '');
   const installed = !!skill;
   const bundled = !!(skill && skill.bundled);
-  const origin = skill ? (_skillSource(skill.source) === 'marketplace' ? 'platform' : 'own') : 'platform';
+  const readOnly = _isSkillReadOnlyInstalled(skill);
+  const origin = skill ? ((_isSkillPlatformSource(skill.source) || _skillSource(skill.source) === 'system') ? 'platform' : 'own') : 'platform';
   const catLabel = _resolveCategoryLabel(src.category, lang) || _generalCategoryLabel(lang);
   const version = src.version ? t('marketplace.version').replace('{version}', String(src.version)) : '';
   // 平台内容不标来源（spec FR-002）：只写分类与版本。
@@ -955,6 +971,7 @@ function _openSkillCatalogPopup(id, source, catalogRow) {
     enabled: skill ? skill.enabled !== false && !hubDisabled : true,
     contributable: canContribute,
     bundled,
+    readOnly,
     hubDisabled: !!hubDisabled,
     installing: !skill && installing,
     failed,
@@ -990,9 +1007,10 @@ function renderSkillsGrid(skills) {
   const isMine = _skillsSubView === 'mine';
   const allSkills = Array.isArray(skills) ? skills : [];
   const platformSkills = allSkills.filter(_isSkillPlatformInstalled);
-  const mineSkills = allSkills.filter((x) => !_isSkillPlatformInstalled(x));
-  // 随包技能照常出现在平台组，但不进「已安装」管理页（2026-10-21 定）。
-  const managedSkills = platformSkills.filter((x) => !x.bundled);
+  const systemSkills = allSkills.filter((x) => !x.ownerAgent && _skillSource(x.source) === 'system');
+  const mineSkills = allSkills.filter((x) => !_isSkillPlatformInstalled(x) && _skillSource(x.source) !== 'system');
+  // 自带技能（随包平台 + 系统）只读列入「已安装」管理页（2026-10-21「不列出」改「只读列出」）。
+  const managedSkills = [...platformSkills, ...systemSkills];
   // 「我的技能」只数自建技能；外部包/全局文件夹归「本机已有」，不再混成一个 127。
   const customSkills = mineSkills.filter((s) => _skillSource(s?.source) === 'custom'
     && s.category !== 'external' && !s.ownerAgent);
@@ -1930,9 +1948,28 @@ async function _flipOpenSkillEnabled(id) {
   return _setOpenSkillEnabled(id, !(row && row.enabled));
 }
 
-/** Flip a skill's enabled override (used by both the ⋯ menu's toggle item
- *  and the detail-page enable/disable button). On failure, alerts and does
- *  not mutate UI state; on success, refreshes the grid + detail page. */
+async function _forkSkillToCognition(source, id) {
+  const confirmed = typeof uiConfirm === 'function'
+    ? await uiConfirm({ message: t('skills.fork_consequence'), okLabel: t('skills.fork_to_cognition') })
+    : true;
+  if (!confirmed) return false;
+  try {
+    const res = await window.cogseed.invoke('skills.forkToCustom', { contentId: id, confirmed: true, source: _skillSource(source) });
+    if (!res || !res.ok) {
+      await uiAlert(t('skills.fork_failed'));
+      return false;
+    }
+    if (typeof uiToast === 'function') {
+      uiToast(t('skills.fork_done', { name: (res.result && res.result.name) || id }), { variant: 'success' });
+    }
+    await loadSkills(true);
+    return true;
+  } catch (err) {
+    await uiAlert(t('skills.fork_failed'));
+    return false;
+  }
+}
+
 async function _flipSkillEnabled(skillId, nextEnabled) {
   // 停用前先说清楚哪些智能体会暂时不能用（spec FR-027）；取消则什么都不改。
   if (!nextEnabled && !await _confirmSkillDependents('disable', skillId)) return false;
@@ -2388,9 +2425,15 @@ function _openSkillRowMenu(anchorBtn, id, source) {
   if (canEdit) {
     items.push(`<div class="skill-row-menu-item" data-action="edit">${escapeHtml(t('skills.edit') + editLabelSuffix)}</div>`);
   }
-  items.push(
-    `<div class="skill-row-menu-item" data-action="toggle-enabled">${escapeHtml(enabled ? t('component.disable') : t('component.enable'))}</div>`,
-  );
+  if (!_isSkillReadOnlyInstalled(cached)) {
+    items.push(
+      `<div class="skill-row-menu-item" data-action="toggle-enabled">${escapeHtml(enabled ? t('component.disable') : t('component.enable'))}</div>`,
+    );
+  }
+  // 平台 / 系统自带技能可转为认知技能（原件保留、两份并存）；系统技能只读列出。
+  if (!isOpenTier && (_isSkillPlatformSource(source) || source === 'system')) {
+    items.push(`<div class="skill-row-menu-item" data-action="fork-to-cognition">${escapeHtml(t('skills.fork_to_cognition'))}</div>`);
+  }
   if (canEdit) {
     items.push(`<div class="skill-row-menu-item is-danger" data-action="delete">${escapeHtml(t('skills.delete'))}</div>`);
   }
@@ -2421,6 +2464,8 @@ function _openSkillRowMenu(anchorBtn, id, source) {
           const nextEnabled = !(cur ? cur.enabled !== false : true);
           await _flipSkillEnabled(id, nextEnabled);
         }
+      } else if (action === 'fork-to-cognition') {
+        await _forkSkillToCognition(source, id);
       }
     });
   }
