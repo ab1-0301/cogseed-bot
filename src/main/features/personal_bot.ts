@@ -232,6 +232,32 @@ export async function conversationBelongsToPersonalBot(
 }
 
 /**
+ * 一条会话的个人 Bot 绑定（工作台面板据此决定是否显示）。
+ *
+ * Bot 已被删除或不再可读时仍返回 `agentId`——会话归属不会因为 Bot 消失而
+ * 变成普通会话；此时 `bot` 为 null，界面按"Bot 不可用"处理。
+ */
+export async function getPersonalBotBinding(
+  userId: string,
+  cid: string,
+): Promise<{ agentId: string; bot: PersonalBotSummary | null } | null> {
+  if (!safeId(cid)) return null;
+  const conversation = await getConversation(userId, cid);
+  const agentId = conversation?.personal_bot_agent_id;
+  if (!agentId || !safeId(agentId)) return null;
+  let bot: PersonalBotSummary | null = null;
+  try {
+    bot = projection(await resolvePersonalBotAgent(userId, agentId));
+  } catch (error) {
+    log.warn('personal bot binding resolves without a bot', {
+      agent_id: agentId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return { agentId, bot };
+}
+
+/**
  * 派发前的个人 Bot 归属解析（供 `group_chat/index.ts::send` 调用）。
  *
  * 返回非 null 表示这条会话属于某个 Bot。调用方的语义是：

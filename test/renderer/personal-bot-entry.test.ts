@@ -66,8 +66,36 @@ function loadModule(overrides: { created?: boolean; conversationId?: string; ope
     document: dom.document,
     console,
     loadConversations,
-    uiButton: (opts: any) => `<button class="${opts.className}" data-personal-bot-enter title="${opts.attrs.title}">${opts.label}</button>`,
-    t: (key: string) => ({ 'personal_bot.enter': '进入个人工作台', 'personal_bot.enter_tooltip': '打开这个 Bot 的最近会话', 'personal_bot.open_failed': '打开个人工作台失败' }[key] || key),
+    uiButton: (opts: any) => {
+      const attrs = Object.entries(opts.attrs || {}).map(([k, v]) => `${k}="${v}"`).join(' ');
+      return `<button class="${opts.className || ''}" ${attrs}>${opts.label}</button>`;
+    },
+    uiCard: (opts: any) => `<article class="ui-card">${opts.bodyHtml || ''}</article>`,
+    uiStatusPill: (opts: any) => `<span class="ui-status-pill">${opts.label}</span>`,
+    uiEmptyState: (opts: any) => `<div class="ui-empty">${opts.title}</div>`,
+    registerSidePane: vi.fn(() => true),
+    setSideTabAvailable: vi.fn(),
+    activateSidePane: vi.fn(),
+    t: (key: string) => ({
+      'personal_bot.enter': '进入个人工作台',
+      'personal_bot.enter_tooltip': '打开这个 Bot 的最近会话',
+      'personal_bot.open_failed': '打开个人工作台失败',
+      'personal_bot.workbench_tab': 'Bot 工作台',
+      'personal_bot.refresh': '刷新',
+      'personal_bot.loading': '正在读取任务…',
+      'personal_bot.load_failed': '任务读取失败，可稍后重试。',
+      'personal_bot.pane_unbound': '当前会话不属于任何个人 Bot',
+      'personal_bot.tasks_empty': '这个 Bot 还没有任务',
+      'personal_bot.outputs_empty': '暂无已交付产物',
+      'personal_bot.device_this_machine': '本机执行',
+      'personal_bot.device_other': '其他设备执行',
+      'personal_bot.device_unknown': '执行设备未记录',
+      'personal_bot.output_unavailable': '这个产物已不可访问',
+      'personal_bot.status.completed': '已完成',
+      'personal_bot.status.running': '运行中',
+      'personal_bot.status.waiting_user': '待确认',
+      'personal_bot.status.failed': '失败',
+    }[key] || key),
     setView,
     uiToast: toast,
     window: { cogseed: { invoke: open }, addEventListener: vi.fn() },
@@ -156,5 +184,54 @@ describe('personal bot entry — click', () => {
     fireClick(ctx, { disabled: false });
     await vi.waitFor(() => expect(ctx.toast).toHaveBeenCalled());
     expect(ctx.setView).not.toHaveBeenCalled();
+  });
+});
+
+describe('personal bot workbench pane — pure rendering', () => {
+  const ctx = loadModule();
+
+  it('labels the executing device only when the record names one', () => {
+    expect(ctx.api.personalBotDeviceLabel({ deviceId: 'dev-1', deviceIsCurrent: true })).toBe('本机执行');
+    expect(ctx.api.personalBotDeviceLabel({ deviceId: 'dev-2', deviceIsCurrent: false })).toBe('其他设备执行');
+    expect(ctx.api.personalBotDeviceLabel({})).toBe('执行设备未记录');
+  });
+
+  it('maps task status onto the shared pill tones', () => {
+    expect(ctx.api.personalBotStatusTone('completed')).toBe('success');
+    expect(ctx.api.personalBotStatusTone('waiting_user')).toBe('attention');
+    expect(ctx.api.personalBotStatusTone('failed')).toBe('critical');
+    expect(ctx.api.personalBotStatusTone('running')).toBe('neutral');
+  });
+
+  it('renders a task with status, device and only its delivered outputs', () => {
+    const html = ctx.api.personalBotTaskHtml({
+      taskId: 'cogseed-task-1',
+      title: '发版审计',
+      status: 'completed',
+      deviceId: 'dev-1',
+      deviceIsCurrent: true,
+      updatedAt: '2026-11-23T10:00:00.000Z',
+      outputs: [{ name: 'release-audit.md', version: 'v2', receiptRef: 'ev-md', realPath: '/work/release-audit.md' }],
+    });
+    expect(html).toContain('发版审计');
+    expect(html).toContain('已完成');
+    expect(html).toContain('本机执行');
+    expect(html).toContain('data-personal-bot-output="ev-md"');
+    expect(html).toContain('release-audit.md');
+    expect(html).not.toContain('暂无已交付产物');
+  });
+
+  it('shows the empty state for a task without deliverables', () => {
+    const html = ctx.api.personalBotTaskHtml({
+      taskId: 'cogseed-task-2', title: '还没产物', status: 'running', outputs: [],
+    });
+    expect(html).toContain('暂无已交付产物');
+  });
+
+  it('picks the body state: unbound, empty, loading, and error', () => {
+    expect(ctx.api.personalBotWorkbenchBodyHtml({ binding: null })).toContain('不属于任何个人 Bot');
+    expect(ctx.api.personalBotWorkbenchBodyHtml({ binding: { agentId: 'a' }, tasks: [] })).toContain('还没有任务');
+    expect(ctx.api.personalBotWorkbenchBodyHtml({ binding: { agentId: 'a' }, tasks: [], loading: true })).toContain('正在读取任务');
+    expect(ctx.api.personalBotWorkbenchBodyHtml({ binding: { agentId: 'a' }, tasks: [{ taskId: 't', title: 'x' }], error: 'boom' })).toContain('任务读取失败');
   });
 });

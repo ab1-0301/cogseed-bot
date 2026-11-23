@@ -267,6 +267,34 @@ describe('personal bot: agent admission', () => {
   });
 });
 
+describe('personal bot: binding lookup', () => {
+  it('resolves the Bot for a bound conversation and nothing for a plain one', async () => {
+    const personalBot = await loadPersonalBot();
+    const chats = await loadChats();
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    const plain = await chats.createConversation(TEST_UID, { agentId: 'dev-progress' });
+
+    expect(await personalBot.getPersonalBotBinding(TEST_UID, opened.conversation_id))
+      .toMatchObject({ agentId: 'dev-progress', bot: { name: '研发进度 Bot' } });
+    expect(await personalBot.getPersonalBotBinding(TEST_UID, plain.conversation_id)).toBeNull();
+    expect(await personalBot.getPersonalBotBinding(TEST_UID, '../etc')).toBeNull();
+  });
+
+  it('keeps the ownership when the Bot itself is gone', async () => {
+    const personalBot = await loadPersonalBot();
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    stubAgents = [];
+    vi.resetModules();
+    const users = await import('../../../src/main/features/users');
+    users.activateUser(TEST_UID);
+    const reloaded = await loadPersonalBot();
+
+    // The conversation does not silently become an ordinary one.
+    expect(await reloaded.getPersonalBotBinding(TEST_UID, opened.conversation_id))
+      .toEqual({ agentId: 'dev-progress', bot: null });
+  });
+});
+
 describe('personal bot: send routing', () => {
   it('hands the conversation floor to the Bot when opened', async () => {
     const personalBot = await loadPersonalBot();

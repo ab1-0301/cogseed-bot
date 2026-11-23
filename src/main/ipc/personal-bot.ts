@@ -19,6 +19,10 @@ export const invokeHandlers: Record<string, Handler> = {
     bots: await personalBot.listPersonalBotBots(ctx.userId),
   }),
 
+  'personal_bot.binding': async (payload, ctx) => ({
+    binding: await personalBot.getPersonalBotBinding(ctx.userId, String(payload.cid || '')),
+  }),
+
   'personal_bot.list_sessions': async (payload, ctx) => {
     const limit = Number.isFinite(Number(payload.limit)) ? Math.max(1, Math.min(100, Math.trunc(Number(payload.limit)))) : 20;
     return {

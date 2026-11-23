@@ -26009,6 +26009,83 @@ body:has(#panel-settings.active) .main-top-actions {
   padding: 0 14px 10px;
 }
 
+/* ─── Personal Bot workbench ─────────────────────────────────────────────
+   Task list for a Bot conversation. Every row is built from the same task
+   record the Run Center reads; the pane adds the accepting machine and the
+   host-accepted deliverables, nothing else. */
+.chat-side-workbench-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--color-surface-subtle);
+}
+.chat-side-workbench-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-side-workbench-tools { flex: 0 0 auto; display: flex; gap: 4px; }
+.chat-side-workbench-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.chat-side-workbench-task {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chat-side-workbench-task-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.chat-side-workbench-task-title {
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-side-workbench-meta {
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.chat-side-workbench-outputs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+}
+/* Delivered files are opened through the shared uiButton (ghost), so the
+   pane only aligns them into the list instead of restyling a raw control. */
+.chat-side-workbench-outputs .ui-button {
+  width: 100%;
+  justify-content: flex-start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ─── Side file browser ──────────────────────────────────────────────────
    Local-file preview only. There is no address bar and the iframe sandbox
    forbids top-level navigation, so this pane cannot reach the open web. */

@@ -467,6 +467,9 @@
               <button type="button" class="chat-side-tab" id="chat-side-tab-aside"
                       role="tab" data-side-tab="aside" hidden
                       data-i18n="aside.title">Ask aside</button>
+              <button type="button" class="chat-side-tab" id="chat-side-tab-workbench"
+                      role="tab" data-side-tab="workbench" hidden
+                      data-i18n="personal_bot.workbench_tab">Bot workbench</button>
               <span class="chat-side-tabs-spacer"></span>
               <button type="button" class="chat-side-wide" id="chat-side-wide"
                       data-i18n-title="sideBrowser.toggle_width"
@@ -500,6 +503,19 @@
                         data-i18n="aside.clear" data-i18n-title="aside.clear_title"
                         title="Clear">Clear</button>
               </div>
+            </div>
+
+            <!-- Personal Bot workbench pane. Shows the tasks that belong to
+                 this Bot conversation, the machine that accepted them and the
+                 files the host actually accepted as deliverables. Rendered by
+                 modules/personal-bot.js from cogseed.task.conversation. -->
+            <div class="chat-side-pane chat-side-workbench" id="chat-side-workbench" hidden
+                 role="tabpanel" aria-label="Bot workbench">
+              <div class="chat-side-workbench-bar">
+                <span class="chat-side-workbench-name" id="chat-side-workbench-name"></span>
+                <span class="chat-side-workbench-tools" id="chat-side-workbench-tools"></span>
+              </div>
+              <div class="chat-side-workbench-body" id="chat-side-workbench-body"></div>
             </div>
 
             <!-- File browser pane (side preview of local HTML / PDF / images).
