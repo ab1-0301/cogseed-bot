@@ -880,7 +880,10 @@
     const missing = T('cognition.activity_not_recorded', '未记录');
     const controls = options.controls || {};
     const text = value => Array.isArray(value) ? value.join('；') || missing : String(value || missing);
-    const value = (key, className = '') => controls[key] || `<p class="content-text ${className}">${esc(text(content[key]))}</p>`;
+    const value = (key, className = '') => {
+      const recorded = key === 'applicableWhen' && hasLegacyGenericTaskScope(content) ? undefined : content[key];
+      return controls[key] || `<p class="content-text ${className}">${esc(text(recorded))}</p>`;
+    };
     const section = (label, html, cls = '') => `<section class="ca-library-content ca-detail-section ${cls}"><h3 class="ca-detail-section-title">${esc(label)}</h3>${html}</section>`;
     const part = options.part || 'all';
     const body = section(T(options.ontologyOnly ? 'cognition.ontology_proposal_description' : 'cognition.asset_content_section', options.ontologyOnly ? '完整变更说明' : '内容'), value('statement', 'ca-asset-body'))
@@ -1062,6 +1065,7 @@
   function scopeLabelText(raw) {
     const value = String(raw || '');
     if (!value) return T('cognition.asset_scope_unset', '还没设置');
+    if (value === 'unspecified') return T('cognition.scope_unknown', '范围未记录');
     const known = {
       general: T('cognition.capture.scope_general', '跨任务通用'),
       report: T('cognition.capture.scope_report', '报告'),
@@ -1072,6 +1076,16 @@
     if (known[value]) return known[value];
     if (value === 'personal') return T('cognition.asset_scope_personal', '个人对话');
     return value;
+  }
+
+  function hasLegacyGenericTaskScope(asset) {
+    if (String(asset.scope || '').trim().toLowerCase() !== 'general') return false;
+    const conditions = asset.applicableWhen;
+    if (conditions?.length === 1 && /^处理通用(?:任务)?时$/.test(String(conditions[0]).trim())) return true;
+    const editedFields = asset.userEditDecision?.changedFields;
+    return !conditions?.length && asset.type === 'skill_method' && asset.origin !== 'manual'
+      && !(Array.isArray(editedFields) && editedFields.includes('scope'))
+      && Array.isArray(asset.evidenceRefs) && asset.evidenceRefs.some(isKstarEvidenceRef);
   }
 
   function assetLibraryScopeSection(asset) {
@@ -1089,8 +1103,8 @@
       ['conversationKinds', T('cognition.asset_scope_visible_conversation_kinds', '适用会话类型')],
       ['fileKinds', T('cognition.asset_scope_visible_file_kinds', '适用文件类型')],
     ];
-    const scopeLabels = { general: T('cognition.capture.scope_general', '跨任务通用'), report: T('cognition.capture.scope_report', '报告'), code: T('cognition.capture.scope_code', '编程'), review: T('cognition.capture.scope_review', '审查与评审'), product: T('cognition.capture.scope_product', '产品工作') };
-    const scope = String(asset.scope || '').split(',').map(value => value.trim()).filter(Boolean).map(value => scopeLabels[value] || scopeLabelText(value)).join('、');
+    const scope = hasLegacyGenericTaskScope(asset) ? ''
+      : String(asset.scope || '').split(',').map(value => value.trim()).filter(Boolean).map(scopeLabelText).join('、');
     const baseDimensions = [
       ['agentIds', T('cognition.prototype_agent', '智能体'), agentNames],
       ['workspaceIds', T('cognition.prototype_workspace', '工作空间'), spaceNames],

@@ -2079,6 +2079,10 @@ if (!gotLock) {
       const { sweepPurgedAbilityAssetVersionStreams } = await import('./features/recall/asset-service');
       await sweepPurgedAbilityAssetVersionStreams(users.getActiveUserId());
     }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
+    registerDeferred('recall:legacy-scope-migration', async (signal) => {
+      const { migrateLegacyFreeTextScopes } = await import('./features/recall/asset-service');
+      await migrateLegacyFreeTextScopes(users.getActiveUserId(), signal);
+    }, 'serial', BOOT_HEAVY_DISK_DELAY_MS, idleDisk);
     // SKILL 家指针对账：自建技能包确保有本体指针（含何时用一句），幂等。
     registerDeferred('cognition:skill-reference-reconcile', async () => {
       const uid = users.getActiveUserId();
