@@ -241,3 +241,44 @@ describe('delegation send', () => {
     expect(await delegation.readDelegationByParent(TEST_UID, PARENT)).toBeNull();
   });
 });
+
+describe('delegation inbound receipts', () => {
+  it('finds the parent task from a peer protocol task id and applies once', async () => {
+    const delegation = await load();
+    const sent = await delegation.sendDelegation(TEST_UID, {
+      parentTaskId: PARENT, peerId: 'peer-abc', message: '请核对这条公开提交',
+    });
+    expect(sent.ok).toBe(true);
+    if (!sent.ok) return;
+    const protocolTaskId = sent.delegation.protocolTaskId;
+
+    const first = await delegation.applyDelegationReceiptByProtocol(TEST_UID, {
+      peerId: 'peer-abc', protocolTaskId, eventId: 'evt-in-1', outcome: 'delivered',
+    });
+    expect(first).toMatchObject({ ok: true, applied: true, parentTaskId: PARENT });
+
+    const repeat = await delegation.applyDelegationReceiptByProtocol(TEST_UID, {
+      peerId: 'peer-abc', protocolTaskId, eventId: 'evt-in-1', outcome: 'delivered',
+    });
+    expect(repeat).toMatchObject({ ok: true, applied: false, reason: 'duplicate' });
+  });
+
+  it('refuses a receipt for an unknown protocol task or a different peer', async () => {
+    const delegation = await load();
+    const sent = await delegation.sendDelegation(TEST_UID, {
+      parentTaskId: PARENT, peerId: 'peer-abc', message: '请核对这条公开提交',
+    });
+    expect(sent.ok).toBe(true);
+    if (!sent.ok) return;
+    const protocolTaskId = sent.delegation.protocolTaskId;
+
+    expect(await delegation.applyDelegationReceiptByProtocol(TEST_UID, {
+      peerId: 'peer-abc', protocolTaskId: 'tsk-unknown', eventId: 'e1', outcome: 'delivered',
+    })).toEqual({ ok: false, reason: 'not_found' });
+
+    // Same protocol id, different peer: never applied to this binding.
+    expect(await delegation.applyDelegationReceiptByProtocol(TEST_UID, {
+      peerId: 'peer-other', protocolTaskId, eventId: 'e2', outcome: 'delivered',
+    })).toEqual({ ok: false, reason: 'not_found' });
+  });
+});

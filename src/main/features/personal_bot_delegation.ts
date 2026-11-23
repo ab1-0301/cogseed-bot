@@ -14,7 +14,8 @@
 
 import { nowIso, readJson, safeId, writeJson } from '../storage';
 import { fileEditLock } from '../util/locks';
-import { userPersonalBotDelegationFile } from '../paths';
+import * as fsp from 'node:fs/promises';
+import { userPersonalBotDelegationFile, userPersonalBotDelegationsDir } from '../paths';
 import { createLogger } from '../logger';
 
 const log = createLogger('personal_bot_delegation');
@@ -270,6 +271,66 @@ export async function sendDelegation(
     const parked = await markDelegationAwaitingReconciliation(userId, parentTaskId, 'send_unconfirmed');
     return { ok: false, error: 'send_unconfirmed', ...(parked ? { delegation: parked } : {}) };
   }
+}
+
+/**
+ * 按协议任务号反查委派（入站回执只带对端与协议任务号，不带本机父任务）。
+ *
+ * 扫描本用户的委派文件即可：单用户同时进行的委派是个位数，目录扫描比维护
+ * 第二份索引更不容易失真。对端不匹配时不返回，避免把别人的回执套到这条上。
+ */
+export async function findDelegationByProtocolTask(
+  userId: string,
+  peerId: string,
+  protocolTaskId: string,
+): Promise<PersonalBotDelegation | null> {
+  if (!safeId(peerId) || !protocolTaskId) return null;
+  const dir = userPersonalBotDelegationsDir(userId);
+  let names: string[];
+  try {
+    names = await fsp.readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const parentTaskId = name.slice(0, -'.json'.length);
+    if (!safeId(parentTaskId)) continue;
+    const delegation = await readDelegation(userId, parentTaskId).catch(() => null);
+    if (!delegation) continue;
+    if (delegation.peerId === peerId && delegation.protocolTaskId === protocolTaskId) return delegation;
+  }
+  return null;
+}
+
+/**
+ * 入站终态回执的入口：对端只给 (peer, 协议任务号, 事件 ID, 结果)。
+ *
+ * 先用反查找到本机父任务，再走同一套去重与终态锁定规则；找不到就明确
+ * 返回 `not_found`（调用方应记日志而不是丢弃或新建）。
+ */
+export async function applyDelegationReceiptByProtocol(
+  userId: string,
+  input: { peerId: string; protocolTaskId: string; eventId: string; outcome: DelegationReceiptOutcome; errorCode?: string },
+): Promise<{ ok: true; applied: boolean; parentTaskId: string; reason?: string } | { ok: false; reason: 'not_found' | 'mismatch' | 'invalid' }> {
+  const found = await findDelegationByProtocolTask(userId, input.peerId, input.protocolTaskId);
+  if (!found) return { ok: false, reason: 'not_found' };
+  const result = await applyDelegationReceipt(userId, {
+    parentTaskId: found.parentTaskId,
+    peerId: input.peerId,
+    protocolTaskId: input.protocolTaskId,
+    eventId: input.eventId,
+    outcome: input.outcome,
+    ...(input.errorCode ? { errorCode: input.errorCode } : {}),
+  });
+  if (result.ok === false) return { ok: false, reason: result.reason };
+  return {
+    ok: true,
+    applied: result.applied,
+    parentTaskId: found.parentTaskId,
+    ...(result.reason ? { reason: result.reason } : {}),
+  };
 }
 
 export type DelegationReceiptOutcome = 'delivered' | 'failed' | 'cancelled';
