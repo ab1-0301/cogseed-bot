@@ -394,13 +394,30 @@ export async function buildCognitionKBContext(
 
 export type CognitionAnswerVerificationStatus =
   | 'pass'
+  | 'rewrite'
+  | 'no-answer'
   | 'low-confidence'
   | 'strip-citations';
+
+export interface MathAnswerOracle {
+  /** Exact citation markers the answer must include in evaluation mode. */
+  expectedCitations?: string[];
+  /** Terms a correct evaluation answer must contain. */
+  requiredTerms?: string[];
+  /** Terms that make an evaluation answer invalid. */
+  forbiddenTerms?: string[];
+}
+
+export interface VerifyCognitionAnswerOptions {
+  mathOracle?: MathAnswerOracle;
+}
 
 export interface CognitionAnswerVerification {
   status: CognitionAnswerVerificationStatus;
   hallucinatedCitations: string[];
   unsupportedSourceTypes: Array<'kb' | 'ontology' | 'kstar' | 'mathGraph'>;
+  candidateCitations: string[];
+  issues: string[];
 }
 
 function extractUnifiedCitations(answer: string): { kb: string[]; ontology: string[]; kstar: string[]; mathGraph: string[] } {
@@ -420,7 +437,8 @@ function extractUnifiedCitations(answer: string): { kb: string[]; ontology: stri
  * before the answer reaches the knowledge workbench. */
 export function verifyCognitionAnswer(
   answer: string,
-  packet: Pick<UnifiedCognitionContextPacket, 'citations'>,
+  packet: Pick<UnifiedCognitionContextPacket, 'citations'> & Partial<Pick<UnifiedCognitionContextPacket, 'kstar' | 'mathGraph'>>,
+  options: VerifyCognitionAnswerOptions = {},
 ): CognitionAnswerVerification {
   const cited = extractUnifiedCitations(answer);
   const normalize = (value: string) => value.replace(/^\[\[?/, '').replace(/\]\]?$/, '');
@@ -441,10 +459,66 @@ export function verifyCognitionAnswer(
   if (cited.ontology.length && !allowed.ontology.size) unsupportedSourceTypes.push('ontology');
   if (cited.kstar.length && !allowed.kstar.size) unsupportedSourceTypes.push('kstar');
   if (cited.mathGraph.length && !(packet.citations.mathGraph?.length)) unsupportedSourceTypes.push('mathGraph');
+  const candidateCitations = new Set<string>();
+  for (const asset of packet.kstar?.applicableAssets ?? []) {
+    if (asset.status === 'candidate') candidateCitations.add(normalize(asset.citation));
+  }
+  for (const forecast of packet.kstar?.forecasts ?? []) {
+    if (forecast.status === 'candidate') candidateCitations.add(normalize(forecast.citation));
+  }
+  for (const node of packet.mathGraph?.nodes ?? []) {
+    if (node.status !== 'approved' && node.status !== 'rejected' && node.status !== 'deprecated') {
+      candidateCitations.add(`mathgraph:node:${node.nodeId}`);
+    }
+  }
+  for (const edge of packet.mathGraph?.edges ?? []) {
+    if (edge.status !== 'approved' && edge.status !== 'rejected' && edge.status !== 'deprecated') {
+      candidateCitations.add(`mathgraph:edge:${edge.edgeId}`);
+    }
+  }
+  const citedCandidates = [...candidateCitations].filter(citation => answer.includes(citation));
+  const disclosureText = answer.replace(/(?:kstar|mathgraph):[^\s,，。;；)\]]+/gi, '');
+  const disclosesCandidates = /候选|待确认|未经确认|needs?\s+review|candidate/i.test(disclosureText);
+  const issues: string[] = [];
+  if (citedCandidates.length && !disclosesCandidates) {
+    issues.push('candidate_citation_not_disclosed');
+  }
+  const oracle = options.mathOracle;
+  if (oracle) {
+    const citedForOracle = {
+      kb: new Set(cited.kb),
+      ontology: new Set(cited.ontology.map(normalize)),
+      kstar: new Set(cited.kstar.map(normalize)),
+      mathGraph: new Set(cited.mathGraph),
+    };
+    const missingCitations = (oracle.expectedCitations ?? [])
+      .filter(citation => !citedForOracle.kb.has(citation)
+        && !citedForOracle.ontology.has(normalize(citation))
+        && !citedForOracle.kstar.has(normalize(citation))
+        && !citedForOracle.mathGraph.has(citation));
+    if (missingCitations.length) issues.push(`missing_expected_citations:${missingCitations.join(',')}`);
+    const missingTerms = (oracle.requiredTerms ?? []).filter(term => !answer.toLocaleLowerCase().includes(term.toLocaleLowerCase()));
+    if (missingTerms.length) issues.push(`missing_required_terms:${missingTerms.join(',')}`);
+    const forbiddenTerms = (oracle.forbiddenTerms ?? []).filter(term => answer.toLocaleLowerCase().includes(term.toLocaleLowerCase()));
+    if (forbiddenTerms.length) issues.push(`forbidden_terms:${forbiddenTerms.join(',')}`);
+  }
+  const noAnswer = !String(answer ?? '').trim()
+    || (/未找到|没有找到|资料未说明|没有(?:足够|相关)?信息|无法回答|不能回答|not found|insufficient|cannot answer|no relevant/i.test(answer)
+      && cited.kb.length + cited.ontology.length + cited.kstar.length + cited.mathGraph.length === 0);
   const status: CognitionAnswerVerificationStatus = hallucinatedCitations.length || unsupportedSourceTypes.length
     ? 'strip-citations'
-    : packet.citations.kb.length || packet.citations.ontology.length || packet.citations.kstar.length || packet.citations.mathGraph?.length
-      ? 'pass'
-      : 'low-confidence';
-  return { status, hallucinatedCitations, unsupportedSourceTypes };
+    : issues.length
+      ? 'rewrite'
+      : noAnswer
+        ? 'no-answer'
+        : packet.citations.kb.length || packet.citations.ontology.length || packet.citations.kstar.length || packet.citations.mathGraph?.length
+          ? 'pass'
+          : 'low-confidence';
+  return {
+    status,
+    hallucinatedCitations,
+    unsupportedSourceTypes,
+    candidateCitations: [...candidateCitations],
+    issues,
+  };
 }

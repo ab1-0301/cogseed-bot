@@ -359,10 +359,61 @@ describe('CognitionKBContextService', () => {
     expect(bad.hallucinatedCitations).toContain('ontology:math/missing@9');
     expect(bad.hallucinatedCitations).toContain('mathgraph:node:missing');
     const good = verifyCognitionAnswer(
-      '结论 [ontology:math/rule-1@2]、calculus/ch3.pdf#chunk 34 和 mathgraph:node:node-critical。',
+      '候选知识图谱结论 [ontology:math/rule-1@2]、calculus/ch3.pdf#chunk 34 和 mathgraph:node:node-critical。',
       packet,
     );
     expect(good.status).toBe('pass');
+    expect(good.candidateCitations).toContain('mathgraph:node:node-critical');
+    expect(good.issues).toEqual([]);
+  });
+
+  it('requires candidate experience to be disclosed and supports math eval oracles', async () => {
+    const packet = await buildCognitionKBContext({
+      userId: 'u1',
+      query: '闭区间最值',
+      mode: 'kb_agent',
+    }, {
+      retrieveMathGraph: retrieveGraphMock,
+      listAbilityAssets: async () => [asset({
+        id: 'asset-candidate',
+        lifecycleStatus: 'automatically_extracted_unverified',
+      })],
+      readKstarExperience: readKstarExperienceMock,
+    });
+    const citation = 'kstar:asset-candidate@3';
+    expect(packet.kstar.applicableAssets[0]).toMatchObject({ citation, status: 'candidate' });
+    const undisclosed = verifyCognitionAnswer(`结论 ${citation}`, packet);
+    expect(undisclosed.candidateCitations).toContain(citation);
+    expect(undisclosed.status).toBe('rewrite');
+    expect(undisclosed.issues).toContain('candidate_citation_not_disclosed');
+
+    const disclosed = verifyCognitionAnswer(`候选经验 ${citation}`, packet);
+    expect(disclosed.status).toBe('pass');
+
+    const oracleFailure = verifyCognitionAnswer(`候选经验 ${citation}`, packet, {
+      mathOracle: {
+        expectedCitations: ['calculus/ch3.pdf#chunk 34'],
+        requiredTerms: ['端点'],
+        forbiddenTerms: ['不需要比较端点'],
+      },
+    });
+    expect(oracleFailure.status).toBe('rewrite');
+    expect(oracleFailure.issues).toEqual(expect.arrayContaining([
+      'missing_expected_citations:calculus/ch3.pdf#chunk 34',
+      'missing_required_terms:端点',
+    ]));
+  });
+
+  it('distinguishes an honest no-answer from low-confidence evidence', () => {
+    const emptyPacket = {
+      citations: { kb: [], ontology: [], kstar: [], mathGraph: [] },
+    };
+    expect(verifyCognitionAnswer('资料未说明，无法回答。', emptyPacket)).toMatchObject({
+      status: 'no-answer',
+      candidateCitations: [],
+      issues: [],
+    });
+    expect(verifyCognitionAnswer('这是一个未经引用的结论。', emptyPacket).status).toBe('low-confidence');
   });
 
   it('keeps the knowledge profile closed to high-risk tools', () => {

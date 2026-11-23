@@ -180,6 +180,8 @@ export async function* kbAgentStream(
                 trace_id: packet.traceId,
                 hallucinated_citations: verification.hallucinatedCitations,
                 unsupported_source_types: verification.unsupportedSourceTypes,
+                candidate_citations: verification.candidateCitations,
+                issues: verification.issues,
               },
             },
           };
