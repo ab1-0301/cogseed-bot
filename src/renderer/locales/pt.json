@@ -9496,5 +9496,19 @@
   "personal_bot.routine_replay_done": "Repetido",
   "personal_bot.routine_replay_failed": "Falha ao repetir",
   "personal_bot.routine_paused_device_changed": "Pausada: dispositivo alterado",
-  "personal_bot.routine_paused_timezone_changed": "Pausada: fuso horário alterado"
+  "personal_bot.routine_paused_timezone_changed": "Pausada: fuso horário alterado",
+  "personal_bot.delegation_title": "Delegar uma subtarefa",
+  "personal_bot.delegation_no_peer": "Nenhum par conectado; delegação indisponível",
+  "personal_bot.delegation_peers_failed": "Não foi possível carregar os pares",
+  "personal_bot.delegation_no_task": "Esta conversa ainda não tem tarefa para delegar",
+  "personal_bot.delegation_target": "Delegando a tarefa: {task}",
+  "personal_bot.delegation_message_hint": "Somente a entrada pública para o par — sem caminhos locais nem ativos privados",
+  "personal_bot.delegation_pick_peer": "Escolha um par",
+  "personal_bot.delegation_send_to": "Enviar para {peer}",
+  "personal_bot.delegation_purpose": "Subtarefa do Bot pessoal",
+  "personal_bot.delegation_message_required": "Escreva o que enviar primeiro",
+  "personal_bot.delegation_payload_rejected": "Esse conteúdo não pode ser enviado (caminho local ou ativo privado)",
+  "personal_bot.delegation_peer_gone": "Esse par não está mais registrado; nada foi enviado",
+  "personal_bot.delegation_failed": "A delegação falhou",
+  "personal_bot.delegation_sent": "Enviado; aguardando o par"
 }

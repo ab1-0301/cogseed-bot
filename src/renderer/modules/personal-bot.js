@@ -116,6 +116,8 @@ const _personalBotPane = {
   rulesError: '',
   routines: [],
   routinesError: '',
+  peers: [],
+  peersError: '',
   background: null,   // { scheduling, code } from personal_bot.background
   loading: false,
   error: '',
@@ -372,7 +374,46 @@ function personalBotRoutinesHtml(routines, state) {
   }).join('');
 }
 
-/** 后台驻留能力一行（纯函数）：关窗口后到底还会不会继续调度。 *//** 后台驻留能力一行（纯函数）：关窗口后到底还会不会继续调度。 */
+/**
+ * 委派区（纯函数）：对端用按钮选，不引入需要 hydrate 的选择器。
+ *
+ * 载荷先由主进程预检（本机路径 / 私有资产会被拒），预检不过就不发；没有对端
+ * 或没有任务时明确说明，而不是给一个点了没用的按钮。
+ */
+function personalBotDelegationHtml(state) {
+  const snapshot = state || {};
+  const peers = Array.isArray(snapshot.peers) ? snapshot.peers : [];
+  const task = Array.isArray(snapshot.tasks) ? snapshot.tasks[0] : null;
+  if (snapshot.peersError) {
+    return '<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.delegation_peers_failed')) + '</div>';
+  }
+  if (!peers.length) {
+    return '<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.delegation_no_peer')) + '</div>';
+  }
+  if (!task) {
+    return '<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.delegation_no_task')) + '</div>';
+  }
+  const choices = peers.map((peer) => uiButton({
+    label: t('personal_bot.delegation_send_to', { peer: peer.displayName || peer.agentId }),
+    role: 'ghost',
+    size: 'sm',
+    attrs: { 'data-personal-bot-delegate': task.taskId, 'data-personal-bot-delegate-peer': peer.agentId },
+  })).join('');
+  return [
+    '<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.delegation_target', { task: task.title || task.taskId })) + '</div>',
+    uiTextarea({
+      id: 'personal-bot-delegation-message',
+      rows: 3,
+      value: '',
+      placeholder: t('personal_bot.delegation_message_hint'),
+      attrs: { 'data-personal-bot-delegation-message': '' },
+    }),
+    '<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.delegation_pick_peer')) + '</div>',
+    choices,
+  ].join('');
+}
+
+/** 后台驻留能力一行（纯函数）：关窗口后到底还会不会继续调度。 */
 function personalBotBackgroundHtml(capability) {
   const state = capability || null;
   if (!state || !state.code) return '';
@@ -454,8 +495,14 @@ function personalBotWorkbenchBodyHtml(state) {
     personalBotRoutinesHtml(snapshot.routines, snapshot),
     '</div>',
   ].join('');
+  const delegationSection = [
+    '<div class="chat-side-workbench-section">',
+    '<div class="chat-side-workbench-section-title">' + _pbEsc(t('personal_bot.delegation_title')) + '</div>',
+    personalBotDelegationHtml(snapshot),
+    '</div>',
+  ].join('');
   const backgroundSection = personalBotBackgroundHtml(snapshot.background);
-  return tasksHtml + rulesSection + routinesSection + backgroundSection;
+  return tasksHtml + rulesSection + routinesSection + delegationSection + backgroundSection;
 }
 
 function _pbRenderPane() {
@@ -506,12 +553,64 @@ async function syncPersonalBotWorkbench(cid) {
   _personalBotPane.rulesError = '';
   _personalBotPane.routines = [];
   _personalBotPane.routinesError = '';
+  _personalBotPane.peers = [];
+  _personalBotPane.peersError = '';
   _personalBotPane.background = null;
   _setPersonalBotPaneAvailable(!!binding);
   if (!binding) { _pbRenderPane(); return; }
   await refreshPersonalBotWorkbench();
   void refreshPersonalBotRoutines();
+  void refreshPersonalBotDelegationPeers();
   void refreshPersonalBotBackground();
+}
+
+/** 可委派的对端：读既有注册表，桥未启动时为空。 */
+async function refreshPersonalBotDelegationPeers() {
+  try {
+    const res = await window.cogseed.invoke('personal_bot.delegation_peers', {});
+    _personalBotPane.peers = res && res.ok !== false && Array.isArray(res.peers) ? res.peers : [];
+    _personalBotPane.peersError = '';
+  } catch (error) {
+    _personalBotPane.peersError = error instanceof Error ? error.message : String(error);
+    _personalBotPane.peers = [];
+  }
+  _pbRenderPane();
+}
+
+/** 把这条会话的最近一个任务委派给选中的对端（先预检载荷，再发送）。 */
+async function delegatePersonalBotTask(taskId, peerId) {
+  if (!taskId || !peerId) return false;
+  const box = document.querySelector('[data-personal-bot-delegation-message]');
+  const message = box && typeof box.value === 'string' ? box.value.trim() : '';
+  if (!message) {
+    if (typeof uiToast === 'function') uiToast(t('personal_bot.delegation_message_required'), { variant: 'warning' });
+    return false;
+  }
+  try {
+    const check = await window.cogseed.invoke('personal_bot.delegation_payload', { payload: { message } });
+    if (!check || check.ok === false) {
+      if (typeof uiToast === 'function') uiToast(t('personal_bot.delegation_payload_rejected'), { variant: 'warning' });
+      return false;
+    }
+    const res = await window.cogseed.invoke('personal_bot.delegate', {
+      parentTaskId: taskId, peerId, message, purpose: t('personal_bot.delegation_purpose'),
+    });
+    if (!res || res.ok === false) {
+      const code = (res && res.error) || 'delegate_failed';
+      if (typeof uiToast === 'function') {
+        uiToast(code === 'peer_unavailable' ? t('personal_bot.delegation_peer_gone') : t('personal_bot.delegation_failed'), { variant: 'warning' });
+      }
+      return false;
+    }
+  } catch (error) {
+    _personalBotLog.warn('personal bot delegation failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    if (typeof uiToast === 'function') uiToast(t('personal_bot.delegation_failed'), { variant: 'warning' });
+    return false;
+  }
+  if (typeof uiToast === 'function') uiToast(t('personal_bot.delegation_sent'), { variant: 'success' });
+  return true;
 }
 
 /** 例程与规则同源（都属于这个 Bot），失败只影响这一段。 */
@@ -779,6 +878,15 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
       );
       return;
     }
+    const delegate = target.closest('[data-personal-bot-delegate]');
+    if (delegate) {
+      if (typeof event.preventDefault === 'function') event.preventDefault();
+      void delegatePersonalBotTask(
+        delegate.getAttribute('data-personal-bot-delegate') || '',
+        delegate.getAttribute('data-personal-bot-delegate-peer') || '',
+      );
+      return;
+    }
     const replay = target.closest('[data-personal-bot-replay-routine]');
     if (replay) {
       if (typeof event.preventDefault === 'function') event.preventDefault();
@@ -887,7 +995,9 @@ if (typeof module !== 'undefined' && module.exports) {
     personalBotRulesHtml,
     personalBotRoutinesHtml,
     personalBotBackgroundHtml,
+    personalBotDelegationHtml,
     replayPersonalBotRoutine,
+    delegatePersonalBotTask,
     runPersonalBotTaskAction,
     confirmPersonalBotRuleFromEvidence,
     personalBotWorkbenchBodyHtml,

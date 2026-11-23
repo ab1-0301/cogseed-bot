@@ -11994,5 +11994,19 @@
   "personal_bot.routine_replay_done": "Replayed",
   "personal_bot.routine_replay_failed": "Replay failed",
   "personal_bot.routine_paused_device_changed": "Paused: device changed",
-  "personal_bot.routine_paused_timezone_changed": "Paused: timezone changed"
+  "personal_bot.routine_paused_timezone_changed": "Paused: timezone changed",
+  "personal_bot.delegation_title": "Delegate a subtask",
+  "personal_bot.delegation_no_peer": "No peer is connected yet, so delegation is unavailable",
+  "personal_bot.delegation_peers_failed": "Could not load peers",
+  "personal_bot.delegation_no_task": "This conversation has no task to delegate yet",
+  "personal_bot.delegation_target": "Delegating task: {task}",
+  "personal_bot.delegation_message_hint": "Only the public input for the peer — no local paths or private assets",
+  "personal_bot.delegation_pick_peer": "Choose a peer",
+  "personal_bot.delegation_send_to": "Send to {peer}",
+  "personal_bot.delegation_purpose": "Personal Bot subtask",
+  "personal_bot.delegation_message_required": "Write what to send first",
+  "personal_bot.delegation_payload_rejected": "That content cannot be sent (local path or private asset)",
+  "personal_bot.delegation_peer_gone": "That peer is no longer registered; nothing was sent",
+  "personal_bot.delegation_failed": "Delegation failed",
+  "personal_bot.delegation_sent": "Sent; waiting for the peer"
 }

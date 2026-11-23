@@ -11994,5 +11994,19 @@
   "personal_bot.routine_replay_done": "已补跑",
   "personal_bot.routine_replay_failed": "补跑失败",
   "personal_bot.routine_paused_device_changed": "已暂停：设备已更换",
-  "personal_bot.routine_paused_timezone_changed": "已暂停：时区已变"
+  "personal_bot.routine_paused_timezone_changed": "已暂停：时区已变",
+  "personal_bot.delegation_title": "委派一个子任务",
+  "personal_bot.delegation_no_peer": "还没有已接入的对端，暂不能委派",
+  "personal_bot.delegation_peers_failed": "对端列表读取失败",
+  "personal_bot.delegation_no_task": "这条会话还没有可以委派的任务",
+  "personal_bot.delegation_target": "委派任务：{task}",
+  "personal_bot.delegation_message_hint": "只写要发给对端的公开输入，不要粘本机路径或私有资产",
+  "personal_bot.delegation_pick_peer": "选择对端",
+  "personal_bot.delegation_send_to": "发给 {peer}",
+  "personal_bot.delegation_purpose": "个人 Bot 子任务",
+  "personal_bot.delegation_message_required": "请先填写要发送的内容",
+  "personal_bot.delegation_payload_rejected": "内容里有不能发出去的部分（本机路径或私有资产）",
+  "personal_bot.delegation_peer_gone": "这个对端已不在注册表里，没有发出",
+  "personal_bot.delegation_failed": "委派失败",
+  "personal_bot.delegation_sent": "已发出，等待对端回执"
 }

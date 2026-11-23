@@ -123,6 +123,20 @@ export const invokeHandlers: Record<string, Handler> = {
     routines: await personalBot.listPersonalBotRoutines(ctx.userId, payload.agentId),
   }),
 
+  // 可委派的对端（只读注册表；未接入时返回空，界面据此说明不可用）。
+  'personal_bot.delegation_peers': async () => {
+    const { listP3394Peers } = await import('../features/p3394_bridge/app-wiring');
+    const peers = (listP3394Peers() || [])
+      .filter((peer) => !peer.disabled && peer.agent_id)
+      .map((peer) => ({
+        agentId: peer.agent_id,
+        displayName: peer.display_name || peer.agent_id,
+        locality: peer.locality || '',
+        capabilities: Array.isArray(peer.capabilities) ? peer.capabilities.slice(0, 12) : [],
+      }));
+    return { peers };
+  },
+
   // 补跑候选：界面上"补跑"按钮先问有没有可补的点，没有就不给按钮。
   'personal_bot.replay_candidate': async (payload, ctx) => {
     const routineId = typeof payload.routineId === 'string' ? payload.routineId.trim() : '';

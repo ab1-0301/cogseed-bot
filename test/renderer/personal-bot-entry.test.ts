@@ -79,6 +79,7 @@ function loadModule(overrides: { created?: boolean; conversationId?: string; ope
     uiCard: (opts: any) => `<article class="ui-card">${opts.bodyHtml || ''}</article>`,
     uiStatusPill: (opts: any) => `<span class="ui-status-pill ui-status-pill--${opts.tone}">${opts.label}</span>`,
     uiEmptyState: (opts: any) => `<div class="ui-empty">${opts.title}</div>`,
+    uiTextarea: (opts: any) => `<textarea id="${opts.id}" data-personal-bot-delegation-message>${opts.value || ''}</textarea>`,
     registerSidePane: vi.fn(() => true),
     setSideTabAvailable: vi.fn(),
     activateSidePane: vi.fn(),
@@ -154,6 +155,14 @@ function loadModule(overrides: { created?: boolean; conversationId?: string; ope
       'personal_bot.action_resume': '恢复',
       'personal_bot.action_stop_confirm': '停止这个任务？正在进行的步骤会以执行端的确认结果为准。',
       'personal_bot.action_failed': '操作失败',
+      'personal_bot.delegation_title': '委派一个子任务',
+      'personal_bot.delegation_no_peer': '还没有已接入的对端，暂不能委派',
+      'personal_bot.delegation_peers_failed': '对端列表读取失败',
+      'personal_bot.delegation_no_task': '这条会话还没有可以委派的任务',
+      'personal_bot.delegation_target': '委派任务：{task}',
+      'personal_bot.delegation_message_hint': '只写要发给对端的公开输入',
+      'personal_bot.delegation_pick_peer': '选择对端',
+      'personal_bot.delegation_send_to': '发给 {peer}',
     }[key] || key, vars),
     setView,
     uiToast: toast,
@@ -552,5 +561,37 @@ describe('personal bot workbench pane — task actions', () => {
     // No optimistic state write: the pane only re-reads (a no-op without a bound
     // conversation), so nothing here can claim the task is cancelled already.
     expect(c.setView).not.toHaveBeenCalled();
+  });
+});
+
+describe('personal bot workbench pane — delegation', () => {
+  const ctx = loadModule();
+
+  it('explains that delegation is unavailable without a peer, before asking for anything', () => {
+    const html = ctx.api.personalBotDelegationHtml({ peers: [], tasks: [{ taskId: 't1', title: '任务' }] });
+    expect(html).toContain('还没有已接入的对端');
+    expect(html).not.toContain('data-personal-bot-delegation-message');
+  });
+
+  it('asks for a task when the conversation has none', () => {
+    const html = ctx.api.personalBotDelegationHtml({ peers: [{ agentId: 'p1', displayName: '对端一' }], tasks: [] });
+    expect(html).toContain('还没有可以委派的任务');
+  });
+
+  it('names the task, the peer and the message box when it can delegate', () => {
+    const html = ctx.api.personalBotDelegationHtml({
+      peers: [{ agentId: 'p1', displayName: '对端一' }],
+      tasks: [{ taskId: 'cogseed-task-1', title: '发版审计' }],
+    });
+    expect(html).toContain('委派任务：发版审计');
+    expect(html).toContain('data-personal-bot-delegation-message');
+    expect(html).toContain('data-personal-bot-delegate="cogseed-task-1"');
+    expect(html).toContain('data-personal-bot-delegate-peer="p1"');
+    expect(html).toContain('发给 对端一');
+  });
+
+  it('distinguishes a peer read failure', () => {
+    expect(ctx.api.personalBotDelegationHtml({ peersError: 'boom', tasks: [{ taskId: 't1' }] }))
+      .toContain('对端列表读取失败');
   });
 });

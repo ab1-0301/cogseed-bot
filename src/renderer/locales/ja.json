@@ -9496,5 +9496,19 @@
   "personal_bot.routine_replay_done": "補いました",
   "personal_bot.routine_replay_failed": "補えませんでした",
   "personal_bot.routine_paused_device_changed": "停止中：デバイスが変更",
-  "personal_bot.routine_paused_timezone_changed": "停止中：タイムゾーンが変更"
+  "personal_bot.routine_paused_timezone_changed": "停止中：タイムゾーンが変更",
+  "personal_bot.delegation_title": "サブタスクを委任",
+  "personal_bot.delegation_no_peer": "接続済みの相手がいないため委任できません",
+  "personal_bot.delegation_peers_failed": "相手一覧を読み込めませんでした",
+  "personal_bot.delegation_no_task": "このセッションには委任できるタスクがありません",
+  "personal_bot.delegation_target": "委任するタスク：{task}",
+  "personal_bot.delegation_message_hint": "相手に送る公開情報のみ。ローカルパスや私有資産は書かない",
+  "personal_bot.delegation_pick_peer": "相手を選択",
+  "personal_bot.delegation_send_to": "{peer} に送る",
+  "personal_bot.delegation_purpose": "個人ボットのサブタスク",
+  "personal_bot.delegation_message_required": "送る内容を入力してください",
+  "personal_bot.delegation_payload_rejected": "送信できない内容が含まれています（ローカルパスまたは私有資産）",
+  "personal_bot.delegation_peer_gone": "相手が登録されていません。送信されていません",
+  "personal_bot.delegation_failed": "委任に失敗しました",
+  "personal_bot.delegation_sent": "送信しました。相手の応答待ち"
 }
