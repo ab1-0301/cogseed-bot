@@ -49,6 +49,7 @@ import {
   uploadAttachment,
   _buildSeedTextForTest,
   _onTimerFireForTest,
+  reconcilePersonalBotRoutineRuns,
   _setMarkRanFailureForTest,
   type AutoTask,
   type Schedule,
@@ -1591,5 +1592,34 @@ describe('auto_tasks › 模板任务执行前复查（S5 / US3）', () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it('parks a routine dispatch it cannot prove, and never re-dispatches it', async () => {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const at = '2026-05-21T10:00:00.000Z';
+    await createTask(TEST_UID, {
+      id: 'at_ab000010',
+      content: 'personal bot routine needing reconciliation',
+      schedule: { type: 'one_time' as const, at },
+      personal_bot: { agentId: 'dev-progress', timezone: tz },
+    } as any);
+
+    // Simulate a process that reserved the trigger point but died before the
+    // dispatch receipt existed (no conversation reference to query).
+    const ledger = await import('../../../src/main/features/personal_bot_routine_runs');
+    await ledger.reserveRoutineRun(TEST_UID, {
+      routineId: 'at_ab000010', plannedAtUtc: at, source: 'normal_schedule',
+    });
+
+    const summary = await reconcilePersonalBotRoutineRuns(TEST_UID);
+    expect(summary).toMatchObject({ checked: 1, awaiting: 1, completed: 0 });
+    const [run] = await ledger.listRoutineRuns(TEST_UID, 'at_ab000010');
+    expect(run).toMatchObject({ status: 'awaiting_reconciliation' });
+
+    // The trigger point stays taken: firing the schedule later must not send.
+    const before = autoRuntime.send.mock.calls.length;
+    vi.setSystemTime(new Date(at));
+    await _onTimerFireForTest(TEST_UID, 'at_ab000010');
+    expect(autoRuntime.send.mock.calls.length).toBe(before);
   });
 });

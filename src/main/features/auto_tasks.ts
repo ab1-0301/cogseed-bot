@@ -2012,7 +2012,13 @@ export function startScheduler(): void {
         _resumeListenerAttached = true;
         powerMonitor.on('resume', () => {
           if (!hasActiveUser()) return;
-          _rescheduleAll(getActiveUserId()).catch((err) => log.warn(`resume reschedule failed: ${(err as Error).message}`));
+          const uid = getActiveUserId();
+          _rescheduleAll(uid).catch((err) => log.warn(`resume reschedule failed: ${(err as Error).message}`));
+          reconcilePersonalBotRoutineRuns(uid)
+            .then((result) => {
+              if (result.checked) log.info(`personal bot routines reconciled checked=${result.checked} awaiting=${result.awaiting}`);
+            })
+            .catch((err) => log.warn(`resume routine reconcile failed: ${(err as Error).message}`));
         });
       }
     } catch (_) { /* non-electron host (tests) — no power-monitor hook */ }
@@ -2020,11 +2026,56 @@ export function startScheduler(): void {
   if (!hasActiveUser()) return;
   const uid = getActiveUserId();
   _rescheduleAll(uid).catch((err) => log.warn(`bootstrap failed uid=${uid}: ${(err as Error).message}`));
+  reconcilePersonalBotRoutineRuns(uid)
+    .catch((err) => log.warn(`bootstrap routine reconcile failed: ${(err as Error).message}`));
 }
 
 /** Re-read task configs after sync writes directly into cloud/auto_tasks.
  *  CRUD paths schedule their own task, but the sync engine bypasses those
  *  hooks while materializing files from another device. */
+/**
+ * 唤醒/重启后核对个人 Bot 例程的派发记录（P1-B2）。
+ *
+ * 只核对有 personal_bot 配置的例程；记录里带会话引用的才查得到原任务，
+ * 没带的（派发前进程就没了）一律停在待核对——没有证据说它没发出去，就
+ * 不能重发。
+ */
+export async function reconcilePersonalBotRoutineRuns(
+  uid: string,
+): Promise<{ checked: number; awaiting: number; completed: number }> {
+  const totals = { checked: 0, awaiting: 0, completed: 0 };
+  let routineIds: string[] = [];
+  try {
+    const tasks = await listTasks(uid);
+    routineIds = tasks.filter((task) => !!task.personal_bot).map((task) => task.id);
+  } catch (error) {
+    log.warn(`personal bot routine scan failed: ${(error as Error).message}`);
+    return totals;
+  }
+  if (!routineIds.length) return totals;
+  const ledger = await import('./personal_bot_routine_runs');
+  const cogseedTasks = await import('./cogseed_backend/task-store');
+  for (const routineId of routineIds) {
+    try {
+      const result = await ledger.reconcileRoutineRuns(uid, {
+        routineId,
+        resolveRequest: async ({ conversationId }) => {
+          if (!conversationId) return { state: 'unknown' as const };
+          const tasks = await cogseedTasks.listCogSeedTasks(uid).catch(() => []);
+          const found = tasks.find((task) => task.conversationId === conversationId);
+          return found ? { state: 'found' as const, taskId: found.taskId } : { state: 'unknown' as const };
+        },
+      });
+      totals.checked += result.checked;
+      totals.awaiting += result.awaiting;
+      totals.completed += result.completed;
+    } catch (error) {
+      log.warn(`personal bot routine reconcile failed id=${routineId}: ${(error as Error).message}`);
+    }
+  }
+  return totals;
+}
+
 export async function rescheduleAllForActiveUser(): Promise<void> {
   if (!hasActiveUser()) return;
   await _rescheduleAll(getActiveUserId());
