@@ -185,6 +185,14 @@ export async function bindDelegation(
   });
 }
 
+/** 读一条委派（供工作台展示；没有绑定返回 null）。 */
+export async function readDelegationByParent(
+  userId: string,
+  parentTaskId: string,
+): Promise<PersonalBotDelegation | null> {
+  return readDelegation(userId, parentTaskId);
+}
+
 export type DelegationReceiptOutcome = 'delivered' | 'failed' | 'cancelled';
 
 export interface ApplyDelegationReceiptInput {

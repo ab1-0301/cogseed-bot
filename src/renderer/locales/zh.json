@@ -11976,5 +11976,11 @@
   "personal_bot.routine_background_ok": "已确认可后台触发",
   "personal_bot.missed_skip": "漏跑：跳过",
   "personal_bot.missed_run_once": "漏跑：补一次",
-  "personal_bot.missed_ask": "漏跑：先问我"
+  "personal_bot.missed_ask": "漏跑：先问我",
+  "personal_bot.delegation_label": "P3394 委派",
+  "personal_bot.delegation.pending": "等待对端回执",
+  "personal_bot.delegation.delivered": "对端已交付",
+  "personal_bot.delegation.failed": "对端失败",
+  "personal_bot.delegation.cancelled": "对端已取消",
+  "personal_bot.delegation.awaiting_reconciliation": "结果待核对"
 }

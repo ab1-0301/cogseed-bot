@@ -11976,5 +11976,11 @@
   "personal_bot.routine_background_ok": "Background dispatch confirmed",
   "personal_bot.missed_skip": "Missed: skip",
   "personal_bot.missed_run_once": "Missed: run once",
-  "personal_bot.missed_ask": "Missed: ask me"
+  "personal_bot.missed_ask": "Missed: ask me",
+  "personal_bot.delegation_label": "P3394 delegation",
+  "personal_bot.delegation.pending": "Waiting for the peer",
+  "personal_bot.delegation.delivered": "Delivered by the peer",
+  "personal_bot.delegation.failed": "Peer failed",
+  "personal_bot.delegation.cancelled": "Cancelled by the peer",
+  "personal_bot.delegation.awaiting_reconciliation": "Result unconfirmed"
 }

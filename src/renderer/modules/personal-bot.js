@@ -169,7 +169,8 @@ function personalBotEvidenceHtml(evidence, ctx) {
   const snapshots = Array.isArray(data.snapshots) ? data.snapshots : [];
   const publishes = Array.isArray(data.publishes) ? data.publishes : [];
   const assets = Array.isArray(data.assets) ? data.assets : [];
-  if (!pages.length && !snapshots.length && !publishes.length && !assets.length) {
+  const delegation = data.delegation;
+  if (!pages.length && !snapshots.length && !publishes.length && !assets.length && !delegation) {
     return _pbEsc(t('personal_bot.evidence_none'));
   }
   const rows = [];
@@ -207,6 +208,19 @@ function personalBotEvidenceHtml(evidence, ctx) {
         + uiStatusPill({ label: String(entry.status || ''), tone: entry.status === 'added' ? 'success' : entry.status === 'skipped' ? 'neutral' : 'critical' })
         + '</div>');
     }
+  }
+  if (delegation && delegation.peerId) {
+    const stateKey = `personal_bot.delegation.${delegation.state}`;
+    const stateLabel = t(stateKey);
+    rows.push('<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.delegation_label')) + '</div>');
+    rows.push('<div class="chat-side-workbench-meta"><span>' + _pbEsc(delegation.peerId) + '</span>'
+      + uiStatusPill({
+        label: stateLabel === stateKey ? String(delegation.state || '') : stateLabel,
+        tone: delegation.state === 'delivered' ? 'success'
+          : delegation.state === 'failed' ? 'critical'
+            : delegation.state === 'cancelled' ? 'neutral' : 'attention',
+      })
+      + '</div>');
   }
   if (assets.length) {
     const context = ctx || {};

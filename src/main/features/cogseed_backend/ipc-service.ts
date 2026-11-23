@@ -259,6 +259,8 @@ export interface CogSeedTaskEvidence {
   snapshots: Array<{ at: string; kind: 'screenshot' | 'snapshot'; path?: string; exists?: boolean }>;
   /** publish_outputs 的逐文件结果（added/skipped/failed/not_written/...）。 */
   publishes: Array<{ path: string; status: string; reason?: string }>;
+  /** 这条任务上的 P3394 委派（如果有）：对端、状态与协议任务号。 */
+  delegation?: { peerId: string; state: string; protocolTaskId: string };
   /** 这次任务真的带入过的认知资产（来自注入回执，含实际版本）。
    *  工作台据此提供「用于此 Bot 的同类任务」——用户确认的版本就是这次跑的版本。 */
   assets: Array<{ assetId: string; assetVersion: string; channel?: string }>;
@@ -1525,6 +1527,22 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
       }
       const { publicUrl } = await import('./browser-manager');
       const evidence: CogSeedTaskEvidence = { ...empty };
+      try {
+        const { readDelegationByParent } = await import('../personal_bot_delegation');
+        const delegation = await readDelegationByParent(userId, taskId);
+        if (delegation) {
+          evidence.delegation = {
+            peerId: delegation.peerId,
+            state: delegation.state,
+            protocolTaskId: delegation.protocolTaskId,
+          };
+        }
+      } catch (error) {
+        log.warn('task evidence could not read delegation', {
+          task: taskId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       try {
         const { listInjectionReceipts } = await import('../recall/injection-receipt');
         const receipts = await listInjectionReceipts(userId, taskId);

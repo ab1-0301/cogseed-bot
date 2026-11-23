@@ -9478,5 +9478,11 @@
   "personal_bot.routine_background_ok": "Execução em segundo plano confirmada",
   "personal_bot.missed_skip": "Perdida: ignorar",
   "personal_bot.missed_run_once": "Perdida: executar uma vez",
-  "personal_bot.missed_ask": "Perdida: perguntar"
+  "personal_bot.missed_ask": "Perdida: perguntar",
+  "personal_bot.delegation_label": "Delegação P3394",
+  "personal_bot.delegation.pending": "Aguardando o par",
+  "personal_bot.delegation.delivered": "Entregue pelo par",
+  "personal_bot.delegation.failed": "O par falhou",
+  "personal_bot.delegation.cancelled": "Cancelada pelo par",
+  "personal_bot.delegation.awaiting_reconciliation": "Resultado não confirmado"
 }

@@ -143,6 +143,12 @@ function loadModule(overrides: { created?: boolean; conversationId?: string; ope
       'personal_bot.missed_skip': '漏跑：跳过',
       'personal_bot.missed_run_once': '漏跑：补一次',
       'personal_bot.missed_ask': '漏跑：先问我',
+      'personal_bot.delegation_label': 'P3394 委派',
+      'personal_bot.delegation.pending': '等待对端回执',
+      'personal_bot.delegation.delivered': '对端已交付',
+      'personal_bot.delegation.failed': '对端失败',
+      'personal_bot.delegation.cancelled': '对端已取消',
+      'personal_bot.delegation.awaiting_reconciliation': '结果待核对',
     }[key] || key, vars),
     setView,
     uiToast: toast,
@@ -475,5 +481,33 @@ describe('personal bot workbench pane — routines', () => {
     });
     expect(html.indexOf('已确认的规则')).toBeLessThan(html.indexOf('这个 Bot 的例程'));
     expect(html.indexOf('这个 Bot 的例程')).toBeLessThan(html.indexOf('关窗口会退出'));
+  });
+});
+
+describe('personal bot workbench pane — delegation state', () => {
+  const ctx = loadModule();
+
+  it('shows the peer and a state that never overstates the outcome', () => {
+    const pending = ctx.api.personalBotEvidenceHtml({
+      data: { pages: [], snapshots: [], publishes: [], assets: [], delegation: { peerId: 'peer-abc', state: 'pending', protocolTaskId: 't1' } },
+    });
+    expect(pending).toContain('P3394 委派');
+    expect(pending).toContain('peer-abc');
+    expect(pending).toContain('等待对端回执');
+    expect(pending).toContain('ui-status-pill--attention');
+
+    const unconfirmed = ctx.api.personalBotEvidenceHtml({
+      data: { pages: [], snapshots: [], publishes: [], assets: [], delegation: { peerId: 'peer-abc', state: 'awaiting_reconciliation', protocolTaskId: 't1' } },
+    });
+    expect(unconfirmed).toContain('结果待核对');
+    // A timeout is never rendered as a success.
+    expect(unconfirmed).not.toContain('ui-status-pill--success');
+  });
+
+  it('renders nothing when the task has no delegation', () => {
+    const html = ctx.api.personalBotEvidenceHtml({
+      data: { pages: [], snapshots: [], publishes: [], assets: [] },
+    });
+    expect(html).not.toContain('P3394 委派');
   });
 });

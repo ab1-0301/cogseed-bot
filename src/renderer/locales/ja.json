@@ -9478,5 +9478,11 @@
   "personal_bot.routine_background_ok": "バックグラウンド実行を確認済み",
   "personal_bot.missed_skip": "未実行分：スキップ",
   "personal_bot.missed_run_once": "未実行分：1 回だけ実行",
-  "personal_bot.missed_ask": "未実行分：確認する"
+  "personal_bot.missed_ask": "未実行分：確認する",
+  "personal_bot.delegation_label": "P3394 委任",
+  "personal_bot.delegation.pending": "相手の応答待ち",
+  "personal_bot.delegation.delivered": "相手が納品済み",
+  "personal_bot.delegation.failed": "相手側で失敗",
+  "personal_bot.delegation.cancelled": "相手が取り消し",
+  "personal_bot.delegation.awaiting_reconciliation": "結果未確認"
 }
