@@ -32612,6 +32612,47 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
   line-height: 1.55;
 }
 .kb-qa-cog-status { color: #9a6a32 !important; }
+.kb-qa-conflict-card {
+  margin-top: 10px;
+  padding: 11px 12px;
+  border: 1px solid rgba(181, 112, 35, .24);
+  border-radius: 8px;
+  background: #fffaf0;
+}
+.kb-qa-conflict-card > strong { color: #87591e; font-size: 12px; }
+.kb-qa-conflict-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 9px 0 7px;
+}
+.kb-qa-conflict-grid > div {
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .72);
+  color: #655741;
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.kb-qa-conflict-card small { display: block; color: #8e6b39; font-size: 11px; line-height: 1.55; }
+.kb-qa-conflict-actions { margin-top: 8px; }
+.kb-qa-conflict-draft-result {
+  margin: 8px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .72);
+  color: #5f533f;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kb-qa-conflict-draft-result[hidden] { display: none; }
+@media (max-width: 720px) {
+  .kb-qa-conflict-grid { grid-template-columns: 1fr; }
+}
 
 /* 「生成脑图」主操作按钮：主题色填充，与引用区拉开间距 */
 .kb-qa-mm-action { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--kb-border, #E4EAE4); }

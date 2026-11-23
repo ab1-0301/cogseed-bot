@@ -5184,7 +5184,8 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
     if (!payload) return null;
     const hasDegradation = Object.values(payload.degradation || {}).some(Boolean);
     const hasVerification = payload.verification?.status && payload.verification.status !== 'pass';
-    if ((!Array.isArray(payload.sources) || !payload.sources.length) && !hasDegradation && !hasVerification) return null;
+    const hasConflicts = Array.isArray(payload.conflicts) && payload.conflicts.length > 0;
+    if ((!Array.isArray(payload.sources) || !payload.sources.length) && !hasConflicts && !hasDegradation && !hasVerification) return null;
     const sources = (Array.isArray(payload.sources) ? payload.sources : []).slice(0, 24).map((source) => ({
       source: String(source.source || ''),
       citation: String(source.citation || ''),
@@ -5205,6 +5206,21 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
       traceId: String(payload.traceId || ''),
       sources,
       counts: payload.counts || {},
+      conflicts: (Array.isArray(payload.conflicts) ? payload.conflicts : []).slice(0, 4).map((conflict) => ({
+        key: String(conflict.key || '').slice(0, 300),
+        state: conflict.state === 'confirmed' ? 'confirmed' : 'potential',
+        values: (Array.isArray(conflict.values) ? conflict.values : []).slice(0, 10).map(value => String(value).slice(0, 1_000)),
+        sources: (Array.isArray(conflict.sources) ? conflict.sources : []).slice(0, 10).map(source => ({
+          value: String(source.value || '').slice(0, 1_000),
+          match: String(source.match || '').slice(0, 200),
+          recordId: String(source.recordId || '').slice(0, 160),
+          moduleId: String(source.moduleId || '').slice(0, 160),
+          version: Number(source.version) || 1,
+          sourceKind: String(source.sourceKind || '').slice(0, 40),
+        })),
+        omittedSourceCount: Number(conflict.omittedSourceCount) || 0,
+        recommendation: conflict.recommendation === 'confirm_sources' ? 'confirm_sources' : 'review_sources',
+      })),
       verification: payload.verification || {},
       degradation: payload.degradation || {},
     };
@@ -5252,9 +5268,10 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
 
   function _qaCognitionCitationsElement(payload) {
     const rows = _qaCognitionCitationRows(payload);
+    const conflicts = Array.isArray(payload?.conflicts) ? payload.conflicts : [];
     const hasDegradation = Object.values(payload?.degradation || {}).some(Boolean);
     const hasVerification = payload?.verification?.status && payload.verification.status !== 'pass';
-    if (!rows.length && !hasDegradation && !hasVerification) return null;
+    if (!rows.length && !conflicts.length && !hasDegradation && !hasVerification) return null;
     const count = rows.length;
     const box = document.createElement('section');
     box.className = 'kb-qa-cog-citations';
@@ -5319,6 +5336,63 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
     });
     box.appendChild(toggle);
     box.appendChild(list);
+    for (const conflict of conflicts) {
+      const card = document.createElement('section');
+      card.className = 'kb-qa-conflict-card';
+      const title = document.createElement('strong');
+      title.textContent = conflict.state === 'confirmed'
+        ? _tr('kb.workbench.qa_conflict_confirmed', '发现已确认的本体冲突')
+        : _tr('kb.workbench.qa_conflict_potential', '发现潜在的本体冲突');
+      card.appendChild(title);
+      const grid = document.createElement('div');
+      grid.className = 'kb-qa-conflict-grid';
+      const left = document.createElement('div');
+      const right = document.createElement('div');
+      const sourceRows = Array.isArray(conflict.sources) ? conflict.sources : [];
+      const leftSource = sourceRows[0];
+      const rightSource = sourceRows.find((source) => source.value !== leftSource?.value) || sourceRows[1];
+      const sourceText = (source) => source
+        ? `${source.moduleId}/${source.recordId}@v${source.version}：${source.value}`
+        : String(conflict.values?.[0] || '—');
+      left.textContent = `${_tr('kb.workbench.qa_conflict_left', '左侧来源')} · ${sourceText(leftSource)}`;
+      right.textContent = `${_tr('kb.workbench.qa_conflict_right', '右侧来源')} · ${sourceText(rightSource)}`;
+      grid.appendChild(left);
+      grid.appendChild(right);
+      card.appendChild(grid);
+      const recommendation = document.createElement('small');
+      recommendation.textContent = conflict.recommendation === 'confirm_sources'
+        ? _tr('kb.workbench.qa_conflict_confirm', '建议：先补充来源并确认冲突是否真实存在。')
+        : _tr('kb.workbench.qa_conflict_review', '建议：先核对两侧来源与版本，再决定采用哪条规则。');
+      card.appendChild(recommendation);
+      const draftRow = document.createElement('div');
+      draftRow.className = 'kb-qa-conflict-actions';
+      const draft = _elementFromHtml(_uiButton({
+        label: _tr('kb.workbench.qa_conflict_generate', '生成冲突候选草稿'),
+        role: 'secondary',
+        size: 'sm',
+        className: 'kb-qa-conflict-draft',
+      }));
+      const draftResult = document.createElement('pre');
+      draftResult.className = 'kb-qa-conflict-draft-result';
+      draftResult.hidden = true;
+      draft.addEventListener('click', async () => {
+        if (!window.cogseed || typeof window.cogseed.invoke !== 'function') return;
+        try {
+          const result = await window.cogseed.invoke('kb.conflict.draftCandidate', { conflict });
+          if (!result?.ok || !result.draft) throw new Error('draft unavailable');
+          draftResult.textContent = `${result.draft.statement}\n${result.draft.evidenceRefs.join('\n')}`;
+          draftResult.hidden = false;
+          draft.disabled = true;
+          draft.classList.add('is-disabled');
+        } catch (_) {
+          if (typeof uiToast === 'function') uiToast(_tr('kb.workbench.qa_conflict_draft_failed', '候选草稿生成失败'), { variant: 'warning' });
+        }
+      });
+      draftRow.appendChild(draft);
+      card.appendChild(draftRow);
+      card.appendChild(draftResult);
+      box.appendChild(card);
+    }
     return box;
   }
 

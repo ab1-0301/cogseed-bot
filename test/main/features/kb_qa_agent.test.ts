@@ -10,6 +10,7 @@ vi.mock('../../../src/main/features/cognition/context/CognitionKBContextService'
     traceId: packet.traceId,
     sources: [],
     counts: { kb: 0, ontology: 0, kstar: 0, mathGraph: 0 },
+    conflicts: [],
     verification: {
       status: verification.status,
       candidateCitations: verification.candidateCitations || [],

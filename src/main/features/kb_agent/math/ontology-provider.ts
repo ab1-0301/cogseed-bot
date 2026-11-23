@@ -193,6 +193,26 @@ function conflictRelations(
   }));
 }
 
+function conflicts(
+  result: OntologyTaskQueryResult,
+): NonNullable<OntologyContextPacket['conflicts']> {
+  return result.conflicts.slice(0, 8).map(conflict => ({
+    key: conflict.key,
+    state: conflict.state,
+    values: conflict.values.slice(0, 10),
+    sources: conflict.sources.slice(0, 10).map(source => ({
+      value: bounded(source.value, 1_000) ?? '',
+      match: bounded(source.match, 200) ?? '',
+      recordId: source.recordId,
+      moduleId: source.moduleId,
+      version: source.version,
+      sourceKind: source.sourceKind,
+    })),
+    omittedSourceCount: conflict.omittedSourceCount,
+    recommendation: conflict.state === 'confirmed' ? 'review_sources' as const : 'confirm_sources' as const,
+  }));
+}
+
 export async function readMathOntology(
   input: ReadMathOntologyInput,
   deps: MathOntologyProviderDeps = {},
@@ -253,6 +273,8 @@ export async function readMathOntology(
         ...deriveRelations(records),
         ...conflictRelations(result),
       ].slice(0, 16),
+      conflicts: conflicts(result),
+      conflictsComplete: result.conflictsComplete,
       ...(records.length ? {} : { degradationReason: permissionFiltered ? 'permission_filtered' : 'ontology_empty' }),
     };
   } catch {

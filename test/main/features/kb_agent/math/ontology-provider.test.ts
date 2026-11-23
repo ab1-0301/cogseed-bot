@@ -163,6 +163,19 @@ describe('readMathOntology', () => {
       { fromRecordId: 'method-closed-extrema', relation: 'applies-to', toRecordId: 'concept-closed-extrema' },
       { fromRecordId: 'method-closed-extrema', relation: 'conflicts-with', toRecordId: 'legacy-rule' },
     ]));
+    expect(result.conflicts).toEqual([expect.objectContaining({
+      key: 'endpoint-policy',
+      state: 'confirmed',
+      values: ['必须比较端点', '无需比较端点'],
+      recommendation: 'review_sources',
+      sources: expect.arrayContaining([
+        expect.objectContaining({
+          recordId: 'method-closed-extrema',
+          moduleId: 'math',
+          version: 4,
+        }),
+      ]),
+    })]);
   });
 
   it('returns an explicit ontology degradation when the query fails', async () => {
