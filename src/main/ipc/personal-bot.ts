@@ -115,6 +115,15 @@ export const invokeHandlers: Record<string, Handler> = {
     routines: await personalBot.listPersonalBotRoutines(ctx.userId, payload.agentId),
   }),
 
+  // 补跑一次漏掉的触发点：仍走同一账本，重复点不会派发第二次。
+  'personal_bot.replay_routine': async (payload, ctx) => {
+    const routineId = typeof payload.routineId === 'string' ? payload.routineId.trim() : '';
+    const plannedAtUtc = typeof payload.plannedAtUtc === 'string' ? payload.plannedAtUtc.trim() : '';
+    if (!routineId) throw new Error('invalid routine id');
+    const { replayMissedRoutineRun } = await import('../features/auto_tasks');
+    return replayMissedRoutineRun(ctx.userId, routineId, plannedAtUtc);
+  },
+
   'personal_bot.binding': async (payload, ctx) => ({
     binding: await personalBot.getPersonalBotBinding(ctx.userId, String(payload.cid || '')),
   }),

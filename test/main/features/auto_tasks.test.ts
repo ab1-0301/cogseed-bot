@@ -50,6 +50,7 @@ import {
   _buildSeedTextForTest,
   _onTimerFireForTest,
   reconcilePersonalBotRoutineRuns,
+  replayMissedRoutineRun,
   _setMarkRanFailureForTest,
   type AutoTask,
   type Schedule,
@@ -1620,6 +1621,55 @@ describe('auto_tasks › 模板任务执行前复查（S5 / US3）', () => {
     const before = autoRuntime.send.mock.calls.length;
     vi.setSystemTime(new Date(at));
     await _onTimerFireForTest(TEST_UID, 'at_ab000010');
+    expect(autoRuntime.send.mock.calls.length).toBe(before);
+  });
+
+  it('replays one missed trigger point and refuses the second attempt', async () => {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const missed = '2026-05-18T10:00:00.000Z';
+    const created = await createTask(TEST_UID, {
+      id: 'at_ab000011',
+      content: 'personal bot weekly routine',
+      schedule: { type: 'weekly' as const, weekday: 1, hour: 10, minute: 0 },
+      personal_bot: { agentId: 'dev-progress', timezone: tz, missed_run_policy: 'run_once' },
+    } as any);
+    expect(created.ok).toBe(true);
+
+    const before = autoRuntime.send.mock.calls.length;
+    const first = await replayMissedRoutineRun(TEST_UID, 'at_ab000011', missed);
+    expect(first.ok).toBe(true);
+    expect(autoRuntime.send.mock.calls.length).toBe(before + 1);
+
+    const ledger = await import('../../../src/main/features/personal_bot_routine_runs');
+    expect(await ledger.readRoutineRun(TEST_UID, 'at_ab000011', missed))
+      .toMatchObject({ status: 'dispatched', source: 'manual_replay' });
+
+    const second = await replayMissedRoutineRun(TEST_UID, 'at_ab000011', missed);
+    expect(second).toMatchObject({ ok: false, error: 'already_dispatched' });
+    expect(autoRuntime.send.mock.calls.length).toBe(before + 1);
+  });
+
+  it('refuses a replay when the routine policy is skip or the routine is paused', async () => {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    await createTask(TEST_UID, {
+      id: 'at_ab000012',
+      content: 'personal bot skip policy',
+      schedule: { type: 'weekly' as const, weekday: 1, hour: 10, minute: 0 },
+      personal_bot: { agentId: 'dev-progress', timezone: tz, missed_run_policy: 'skip' },
+    } as any);
+    const before = autoRuntime.send.mock.calls.length;
+    expect(await replayMissedRoutineRun(TEST_UID, 'at_ab000012', '2026-05-18T10:00:00.000Z'))
+      .toMatchObject({ ok: false, error: 'missed_policy_skip' });
+
+    await createTask(TEST_UID, {
+      id: 'at_ab000013',
+      enabled: false,
+      content: 'personal bot paused',
+      schedule: { type: 'weekly' as const, weekday: 1, hour: 10, minute: 0 },
+      personal_bot: { agentId: 'dev-progress', timezone: tz, missed_run_policy: 'run_once' },
+    } as any);
+    expect(await replayMissedRoutineRun(TEST_UID, 'at_ab000013', '2026-05-18T10:00:00.000Z'))
+      .toMatchObject({ ok: false, error: 'disabled' });
     expect(autoRuntime.send.mock.calls.length).toBe(before);
   });
 });

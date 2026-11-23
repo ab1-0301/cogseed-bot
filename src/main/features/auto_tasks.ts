@@ -1843,7 +1843,7 @@ async function _personalBotGate(
   uid: string,
   task: AutoTask,
   plannedAt: Date,
-  source: 'normal_schedule' | 'manual_trial',
+  source: 'normal_schedule' | 'manual_trial' | 'manual_replay',
 ): Promise<{ allow: boolean; plannedAtUtc: string; reason?: string }> {
   if (!task.personal_bot) return { allow: true, plannedAtUtc: '' };
   const plannedAtUtc = plannedAt.toISOString();
@@ -2033,6 +2033,41 @@ export function startScheduler(): void {
 /** Re-read task configs after sync writes directly into cloud/auto_tasks.
  *  CRUD paths schedule their own task, but the sync engine bypasses those
  *  hooks while materializing files from another device. */
+/**
+ * 补跑一次漏掉的触发点（FR-13）。
+ *
+ * 只允许个人 Bot 例程、只允许策略不是「跳过」、只在绑定的这台设备上、且只
+ * 补一个**从未派发过**的计划时间点。占位仍走同一本账，所以补跑和到点派发
+ * 共享"同一触发点最多一次"的约束；重复点返回 `already_dispatched`。
+ */
+export async function replayMissedRoutineRun(
+  uid: string,
+  routineId: string,
+  plannedAtUtc: string,
+): Promise<TaskRunResult> {
+  if (!_isValidTaskId(routineId) || !plannedAtUtc || Number.isNaN(Date.parse(plannedAtUtc))) {
+    return { ok: false, error: 'invalid_id' };
+  }
+  const task = await _readOne(uid, routineId);
+  if (!task) return { ok: false, error: 'not_found' };
+  if (!task.personal_bot) return { ok: false, error: 'not_personal_bot_routine' };
+  if (!task.enabled) return { ok: false, error: 'disabled' };
+  if (task.device_id && task.device_id !== getCurrentDevice().id) return { ok: false, error: 'device_mismatch' };
+  const policy = task.personal_bot.missed_run_policy || 'skip';
+  if (policy === 'skip') return { ok: false, error: 'missed_policy_skip' };
+  const gate = await _personalBotGate(uid, task, new Date(plannedAtUtc), 'manual_replay');
+  if (!gate.allow) return { ok: false, error: gate.reason || 'reservation_failed' };
+  try {
+    const result = await _fireTask(uid, task);
+    await _personalBotRecordOutcome(uid, task.id, gate.plannedAtUtc, result);
+    return result;
+  } catch (err) {
+    log.warn(`routine replay failed id=${routineId}: ${(err as Error).message}`);
+    await _personalBotRecordOutcome(uid, task.id, gate.plannedAtUtc, { ok: false, error: 'run_failed' });
+    return { ok: false, error: 'run_failed' };
+  }
+}
+
 /**
  * 唤醒/重启后核对个人 Bot 例程的派发记录（P1-B2）。
  *
