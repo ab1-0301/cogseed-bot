@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { genId12, nowIso, safeId, writeJson } from '../../storage';
 import { appendCogSeedTaskEvent, readCogSeedTaskEvents } from './event-store';
 import { fileEditLock } from '../../util/locks';
+import { getOrCreateDeviceId } from '../../util/device_identity';
 import { parseMilestones } from './milestone-evidence';
 import {
   assertCogSeedRequestId,
@@ -242,6 +243,7 @@ function validateTask(userId: string, value: unknown, expectedTaskId?: string): 
   if (row.parentTaskId !== undefined && (typeof row.parentTaskId !== 'string' || !row.parentTaskId.startsWith('cogseed-task-'))) throw new Error('malformed CogSeed task');
   if (row.traceId !== undefined && (typeof row.traceId !== 'string' || !row.traceId.startsWith('cogseed-task-'))) throw new Error('malformed CogSeed task trace id');
   if (row.coordinationDepth !== undefined && (!Number.isInteger(row.coordinationDepth) || Number(row.coordinationDepth) < 1)) throw new Error('malformed CogSeed task');
+  if (row.deviceId !== undefined && (typeof row.deviceId !== 'string' || !safeId(row.deviceId))) throw new Error('malformed CogSeed task device');
   if (row.kstarTaskId !== undefined && (typeof row.kstarTaskId !== 'string' || !safeId(row.kstarTaskId))) throw new Error('malformed CogSeed task');
   if (row.kstarRequirementId !== undefined && (typeof row.kstarRequirementId !== 'string' || !safeId(row.kstarRequirementId))) throw new Error('malformed CogSeed task');
   if (row.kstarProjectionId !== undefined && (typeof row.kstarProjectionId !== 'string' || !safeId(row.kstarProjectionId))) throw new Error('malformed CogSeed task');
@@ -1095,6 +1097,7 @@ export async function createCogSeedTask(userId: string, input: CreateCogSeedTask
       ...(spaceId ? { spaceId } : {}),
       ...(worktreeName ? { worktreeName } : {}),
       ...(requestedConversationId ? { conversationId: requestedConversationId } : {}),
+      deviceId: getOrCreateDeviceId(userId),
       ...(requestedAgentId ? { agentId: requestedAgentId } : {}),
       ...(input.executionKind ? { executionKind: input.executionKind } : {}),
       ...(input.executionRoute ? { executionRoute: input.executionRoute } : {}),

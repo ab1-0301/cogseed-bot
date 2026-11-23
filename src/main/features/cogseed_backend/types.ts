@@ -109,6 +109,11 @@ export interface CogSeedTaskRecord {
   spaceId?: string;
   worktreeName?: string;
   conversationId?: string;
+  /** Machine identity that accepted the task (`util/device_identity.ts`). Written
+   * at acceptance so the workbench can say which device executed a task instead
+   * of guessing. Absent on records written before this field existed, and the
+   * projection reports those as unknown rather than substituting today's device. */
+  deviceId?: string;
   /** Decision 1B/2: the p3394 background job this task was promoted into. */
   backgroundJobId?: string;
   agentId?: string;

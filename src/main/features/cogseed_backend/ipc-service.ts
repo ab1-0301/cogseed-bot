@@ -5,7 +5,7 @@ import {
 } from './event-store';
 import { archiveCogSeedTask, markCogSeedTaskRecoverable, retryCogSeedTask, transitionCogSeedTask } from './lifecycle';
 import type { CogSeedRuntimeController, ResumeCogSeedTaskInput, StartCogSeedTaskInput } from './runtime-controller';
-import { assertCogSeedAgentId, assertCogSeedConnectorId, assertCogSeedKbSourceId, assertCogSeedRequestId, assertCogSeedSessionId, assertCogSeedTaskId, assertCogSeedUserId } from './paths';
+import { assertCogSeedAgentId, assertCogSeedConnectorId, assertCogSeedConversationId, assertCogSeedKbSourceId, assertCogSeedRequestId, assertCogSeedSessionId, assertCogSeedTaskId, assertCogSeedUserId } from './paths';
 import { listCogSeedConnectors } from './connector-store';
 import { cogseedConnectorManager } from './connector-manager';
 import { cogseedKbManager } from './cogseed-kb-store';
@@ -41,6 +41,7 @@ import {
 } from './agent-registry-projection';
 import { cogSeedRequestFingerprint } from './request-fingerprint';
 import { safeId } from '../../storage';
+import { getOrCreateDeviceId } from '../../util/device_identity';
 import { spaceWorkspaceDir } from '../../paths';
 
 // 检索/任务等后端 IPC 的统一日志（与既有模块同一套 createLogger）
@@ -243,6 +244,47 @@ export interface CogSeedRendererTaskSummary {
   sourceKind: 'cogseed' | 'agent' | 'local-cli' | 'p3394-gateway' | 'agent-conversation' | 'group-chat';
   skillVersionPinStatus?: 'pinned' | 'unpinned';
   actions: CogSeedRendererActionSet;
+}
+
+/** 会话级任务投影（个人 Bot 工作台，P0-A3）。
+ *
+ * 与 Run Center 读同一份任务记录，只按 `conversationId` 收窄，并补上执行设备
+ * 与已交付产物：设备取任务受理时写入的机器标识，缺失就报未知——绝不把"今天
+ * 这台机器"当成历史任务的执行设备。产物只认 host 校验过的 milestone 回执。 */
+export interface CogSeedConversationTaskOutput {
+  name: string;
+  /** Host-recorded version of the delivered file (a version token, not a count). */
+  version: string;
+  receiptRef: string;
+  realPath?: string;
+}
+
+export interface CogSeedConversationTaskView {
+  taskId: string;
+  status: CogSeedTaskStatus;
+  title: string;
+  titleKey: CogSeedRendererTitleKey;
+  createdAt: string;
+  updatedAt: string;
+  agentId?: string;
+  conversationId: string;
+  sessionId: string;
+  executionKind?: CogSeedTaskRecord['executionKind'];
+  sourceKind: CogSeedRendererTaskSummary['sourceKind'];
+  resumable: boolean;
+  resultDeliveryState: CogSeedRendererResultDeliveryState;
+  errorCode?: string;
+  /** 受理任务的机器标识；缺失表示旧记录未记录执行设备。 */
+  deviceId?: string;
+  /** true 仅当 `deviceId` 等于当前机器的标识；缺失时为 undefined。 */
+  deviceIsCurrent?: boolean;
+  outputs: CogSeedConversationTaskOutput[];
+  actions: CogSeedRendererActionSet;
+}
+
+export interface CogSeedRendererConversationTasksProjection {
+  conversationId: string;
+  tasks: CogSeedConversationTaskView[];
 }
 
 export interface CogSeedRendererActorSummary {
@@ -1421,6 +1463,11 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
       return this.boardProjection(userId);
     },
 
+    /** 个人 Bot 工作台：一条会话下的任务与已交付产物（P0-A3）。 */
+    async conversation(userId: string, payload: unknown): Promise<CogSeedRendererConversationTasksProjection> {
+      return this.conversationTaskProjection(userId, payload);
+    },
+
     async purgeArchived(userId: string) {
       assertCogSeedUserId(userId);
       return purgeArchivedTasks(userId);
@@ -1434,6 +1481,66 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
       // separate AI team screen has been opened.
       await reconcileAgentDirectory().catch(() => undefined);
       return listAgentRegistry(userId);
+    },
+
+    async conversationTaskProjection(
+      userId: string,
+      payload: unknown,
+    ): Promise<CogSeedRendererConversationTasksProjection> {
+      assertCogSeedUserId(userId);
+      const raw = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {};
+      const conversationId = typeof raw.conversationId === 'string' ? raw.conversationId.trim() : '';
+      assertCogSeedConversationId(conversationId);
+      const limit = Number.isFinite(Number(raw.limit)) ? Math.max(1, Math.min(100, Math.trunc(Number(raw.limit)))) : 20;
+      const tasks = (await visibleDashboardTasks(userId, await listTasks(userId)))
+        .filter((task) => task.conversationId === conversationId && !task.archivedAt)
+        .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
+        .slice(0, limit);
+      const conversationAgentCounts = await conversationAgentCountsForTasks(userId, tasks);
+      const currentDeviceId = getOrCreateDeviceId(userId);
+      return {
+        conversationId,
+        tasks: tasks.map((task) => {
+          const summary = taskSummary(task, false, conversationAgentCounts);
+          // Deliverables are the host-verified milestone receipts; a path the
+          // Runtime merely wrote is not a deliverable until publish_outputs
+          // accepted it.
+          const outputs: CogSeedConversationTaskOutput[] = [];
+          for (const milestone of task.milestones ?? []) {
+            for (const receipt of milestone.receipts ?? []) {
+              if (receipt.kind !== 'file') continue;
+              const name = receipt.realPath ? path.basename(receipt.realPath) : '';
+              if (!name) continue;
+              outputs.push({
+                name,
+                version: receipt.version,
+                receiptRef: receipt.evidenceId,
+                ...(receipt.realPath ? { realPath: receipt.realPath } : {}),
+              });
+            }
+          }
+          const deviceId = typeof task.deviceId === 'string' && safeId(task.deviceId) ? task.deviceId : undefined;
+          return {
+            taskId: summary.taskId,
+            status: summary.status,
+            title: summary.title,
+            titleKey: summary.titleKey,
+            createdAt: summary.createdAt,
+            updatedAt: summary.updatedAt,
+            ...(summary.agentId ? { agentId: summary.agentId } : {}),
+            conversationId,
+            sessionId: summary.sessionId,
+            ...(summary.executionKind ? { executionKind: summary.executionKind } : {}),
+            sourceKind: summary.sourceKind,
+            resumable: summary.resumable,
+            resultDeliveryState: summary.resultDeliveryState,
+            ...(summary.errorCode ? { errorCode: summary.errorCode } : {}),
+            ...(deviceId ? { deviceId, deviceIsCurrent: deviceId === currentDeviceId } : {}),
+            outputs,
+            actions: summary.actions,
+          };
+        }),
+      };
     },
 
     async boardProjection(userId: string): Promise<CogSeedRendererBoardProjection> {
