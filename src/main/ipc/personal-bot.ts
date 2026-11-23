@@ -1,5 +1,7 @@
 import * as personalBot from '../features/personal_bot';
 import * as personalBotRules from '../features/personal_bot_rules';
+import * as appConfig from '../features/config';
+import { backgroundRunAvailable, describeBackgroundCapability } from '../features/background_run';
 
 /**
  * 个人 Bot 工作台的 IPC 表（P0-A1）。
@@ -33,6 +35,21 @@ export const invokeHandlers: Record<string, Handler> = {
   'personal_bot.revoke_rule': async (payload, ctx) => ({
     revoked: await personalBotRules.revokePersonalBotRule(ctx.userId, payload.agentId, payload.ruleId),
   }),
+
+  // 后台驻留能力（B1）：只回答"关窗口后还会不会继续调度"，不改用户偏好。
+  'personal_bot.background': async () => {
+    const trayAvailable = backgroundRunAvailable();
+    const closeToTrayEnabled = appConfig.getCloseToTrayEnabled();
+    return {
+      trayAvailable,
+      closeToTrayEnabled,
+      ...describeBackgroundCapability({
+        platform: process.platform,
+        trayAvailable,
+        closeToTrayEnabled,
+      }),
+    };
+  },
 
   'personal_bot.binding': async (payload, ctx) => ({
     binding: await personalBot.getPersonalBotBinding(ctx.userId, String(payload.cid || '')),
