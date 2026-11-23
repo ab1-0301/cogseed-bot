@@ -107,7 +107,7 @@ function isSkillUsage(value: unknown): value is import('./types').KstarSkillUsag
       const row = raw as Record<string, unknown>;
       return typeof row.skillId === 'string' && row.skillId.length > 0
         && typeof row.version === 'string' && row.version.length > 0
-        && ['A.custom', 'A.platform', 'B'].includes(String(row.system))
+        && ['A.custom', 'A.platform', 'B', 'system', 'external'].includes(String(row.system))
         && typeof row.invokedTurns === 'number' && Number.isFinite(row.invokedTurns) && row.invokedTurns >= 0
         && typeof row.lastInvokedAt === 'string'
         && ['signal', 'session_path', 'pin_fallback'].includes(String(row.source));

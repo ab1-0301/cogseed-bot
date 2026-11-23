@@ -5,7 +5,10 @@
  * conversation/time window.
  */
 import { querySignals, type Signal } from '../expert_signals';
+import type { SkillSystem } from '../expert_signals/types';
 import type { KstarEpisodeRecord, KstarSkillUsage, KstarSkillUsageEntry } from './types';
+
+const SKILL_SYSTEMS: readonly SkillSystem[] = ['A.custom', 'A.platform', 'B', 'system', 'external'];
 
 export function aggregateTaskSkillUsage(
   signals: readonly Signal[],
@@ -17,7 +20,7 @@ export function aggregateTaskSkillUsage(
     const delta = signal.delta as Record<string, unknown> | undefined;
     const skillId = String(delta?.skill_id || '');
     if (!skillId) continue;
-    const system = ['A.custom', 'A.platform', 'B'].includes(String(delta?.system))
+    const system = SKILL_SYSTEMS.includes(String(delta?.system) as SkillSystem)
       ? String(delta?.system) as KstarSkillUsageEntry['system'] : 'A.custom';
     const version = String(delta?.skill_version || pins[skillId] || 'unversioned');
     const existing = rows.get(skillId);

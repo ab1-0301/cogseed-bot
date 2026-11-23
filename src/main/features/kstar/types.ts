@@ -1,6 +1,7 @@
 import type { AbilityAssetType } from '../recall/candidate-service';
 import type { CognitionSourceRef } from '../recall/source-service';
 import type { ActionDeltaDetail, ResultDeltaDetail } from '../recall/world-model-types';
+import type { SkillSystem } from '../expert_signals/types';
 
 export const KSTAR_SCHEMA_VERSION = 1;
 
@@ -140,7 +141,7 @@ export interface KstarSkillUsageEntry {
   skillId: string;
   version: string;
   revisionId?: string;
-  system: 'A.custom' | 'A.platform' | 'B';
+  system: SkillSystem;
   invokedTurns: number;
   lastInvokedAt: string;
   source: 'signal' | 'session_path' | 'pin_fallback';

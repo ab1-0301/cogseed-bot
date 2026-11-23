@@ -18,7 +18,7 @@
  */
 
 import type { AgentTool, HistoryResource, LLMProvider, ToolContext, ToolResult } from '#core-agent';
-import type { SkillInvokeTrigger } from '../../features/expert_signals/types';
+import type { SkillInvokeTrigger, SkillSystem } from '../../features/expert_signals/types';
 import type { SkillBodyReadEvidence } from '../../features/expert_signals';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -379,11 +379,11 @@ export interface BuildRunnerParams {
   /** Fires once per skill id rendered into the system-prompt skills index,
    *  with its source system. Called at runner build time (before the LLM
    *  sees the prompt). Bus collects per turn for `skill_advertised`. */
-  onSkillAdvertised?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B') => void;
-  /** Fires when `read_file` resolves to a SKILL.md path inside any of the
-   *  three skill roots, or a successful bash path invocation. Bus collects
+  onSkillAdvertised?: (skill_id: string, system: SkillSystem) => void;
+  /** Fires when `read_file` resolves to a SKILL.md path inside any skill
+   *  root, or a successful bash path invocation. Bus collects
    *  per turn for `skill_invoked`. */
-  onSkillInvoked?: (skill_id: string, system: 'A.custom' | 'A.platform' | 'B', trigger: SkillInvokeTrigger, evidence?: SkillBodyReadEvidence) => void;
+  onSkillInvoked?: (skill_id: string, system: SkillSystem, trigger: SkillInvokeTrigger, evidence?: SkillBodyReadEvidence) => void;
   /** Fires when the pi-ai onPayload hook injects a vendor native web search
    *  tool schema for this call. Used by client.ts to record a synthetic
    *  `progress/native_search/injected` event into the devtools archive.

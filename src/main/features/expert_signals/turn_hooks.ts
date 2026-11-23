@@ -95,8 +95,8 @@ export function createSkillTurnBuffer(): SkillTurnBuffer {
   const invoked = new Set<string>();
   const reads = new Map<string, Map<string, SkillBodyReadEvidence>>();
   // Compact (system, id) key — `::` is safe because neither component
-  // contains `::`: system labels are A.custom / A.platform / B; ids match
-  // kebab/snake or 12-hex per CLAUDE.md §6.
+  // contains `::`: system labels are A.custom / A.platform / B / system /
+  // external; ids match kebab/snake or 12-hex per CLAUDE.md §6.
   const enc = (sys: SkillSystem, id: string) => sys + '::' + id;
   const dec = (k: string): { system: SkillSystem; skill_id: string } => {
     const i = k.indexOf('::');
