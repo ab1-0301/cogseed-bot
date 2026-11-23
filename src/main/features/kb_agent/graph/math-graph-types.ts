@@ -118,6 +118,7 @@ export interface MathCandidateGraph {
     | 'no_seed_match'
     | 'permission_filtered'
     | 'graphrag_unavailable'
+    | 'graph_unavailable'
     | 'token_budget_exceeded';
   tokenEstimate: number;
 }

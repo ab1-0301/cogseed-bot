@@ -27,6 +27,36 @@ import {
 const askMaterialsMock = vi.mocked(askMaterials);
 const ontologyQueryMock = vi.mocked(runOntologyTaskQuery);
 const listAssetsMock = vi.mocked(listAbilityAssets);
+const retrieveGraphMock = vi.fn();
+
+const MATH_GRAPH = {
+  graphId: 'math-graph:u1:math-calculus',
+  userId: 'u1',
+  domain: 'math-calculus',
+  status: 'candidate',
+  nodes: [{
+    nodeId: 'node-critical',
+    userId: 'u1',
+    domain: 'math-calculus',
+    name: '驻点',
+    normalizedName: '驻点',
+    aliases: [],
+    nodeType: 'concept',
+    confidence: 0.9,
+    status: 'candidate',
+    source: 'manual',
+    sourceChunkIds: ['calculus/ch3.pdf#chunk 34'],
+    evidenceRefs: ['lightrag:calculus/ch3.pdf#chunk 34'],
+    createdAt: '2026-11-23T00:00:00Z',
+    updatedAt: '2026-11-23T00:00:00Z',
+  }],
+  edges: [],
+  evidence: [],
+  traversal: [],
+  citations: ['mathgraph:node:node-critical'],
+  degradationReason: undefined,
+  tokenEstimate: 24,
+};
 
 const KB_HIT = {
   source: 'library' as const,
@@ -102,6 +132,7 @@ beforeEach(() => {
     readRefs: [],
   } as any);
   listAssetsMock.mockResolvedValue([asset()]);
+  retrieveGraphMock.mockResolvedValue(MATH_GRAPH);
 });
 
 describe('CognitionKBContextService', () => {
@@ -118,6 +149,8 @@ describe('CognitionKBContextService', () => {
     expect(packet.ontology.records).toHaveLength(0);
     expect(packet.ontology.degradationReason).toBe('disabled_by_mode');
     expect(packet.kstar.degradationReason).toBe('disabled_by_mode');
+    expect(packet.schemaVersion).toBe(2);
+    expect(packet.mathGraph).toBeUndefined();
     expect(ontologyQueryMock).not.toHaveBeenCalled();
     expect(listAssetsMock).not.toHaveBeenCalled();
   });
@@ -128,7 +161,7 @@ describe('CognitionKBContextService', () => {
       query: '闭区间最值',
       mode: 'kb_agent',
       spaceId: 'space1',
-    });
+    }, { retrieveMathGraph: retrieveGraphMock });
     expect(packet.ontology.records).toHaveLength(1);
     expect(packet.ontology.records[0]).toMatchObject({
       recordId: 'rule-1',
@@ -144,7 +177,11 @@ describe('CognitionKBContextService', () => {
     });
     expect(packet.citations.ontology).toContain('[[ontology:math/rule-1@2]]');
     expect(packet.citations.kstar).toContain('kstar:asset-endpoint@3');
+    expect(packet.schemaVersion).toBe(2);
+    expect(packet.mathGraph?.nodes.map(node => node.name)).toContain('驻点');
+    expect(packet.citations.mathGraph).toContain('mathgraph:node:node-critical');
     expect(formatCognitionContextPrompt(packet)).toContain('[[ontology:math/rule-1@2]]');
+    expect(formatCognitionContextPrompt(packet)).toContain('Math knowledge graph');
   });
 
   it('marks inferred KSTAR assets as candidates and reports an empty source', async () => {
@@ -155,7 +192,7 @@ describe('CognitionKBContextService', () => {
       userId: 'u1',
       query: '导数 学习方法',
       mode: 'kb_agent',
-    });
+    }, { retrieveMathGraph: retrieveGraphMock });
     expect(packet.kstar.applicableAssets[0]?.status).toBe('candidate');
     expect(formatCognitionContextPrompt(packet)).toContain('KSTAR/candidate');
   });
@@ -181,14 +218,20 @@ describe('CognitionKBContextService', () => {
       readRefs: [],
     } as any);
     listAssetsMock.mockResolvedValue([]);
+    retrieveGraphMock.mockResolvedValue({
+      graphId: 'empty', userId: 'u1', domain: 'math-calculus', status: 'empty',
+      nodes: [], edges: [], evidence: [], traversal: [], citations: [],
+      degradationReason: 'graph_empty', tokenEstimate: 0,
+    });
     const packet = await buildCognitionKBContext({
       userId: 'u1',
       query: 'x',
       mode: 'kb_agent',
-    });
+    }, { retrieveMathGraph: retrieveGraphMock });
     expect(packet.degradation).toMatchObject({
       ontology: 'permission_filtered',
       kstar: 'kstar_empty',
+      mathGraph: 'graph_empty',
     });
   });
 
@@ -198,16 +241,17 @@ describe('CognitionKBContextService', () => {
       query: '闭区间最值',
       mode: 'kb_agent',
       spaceId: 'space1',
-    });
+    }, { retrieveMathGraph: retrieveGraphMock });
     const bad = verifyCognitionAnswer(
-      '结论 [ontology:math/missing@9] 和 a.pdf#chunk 999。',
+      '结论 [ontology:math/missing@9]、a.pdf#chunk 999 和 mathgraph:node:missing。',
       packet,
     );
     expect(bad.status).toBe('strip-citations');
     expect(bad.hallucinatedCitations).toContain('a.pdf#chunk 999');
     expect(bad.hallucinatedCitations).toContain('ontology:math/missing@9');
+    expect(bad.hallucinatedCitations).toContain('mathgraph:node:missing');
     const good = verifyCognitionAnswer(
-      '结论 [ontology:math/rule-1@2] 和 calculus/ch3.pdf#chunk 34。',
+      '结论 [ontology:math/rule-1@2]、calculus/ch3.pdf#chunk 34 和 mathgraph:node:node-critical。',
       packet,
     );
     expect(good.status).toBe('pass');
