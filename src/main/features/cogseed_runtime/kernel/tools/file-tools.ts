@@ -196,13 +196,14 @@ async function runReadFile(input: { path: string; charStart?: number; charEnd?: 
       charStart: typeof input.charStart === 'number' ? input.charStart : undefined,
       charEnd: typeof input.charEnd === 'number' ? input.charEnd : undefined,
     });
-    const cacheKey = ctx.readReuse && slice.meta.kind === 'text'
-      && typeof slice.sourceHash === 'string' && /^sha256:[a-f0-9]{64}$/.test(slice.sourceHash) ? {
+    const textHash = slice.meta.kind === 'text' && typeof slice.sourceHash === 'string'
+      && /^sha256:[a-f0-9]{64}$/.test(slice.sourceHash) ? slice.sourceHash : undefined;
+    const cacheKey = ctx.readReuse && textHash ? {
       userId: ctx.userId,
       scopeHash: ctx.runtimeSessionId,
       tool: 'read_file',
       path: abs,
-      version: slice.sourceHash,
+      version: textHash,
       range: `line-range-v1:${slice.range.charStart}:${slice.range.charEnd}`,
     } : null;
     const cachedLines = input.freshness !== 'verify' && cacheKey
@@ -213,8 +214,9 @@ async function runReadFile(input: { path: string; charStart?: number; charEnd?: 
     if (cacheKey && cachedLines === undefined) ctx.readReuse?.store(cacheKey, lines);
     const totalChars = slice.meta.totalChars ?? slice.content.length;
     const endLine = slice.startLine + Math.max(0, slice.content.split(/\r?\n/).length - 1);
+    const verifiedHash = input.freshness === 'verify' && textHash ? ` file_hash="${textHash}"` : '';
     const content = [
-      `<runtime-file path="${escapeAttr(abs)}" kind="${escapeAttr(slice.meta.kind)}" total_chars="${totalChars}" covered="${slice.range.charStart}-${slice.range.charEnd}" lines="${slice.startLine}-${endLine}" eof="${slice.range.charEnd === totalChars}" complete="${slice.range.charStart === 0 && slice.range.charEnd === totalChars}"${slice.range.charEnd < totalChars ? ` next_char="${slice.range.charEnd}"` : ''} freshness="${input.freshness === 'verify' ? 'verified' : 'snapshot_allowed'}">`,
+      `<runtime-file path="${escapeAttr(abs)}" kind="${escapeAttr(slice.meta.kind)}" total_chars="${totalChars}" covered="${slice.range.charStart}-${slice.range.charEnd}" lines="${slice.startLine}-${endLine}" eof="${slice.range.charEnd === totalChars}" complete="${slice.range.charStart === 0 && slice.range.charEnd === totalChars}"${slice.range.charEnd < totalChars ? ` next_char="${slice.range.charEnd}"` : ''} freshness="${input.freshness === 'verify' ? 'verified' : 'snapshot_allowed'}"${verifiedHash}>`,
       lines,
       `</runtime-file>`,
     ].join('\n');

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -91,6 +92,16 @@ it('verify bypasses lookup and cannot contaminate a later ordinary wrapper', asy
   expect(ordinary).toContain('freshness="snapshot_allowed"');
   expect(ordinary).not.toContain('freshness="verified"');
   expect(cache.stats().hits).toBe(before.hits + 1);
+});
+
+it('returns the whole-file hash from the verified read snapshot', async () => {
+  const hash = (body: string) => 'sha256:' + createHash('sha256').update(body).digest('hex');
+  fs.writeFileSync(target, 'one\nunchanged');
+  const verified = { freshness: 'verify', charStart: 4 };
+  expect(await read(verified)).toContain('file_hash="' + hash('one\nunchanged') + '"');
+  fs.writeFileSync(target, 'two\nunchanged');
+  expect(await read(verified)).toContain('file_hash="' + hash('two\nunchanged') + '"');
+  expect(await read()).not.toContain('file_hash=');
 });
 
 it('keys equivalent clamped ranges together and versions the entire observed source', async () => {
