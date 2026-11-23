@@ -1417,6 +1417,54 @@ export async function listCognitionSkillsForUser(userId: string): Promise<SkillL
   }));
 }
 
+/** 全来源技能能力索引：使用链路给模型判断「读不读」的清单，只含名称与描述，不含正文。
+ *  覆盖自建/平台/随包/外部/工作区与系统自带能力；Agent 私有技能归特定 Agent，
+ *  不在技能库公共索引内。认知技能额外标 cognitionOwned，供知识侧区分归属。 */
+export interface SkillCapabilityIndexEntry {
+  id: string;
+  name: string;
+  description_zh: string;
+  description_en: string;
+  source: 'custom' | 'platform' | 'builtin' | 'external' | 'workspace' | 'system';
+  enabled: boolean;
+  cognitionOwned?: boolean;
+}
+
+export async function listSkillCapabilityIndexForUser(userId: string): Promise<SkillCapabilityIndexEntry[]> {
+  if (!safeId(userId)) return [];
+  const catalog = await listSkillCatalogForUser(userId);
+  const entries = new Map<string, SkillCapabilityIndexEntry>();
+  for (const skill of catalog) {
+    const source: SkillCapabilityIndexEntry['source'] = skill.category === 'external' ? 'external'
+      : skill.category === 'workspace' ? 'workspace'
+      : skill.source === 'marketplace' ? (skill.bundled ? 'builtin' : 'platform')
+      : 'custom';
+    entries.set(skill.id, {
+      id: skill.id,
+      name: skill.name,
+      description_zh: skill.description_zh,
+      description_en: skill.description_en,
+      source,
+      enabled: skill.enabled,
+      ...(skill.cognitionOwned ? { cognitionOwned: true } : {}),
+    });
+  }
+  const core = await import('#core-agent');
+  const systemLoader = new core.SkillLoader({ dirs: [userSystemSkillsDir(userId)] });
+  for (const spec of systemLoader.list()) {
+    if (entries.has(spec.id)) continue;
+    entries.set(spec.id, {
+      id: spec.id,
+      name: spec.name || spec.id,
+      description_zh: spec.description_zh || '',
+      description_en: spec.description_en || '',
+      source: 'system',
+      enabled: true,
+    });
+  }
+  return [...entries.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
 /** Dev-only: the agent-private (`ownerAgent`) skills hidden from `listSkills`.
  *  P-r3-41（2026-10-01 拍板）：配套的渲染层合并函数与其 `skills.listPrivate`
  *  调用已按「死代码里的死通道」删除——通道从未注册、渲染守卫恒真使调用

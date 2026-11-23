@@ -8,11 +8,18 @@ const at = '2026-11-12T08:00:00.000Z';
 let root: string;
 let previous: string | undefined;
 
+const capabilityIndexMock = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
+vi.mock('../../../../src/main/features/skills', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../src/main/features/skills')>()),
+  listSkillCapabilityIndexForUser: capabilityIndexMock,
+}));
+
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-cognition-status-'));
   previous = process.env.COGSEED_WORKSPACE_ROOT;
   process.env.COGSEED_WORKSPACE_ROOT = root;
   vi.resetModules();
+  capabilityIndexMock.mockReset().mockResolvedValue([]);
 });
 afterEach(() => {
   if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
@@ -63,6 +70,26 @@ describe('read_cognition_status', () => {
     expect(result.sections.inbox).toBeUndefined();
     expect(result.sections.kstar).toBeUndefined();
     expect(result.sections.nightly).toBeUndefined();
+  });
+
+  it('assets.skills 是全来源能力索引：只给名称与描述，认知技能标 cognition', async () => {
+    capabilityIndexMock.mockResolvedValueOnce([
+      { id: 'a1b2c3d4e5f6', name: '平台技能', description_zh: '平台能力', description_en: '', source: 'platform', enabled: true },
+      { id: 'claude:foo', name: '[Claude] foo', description_zh: '外部技能', description_en: '', source: 'external', enabled: true },
+      { id: 'cog-writer', name: '认知写作', description_zh: '写作方法', description_en: '', source: 'custom', enabled: true, cognitionOwned: true },
+      { id: 'expense-workbench', name: '报销工作台', description_zh: '系统协议', description_en: '', source: 'system', enabled: true },
+    ]);
+    const tool = await buildTool();
+    const result = JSON.parse((await tool.execute({ sections: ['assets'] })).content);
+    expect(result.sections.assets.skills).toEqual({
+      total: 4,
+      items: [
+        { id: 'a1b2c3d4e5f6', name: '平台技能', source: 'platform', enabled: true, description: '平台能力' },
+        { id: 'claude:foo', name: '[Claude] foo', source: 'external', enabled: true, description: '外部技能' },
+        { id: 'cog-writer', name: '认知写作', source: 'custom', enabled: true, description: '写作方法', cognition: true },
+        { id: 'expense-workbench', name: '报销工作台', source: 'system', enabled: true, description: '系统协议' },
+      ],
+    });
   });
 
 
