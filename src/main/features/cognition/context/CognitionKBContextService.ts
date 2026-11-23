@@ -444,6 +444,7 @@ export interface CognitionCitationsPayload {
   traceId: string;
   sources: CognitionCitationView[];
   counts: Record<CognitionCitationSource, number>;
+  conflicts: NonNullable<UnifiedCognitionContextPacket['ontology']['conflicts']>;
   verification: Pick<CognitionAnswerVerification, 'status' | 'candidateCitations' | 'issues'>;
   degradation: UnifiedCognitionContextPacket['degradation'];
 }
@@ -662,6 +663,7 @@ export function buildCognitionCitations(
     traceId: packet.traceId,
     sources,
     counts,
+    conflicts: packet.ontology.conflicts ?? [],
     verification: {
       status: verification.status,
       candidateCitations: verification.candidateCitations,

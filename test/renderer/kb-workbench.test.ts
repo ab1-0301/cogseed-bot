@@ -2578,6 +2578,17 @@ describe('KB answer cognition citations', () => {
         { source: 'mathGraph', citation: 'mathgraph:node:n1', title: '驻点', statement: '候选节点', status: 'needs_review', kind: 'concept', targetId: 'n1' },
       ],
       counts: { kb: 1, ontology: 1, kstar: 1, mathGraph: 1 },
+      conflicts: [{
+        key: 'endpoint-policy',
+        state: 'confirmed',
+        values: ['必须比较端点', '无需比较端点'],
+        sources: [
+          { value: '必须比较端点', match: 'matched', recordId: 'method-a', moduleId: 'math', version: 4, sourceKind: 'user' },
+          { value: '无需比较端点', match: 'matched', recordId: 'rule-b', moduleId: 'math', version: 1, sourceKind: 'user' },
+        ],
+        omittedSourceCount: 0,
+        recommendation: 'review_sources',
+      }],
       verification: { status: 'rewrite', candidateCitations: ['kstar:asset-endpoint@1'], issues: ['candidate_citation_not_disclosed'] },
       degradation: { mathGraph: 'graph_empty' },
     });
@@ -2596,10 +2607,18 @@ describe('KB answer cognition citations', () => {
     const compact = windowMock.__kbAnswerUtils.compactCognitionCitations({
       sources: rows,
       counts: { kb: 1, ontology: 1, kstar: 1, mathGraph: 1 },
+      conflicts: [{
+        key: 'endpoint-policy',
+        state: 'confirmed',
+        values: ['必须比较端点', '无需比较端点'],
+        sources: [],
+        recommendation: 'review_sources',
+      }],
       verification: { status: 'rewrite', candidateCitations: [], issues: [] },
       degradation: { mathGraph: 'graph_empty' },
     });
     expect(compact.sources).toHaveLength(4);
+    expect(compact.conflicts[0]).toMatchObject({ key: 'endpoint-policy', state: 'confirmed' });
     expect(compact.sources[0].statement.length).toBeLessThanOrEqual(500);
     expect(windowMock.__kbAnswerUtils.compactCognitionCitations({
       sources: [],
@@ -2607,8 +2626,13 @@ describe('KB answer cognition citations', () => {
       degradation: { kb: 'no_material' },
     })).toMatchObject({
       sources: [],
+      conflicts: [],
       verification: { status: 'no-answer' },
       degradation: { kb: 'no_material' },
     });
+
+    const sourceText = fs.readFileSync(path.join(__dirname, '../../src/renderer/modules/kb-workbench.js'), 'utf8');
+    expect(sourceText).toContain("window.cogseed.invoke('kb.conflict.draftCandidate'");
+    expect(sourceText).toContain("card.className = 'kb-qa-conflict-card'");
   });
 });

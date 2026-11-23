@@ -7184,6 +7184,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   ...meetingHandlers,
 
   // P3394 TaskContinuationSnapshot and ContextReuseReceipt handlers for
+  'kb.conflict.draftCandidate': async ({ conflict } = {}, _ctx) => {
+    const { buildMathConflictCandidateDraft } = await import('../features/kb_agent/math/conflict-candidate');
+    return { ok: true, draft: buildMathConflictCandidateDraft(conflict) };
+  },
 };
 
 // ── Stream handlers ──────────────────────────────────────────────────────

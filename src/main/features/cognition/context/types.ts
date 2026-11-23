@@ -87,6 +87,22 @@ export interface OntologyContextPacket {
     relation: 'depends-on' | 'prerequisite' | 'applies-to' | 'conflicts-with';
     toRecordId: string;
   }>;
+  conflicts?: Array<{
+    key: string;
+    state: 'potential' | 'confirmed';
+    values: string[];
+    sources: Array<{
+      value: string;
+      match: string;
+      recordId: string;
+      moduleId: string;
+      version: number;
+      sourceKind: string;
+    }>;
+    omittedSourceCount: number;
+    recommendation: 'review_sources' | 'confirm_sources';
+  }>;
+  conflictsComplete?: boolean;
   degradationReason?:
     | 'ontology_empty'
     | 'permission_filtered'

@@ -388,6 +388,7 @@ describe('CognitionKBContextService', () => {
         status: 'candidate',
       }),
     ]));
+    expect(citations.conflicts).toEqual([]);
   });
 
   it('requires candidate experience to be disclosed and supports math eval oracles', async () => {
