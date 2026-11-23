@@ -177,6 +177,7 @@ import { annotateChannelConversations } from '../features/messaging/channel-anno
 import { invokeHandlers as personalContextHandlers } from './personal-context';
 import { invokeHandlers as touchpointHandlers } from './touchpoints';
 import { invokeHandlers as desktopWorkbenchHandlers } from './desktop-workbench';
+import { invokeHandlers as personalBotHandlers } from './personal-bot';
 import { invokeHandlers as hubAccountHandlers } from './hub-account';
 import { invokeHandlers as a2aReceptionHandlers } from './a2a-reception';
 import { invokeHandlers as contributionHandlers } from './contribution';
@@ -7150,6 +7151,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   ...personalContextHandlers,
   ...touchpointHandlers,
   ...desktopWorkbenchHandlers,
+
+  // 个人 Bot 本地工作台（P0-A1）：会话归属、Bot 列举与会话历史。任务、事件
+  // 和产物仍走 cogseed_backend 的同一套记录；所有权与工作区由主进程校验。
+  ...personalBotHandlers,
 
   // In-app update reminders. Machine-local state; the server contract is
   // GET {COGSEED_API_BASE_URL}/updates/latest with withCommonHeaders().

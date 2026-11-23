@@ -11910,5 +11910,8 @@
   "cognition.nightly_outside_candidates": "本轮还有 {n} 条建议未列在明细中，可在审批页查看。",
   "cognition.nightly_reason_stock_retired": "独立本体改写提案已停用",
   "cognition.skill_candidate_requires_confirmation": "SKILL 正文需要你亲自确认，夜间不会自动写入。",
-  "cognition.activity_draft_review_hint": "批准此改动会同时确认对应的任务复盘。"
+  "cognition.activity_draft_review_hint": "批准此改动会同时确认对应的任务复盘。",
+  "personal_bot.enter": "进入个人工作台",
+  "personal_bot.enter_tooltip": "打开这个 Bot 的最近会话",
+  "personal_bot.open_failed": "打开个人工作台失败"
 }

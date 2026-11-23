@@ -1,0 +1,136 @@
+import { describe, expect, it, beforeEach, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as vm from 'node:vm';
+
+const MODULE_SRC = path.resolve(__dirname, '../../src/renderer/modules/personal-bot.js');
+
+/**
+ * The entry point is a shared `uiButton` rendered into the existing detail
+ * action row. These tests pin the two things that can silently break: who gets
+ * the entry (business rule mirrored from the main process) and what clicking it
+ * does (one IPC call, then the conversation the main process resolved).
+ */
+
+type FakeNode = {
+  html: string;
+  removed: boolean;
+  disabled: boolean;
+};
+
+function makeDom() {
+  const sideEffects: Array<{ kind: string; html: string }> = [];
+  const host = {
+    nodes: [] as FakeNode[],
+    insertAdjacentHTML(position: string, html: string) {
+      sideEffects.push({ kind: `${position}@host`, html });
+      this.nodes.push({ html, removed: false, disabled: false });
+    },
+    querySelector(selector: string) {
+      if (selector !== '[data-personal-bot-enter]') return null;
+      const live = this.nodes.find((node) => !node.removed && node.html.includes('data-personal-bot-enter'));
+      if (!live) return null;
+      return { remove: () => { live.removed = true; } };
+    },
+  };
+  const useBtn = {
+    disabled: false,
+    parentNode: host,
+    insertAdjacentHTML(position: string, html: string) {
+      sideEffects.push({ kind: `${position}@use`, html });
+      host.nodes.push({ html, removed: false, disabled: false });
+    },
+  };
+  const docHandlers: Record<string, Array<(event: any) => void>> = {};
+  return {
+    host,
+    useBtn,
+    sideEffects,
+    docHandlers,
+    document: {
+      getElementById: (id: string) => (id === 'agents-detail-actions' ? host : id === 'agent-use-btn' ? useBtn : null),
+      addEventListener: (type: string, fn: (event: any) => void) => { (docHandlers[type] ||= []).push(fn); },
+    },
+  };
+}
+
+function loadModule(overrides: { eligible?: boolean } = {}) {
+  const dom = makeDom();
+  const open = vi.fn(async () => ({ ok: true, conversation_id: 'conv-1' }));
+  const setView = vi.fn();
+  const toast = vi.fn();
+  const sandbox: any = {
+    document: dom.document,
+    console,
+    uiButton: (opts: any) => `<button class="${opts.className}" data-personal-bot-enter title="${opts.attrs.title}">${opts.label}</button>`,
+    t: (key: string) => ({ 'personal_bot.enter': '进入个人工作台', 'personal_bot.enter_tooltip': '打开这个 Bot 的最近会话', 'personal_bot.open_failed': '打开个人工作台失败' }[key] || key),
+    setView,
+    uiToast: toast,
+    window: { cogseed: { invoke: open }, addEventListener: vi.fn() },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(MODULE_SRC, 'utf8'), sandbox);
+  void overrides;
+  return { ...dom, api: sandbox, open, setView, toast };
+}
+
+function fireClick(ctx: ReturnType<typeof loadModule>, target: any) {
+  for (const fn of ctx.docHandlers.click || []) {
+    fn({ target: { closest: () => target }, preventDefault() {} });
+  }
+}
+
+const baseAgent = {
+  agent_id: 'dev-progress',
+  name: '研发进度 Bot',
+  source: 'custom',
+  runtime: { kind: 'in_process' },
+  enabled: true,
+};
+
+describe('personal bot entry — eligibility', () => {
+  it('accepts only self-built native Bots', () => {
+    const ctx = loadModule();
+    expect(ctx.api.personalBotEligible(baseAgent)).toBe(true);
+    expect(ctx.api.personalBotEligible({ ...baseAgent, runtime: undefined })).toBe(true);
+    expect(ctx.api.personalBotEligible({ ...baseAgent, source: 'marketplace' })).toBe(false);
+    expect(ctx.api.personalBotEligible({ ...baseAgent, runtime: { kind: 'p3394-gateway' } })).toBe(false);
+    expect(ctx.api.personalBotEligible({ ...baseAgent, runtime: { kind: 'cli' } })).toBe(false);
+    expect(ctx.api.personalBotEligible(null)).toBe(false);
+    expect(ctx.api.personalBotEligible({ name: 'no id', source: 'custom' })).toBe(false);
+  });
+
+  it('renders a shared uiButton before the existing use action, without duplicates', () => {
+    const ctx = loadModule();
+    expect(ctx.api.renderPersonalBotEntry(baseAgent)).toBe(true);
+    expect(ctx.sideEffects).toHaveLength(1);
+    expect(ctx.sideEffects[0].kind).toBe('beforebegin@use');
+    expect(ctx.sideEffects[0].html).toContain('data-personal-bot-enter');
+    expect(ctx.sideEffects[0].html).toContain('进入个人工作台');
+
+    // i18n-change re-renders: one live entry, never two.
+    expect(ctx.api.renderPersonalBotEntry(baseAgent)).toBe(true);
+    expect(ctx.host.nodes.filter((node) => !node.removed)).toHaveLength(1);
+  });
+
+  it('removes the entry when the Agent is not eligible', () => {
+    const ctx = loadModule();
+    ctx.api.renderPersonalBotEntry(baseAgent);
+    expect(ctx.api.renderPersonalBotEntry({ ...baseAgent, source: 'marketplace' })).toBe(false);
+    expect(ctx.host.nodes.every((node) => node.removed)).toBe(true);
+  });
+});
+
+describe('personal bot entry — click', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('opens the latest conversation and switches to it', async () => {
+    const ctx = loadModule();
+    ctx.api.renderPersonalBotEntry(baseAgent);
+    const trigger = { disabled: false };
+    fireClick(ctx, trigger);
+    expect(ctx.open).toHaveBeenCalledWith('personal_bot.open', { agentId: 'dev-progress', mode: 'latest' });
+    await vi.waitFor(() => expect(ctx.setView).toHaveBeenCalledWith('conversation', 'conv-1'));
+  });
+});

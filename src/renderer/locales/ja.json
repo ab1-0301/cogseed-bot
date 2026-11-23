@@ -9412,5 +9412,8 @@
   "cognition.nightly_outside_candidates": "今回の提案 {n} 件は明細に表示されていません。承認ページで確認できます。",
   "cognition.nightly_reason_stock_retired": "独立オントロジーの言い換え提案は停止しました",
   "cognition.skill_candidate_requires_confirmation": "SKILL 本文はあなたの確認が必要です。夜間に自動書き込みされることはありません。",
-  "cognition.activity_draft_review_hint": "この変更を承認すると、対応するタスクレビューも確認済みになります。"
+  "cognition.activity_draft_review_hint": "この変更を承認すると、対応するタスクレビューも確認済みになります。",
+  "personal_bot.enter": "個人ワークベンチを開く",
+  "personal_bot.enter_tooltip": "このボットの最新セッションを開きます",
+  "personal_bot.open_failed": "個人ワークベンチを開けませんでした"
 }

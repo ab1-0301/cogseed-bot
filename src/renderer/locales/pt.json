@@ -9412,5 +9412,8 @@
   "cognition.nightly_outside_candidates": "{n} sugestões desta execução não estão listadas abaixo; revise-as na página de aprovação.",
   "cognition.nightly_reason_stock_retired": "Propostas de reescrita de ontologia independente foram desativadas",
   "cognition.skill_candidate_requires_confirmation": "O corpo da SKILL exige a sua confirmação; ele nunca é gravado automaticamente à noite.",
-  "cognition.activity_draft_review_hint": "Aprovar esta mudança também confirma a revisão da tarefa correspondente."
+  "cognition.activity_draft_review_hint": "Aprovar esta mudança também confirma a revisão da tarefa correspondente.",
+  "personal_bot.enter": "Abrir painel do Bot",
+  "personal_bot.enter_tooltip": "Abrir a sessão mais recente deste Bot",
+  "personal_bot.open_failed": "Não foi possível abrir o painel do Bot"
 }

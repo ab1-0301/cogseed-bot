@@ -140,6 +140,15 @@ export interface Conversation {
    *  such conversations under a collapsible per-channel sidebar section.
    *  Absent → ordinary in-app conversation. */
   channel_platform?: string;
+  /** Personal Bot ownership. Set once when the conversation is opened from the
+   *  personal Bot workbench (`features/personal_bot.ts`). Only conversations
+   *  carrying this field belong to that Bot's workbench: an ordinary
+   *  conversation that merely starts with the same agent never acquires the
+   *  attribution, and the participant snapshot is not a substitute for it.
+   *  Stores the stable Agent ID, so renaming the Bot keeps the binding. The
+   *  value is never cleared once bound — "this conversation belongs to that
+   *  Bot" is what lets the workbench find its history again. */
+  personal_bot_agent_id?: string;
   /** Optional sidebar pin timestamp. Pinned conversations sort to the top of
    *  whichever sidebar list currently contains them (project or unprojected). */
   pinned_at?: string;
@@ -361,6 +370,9 @@ function _normaliseConversation(raw: any, fallbackCid = ''): Conversation | null
   if (typeof raw.space_id === 'string' && raw.space_id) out.space_id = raw.space_id;
   if (typeof raw.origin_auto_task_id === 'string' && raw.origin_auto_task_id) out.origin_auto_task_id = raw.origin_auto_task_id;
   if (typeof raw.channel_platform === 'string' && raw.channel_platform) out.channel_platform = raw.channel_platform;
+  if (typeof raw.personal_bot_agent_id === 'string' && safeId(raw.personal_bot_agent_id)) {
+    out.personal_bot_agent_id = raw.personal_bot_agent_id;
+  }
   if (typeof raw.pinned_at === 'string' && raw.pinned_at) out.pinned_at = raw.pinned_at;
   if (typeof raw.pin_state_updated_at === 'string' && raw.pin_state_updated_at) out.pin_state_updated_at = raw.pin_state_updated_at;
   if (raw.title_manually_set === true) out.title_manually_set = true;
@@ -2561,6 +2573,10 @@ export interface CreateConversationOptions {
    *  `features/messaging/bindings.ts` when a channel conversation is
    *  created. Renderer groups channel conversations per platform. */
   channelPlatform?: string;
+  /** Personal Bot ownership (`features/personal_bot.ts`). Persists
+   *  `personal_bot_agent_id`; the caller validates that the agent is the
+   *  current user's own enabled native Agent before passing it. */
+  personalBotAgentId?: string;
   /** True if this conversation was imported from another agent (Claude Code,
    *  Codex, etc.) during onboarding. Used to identify imported sessions for
    *  special handling. */
@@ -2580,7 +2596,7 @@ function normaliseConversationTitle(raw: unknown): string {
 
 export async function createConversation(userId: string, {
   kind = 'normal', agentId = '', skillId = '', title = '', projectId = '', spaceId = '', conversationId = '', originAutoTaskId = '',
-  channelPlatform = '', imported = false, needs_welcome = false, reviveDeleted = false,
+  channelPlatform = '', personalBotAgentId = '', imported = false, needs_welcome = false, reviveDeleted = false,
   reviveDeletedA2AForPeer = '',
 }: CreateConversationOptions = {}): Promise<Conversation> {
   const explicitCid = conversationId && safeId(conversationId) ? conversationId : '';
@@ -2619,6 +2635,7 @@ export async function createConversation(userId: string, {
           ...(spaceId ? { space_id: spaceId } : {}),
           ...(originAutoTaskId ? { origin_auto_task_id: originAutoTaskId } : {}),
           ...(channelPlatform ? { channel_platform: channelPlatform } : {}),
+          ...(personalBotAgentId ? { personal_bot_agent_id: personalBotAgentId } : {}),
           ...(imported ? { imported: true } : {}),
           ...(needs_welcome ? { needs_welcome: true } : {}),
           updated_at: now,
@@ -2654,6 +2671,7 @@ export async function createConversation(userId: string, {
       ...(spaceId ? { space_id: spaceId } : {}),
       ...(originAutoTaskId ? { origin_auto_task_id: originAutoTaskId } : {}),
       ...(channelPlatform ? { channel_platform: channelPlatform } : {}),
+      ...(personalBotAgentId ? { personal_bot_agent_id: personalBotAgentId } : {}),
       ...(imported ? { imported: true } : {}),
       ...(needs_welcome ? { needs_welcome: true } : {}),
       created_at: now,
@@ -2695,6 +2713,69 @@ export async function createConversation(userId: string, {
     { reviveDeleted: reviveDeleted || !!reviveDeletedA2AForPeer },
     create,
   );
+}
+
+// ── Personal Bot binding (see features/personal_bot.ts) ──────────────────
+
+/** Serialize find-or-create per (user, Bot) so two concurrent "open the latest
+ *  conversation" actions cannot mint two default conversations. The
+ *  conversation write queue is deliberately not held here: `createConversation`
+ *  enters it itself and that queue is not reentrant. */
+const _personalBotOpenTails = new Map<string, Promise<void>>();
+
+async function _withPersonalBotOpen<T>(
+  userId: string,
+  agentId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const key = `${userId}:${agentId}`;
+  const run = (_personalBotOpenTails.get(key) || Promise.resolve()).then(fn);
+  const tail = run.then(() => undefined, () => undefined);
+  _personalBotOpenTails.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    if (_personalBotOpenTails.get(key) === tail) _personalBotOpenTails.delete(key);
+  }
+}
+
+/** Every conversation bound to one personal Bot, newest activity first.
+ *  `updated_at` ties fall back to the conversation id so the "latest" pick is
+ *  stable across reads and restarts. Ordinary conversations that merely share
+ *  the Agent are excluded: attribution is the binding field, never the
+ *  participant snapshot. */
+export async function listPersonalBotConversations(
+  userId: string,
+  agentId: string,
+  limit = 50,
+): Promise<Conversation[]> {
+  if (!safeId(agentId)) return [];
+  const rows = (await listConversations(userId, { persistBackfill: false }))
+    .filter((c) => !isDeletedConversation(c) && c.personal_bot_agent_id === agentId);
+  rows.sort((a, b) => {
+    const delta = _lastActionMs(b) - _lastActionMs(a);
+    if (delta) return delta;
+    return a.conversation_id < b.conversation_id ? -1 : (a.conversation_id > b.conversation_id ? 1 : 0);
+  });
+  return limit > 0 ? rows.slice(0, limit) : rows;
+}
+
+/** Open a personal Bot's most recent conversation, creating the first one when
+ *  none exists yet. Serialized per Bot so a double click yields one default
+ *  conversation. Opening never enqueues a model request. */
+export async function ensurePersonalBotConversation(
+  userId: string,
+  agentId: string,
+): Promise<{ conversation: Conversation; created: boolean }> {
+  return _withPersonalBotOpen(userId, agentId, async () => {
+    const [latest] = await listPersonalBotConversations(userId, agentId, 1);
+    if (latest) return { conversation: latest, created: false };
+    const conversation = await createConversation(userId, {
+      agentId,
+      personalBotAgentId: agentId,
+    });
+    return { conversation, created: true };
+  });
 }
 
 export async function updateConversation(

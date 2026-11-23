@@ -1330,11 +1330,28 @@ export async function send(
   } catch (err) {
     return { ok: false, error: (err as Error).message };
   }
-  let userRoute: ValidatedUserRoute | null = null;
+  // 个人 Bot 会话：收件人由会话绑定决定，不接受另一路结构化路由。首轮必须
+  // 保持"隐含楼层"，才能沿既有链路进入原生 Runtime（否则首轮落到 Group Chat
+  // 执行器，之后每轮都被所有者原则留在那里）。绑定与楼层由主进程校验。
+  let personalBotRoute: { agentId: string } | null = null;
   try {
-    userRoute = await _validateUserRoute(userId, cid, input.recipient_agent_id, input.recipient_origin);
+    personalBotRoute = await (await import('../personal_bot')).resolvePersonalBotSendRoute(userId, cid);
   } catch (err) {
-    return { ok: false, error: (err as Error).message || 'invalid recipient route' };
+    return { ok: false, error: (err as Error).message || 'personal bot route unavailable' };
+  }
+  if (personalBotRoute) {
+    const requested = typeof input.recipient_agent_id === 'string' ? input.recipient_agent_id.trim() : '';
+    if (requested && requested !== personalBotRoute.agentId) {
+      return { ok: false, error: 'personal bot conversation recipient mismatch' };
+    }
+  }
+  let userRoute: ValidatedUserRoute | null = null;
+  if (!personalBotRoute) {
+    try {
+      userRoute = await _validateUserRoute(userId, cid, input.recipient_agent_id, input.recipient_origin);
+    } catch (err) {
+      return { ok: false, error: (err as Error).message || 'invalid recipient route' };
+    }
   }
   // Execution selection is renderer-advisory until member identity and
   // server-owned source capabilities have both been classified below.
@@ -1353,13 +1370,18 @@ export async function send(
       preserveCommander: true,
     });
     if (mentionIds.length && userRoute) throw new Error('mention route conflicts with recipient route');
+    if (personalBotRoute && mentionIds.some((id) => id !== personalBotRoute!.agentId && id !== COMMANDER_ID)) {
+      throw new Error('personal bot conversation cannot address another agent');
+    }
     if ((!userRoute || userRoute.agentId === COMMANDER_ID) && !memberIds.length
       && mentionIds.every(id => id === COMMANDER_ID)
       && !attachments?.length && !references?.length && !use_selections?.length
       && !model_text && !p3394_envelope && !recall_projection_card && !kstar_review_card) {
       conversationSpaceMove = parseConversationSpaceMove(text);
     }
-    if (!conversationSpaceMove && !userRoute && !memberIds.length && !mentionIds.length) {
+    // 个人 Bot 会话不解析隐含楼层收件人：那会附加 forceTo，使首轮失去
+    // "隐含楼层"语义而改走 Group Chat 执行器。楼层已在主进程写好。
+    if (!personalBotRoute && !conversationSpaceMove && !userRoute && !memberIds.length && !mentionIds.length) {
       const activeRecipient = (await readState(userId, cid)).active_recipient || '';
       if (safeId(activeRecipient) && activeRecipient !== USER_ID) {
         const validated = await _validateAgentIdList(

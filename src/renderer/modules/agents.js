@@ -2663,6 +2663,10 @@ function _renderAgentDetail(agent, editing) {
   }
   if (!isMock && !isCommander) _renderAgentEnabledButton({ id: agent.agent_id, enabled: agent.enabled !== false });
 
+  // 个人 Bot 本地工作台入口（P0-A1）：只对自建原生 Agent 显示，由主进程再校验。
+  // 共享 `uiButton` 渲染进既有动作区，不新增原始控件（registry `S4-PV-001`）。
+  if (typeof renderPersonalBotEntry === 'function') renderPersonalBotEntry(isMock ? null : agent);
+
   _renderAgentOutputFormatSection(agent, editing);
 
   _toggleAgentFieldEditable(editing && !isCommander);

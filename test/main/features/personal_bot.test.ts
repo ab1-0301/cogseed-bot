@@ -1,0 +1,340 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { drainMainRuntimeForTest } from '../../helpers/drain-main-runtime';
+
+vi.mock('../../../src/main/logger', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+}));
+
+vi.mock('../../../src/main/model/client', () => ({
+  async *streamChatWithModel() {
+    yield { type: 'final', text: '' };
+    yield { type: 'done' };
+  },
+  async chatWithModel() { return { ok: true, text: '', error: '', aborted: false }; },
+}));
+
+// The Agent registry is the only external fact this module trusts. These
+// stubs reproduce its admission answers (enabled / self-built / native
+// runtime) without loading agent disk state or the runtime.
+type StubAgent = {
+  agent_id: string;
+  name: string;
+  description_zh: string;
+  description_en: string;
+  source: 'custom' | 'marketplace';
+  enabled: boolean;
+  runtime?: { kind: 'in_process' | 'cli' | 'p3394-gateway' };
+};
+let stubAgents: StubAgent[] = [];
+let stubDispatchable = true;
+
+vi.mock('../../../src/main/features/agents', () => ({
+  async getAgentForChatDispatch(_userId: string, agentId: string) {
+    const agent = stubAgents.find((item) => item.agent_id === agentId);
+    if (!agent || !stubDispatchable || agent.enabled === false) return null;
+    return agent;
+  },
+  async listAgentsForUser() { return stubAgents; },
+  isCliAgent: (agent: StubAgent | null | undefined) => agent?.runtime?.kind === 'p3394-gateway',
+  isP3394GatewayAgent: (agent: StubAgent | null | undefined) => agent?.runtime?.kind === 'p3394-gateway',
+}));
+
+let tmpDir: string;
+let prevWs: string | undefined;
+const TEST_UID = 'u1';
+
+function bot(over: Partial<StubAgent> = {}): StubAgent {
+  return {
+    agent_id: 'dev-progress',
+    name: '研发进度 Bot',
+    description_zh: '整理合入与验收结果',
+    description_en: 'Release progress bot',
+    source: 'custom',
+    enabled: true,
+    ...over,
+  };
+}
+
+beforeEach(async () => {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-personal-bot-'));
+  prevWs = process.env.COGSEED_WORKSPACE_ROOT;
+  process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
+  stubAgents = [bot()];
+  stubDispatchable = true;
+  vi.resetModules();
+  const users = await import('../../../src/main/features/users');
+  users.activateUser(TEST_UID);
+});
+
+afterEach(async () => {
+  await drainMainRuntimeForTest();
+  process.env.COGSEED_WORKSPACE_ROOT = prevWs;
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+async function loadPersonalBot() {
+  return import('../../../src/main/features/personal_bot');
+}
+
+async function loadChats() {
+  return import('../../../src/main/features/chats');
+}
+
+describe('personal bot: opening a conversation', () => {
+  it('creates exactly one default conversation when two opens race', async () => {
+    const personalBot = await loadPersonalBot();
+    const [first, second] = await Promise.all([
+      personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress', mode: 'latest' }),
+      personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress', mode: 'latest' }),
+    ]);
+    expect(first.conversation_id).toBe(second.conversation_id);
+    expect([first.created, second.created].filter(Boolean)).toHaveLength(1);
+
+    const sessions = await personalBot.listPersonalBotSessions(TEST_UID, 'dev-progress');
+    expect(sessions).toHaveLength(1);
+  });
+
+  it('reuses the most recently active conversation on reopen', async () => {
+    const personalBot = await loadPersonalBot();
+    const chats = await loadChats();
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    const other = await chats.createConversation(TEST_UID, {
+      agentId: 'dev-progress',
+      personalBotAgentId: 'dev-progress',
+    });
+    // `updateConversationAtomic` stamps `updated_at` from the clock, so move
+    // the clock instead of hand-writing a timestamp the store would overwrite.
+    const realNow = Date.now;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 60_000);
+    try {
+      await chats.updateConversation(TEST_UID, other.conversation_id, { title: '第二批材料' });
+    } finally {
+      clock.mockRestore();
+    }
+
+    const reopened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    expect(reopened.conversation_id).toBe(other.conversation_id);
+    expect(reopened.conversation_id).not.toBe(opened.conversation_id);
+    expect(reopened.created).toBe(false);
+  });
+
+  it('breaks an updated_at tie by conversation id so the pick stays stable', async () => {
+    const personalBot = await loadPersonalBot();
+    const chats = await loadChats();
+    const a = await chats.createConversation(TEST_UID, { agentId: 'dev-progress', personalBotAgentId: 'dev-progress' });
+    const b = await chats.createConversation(TEST_UID, { agentId: 'dev-progress', personalBotAgentId: 'dev-progress' });
+    // Both records were stamped in the same instant; the smaller id must win
+    // every time, so repeated opens cannot flip between two conversations.
+    const stamp = '2026-11-23T00:00:00.000Z';
+    vi.spyOn(Date, 'now').mockReturnValue(new Date(stamp).getTime());
+    try {
+      const sessions = await personalBot.listPersonalBotSessions(TEST_UID, 'dev-progress');
+      expect(sessions).toHaveLength(2);
+      const expected = [a.conversation_id, b.conversation_id].sort()[0];
+      const first = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+      const second = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+      expect(first.conversation_id).toBe(expected);
+      expect(second.conversation_id).toBe(expected);
+    } finally {
+      vi.mocked(Date.now).mockRestore?.();
+    }
+  });
+
+  it('always mints a new conversation for an explicit new session', async () => {
+    const personalBot = await loadPersonalBot();
+    const latest = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress', mode: 'latest' });
+    const fresh = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress', mode: 'new' });
+    expect(fresh.conversation_id).not.toBe(latest.conversation_id);
+    expect(fresh.created).toBe(true);
+
+    const sessions = await personalBot.listPersonalBotSessions(TEST_UID, 'dev-progress');
+    expect(sessions.map((s) => s.conversation_id)).toEqual(
+      expect.arrayContaining([latest.conversation_id, fresh.conversation_id]),
+    );
+  });
+
+  it('opening writes no message and makes no model request', async () => {
+    const personalBot = await loadPersonalBot();
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    const chats = await loadChats();
+    const messages = await chats.getMessages(TEST_UID, opened.conversation_id);
+    expect(messages).toHaveLength(0);
+  });
+
+  it('keeps the binding across a Bot rename and restart', async () => {
+    const personalBot = await loadPersonalBot();
+    const first = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+
+    stubAgents = [bot({ name: '发版审计 Bot' })];
+    vi.resetModules();
+    const users = await import('../../../src/main/features/users');
+    users.activateUser(TEST_UID);
+    const reloaded = await loadPersonalBot();
+
+    const again = await reloaded.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    expect(again.conversation_id).toBe(first.conversation_id);
+    expect(again.bot.name).toBe('发版审计 Bot');
+  });
+
+  it('still opens history for a Bot that was disabled again', async () => {
+    const personalBot = await loadPersonalBot();
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    stubAgents = [bot({ enabled: false })];
+    stubDispatchable = false;
+    const reopened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    expect(reopened.conversation_id).toBe(opened.conversation_id);
+    expect(reopened.bot.enabled).toBe(false);
+  });
+});
+
+describe('personal bot: attribution and isolation', () => {
+  it('ignores ordinary conversations that merely share the Agent', async () => {
+    const personalBot = await loadPersonalBot();
+    const chats = await loadChats();
+    await chats.createConversation(TEST_UID, { agentId: 'dev-progress', title: '普通会话' });
+
+    const sessions = await personalBot.listPersonalBotSessions(TEST_UID, 'dev-progress');
+    expect(sessions).toHaveLength(0);
+
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    expect(opened.created).toBe(true);
+    expect((await personalBot.listPersonalBotSessions(TEST_UID, 'dev-progress'))).toHaveLength(1);
+  });
+
+  it('keeps two Bots on separate histories', async () => {
+    stubAgents = [bot(), bot({ agent_id: 'qa-bot', name: '质量 Bot' })];
+    const personalBot = await loadPersonalBot();
+    const a = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    const b = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'qa-bot' });
+    expect(a.conversation_id).not.toBe(b.conversation_id);
+
+    expect((await personalBot.listPersonalBotSessions(TEST_UID, 'dev-progress')).map((s) => s.conversation_id))
+      .toEqual([a.conversation_id]);
+    expect((await personalBot.listPersonalBotSessions(TEST_UID, 'qa-bot')).map((s) => s.conversation_id))
+      .toEqual([b.conversation_id]);
+  });
+
+  it('drops deleted conversations from the latest pick', async () => {
+    const personalBot = await loadPersonalBot();
+    const chats = await loadChats();
+    const old = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    await chats.deleteConversation(TEST_UID, old.conversation_id);
+
+    const reopened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    expect(reopened.conversation_id).not.toBe(old.conversation_id);
+    expect(reopened.created).toBe(true);
+  });
+});
+
+describe('personal bot: agent admission', () => {
+  it('rejects marketplace agents', async () => {
+    stubAgents = [bot({ source: 'marketplace' })];
+    const personalBot = await loadPersonalBot();
+    await expect(personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' }))
+      .rejects.toMatchObject({ code: 'agent_not_self_built' });
+  });
+
+  it('rejects external gateway runtimes', async () => {
+    stubAgents = [bot({ runtime: { kind: 'p3394-gateway' } })];
+    const personalBot = await loadPersonalBot();
+    await expect(personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' }))
+      .rejects.toMatchObject({ code: 'agent_not_native_runtime' });
+  });
+
+  it('rejects an unknown agent and an unsupported mode', async () => {
+    const personalBot = await loadPersonalBot();
+    await expect(personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'nope' }))
+      .rejects.toMatchObject({ code: 'agent_not_found' });
+    await expect(personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress', mode: 'sometimes' }))
+      .rejects.toMatchObject({ code: 'invalid_mode' });
+    await expect(personalBot.openPersonalBotConversation(TEST_UID, { agentId: '../etc' }))
+      .rejects.toMatchObject({ code: 'invalid_agent_id' });
+  });
+
+  it('lists only self-built native Bots, enabled first', async () => {
+    stubAgents = [
+      bot({ agent_id: 'b-off', name: 'B', enabled: false }),
+      bot({ agent_id: 'a-on', name: 'A' }),
+      bot({ agent_id: 'market', name: 'Market', source: 'marketplace' }),
+      bot({ agent_id: 'cli', name: 'Cli', runtime: { kind: 'cli' } }),
+    ];
+    const personalBot = await loadPersonalBot();
+    const bots = await personalBot.listPersonalBotBots(TEST_UID);
+    expect(bots.map((item) => item.agent_id)).toEqual(['a-on', 'b-off']);
+  });
+});
+
+describe('personal bot: send routing', () => {
+  it('hands the conversation floor to the Bot when opened', async () => {
+    const personalBot = await loadPersonalBot();
+    const { readState } = await import('../../../src/main/features/group_chat/state');
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    expect((await readState(TEST_UID, opened.conversation_id)).active_recipient).toBe('dev-progress');
+  });
+
+  it('resolves the bound Bot and repairs a floor that drifted away', async () => {
+    const personalBot = await loadPersonalBot();
+    const { readState, setActiveRecipient } = await import('../../../src/main/features/group_chat/state');
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+
+    await setActiveRecipient(TEST_UID, opened.conversation_id, 'someone-else');
+    const route = await personalBot.resolvePersonalBotSendRoute(TEST_UID, opened.conversation_id);
+    expect(route).toEqual({ agentId: 'dev-progress' });
+    expect((await readState(TEST_UID, opened.conversation_id)).active_recipient).toBe('dev-progress');
+  });
+
+  it('returns no route for ordinary conversations', async () => {
+    const chats = await loadChats();
+    const personalBot = await loadPersonalBot();
+    const plain = await chats.createConversation(TEST_UID, { agentId: 'dev-progress' });
+    expect(await personalBot.resolvePersonalBotSendRoute(TEST_UID, plain.conversation_id)).toBeNull();
+  });
+});
+
+describe('personal bot: conversation record persistence', () => {
+  it('keeps the binding across a cold read of the persisted index', async () => {
+    const personalBot = await loadPersonalBot();
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+
+    // Simulate a fresh process: nothing cached, everything re-read from disk.
+    vi.resetModules();
+    const users = await import('../../../src/main/features/users');
+    users.activateUser(TEST_UID);
+    const chats = await loadChats();
+    const conversation = await chats.getConversation(TEST_UID, opened.conversation_id);
+    expect(conversation?.personal_bot_agent_id).toBe('dev-progress');
+  });
+
+  it('survives a whole-root index rewrite caused by unrelated activity', async () => {
+    const personalBot = await loadPersonalBot();
+    const chats = await loadChats();
+    const bound = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    const sibling = await chats.createConversation(TEST_UID, {
+      agentId: 'dev-progress',
+      personalBotAgentId: 'dev-progress',
+    });
+
+    // Every root commit rewrites all rows from the normalised read path, so a
+    // single message-activity bump used to be enough to erase the attribution.
+    await chats.bumpConversationActivity(TEST_UID, sibling.conversation_id, new Date().toISOString());
+    await chats.renameConversation(TEST_UID, bound.conversation_id, '第二批材料');
+
+    const index = JSON.parse(fs.readFileSync(
+      path.join(tmpDir, TEST_UID, 'cloud', 'chats', '_index.json'),
+      'utf8',
+    )) as Array<Record<string, unknown>>;
+    expect(index.find((row) => row.conversation_id === bound.conversation_id)?.personal_bot_agent_id)
+      .toBe('dev-progress');
+    expect(index.find((row) => row.conversation_id === sibling.conversation_id)?.personal_bot_agent_id)
+      .toBe('dev-progress');
+  });
+
+  it('does not bind ordinary conversations', async () => {
+    const chats = await loadChats();
+    const plain = await chats.createConversation(TEST_UID, { agentId: 'dev-progress' });
+    expect(plain.personal_bot_agent_id).toBeUndefined();
+  });
+});
