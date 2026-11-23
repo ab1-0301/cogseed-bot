@@ -1,6 +1,7 @@
 import * as personalBot from '../features/personal_bot';
 import * as personalBotRules from '../features/personal_bot_rules';
 import * as personalBotRoutineRuns from '../features/personal_bot_routine_runs';
+import * as personalBotDelegation from '../features/personal_bot_delegation';
 import * as appConfig from '../features/config';
 import { backgroundRunAvailable, describeBackgroundCapability } from '../features/background_run';
 
@@ -84,6 +85,31 @@ export const invokeHandlers: Record<string, Handler> = {
     });
     return result;
   },
+
+  // P3394 单次委派（C1）：先绑定再发送；这里只暴露绑定、载荷预检与回执入口。
+  // 真正发出仍走既有 bridge 出口，本表不直接发送任何东西。
+  'personal_bot.delegation_payload': async (payload) => {
+    const candidate = payload && typeof payload.payload === 'object' && payload.payload
+      ? payload.payload as Record<string, unknown>
+      : {};
+    return personalBotDelegation.guardDelegationPayload(candidate);
+  },
+
+  'personal_bot.bind_delegation': async (payload, ctx) => personalBotDelegation.bindDelegation(ctx.userId, {
+    parentTaskId: String(payload.parentTaskId || ''),
+    peerId: String(payload.peerId || ''),
+    protocolTaskId: String(payload.protocolTaskId || ''),
+    purpose: String(payload.purpose || ''),
+  }),
+
+  'personal_bot.delegation_receipt': async (payload, ctx) => personalBotDelegation.applyDelegationReceipt(ctx.userId, {
+    parentTaskId: String(payload.parentTaskId || ''),
+    peerId: String(payload.peerId || ''),
+    protocolTaskId: String(payload.protocolTaskId || ''),
+    eventId: String(payload.eventId || ''),
+    outcome: payload.outcome === 'failed' ? 'failed' : payload.outcome === 'cancelled' ? 'cancelled' : 'delivered',
+    ...(typeof payload.errorCode === 'string' && payload.errorCode ? { errorCode: payload.errorCode } : {}),
+  }),
 
   'personal_bot.binding': async (payload, ctx) => ({
     binding: await personalBot.getPersonalBotBinding(ctx.userId, String(payload.cid || '')),
