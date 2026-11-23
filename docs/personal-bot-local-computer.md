@@ -44,7 +44,7 @@
 
 1. **A5 界面**：确认/撤销规则的入口（工作台面板或资产页），并展示来源任务、适用范围与版本；FR-08 的"点确认规则 → 新会话验证引用"需要它才能走完整条验收。
 2. **真机验收**：`scripts/restart-cogseed.sh` 起应用后走一遍「进入工作台 → 派一个文件任务 → 看面板状态/设备/产物」，并做桌面与窄宽度检查（面板、标签、键盘焦点）。
-3. **A4**：浏览事件与快照接进面板；产物打开前重校验可读性；`publish_outputs` 的逐文件回执从 `readNativeRuntimeSession(uid, task.runtimeSessionId).records[].tool` 读，任务上只有 milestone 回执。
+3. **A4**：浏览事件与快照接进面板。数据源是 `readNativeRuntimeSession(uid, task.runtimeSessionId).records[]` 里的 `browser_open` / `browser_snapshot` 调用，**不是**任务记录（任务上只有 milestone 回执，`publish_outputs` 的逐文件 added/skipped/failed 也只在那条 tool 结果里）。建议加一个按 taskId 懒读的证据通道，避免列表调用去读每个任务的 runtime session；产物打开前再核一次可读性，失败要给出"已不可访问"而不是空面板。双产物一致性校验收发版审计 Skill 已有确定性实现与用例（`test/scripts/release-audit-skill.test.ts`），不需要重写。
 4. **B1/B2/C1**：托盘驻留、例程与漏跑对账、P3394 单次委派。
 
 ## 5. 回退
