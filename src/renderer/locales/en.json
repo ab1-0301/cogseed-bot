@@ -3140,6 +3140,7 @@
   "skills.fork_done": "Converted to cognition skill \"{name}\"",
   "skills.fork_failed": "Failed to convert to a cognition skill",
   "skills.fork_to_cognition": "Convert to cognition skill",
+  "skills.readonly_chip": "Built-in",
   "skills.global_group": "Global folders",
   "skills.global_group_collapse": "Collapse",
   "skills.global_group_expand": "Expand",

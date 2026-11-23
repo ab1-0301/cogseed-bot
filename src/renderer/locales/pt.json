@@ -2912,6 +2912,7 @@
   "skills.fork_done": "Convertido para a habilidade de cognição \"{name}\"",
   "skills.fork_failed": "Falha ao converter para habilidade de cognição",
   "skills.fork_to_cognition": "Converter para habilidade de cognição",
+  "skills.readonly_chip": "Integrada",
   "skills.global_group": "Pastas globais",
   "skills.global_group_collapse": "Recolher",
   "skills.global_group_expand": "Expandir",

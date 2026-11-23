@@ -4221,7 +4221,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'skills.list': async ({ force } = {}, ctx) => {
     if (force === true || force === '1') skills.clearSkillListCacheForUser(ctx.userId);
-    return { skills: await skills.listSkillsForUser(ctx.userId) };
+    return { skills: await skills.listSkillsForLibrary(ctx.userId) };
   },
 
   'skills.read': async ({ source, id, file = 'SKILL.md' }, ctx) => {

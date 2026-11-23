@@ -3145,6 +3145,7 @@
   "skills.fork_done": "已转为认知技能「{name}」",
   "skills.fork_failed": "转为认知技能失败",
   "skills.fork_to_cognition": "转为认知技能",
+  "skills.readonly_chip": "自带",
   "skills.global_group": "全局文件夹",
   "skills.global_group_collapse": "收起",
   "skills.global_group_expand": "展开",

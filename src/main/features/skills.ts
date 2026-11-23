@@ -122,7 +122,7 @@ function _parseSkillFileAttrs(raw: string): { path?: string } {
   return out;
 }
 
-export type SkillSource = 'marketplace' | 'custom';
+export type SkillSource = 'marketplace' | 'custom' | 'system';
 type SkillSourceInput = SkillSource | 'builtin';
 
 /** 归属来源：形成管线结晶 / 旧资产迁移 / 用户手动纳入。 */
@@ -159,6 +159,9 @@ export interface SkillListing {
   /** **Computed at load time, not persisted.** The packaged app ships this skill. Bundled skills
    *  are not managed from the installed page (no disable / uninstall); see `builtin_bundled.ts`. */
   bundled?: boolean;
+  /** 只读技能：系统自带能力（source==='system'）。面板只读列出——可看、可转为认知技能，
+   *  不给停用 / 卸载 / 更新。随包技能用 `bundled` 表达同一约束。 */
+  readOnly?: boolean;
   /** Marketplace review lifecycle status. Custom skills read it from SKILL.md, marketplace skills from `_install.json`. */
   status?: string;
   /** 是否属于认知技能（同一技能包上的归属标记，不是第二套存储）。
@@ -1424,6 +1427,34 @@ export async function listSkillsForUser(
 ): Promise<SkillListing[]> {
   if (!safeId(userId)) return [];
   return _overlaySkillSecurity(await listSkillCatalogForUser(userId, opts), userId);
+}
+
+/** 技能库面板专用列表：用户技能之外补上系统自带技能（只读）。
+ *  系统技能不进共享目录（listSkills / listSkillCatalogForUser），以免波及智能体技能解析、
+ *  安全扫描、搜索索引、空间有效集等消费方；只有技能库面板看到它们，只读、可转为认知技能。
+ *  同名以用户技能为准（系统技能让位），与能力索引同一口径。 */
+export async function listSkillsForLibrary(userId: string): Promise<SkillListing[]> {
+  if (!safeId(userId)) return [];
+  const base = await listSkillsForUser(userId);
+  const seen = new Set(base.map((s) => s.id));
+  const core = await import('#core-agent');
+  const systemLoader = new core.SkillLoader({ dirs: [userSystemSkillsDir(userId)] });
+  const systemRows: SkillListing[] = [];
+  for (const spec of systemLoader.list()) {
+    if (seen.has(spec.id)) continue;
+    seen.add(spec.id);
+    systemRows.push({
+      id: spec.id,
+      name: spec.name || spec.id,
+      source: 'system',
+      description_zh: spec.description_zh || '',
+      description_en: spec.description_en || '',
+      category: '',
+      enabled: true,
+      readOnly: true,
+    });
+  }
+  return [...base, ...systemRows];
 }
 
 /** 认知技能 的子集：同一套自建技能包里挂上归属标记的那些。

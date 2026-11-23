@@ -49,11 +49,17 @@ describe('市场技能转为认知技能', () => {
     expect(harness.ctx.refreshCount).toBe(0);
   });
 
-  it('确认：调 fork 通道带 confirmed 并刷新列表', async () => {
+  it('确认：调 fork 通道带 confirmed 与来源并刷新列表', async () => {
     const harness = load(true);
     expect(await vm.runInContext('_forkSkillToCognition', harness.ctx)('marketplace', 'a1b2c3d4e5f6')).toBe(true);
-    expect(harness.calls).toContainEqual({ channel: 'skills.forkToCustom', payload: { contentId: 'a1b2c3d4e5f6', confirmed: true } });
+    expect(harness.calls).toContainEqual({ channel: 'skills.forkToCustom', payload: { contentId: 'a1b2c3d4e5f6', confirmed: true, source: 'marketplace' } });
     expect(harness.ctx.refreshCount).toBe(1);
+  });
+
+  it('系统自带技能：fork 通道带 source=system（走系统转换路径）', async () => {
+    const harness = load(true);
+    expect(await vm.runInContext('_forkSkillToCognition', harness.ctx)('system', 'expense-protocol')).toBe(true);
+    expect(harness.calls).toContainEqual({ channel: 'skills.forkToCustom', payload: { contentId: 'expense-protocol', confirmed: true, source: 'system' } });
   });
 
   it('后端失败：提示失败，不刷新', async () => {

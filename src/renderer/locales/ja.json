@@ -2912,6 +2912,7 @@
   "skills.fork_done": "認知スキル「{name}」に変換しました",
   "skills.fork_failed": "認知スキルへの変換に失敗しました",
   "skills.fork_to_cognition": "認知スキルに変換",
+  "skills.readonly_chip": "標準搭載",
   "skills.global_group": "グローバルフォルダ",
   "skills.global_group_collapse": "折りたたむ",
   "skills.global_group_expand": "展開",
