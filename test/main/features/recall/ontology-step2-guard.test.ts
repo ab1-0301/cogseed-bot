@@ -57,6 +57,8 @@ describe('IPC 通道登记一致性', () => {
       'skills.versions.diff',
       'skills.versions.rollback.preview',
       'skills.versions.rollback',
+      // 「转为认知技能」：Hub 官方副本派生为认知副本，原件保留两份并存。
+      'skills.forkToCustom',
       // Manual automation execution uses the existing authenticated IPC router.
       'autoTasks.runNow',
       // Agent replies cite workspace files as inline code (often `.../<dir>/<file>`);

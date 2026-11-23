@@ -216,4 +216,10 @@ describe('ipc cognition channels', () => {
     expect((await call('skills.versions.rollback.preview', { skillId: 'skill-a', version: '../escape' })).ok).toBe(false);
     expect((await call('skills.versions.rollback', { skillId: 'skill-a', version: '1', expectedManifestHash: 'x' })).ok).toBe(false);
   });
+
+  it('skills.forkToCustom 缺 id、未确认或无安装源时拒绝', async () => {
+    expect((await call('skills.forkToCustom', {})).ok).toBe(false);
+    expect((await call('skills.forkToCustom', { contentId: 'a1b2c3d4e5f6' })).ok).toBe(false);
+    expect((await call('skills.forkToCustom', { contentId: 'a1b2c3d4e5f6', confirmed: true })).ok).toBe(false);
+  });
 });

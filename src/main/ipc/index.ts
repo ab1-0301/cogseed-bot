@@ -4322,6 +4322,14 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     };
   },
 
+  /** 「转为认知技能」：把一份 Hub 官方副本派生为认知副本，原件保留、两份并存。
+   *  后果提示由渲染层展示并取得确认（FR-054），主进程只校验 confirmed。 */
+  'skills.forkToCustom': async ({ contentId, confirmed } = {}, ctx) => {
+    if (typeof contentId !== 'string' || !contentId) throw new Error('invalid content id');
+    const { forkOfficialSkillToCustom } = await import('../features/marketplace/fork-to-custom');
+    return { result: await forkOfficialSkillToCustom(ctx.userId, contentId, { confirmed: confirmed === true }) };
+  },
+
   'skills.admit': async ({ skillId }, ctx) => {
     if (!skills.isValidSkillId(skillId)) throw new Error('invalid skill id');
     const { admitCustomSkill } = await import('../features/security/custom-skill-admission');
