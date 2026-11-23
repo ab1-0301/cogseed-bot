@@ -110,6 +110,7 @@ const _personalBotPane = {
   tasks: [],
   rules: [],
   rulesError: '',
+  background: null,   // { scheduling, code } from personal_bot.background
   loading: false,
   error: '',
   // taskId → { loading, error, data }: evidence is read lazily per task because
@@ -277,7 +278,18 @@ function personalBotTaskHtml(task, evidence, ctx) {
   ].join('');
 }
 
-/** 规则引用区（纯函数）：适用范围、确认版本、来源任务，可撤销。 */
+/** 后台驻留能力一行（纯函数）：关窗口后到底还会不会继续调度。 */
+function personalBotBackgroundHtml(capability) {
+  const state = capability || null;
+  if (!state || !state.code) return '';
+  const key = `personal_bot.background.${state.code}`;
+  const label = t(key);
+  return '<div class="chat-side-workbench-meta">'
+    + uiStatusPill({ label: label === key ? String(state.code) : label, tone: state.scheduling ? 'success' : 'neutral' })
+    + '</div>';
+}
+
+/** 规则引用区（纯函数）：适用范围、确认版本、来源任务，可撤销。 *//** 规则引用区（纯函数）：适用范围、确认版本、来源任务，可撤销。 */
 function personalBotRulesHtml(rules, state) {
   const list = Array.isArray(rules) ? rules : [];
   const snapshot = state || {};
@@ -344,7 +356,8 @@ function personalBotWorkbenchBodyHtml(state) {
     personalBotRulesHtml(snapshot.rules, snapshot),
     '</div>',
   ].join('');
-  return tasksHtml + rulesSection;
+  const backgroundSection = personalBotBackgroundHtml(snapshot.background);
+  return tasksHtml + rulesSection + backgroundSection;
 }
 
 function _pbRenderPane() {
@@ -393,9 +406,25 @@ async function syncPersonalBotWorkbench(cid) {
   _personalBotPane.evidence = {};
   _personalBotPane.rules = [];
   _personalBotPane.rulesError = '';
+  _personalBotPane.background = null;
   _setPersonalBotPaneAvailable(!!binding);
   if (!binding) { _pbRenderPane(); return; }
   await refreshPersonalBotWorkbench();
+  void refreshPersonalBotBackground();
+}
+
+/** 能力只读一次：它回答的是"整台机器现在能不能后台调度"，与具体任务无关。 */
+async function refreshPersonalBotBackground() {
+  try {
+    const res = await window.cogseed.invoke('personal_bot.background', {});
+    if (!res || res.ok === false) return;
+    _personalBotPane.background = { scheduling: res.scheduling === true, code: String(res.code || '') };
+    _pbRenderPane();
+  } catch (error) {
+    _personalBotLog.warn('personal bot background capability failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 async function refreshPersonalBotWorkbench() {
@@ -634,6 +663,7 @@ if (typeof module !== 'undefined' && module.exports) {
     personalBotTaskHtml,
     personalBotEvidenceHtml,
     personalBotRulesHtml,
+    personalBotBackgroundHtml,
     confirmPersonalBotRuleFromEvidence,
     personalBotWorkbenchBodyHtml,
   };

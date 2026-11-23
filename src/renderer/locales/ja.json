@@ -9463,5 +9463,9 @@
   "personal_bot.confirm_for_bot_hint": "この実行で実際に使ったバージョンをボットのルールとして記録します",
   "personal_bot.rule_default_purpose": "同種タスク",
   "personal_bot.rule_confirm_failed": "ルールを確認できませんでした",
-  "personal_bot.rule_confirmed": "このボットのルールとして記録しました"
+  "personal_bot.rule_confirmed": "このボットのルールとして記録しました",
+  "personal_bot.background.scheduling_enabled": "ウィンドウを閉じてもスケジュールは継続します",
+  "personal_bot.background.tray_off": "ウィンドウを閉じると終了し、スケジュールは止まります",
+  "personal_bot.background.tray_unavailable": "トレイが使えないため、閉じると終了します",
+  "personal_bot.background.unsupported_platform": "このプラットフォームは常駐できません"
 }

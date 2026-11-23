@@ -128,6 +128,10 @@ function loadModule(overrides: { created?: boolean; conversationId?: string; ope
       'personal_bot.rule_default_purpose': '同类任务',
       'personal_bot.rule_confirm_failed': '确认规则失败',
       'personal_bot.rule_confirmed': '已记为该 Bot 的规则',
+      'personal_bot.background.scheduling_enabled': '关窗口后仍会继续调度',
+      'personal_bot.background.tray_off': '关窗口会退出，不再调度',
+      'personal_bot.background.tray_unavailable': '托盘不可用，关窗口会退出',
+      'personal_bot.background.unsupported_platform': '当前平台不支持后台驻留',
     }[key] || key, vars),
     setView,
     uiToast: toast,
@@ -382,5 +386,28 @@ describe('personal bot workbench pane — confirming a rule from evidence', () =
   it('does not offer confirmation when no asset was actually loaded', () => {
     const html = ctx.api.personalBotEvidenceHtml({ data: { pages: [], snapshots: [], publishes: [], assets: [] } });
     expect(html).toContain('没有可展示的执行证据');
+  });
+});
+
+describe('personal bot workbench pane — background capability', () => {
+  const ctx = loadModule();
+
+  it('states exactly what closing the window does', () => {
+    expect(ctx.api.personalBotBackgroundHtml({ scheduling: true, code: 'scheduling_enabled' }))
+      .toContain('关窗口后仍会继续调度');
+    expect(ctx.api.personalBotBackgroundHtml({ scheduling: false, code: 'tray_off' }))
+      .toContain('关窗口会退出');
+    expect(ctx.api.personalBotBackgroundHtml({ scheduling: false, code: 'tray_unavailable' }))
+      .toContain('托盘不可用');
+    expect(ctx.api.personalBotBackgroundHtml({ scheduling: false, code: 'unsupported_platform' }))
+      .toContain('当前平台不支持');
+    expect(ctx.api.personalBotBackgroundHtml(null)).toBe('');
+  });
+
+  it('marks a scheduling-capable machine differently from a non-one', () => {
+    const capable = ctx.api.personalBotBackgroundHtml({ scheduling: true, code: 'scheduling_enabled' });
+    const blocked = ctx.api.personalBotBackgroundHtml({ scheduling: false, code: 'tray_off' });
+    expect(capable).toContain('ui-status-pill--success');
+    expect(blocked).toContain('ui-status-pill--neutral');
   });
 });

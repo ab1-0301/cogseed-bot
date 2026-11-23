@@ -11961,5 +11961,9 @@
   "personal_bot.confirm_for_bot_hint": "Record the version this run actually used as a rule for this Bot",
   "personal_bot.rule_default_purpose": "Similar tasks",
   "personal_bot.rule_confirm_failed": "Could not confirm the rule",
-  "personal_bot.rule_confirmed": "Saved as a rule for this Bot"
+  "personal_bot.rule_confirmed": "Saved as a rule for this Bot",
+  "personal_bot.background.scheduling_enabled": "Keeps scheduling after you close the window",
+  "personal_bot.background.tray_off": "Closing the window quits; scheduling stops",
+  "personal_bot.background.tray_unavailable": "No tray available; closing the window quits",
+  "personal_bot.background.unsupported_platform": "This platform cannot stay resident"
 }

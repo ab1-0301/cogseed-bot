@@ -11961,5 +11961,9 @@
   "personal_bot.confirm_for_bot_hint": "按这次实际运行的版本记为本 Bot 的规则",
   "personal_bot.rule_default_purpose": "同类任务",
   "personal_bot.rule_confirm_failed": "确认规则失败",
-  "personal_bot.rule_confirmed": "已记为该 Bot 的规则"
+  "personal_bot.rule_confirmed": "已记为该 Bot 的规则",
+  "personal_bot.background.scheduling_enabled": "关窗口后仍会继续调度",
+  "personal_bot.background.tray_off": "关窗口会退出，不再调度",
+  "personal_bot.background.tray_unavailable": "托盘不可用，关窗口会退出",
+  "personal_bot.background.unsupported_platform": "当前平台不支持后台驻留"
 }

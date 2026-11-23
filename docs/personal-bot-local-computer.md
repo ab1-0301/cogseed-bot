@@ -14,7 +14,7 @@
 | A4 · 浏览器与双产物 | 证据投影与面板展示已完成；真机网页任务未跑 | `ipc-service.ts::taskEvidenceProjection`、`cogseed.task.evidence`、面板证据区；发版审计 Skill 与确定性校验本来就在 `develop` |
 | A5 · KSTAR 规则复用 | 已完成（确认入口在工作台证据区） | `features/personal_bot_rules.ts`、`runtime-asset-context.ts` 装配钩子、`personal_bot.{list,confirm,revoke}_rule` |
 | B2 · 例程派发记录与配置 | 核心、调度接线、唤醒核对与读/核对 IPC 已做；漏跑界面未做 | `features/personal_bot_routine_runs.ts`、`AutoTask.personal_bot` 可选配置段 |
-| B1 · 托盘驻留 | 能力投影与 IPC 已做；例程页展示未做 | `background_run.ts::describeBackgroundCapability`、`personal_bot.background`；偏好本身复用既有 `prefs.getCloseToTray` |
+| B1 · 托盘驻留 | 能力投影、IPC 与工作台展示已做；例程页展示未做 | `background_run.ts::describeBackgroundCapability`、`personal_bot.background`；偏好本身复用既有 `prefs.getCloseToTray` |
 | C1 · P3394 委派 | 绑定/去重/载荷护栏与 IPC 已做；发送接线与确认页未做 | `features/personal_bot_delegation.ts`、`personal_bot.{delegation_payload,bind_delegation,delegation_receipt}` |
 
 ## 2. 三个关键结论

@@ -9463,5 +9463,9 @@
   "personal_bot.confirm_for_bot_hint": "Registrar a versão realmente usada nesta execução como regra deste Bot",
   "personal_bot.rule_default_purpose": "Tarefas semelhantes",
   "personal_bot.rule_confirm_failed": "Não foi possível confirmar a regra",
-  "personal_bot.rule_confirmed": "Salva como regra deste Bot"
+  "personal_bot.rule_confirmed": "Salva como regra deste Bot",
+  "personal_bot.background.scheduling_enabled": "Continua agendando após fechar a janela",
+  "personal_bot.background.tray_off": "Fechar a janela encerra e para o agendamento",
+  "personal_bot.background.tray_unavailable": "Sem bandeja; fechar a janela encerra",
+  "personal_bot.background.unsupported_platform": "Esta plataforma não pode ficar residente"
 }
