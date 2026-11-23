@@ -7,8 +7,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createLogger } from '../../../logger';
 import { askMaterials } from '../../../model/core-agent/ask-materials';
 import { runOntologyTaskQuery } from '../ontology/task-query';
-import type { OntologyQueryFactRow, OntologyQueryRuleRow } from '../ontology/task-query';
 import { analyzeMathQuery } from '../../kb_agent/math/query-understanding';
+import { readMathOntology } from '../../kb_agent/math/ontology-provider';
 import {
   readKstarAssets,
   readKstarExperience,
@@ -24,7 +24,6 @@ import type {
   KBContextPacket,
   KstarContextPacket,
   OntologyContextPacket,
-  OntologyContextRecordType,
   UnifiedCognitionContextPacket,
 } from './types';
 
@@ -71,6 +70,7 @@ export interface RetrieveMathGraphDeps {
 export interface BuildCognitionContextDeps {
   askMaterials?: typeof askMaterials;
   runOntologyTaskQuery?: typeof runOntologyTaskQuery;
+  readMathOntology?: typeof readMathOntology;
   listAbilityAssets?: typeof listAbilityAssets;
   readKstarExperience?: typeof readKstarExperience;
   retrieveMathGraph?: (input: RetrieveMathGraphDeps) => Promise<MathCandidateGraph>;
@@ -109,53 +109,6 @@ function kbPacketFromHits(
   };
 }
 
-function ontologyRecordType(kind: string): OntologyContextRecordType {
-  switch (kind) {
-    case 'definition': return 'definition';
-    case 'entity': return 'entity';
-    case 'assertion': return 'fact';
-    case 'rule': return 'rule';
-    default: return 'concept';
-  }
-}
-
-function recordsFromOntologyRows(
-  facts: readonly OntologyQueryFactRow[],
-  rules: readonly OntologyQueryRuleRow[],
-  maxRecords: number,
-): OntologyContextPacket['records'] {
-  const records: OntologyContextPacket['records'] = [];
-  for (const row of facts) {
-    records.push({
-      recordId: row.source.recordId,
-      moduleId: row.module.id,
-      recordType: 'fact',
-      statement: boundedText(row.statement),
-      version: row.source.version,
-      citation: row.citation,
-      confidence: row.match === 'matched' ? 0.9 : 0.5,
-    });
-  }
-  for (const row of rules) {
-    records.push({
-      recordId: row.source.recordId,
-      moduleId: row.module.id,
-      recordType: 'rule',
-      statement: boundedText(row.conversationGuidance || row.requirement),
-      version: row.source.version,
-      citation: row.citation,
-      confidence: row.match === 'matched' ? 0.9 : row.match === 'unknown' ? 0.4 : 0.5,
-    });
-  }
-  const seen = new Set<string>();
-  return records.filter(row => {
-    const key = `${row.moduleId}/${row.recordId}@${row.version}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  }).slice(0, maxRecords);
-}
-
 async function buildOntologyPacket(
   input: CognitionContextRequest,
   deps: BuildCognitionContextDeps,
@@ -164,54 +117,17 @@ async function buildOntologyPacket(
   if (input.mode === 'strict_kb') {
     return { query: input.query, modules: [], records: [], degradationReason: 'disabled_by_mode' };
   }
-  const query = deps.runOntologyTaskQuery || runOntologyTaskQuery;
-  try {
-    const result = await query({
-      userId: input.userId,
-      query: input.query,
-      at: now.toISOString().slice(0, 10),
-      purpose: 'kb_qa',
-      context: {
-        ...(input.spaceId ? { workspaceId: input.spaceId } : {}),
-        ...(input.agentId ? { agentId: input.agentId } : {}),
-        taskText: input.query,
-        operation: 'inspect',
-      },
-      limits: {
-        maxRecords: Math.max(10, input.maxOntologyRecords ?? 8) * 4,
-        maxFacts: Math.max(10, input.maxOntologyRecords ?? 8) * 3,
-        maxRules: Math.max(4, input.maxOntologyRecords ?? 8),
-      },
-    });
-    const records = recordsFromOntologyRows(result.facts, result.rules, input.maxOntologyRecords ?? 8);
-    const permissionFiltered = result.scopeExcluded.ownerOnly.records
-      + result.scopeExcluded.otherScope.records > 0;
-    return {
-      query: input.query,
-      modules: result.modules.slice(0, 12).map(module => ({
-        moduleId: module.id,
-        title: boundedText(module.name, 200),
-        version: result.revision,
-        visibility: module.scope.kind,
-      })),
-      records,
-      relations: result.conflicts.slice(0, 8).map(conflict => ({
-        fromRecordId: conflict.sources[0]?.recordId || conflict.key,
-        relation: 'conflicts-with' as const,
-        toRecordId: conflict.sources[1]?.recordId || conflict.key,
-      })),
-      ...(records.length ? {} : { degradationReason: permissionFiltered ? 'permission_filtered' : 'ontology_empty' }),
-    };
-  } catch {
-    // The unified context is fail-open at the bundle level: KB evidence can still
-    // answer. Ontology failure is visible in degradation and must not hide scope errors.
-    return {
-      query: input.query,
-      modules: [],
-      records: [],
-      degradationReason: 'query_error',
-    };
-  }
+  const readOntology = deps.readMathOntology || readMathOntology;
+  return readOntology({
+    userId: input.userId,
+    query: input.query,
+    at: now.toISOString().slice(0, 10),
+    ...(input.spaceId ? { spaceId: input.spaceId } : {}),
+    ...(input.agentId ? { agentId: input.agentId } : {}),
+    maxRecords: input.maxOntologyRecords ?? 8,
+  }, {
+    runQuery: deps.runOntologyTaskQuery || runOntologyTaskQuery,
+  });
 }
 
 async function buildKstarPacket(
@@ -306,7 +222,10 @@ export function formatCognitionContextPrompt(packet: UnifiedCognitionContextPack
     `- [KB] ${chunk.citation} score=${chunk.score.toFixed(4)}\n  ${chunk.text}`,
   );
   const ontologyLines = packet.ontology.records.map(record =>
-    `- [Ontology] ${record.citation} ${record.statement}`,
+    `- [Ontology/${record.domainKind || record.recordType}] ${record.citation} ${record.statement}`,
+  );
+  const ontologyRelationLines = (packet.ontology.relations ?? []).map(relation =>
+    `- [Ontology relation] ${relation.fromRecordId} ${relation.relation} ${relation.toRecordId}`,
   );
   const kstarLines = packet.kstar.applicableAssets.map(asset =>
     `- [KSTAR${asset.status === 'candidate' ? '/candidate' : ''}] ${asset.citation} ${asset.statement}`,
@@ -341,7 +260,9 @@ export function formatCognitionContextPrompt(packet: UnifiedCognitionContextPack
     'Use only the evidence below for factual claims. Cite each claim with the exact marker.',
     intentLines.length ? ['Query understanding:', ...intentLines].join('\n') : '',
     packet.kb.noMaterial ? 'KB: no material.' : ['KB evidence:', ...kbLines].join('\n'),
-    packet.ontology.records.length ? ['Ontology evidence:', ...ontologyLines].join('\n') : `Ontology: unavailable${packet.ontology.degradationReason ? ` (${packet.ontology.degradationReason})` : ''}.`,
+    packet.ontology.records.length
+      ? ['Ontology evidence:', ...ontologyLines, ...ontologyRelationLines].join('\n')
+      : `Ontology: unavailable${packet.ontology.degradationReason ? ` (${packet.ontology.degradationReason})` : ''}.`,
     packet.kstar.applicableAssets.length
     || packet.kstar.relatedPastTasks.length
     || packet.kstar.forecasts.length

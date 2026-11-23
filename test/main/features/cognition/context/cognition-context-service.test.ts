@@ -184,6 +184,8 @@ describe('CognitionKBContextService', () => {
     expect(packet.ontology.records[0]).toMatchObject({
       recordId: 'rule-1',
       moduleId: 'math',
+      recordType: 'method',
+      domainKind: 'method',
       citation: '[[ontology:math/rule-1@2]]',
     });
     expect(packet.kstar.applicableAssets).toHaveLength(1);
@@ -199,6 +201,7 @@ describe('CognitionKBContextService', () => {
     expect(packet.mathGraph?.nodes.map(node => node.name)).toContain('驻点');
     expect(packet.citations.mathGraph).toContain('mathgraph:node:node-critical');
     expect(formatCognitionContextPrompt(packet)).toContain('[[ontology:math/rule-1@2]]');
+    expect(formatCognitionContextPrompt(packet)).toContain('Ontology/method');
     expect(formatCognitionContextPrompt(packet)).toContain('Math knowledge graph');
   });
 
