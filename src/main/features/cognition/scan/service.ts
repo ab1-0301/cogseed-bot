@@ -274,6 +274,7 @@ export async function runCognitionScan(
               skillMergeTargets: (skillGroups.get(entry.duplicateKey) || [])
                 .filter((target) => target.ref.id !== entry.ref.id),
             } : {}),
+            ...(entry.upstreamUpdate ? { upstreamUpdate: entry.upstreamUpdate } : {}),
             existing: known,
             at: startedAt,
           }, options.runModel);

@@ -259,7 +259,7 @@ describe('Phase 9 派生为自定义 Skill（FR-054–FR-060）', () => {
       expect(store.isHubManagedContent(UID, result.customId)).toBe(false);
     });
 
-    it('`forked_from` 只由贡献来源预填边界读取，不进入运行或更新分派', () => {
+    it('`forked_from` 只由贡献来源预填与夜间上游整合读取，不进入运行或更新分派', () => {
       const walk = (dir: string, out: string[] = []): string[] => {
         for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
           const full = path.join(dir, e.name);
@@ -277,6 +277,7 @@ describe('Phase 9 派生为自定义 Skill（FR-054–FR-060）', () => {
         .map((f) => path.relative(SRC, f).split(path.sep).join('/'));
       expect(readers.sort()).toEqual([
         'main/features/contribution/declarations.ts',
+        'main/features/skills.ts',
         'main/ipc/contribution.ts',
       ]);
     });

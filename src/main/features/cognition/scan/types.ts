@@ -49,6 +49,9 @@ export interface CognitionProposal {
   patch?: Record<string, unknown>;
   /** Bounded SKILL patch; the approval writer runs the existing three gates. */
   skillPatch?: { file: string; find?: string; replace?: string; content?: string };
+  /** Upstream integration provenance: the official original this cognition copy forks from.
+   *  Present only on integration proposals; approval advances the copy's forked_from baseline. */
+  upstream?: { contentId: string; fromVersion: string; toVersion: string };
   /** Rule/entity/assertion record created only after approval. */
   createRecord?: Record<string, unknown>;
   summary: string;

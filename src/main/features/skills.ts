@@ -707,6 +707,28 @@ export function markSkillForkedFromSync(
   writeJsonSync(skillMetaFile(dir), next);
 }
 
+/** 读取认知副本的派生来源（forked_from）；无则 null。夜间上游整合据此定位原件。 */
+export function readSkillForkedFromForUser(
+  userId: string,
+  skillId: string,
+): { content_id: string; version: string } | null {
+  if (!safeId(userId) || !safeId(skillId)) return null;
+  const forked = readSkillCogSeedMetaSync(customSkillDirForUser(userId, skillId)).forked_from;
+  if (!forked || typeof forked.content_id !== 'string' || typeof forked.version !== 'string') return null;
+  if (!forked.content_id || !forked.version) return null;
+  return { content_id: forked.content_id, version: forked.version };
+}
+
+/** 上游整合晋升后把副本的派生基线推进到已整合版本，避免重复提案同一更新。 */
+export function advanceSkillForkedFromVersionForUser(userId: string, skillId: string, version: string): boolean {
+  if (!safeId(userId) || !safeId(skillId) || !version) return false;
+  const dir = customSkillDirForUser(userId, skillId);
+  const current = readSkillCogSeedMetaSync(dir);
+  if (!current.forked_from || typeof current.forked_from.content_id !== 'string') return false;
+  writeJsonSync(skillMetaFile(dir), { ...current, forked_from: { ...current.forked_from, version } });
+  return true;
+}
+
 function markSkillImportDraftSync(dir: string, source: 'url' | 'dir'): void {
   const current = readSkillCogSeedMetaSync(dir);
   const next: SkillCogSeedMeta = {

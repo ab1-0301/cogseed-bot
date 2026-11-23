@@ -2,7 +2,7 @@ import { createLogger } from '../../../logger';
 import { safeId } from '../../../storage';
 import { fileEditLock } from '../../../util/locks';
 import { markSkillCognitionForUser, unmarkSkillCognitionForUser } from '../skill-home';
-import { deleteCustomSkillForUser } from '../../skills';
+import { advanceSkillForkedFromVersionForUser, deleteCustomSkillForUser } from '../../skills';
 import { commitOntologyCommand } from '../ontology/service';
 import {
   confirmSkillEvolution,
@@ -207,6 +207,10 @@ export async function resolveCognitionScanProposal(
       if (!promotion.promoted) {
         throw proposalError('skill_promotion_failed', promotion.reason || 'skill promotion failed');
       }
+      // 上游整合晋升后把副本派生基线推进到已整合版本，避免重复提案同一更新。
+      if (proposal.upstream) {
+        advanceSkillForkedFromVersionForUser(userId, skillId, proposal.upstream.toVersion);
+      }
       const applied: CognitionProposal = {
         ...proposal,
         status: 'applied',
@@ -217,7 +221,9 @@ export async function resolveCognitionScanProposal(
           at,
           skillEvolutionProposalId: staged.proposalId,
           ...(promotion.version ? { skillVersion: promotion.version } : {}),
-          reason: 'skill_patch_promoted',
+          reason: proposal.upstream
+            ? `upstream_integrated:${proposal.upstream.contentId}@${proposal.upstream.toVersion}`
+            : 'skill_patch_promoted',
         },
       };
       await writeCognitionScanProposal(userId, applied);

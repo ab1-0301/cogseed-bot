@@ -124,6 +124,14 @@ export function buildCognitionWorkOrders(input: BuildCognitionWorkOrdersInput): 
     });
   }
 
+  // 上游原件已更新：等语义研判把上游变更整合进副本正文（保留副本独有改进），
+  // 提案在语义阶段生成，无模型则本轮无动作。结构信号已在快照里登记。
+  for (const entry of input.assets) {
+    if (entry.ref.kind !== 'skill' || !entry.upstreamUpdate) continue;
+    const order = orders.get(assetKey(entry.ref));
+    if (order && order.conclusion === 'no_change') order.reason = 'upstream_update_pending_integration';
+  }
+
   const matchedConversations = new Set<string>();
   for (const conversation of input.conversations) {
     const body = [conversation.title, ...conversation.messages].join('\n').toLowerCase();
