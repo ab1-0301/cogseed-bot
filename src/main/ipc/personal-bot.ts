@@ -1,5 +1,6 @@
 import * as personalBot from '../features/personal_bot';
 import * as personalBotRules from '../features/personal_bot_rules';
+import * as personalBotRoutineRuns from '../features/personal_bot_routine_runs';
 import * as appConfig from '../features/config';
 import { backgroundRunAvailable, describeBackgroundCapability } from '../features/background_run';
 
@@ -49,6 +50,39 @@ export const invokeHandlers: Record<string, Handler> = {
         closeToTrayEnabled,
       }),
     };
+  },
+
+  // 例程派发记录（B2）：界面按例程读触发点与状态；核对只读，不触发派发。
+  'personal_bot.routine_runs': async (payload, ctx) => {
+    const agentId = typeof payload.agentId === 'string' ? payload.agentId : '';
+    const limit = Number.isFinite(Number(payload.limit)) ? Math.max(1, Math.min(200, Math.trunc(Number(payload.limit)))) : 50;
+    const routineId = typeof payload.routineId === 'string' ? payload.routineId.trim() : '';
+    if (routineId) {
+      return {
+        routineId,
+        runs: await personalBotRoutineRuns.listRoutineRuns(ctx.userId, routineId, limit),
+      };
+    }
+    // 没有指定例程就没有可读的触发点：账本按 (routineId, plannedAt) 编址。
+    void agentId;
+    return { routineId: '', runs: [] };
+  },
+
+  'personal_bot.reconcile_routine': async (payload, ctx) => {
+    const routineId = typeof payload.routineId === 'string' ? payload.routineId.trim() : '';
+    if (!routineId) throw new Error('invalid routine id');
+    // 手动核对只读账本；派发必须走既有调度入口，这里不发送任何东西。
+    const result = await personalBotRoutineRuns.reconcileRoutineRuns(ctx.userId, {
+      routineId,
+      resolveRequest: async ({ conversationId }) => {
+        if (!conversationId) return { state: 'unknown' as const };
+        const { listCogSeedTasks } = await import('../features/cogseed_backend/task-store');
+        const tasks = await listCogSeedTasks(ctx.userId).catch(() => []);
+        const found = tasks.find((task) => task.conversationId === conversationId);
+        return found ? { state: 'found' as const, taskId: found.taskId } : { state: 'unknown' as const };
+      },
+    });
+    return result;
   },
 
   'personal_bot.binding': async (payload, ctx) => ({
