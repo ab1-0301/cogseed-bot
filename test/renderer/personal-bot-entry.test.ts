@@ -187,6 +187,8 @@ describe('personal bot entry — eligibility', () => {
     expect(ctx.api.personalBotEligible({ ...baseAgent, source: 'marketplace' })).toBe(false);
     expect(ctx.api.personalBotEligible({ ...baseAgent, runtime: { kind: 'p3394-gateway' } })).toBe(false);
     expect(ctx.api.personalBotEligible({ ...baseAgent, runtime: { kind: 'cli' } })).toBe(false);
+    // Management-only agents own a separate management surface, not a chat Bot.
+    expect(ctx.api.personalBotEligible({ ...baseAgent, interaction_mode: 'management_only' })).toBe(false);
     expect(ctx.api.personalBotEligible(null)).toBe(false);
     expect(ctx.api.personalBotEligible({ name: 'no id', source: 'custom' })).toBe(false);
   });

@@ -1500,6 +1500,9 @@ export async function send(
     ...runMentionIds,
     ...(userRoute ? [userRoute.agentId] : []),
     ...(implicitActiveRecipient ? [implicitActiveRecipient] : []),
+    // 个人 Bot 会话不生成结构化路由，收件人来自楼层；但稳定的派发 turn id 必须
+    // 覆盖真正的收件人，否则 enqueue 会以「turn id 未覆盖所有可执行收件人」拒绝。
+    ...(personalBotRoute ? [personalBotRoute.agentId] : []),
   ]));
   const deterministicTurnIds = Object.fromEntries(candidateRecipients.map((recipientId) => [
     recipientId,

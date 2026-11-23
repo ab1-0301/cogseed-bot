@@ -19,10 +19,14 @@ const _personalBotLog = typeof createLogger === 'function'
 /** 当前详情页展示的 Agent（完整对象；`_selectedAgent` 只有 id/name/source）。 */
 let _personalBotEntryAgent = null;
 
-/** 与主进程 `source === 'custom'` + 原生 Runtime 判定一致；主进程仍会再校验。 */
+/**
+ * 与主进程准入同一口径：自建 + 原生 Runtime + 可对话。
+ * `management_only` 的 Agent 有独立管理界面（如报销工作台），不能当 Bot。
+ */
 function personalBotEligible(agent) {
   if (!agent || !agent.agent_id) return false;
   if (agent.source !== 'custom') return false;
+  if (agent.interaction_mode === 'management_only') return false;
   const kind = agent.runtime && agent.runtime.kind;
   return !kind || kind === 'in_process';
 }
@@ -770,6 +774,29 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
       }
     }
   });
+}
+
+/** 任务状态是异步变的：订阅既有的会话消息推送，命中当前会话就刷新任务列表。 */
+let _pbRefreshTimer = null;
+function _pbScheduleRefresh() {
+  if (_pbRefreshTimer) return;
+  _pbRefreshTimer = setTimeout(() => {
+    _pbRefreshTimer = null;
+    if (_personalBotPane.binding) void refreshPersonalBotWorkbench();
+  }, 400);
+}
+
+if (typeof window !== 'undefined' && window.cogseed && typeof window.cogseed.onPushEvent === 'function') {
+  try {
+    window.cogseed.onPushEvent('conversations:updated', (info) => {
+      if (!info || !info.cid || info.cid !== _personalBotPane.cid) return;
+      _pbScheduleRefresh();
+    });
+  } catch (error) {
+    _personalBotLog.warn('personal bot live refresh unavailable', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 if (typeof document !== 'undefined') {

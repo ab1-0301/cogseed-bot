@@ -26,6 +26,7 @@ type StubAgent = {
   description_en: string;
   source: 'custom' | 'marketplace';
   enabled: boolean;
+  interaction_mode?: 'management_only';
   runtime?: { kind: 'in_process' | 'cli' | 'p3394-gateway' };
 };
 let stubAgents: StubAgent[] = [];
@@ -242,6 +243,13 @@ describe('personal bot: agent admission', () => {
     const personalBot = await loadPersonalBot();
     await expect(personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' }))
       .rejects.toMatchObject({ code: 'agent_not_native_runtime' });
+  });
+
+  it('rejects a management-only agent (it has its own management surface)', async () => {
+    stubAgents = [bot({ interaction_mode: 'management_only' })];
+    const personalBot = await loadPersonalBot();
+    await expect(personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' }))
+      .rejects.toMatchObject({ code: 'agent_management_only' });
   });
 
   it('rejects an unknown agent and an unsupported mode', async () => {

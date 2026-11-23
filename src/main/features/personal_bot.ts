@@ -41,6 +41,7 @@ export type PersonalBotErrorCode =
   | 'agent_not_found'
   | 'agent_not_self_built'
   | 'agent_not_native_runtime'
+  | 'agent_management_only'
   | 'agent_disabled'
   | 'conversation_not_found'
   | 'invalid_asset_id'
@@ -140,6 +141,10 @@ export async function resolvePersonalBotAgent(
   }
   if (!hasNativeRuntime(agent)) {
     throw new PersonalBotError('personal bot must run on the native runtime', 'agent_not_native_runtime');
+  }
+  // 管理专用 Agent 有独立的管理界面，不作为可对话的个人 Bot。
+  if (agent.interaction_mode === 'management_only') {
+    throw new PersonalBotError('management-only agents cannot be personal bots', 'agent_management_only');
   }
   if (opts?.submit && (!chatDispatchable || agent.enabled === false)) {
     throw new PersonalBotError('personal bot agent is not dispatchable', 'agent_disabled');
