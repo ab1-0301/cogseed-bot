@@ -164,6 +164,11 @@ export const userCreatorAgentBindingFile = (uid: string, presetId: string) =>
   path.join(userCreatorAgentBindingsDir(uid), `${assertCreatorPathSegment(presetId, 'preset id')}.json`);
 
 // ── Cloud-synced per-user ────────────────────────────────────────────────
+/** 个人 Bot 的用户私有状态：确认过的规则引用（资产 ID + 确认版本 + 用途）。 */
+export const userPersonalBotCloudDir  = (uid: string) => path.join(userCloudRoot(uid), 'personal_bot');
+export const userPersonalBotRulesFile = (uid: string, agentId: string) =>
+  path.join(userPersonalBotCloudDir(uid), 'rules', `${agentId}.json`);
+
 export const cogseedAgentCloudRoot    = (uid: string) => path.join(userCloudRoot(uid), 'cogseed');
 export const cogseedAgentTasksDir     = (uid: string) => path.join(cogseedAgentCloudRoot(uid), 'tasks');
 export const cogseedAgentTaskEventsDir = (uid: string) => path.join(cogseedAgentCloudRoot(uid), 'task-events');

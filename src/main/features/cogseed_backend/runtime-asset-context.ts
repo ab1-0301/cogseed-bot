@@ -68,6 +68,38 @@ export interface DispatchedRuntimeAssetContextInput {
 }
 
 /**
+ * 一个会话属于个人 Bot 时，装配该 Bot 已确认的规则引用。
+ *
+ * 只返回真正被 Recall 接受、且当前版本仍等于确认版本的引用；任何失败都
+ * 退化为空（不阻断任务），并把丢弃原因留在日志里。
+ */
+async function _personalBotRuleBlock(
+  userId: string,
+  conversationId: string,
+  runtimeContext: { purpose?: string },
+): Promise<{ block: string; assets: Array<{ id: string; version: string }> } | null> {
+  try {
+    const rules = await import('../personal_bot_rules');
+    const agentId = await rules.personalBotAgentIdForConversation(userId, conversationId);
+    if (!agentId) return null;
+    const resolved = await rules.resolvePersonalBotRulesForRun(userId, agentId, runtimeContext.purpose || '');
+    if (!resolved.promptBlock) {
+      if (resolved.dropped.length) {
+        log.info('personal bot rules not injected', {
+          agent: agentId,
+          dropped: resolved.dropped.map((item) => item.reason).join(','),
+        });
+      }
+      return null;
+    }
+    return { block: resolved.promptBlock, assets: resolved.assets };
+  } catch (error) {
+    log.warn('personal bot rule injection failed', { error: (error as Error).message });
+    return null;
+  }
+}
+
+/**
  * Assemble the explicit assets granted by Commander for a Runtime launch.
  *
  * This remains in the main-process asset assembler so every Recall read has a
@@ -133,6 +165,17 @@ export async function buildRuntimeAssetContextAssembly(
   } catch (error) {
     log.warn('runtime asset context assembly failed', { error: (error as Error).message });
     return { items: [], assetIds: [] };
+  }
+  // 个人 Bot 的规则引用：正文仍在 Recall，这里只把用户确认过的引用按当前
+  // 版本与用途再装配一次；版本对不上或已撤销的引用不进入 block。
+  const personalBotBlock = await _personalBotRuleBlock(userId, conversationId, runtimeContext);
+  if (personalBotBlock) {
+    block = block ? `${block}\n\n${personalBotBlock.block}` : personalBotBlock.block;
+    citations.push(...personalBotBlock.assets.map((asset) => ({
+      assetId: asset.id,
+      version: asset.version,
+      projectionId: 'personal-bot-rules',
+    })));
   }
   const assetIds = [...new Set(citations.map((citation) => citation.assetId).filter(Boolean))];
   if (!block) return { items: [], assetIds: [] };

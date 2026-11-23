@@ -1,4 +1,5 @@
 import * as personalBot from '../features/personal_bot';
+import * as personalBotRules from '../features/personal_bot_rules';
 
 /**
  * 个人 Bot 工作台的 IPC 表（P0-A1）。
@@ -17,6 +18,20 @@ export const invokeHandlers: Record<string, Handler> = {
 
   'personal_bot.list_bots': async (_payload, ctx) => ({
     bots: await personalBot.listPersonalBotBots(ctx.userId),
+  }),
+
+  // 规则引用（A5）：正文与版本仍在既有 Recall 资产记录里，这里只存取
+  // "这个 Bot 的哪类任务引用了哪一版"，装配时的权限求交在主进程完成。
+  'personal_bot.list_rules': async (payload, ctx) => ({
+    rules: await personalBotRules.listPersonalBotRules(ctx.userId, payload.agentId),
+  }),
+
+  'personal_bot.confirm_rule': async (payload, ctx) => ({
+    rule: await personalBotRules.confirmPersonalBotRule(ctx.userId, payload),
+  }),
+
+  'personal_bot.revoke_rule': async (payload, ctx) => ({
+    revoked: await personalBotRules.revokePersonalBotRule(ctx.userId, payload.agentId, payload.ruleId),
   }),
 
   'personal_bot.binding': async (payload, ctx) => ({

@@ -42,7 +42,12 @@ export type PersonalBotErrorCode =
   | 'agent_not_self_built'
   | 'agent_not_native_runtime'
   | 'agent_disabled'
-  | 'conversation_not_found';
+  | 'conversation_not_found'
+  | 'invalid_asset_id'
+  | 'invalid_rule'
+  | 'rule_asset_unavailable'
+  | 'rule_version_changed'
+  | 'rule_limit_reached';
 
 export class PersonalBotError extends Error {
   constructor(message: string, readonly code: PersonalBotErrorCode) {
