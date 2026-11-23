@@ -28,6 +28,7 @@ const askMaterialsMock = vi.mocked(askMaterials);
 const ontologyQueryMock = vi.mocked(runOntologyTaskQuery);
 const listAssetsMock = vi.mocked(listAbilityAssets);
 const retrieveGraphMock = vi.fn();
+const recordTraceMock = vi.fn();
 
 const MATH_GRAPH = {
   graphId: 'math-graph:u1:math-calculus',
@@ -133,6 +134,7 @@ beforeEach(() => {
   } as any);
   listAssetsMock.mockResolvedValue([asset()]);
   retrieveGraphMock.mockResolvedValue(MATH_GRAPH);
+  recordTraceMock.mockReset();
 });
 
 describe('CognitionKBContextService', () => {
@@ -161,7 +163,20 @@ describe('CognitionKBContextService', () => {
       query: '闭区间最值',
       mode: 'kb_agent',
       spaceId: 'space1',
-    }, { retrieveMathGraph: retrieveGraphMock });
+      taskRunId: 'kbqa-test',
+    }, {
+      retrieveMathGraph: retrieveGraphMock,
+      recordTrace: recordTraceMock,
+    });
+    expect(recordTraceMock).toHaveBeenCalledTimes(1);
+    expect(recordTraceMock.mock.calls[0][0]).toMatchObject({
+      userId: 'u1',
+      traceId: packet.traceId,
+      taskRunId: 'kbqa-test',
+      eventType: 'context_built',
+    });
+    expect(recordTraceMock.mock.calls[0][0].packet.mathGraph?.nodes.map(node => node.name))
+      .toContain('驻点');
     expect(packet.ontology.records).toHaveLength(1);
     expect(packet.ontology.records[0]).toMatchObject({
       recordId: 'rule-1',
