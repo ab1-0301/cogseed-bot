@@ -1381,8 +1381,11 @@ export async function runTaskNow(uid: string, taskId: string): Promise<TaskRunRe
       return { ok: false, error: 'requirements_not_ready', items: issues };
     }
     const at = new Date().toISOString();
+    const gate = await _personalBotGate(uid, task, new Date(at), 'manual_trial');
+    if (!gate.allow) return { ok: false, error: 'already_running' };
     try {
       const result = await _fireTask(uid, task, crypto.randomUUID());
+      await _personalBotRecordOutcome(uid, task.id, gate.plannedAtUtc, result);
       if (result.ok) {
         // Persist only after dispatch succeeds. Receipt failures must not turn
         // an accepted run into an apparent failure that invites duplicate retries.
@@ -1591,8 +1594,10 @@ export type AutoFireEvent =
       type: 'fire_skipped';
       task_id: string;
       title?: string;
-      reason: 'requirements_not_ready';
-      items: RefResolution[];
+      /** `already_dispatched` / `timezone_changed` / `reservation_failed` are
+       *  the personal Bot routine gate; the rest is the existing pre-flight. */
+      reason: 'requirements_not_ready' | 'already_dispatched' | 'timezone_changed' | 'reservation_failed';
+      items?: RefResolution[];
     }
   | {
       type: 'fire_failed';
@@ -1827,6 +1832,74 @@ function _scheduleTask(uid: string, task: AutoTask, baselineOverride?: Date | nu
   _timers.set(task.id, handle);
 }
 
+/**
+ * 个人 Bot 例程的派发闸门（P1-B2）。
+ *
+ * 顺序：绑定时区是否仍一致 → 占位是否拿得到。时区变了就记 blocked 并暂停
+ * 这一次（调度基线已经推进，不会在原地打转）；占位拿不到就说明这个触发点
+ * 已经派过或写不进去，同样不派发。非个人 Bot 的自动任务直接放行，语义不变。
+ */
+async function _personalBotGate(
+  uid: string,
+  task: AutoTask,
+  plannedAt: Date,
+  source: 'normal_schedule' | 'manual_trial',
+): Promise<{ allow: boolean; plannedAtUtc: string; reason?: string }> {
+  if (!task.personal_bot) return { allow: true, plannedAtUtc: '' };
+  const plannedAtUtc = plannedAt.toISOString();
+  try {
+    const ledger = await import('./personal_bot_routine_runs');
+    const boundTimezone = task.personal_bot.timezone;
+    const currentTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    if (boundTimezone && currentTimezone && boundTimezone !== currentTimezone) {
+      const reserved = await ledger.reserveRoutineRun(uid, {
+        routineId: task.id, plannedAtUtc, source,
+      }).catch(() => ({ ok: false as const, reason: 'invalid' as const }));
+      if (reserved.ok) {
+        await ledger.updateRoutineRun(uid, task.id, plannedAtUtc, { status: 'blocked', reason: 'timezone_changed' })
+          .catch(() => null);
+      }
+      log.warn(`personal bot routine paused id=${task.id} reason=timezone_changed bound=${boundTimezone} current=${currentTimezone}`);
+      return { allow: false, plannedAtUtc, reason: 'timezone_changed' };
+    }
+    const reserved = await ledger.reserveRoutineRun(uid, {
+      routineId: task.id,
+      plannedAtUtc,
+      source,
+      ...(task.personal_bot.agentId ? {} : {}),
+    });
+    if (reserved.ok === false) {
+      return {
+        allow: false,
+        plannedAtUtc,
+        reason: reserved.reason === 'already_reserved' ? 'already_dispatched' : 'reservation_failed',
+      };
+    }
+    return { allow: true, plannedAtUtc };
+  } catch (error) {
+    // 记录写不进去就不派发：宁可这次不跑，也不冒险跑两次。
+    log.warn(`personal bot routine reservation failed id=${task.id}: ${(error as Error).message}`);
+    return { allow: false, plannedAtUtc, reason: 'reservation_failed' };
+  }
+}
+
+async function _personalBotRecordOutcome(
+  uid: string,
+  taskId: string,
+  plannedAtUtc: string,
+  result: TaskRunResult,
+): Promise<void> {
+  if (!plannedAtUtc) return;
+  try {
+    const ledger = await import('./personal_bot_routine_runs');
+    await ledger.updateRoutineRun(uid, taskId, plannedAtUtc, result.ok
+      ? { status: 'dispatched', ...(result.cid ? { conversationId: result.cid } : {}) }
+      : { status: 'failed', reason: (result as { error?: string }).error || 'run_failed' });
+  } catch (error) {
+    log.warn(`personal bot routine receipt failed id=${taskId}: ${(error as Error).message}`);
+  }
+}
+
 /** Fire handler: re-read the task (may have been edited since scheduled),
  *  real-clock due-check, fire if due, then reschedule for the next due. */
 async function _onTimerFire(uid: string, taskId: string): Promise<void> {
@@ -1868,10 +1941,24 @@ async function _onTimerFireUnlocked(uid: string, taskId: string): Promise<void> 
         if (fresh) _scheduleTask(uid, fresh);
         return;
       }
-      try {
-        await _fireTask(uid, task);
-      } catch (err) {
-        log.warn(`fire failed id=${taskId}: ${(err as Error).message}`);
+      const gate = await _personalBotGate(uid, task, dueBoundary, 'normal_schedule');
+      if (!gate.allow) {
+        _emitFire({
+          type: 'fire_skipped',
+          task_id: taskId,
+          title: _buildFireTitle(task),
+          reason: (gate.reason === 'already_dispatched' || gate.reason === 'timezone_changed'
+            ? gate.reason
+            : 'reservation_failed'),
+        });
+      } else {
+        try {
+          const result = await _fireTask(uid, task);
+          await _personalBotRecordOutcome(uid, task.id, gate.plannedAtUtc, result);
+        } catch (err) {
+          log.warn(`fire failed id=${taskId}: ${(err as Error).message}`);
+          await _personalBotRecordOutcome(uid, task.id, gate.plannedAtUtc, { ok: false, error: 'run_failed' });
+        }
       }
     }
   }

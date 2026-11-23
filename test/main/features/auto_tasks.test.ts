@@ -1558,4 +1558,38 @@ describe('auto_tasks › 模板任务执行前复查（S5 / US3）', () => {
     if (!plain.ok) return;
     expect(plain.task.personal_bot).toBeUndefined();
   });
+
+  it('lets a personal Bot routine fire, then refuses the same trigger point again', async () => {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const schedule = { type: 'one_time' as const, at: '2026-05-20T10:00:00.000Z' };
+    const at = schedule.at;
+    const created = await createTask(TEST_UID, {
+      id: 'at_ab000009',
+      content: 'personal bot weekly routine',
+      schedule,
+      personal_bot: { agentId: 'dev-progress', timezone: tz },
+    } as any);
+    expect(created.ok).toBe(true);
+
+    vi.setSystemTime(new Date(at));
+    const skips: Array<Record<string, unknown>> = [];
+    const unsubscribe = subscribeFires((ev: any) => { if (ev.type === 'fire_skipped') skips.push(ev); });
+    try {
+      await _onTimerFireForTest(TEST_UID, 'at_ab000009');
+      expect(autoRuntime.send).toHaveBeenCalledTimes(1);
+
+      // Occupying the same trigger point out-of-band must stop the next attempt
+      // even if the schedule baseline were allowed to re-pick it.
+      const ledger = await import('../../../src/main/features/personal_bot_routine_runs');
+      const rerun = await ledger.reserveRoutineRun(TEST_UID, {
+        routineId: 'at_ab000009', plannedAtUtc: at, source: 'normal_schedule',
+      });
+      expect(rerun.ok).toBe(false);
+      const runs = await ledger.listRoutineRuns(TEST_UID, 'at_ab000009');
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({ status: 'dispatched', plannedAtUtc: at });
+    } finally {
+      unsubscribe();
+    }
+  });
 });
