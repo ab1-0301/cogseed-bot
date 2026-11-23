@@ -139,6 +139,7 @@ export interface CogSeedRuntimeController {
   recoverOrphanedTasks(userId: string): Promise<CogSeedRecoveryReport>;
   scanRuntimeHealth(userId: string): Promise<CogSeedRuntimeHealthScanReport>;
   waitForTaskTurn(userId: string, taskId: string): Promise<void>;
+  hasActiveWork(): boolean;
   runtimeStatus(): Promise<CogSeedRuntimeStatus>;
   restartRuntime(): Promise<{ restarted: true }>;
   shutdown(): Promise<void>;
@@ -802,6 +803,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
   const runtime = options.runtime ?? cogseedAgentRuntime;
   const activeRuns = new Map<string, AbortController>();
   const activeRunPromises = new Map<string, Promise<void>>();
+  let pendingStarts = 0;
   const launchClaims = new Map<string, Promise<CogSeedTaskRecord>>();
   const sourceOperationClaims = new Map<string, {
     kind: 'replacement' | 'resume';
@@ -1518,6 +1520,15 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
     );
   }
 
+  async function trackStart(start: () => Promise<CogSeedTaskRecord>): Promise<CogSeedTaskRecord> {
+    pendingStarts += 1;
+    try {
+      return await start();
+    } finally {
+      pendingStarts -= 1;
+    }
+  }
+
   async function startPlannedTask(
     userId: string,
     taskId: string,
@@ -1667,7 +1678,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
   return {
     async startCogSeedTask(userId, input) {
       watchUser(userId);
-      if (!input.retryOfTaskId) return startTask(userId, input);
+      if (!input.retryOfTaskId) return trackStart(() => startTask(userId, input));
       const requestFingerprint = cogSeedRequestFingerprint('create', input);
       return reserveSourceOperation(
         userId,
@@ -1696,7 +1707,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
 
     async startPlannedCogSeedTask(userId, taskId, input) {
       watchUser(userId);
-      return startPlannedTask(userId, taskId, input);
+      return trackStart(() => startPlannedTask(userId, taskId, input));
     },
 
     async retryCogSeedTask(userId, taskId, requestId) {
@@ -1956,6 +1967,10 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
         failedCount: 0,
         states: { active: 0, 'slow-but-alive': 0, stale: 0, orphaned: 0 },
       };
+    },
+
+    hasActiveWork() {
+      return pendingStarts > 0 || sourceOperationClaims.size > 0 || activeRunPromises.size > 0;
     },
 
     async runtimeStatus() {
