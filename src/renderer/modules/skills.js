@@ -1933,6 +1933,29 @@ async function _flipOpenSkillEnabled(id) {
 /** Flip a skill's enabled override (used by both the ⋯ menu's toggle item
  *  and the detail-page enable/disable button). On failure, alerts and does
  *  not mutate UI state; on success, refreshes the grid + detail page. */
+/** 市场技能转为认知技能：先展示后果并取得确认（FR-054），确认后调后端，原件保留、两份并存。 */
+async function _forkSkillToCognition(source, id) {
+  const confirmed = typeof uiConfirm === 'function'
+    ? await uiConfirm({ message: t('skills.fork_consequence'), okLabel: t('skills.fork_to_cognition') })
+    : true;
+  if (!confirmed) return false;
+  try {
+    const res = await window.cogseed.invoke('skills.forkToCustom', { contentId: id, confirmed: true });
+    if (!res || !res.ok) {
+      await uiAlert(t('skills.fork_failed'));
+      return false;
+    }
+    if (typeof uiToast === 'function') {
+      uiToast(t('skills.fork_done', { name: (res.result && res.result.name) || id }), { variant: 'success' });
+    }
+    await loadSkills(true);
+    return true;
+  } catch (err) {
+    await uiAlert(t('skills.fork_failed'));
+    return false;
+  }
+}
+
 async function _flipSkillEnabled(skillId, nextEnabled) {
   // 停用前先说清楚哪些智能体会暂时不能用（spec FR-027）；取消则什么都不改。
   if (!nextEnabled && !await _confirmSkillDependents('disable', skillId)) return false;
@@ -2391,6 +2414,10 @@ function _openSkillRowMenu(anchorBtn, id, source) {
   items.push(
     `<div class="skill-row-menu-item" data-action="toggle-enabled">${escapeHtml(enabled ? t('component.disable') : t('component.enable'))}</div>`,
   );
+  // 市场技能可转为认知技能（原件保留、两份并存）；系统自带技能的只读显示待方向拍板。
+  if (!isOpenTier && _isSkillPlatformSource(source)) {
+    items.push(`<div class="skill-row-menu-item" data-action="fork-to-cognition">${escapeHtml(t('skills.fork_to_cognition'))}</div>`);
+  }
   if (canEdit) {
     items.push(`<div class="skill-row-menu-item is-danger" data-action="delete">${escapeHtml(t('skills.delete'))}</div>`);
   }
@@ -2421,6 +2448,8 @@ function _openSkillRowMenu(anchorBtn, id, source) {
           const nextEnabled = !(cur ? cur.enabled !== false : true);
           await _flipSkillEnabled(id, nextEnabled);
         }
+      } else if (action === 'fork-to-cognition') {
+        await _forkSkillToCognition(source, id);
       }
     });
   }
