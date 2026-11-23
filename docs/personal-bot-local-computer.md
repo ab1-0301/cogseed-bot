@@ -43,7 +43,9 @@
 - `test/main/features/cogseed_backend/task-evidence.test.ts` — 只记录真正打开过的公开页面（localhost / file:// 被排除）、快照与截图分开且校验文件是否还在、逐文件发布回执按实际状态读出（失败不被说成已交付）、session 不可读报不可读、非法 taskId 拒绝。
 - 面板证据渲染 3 例：页面/快照/发布结果分区、加载/失败/不可读/真空四态区分、每个任务都有证据开关。
 - 面板规则区 4 例：生效规则展示适用范围/版本/来源并可撤销、已撤销保留但不给撤销按钮、空列表与读失败区分、规则区排在任务之后。
-- 回归：`chats.test.ts`(60)、`conversation-copy-merge.test.ts`(15)、`group_chat/bus.test.ts`(85)、`ipc-service.test.ts`(23)、`ipc/cogseed-backend.test.ts`，以及渲染层护栏（`chat-side-host` 27、`chat-side-browser` 24、脚本完整性、共享组件基线、同步面、i18n 切换共 83 例）。
+- 回归：`chats.test.ts`(60)、`conversation-copy-merge.test.ts`(15)、`group_chat/bus.test.ts`(85)、`group_chat/bus-integration.test.ts`(230)、`cogseed-interactive-followup`(4)、`lifecycle`、`task-run-convergence`、`ipc-service.test.ts`(23)、`ipc/cogseed-backend.test.ts`(5)，以及渲染层护栏（`chat-side-host` 27、`chat-side-browser` 24、脚本完整性、共享组件基线、同步面、i18n 切换共 83 例）。
+
+本轮末汇总：个人 Bot 相关 7 个测试文件（含 `personal_bot`(22)、`personal_bot_rules`(9)、`personal_bot_routine_runs`(12)、`personal_bot_delegation`(9)、`task-evidence`(6)、`conversation-task-projection`(4)、面板渲染(20)）与 `auto_tasks`(72)、`background_run`(46)、IPC(5) 一起跑全绿；`personal_bot.test.ts` 曾因"同一毫秒内 `updated_at` 相等"偶发，已改为固定 Date 时钟，连续 3 次重跑稳定。
 
 未验证：真实 Electron 里的入口点击、面板展开与产物打开（本会话无法启动桌面应用，也没有做真机走查）；端到端首轮落到 runtime 的链路目前由既有 `followup-routing` 用例与本次定向用例间接背书，尚未在真机跑一次完整任务。面板已注册进 `chat-side-host` 并有纯渲染与宿主契约用例，但**视觉与交互验收仍待补**。
 

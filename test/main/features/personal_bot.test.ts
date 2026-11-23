@@ -105,14 +105,14 @@ describe('personal bot: opening a conversation', () => {
       agentId: 'dev-progress',
       personalBotAgentId: 'dev-progress',
     });
-    // `updateConversationAtomic` stamps `updated_at` from the clock, so move
-    // the clock instead of hand-writing a timestamp the store would overwrite.
-    const realNow = Date.now;
-    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 60_000);
+    // `updateConversationAtomic` stamps `updated_at` via `new Date()`, so move
+    // the Date clock (not Date.now) to guarantee a strictly later stamp.
+    vi.useFakeTimers({ toFake: ['Date'] });
     try {
+      vi.setSystemTime(new Date(Date.now() + 60_000));
       await chats.updateConversation(TEST_UID, other.conversation_id, { title: '第二批材料' });
     } finally {
-      clock.mockRestore();
+      vi.useRealTimers();
     }
 
     const reopened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
