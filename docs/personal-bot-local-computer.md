@@ -105,6 +105,10 @@
 | 在真实输入框发一条任务 → 首轮落到**原生 Runtime**（`executionKind=cogseed-native`，设备为本机，状态 `waiting_user`），模型实际调用了 4 次工具 | 通过 |
 | 面板任务卡出现停止/执行证据按钮；停止后状态 `waiting_user → cancelled` 且面板自动刷新 | 通过 |
 | 通过真实 IPC 建一条个人 Bot 例程（周报、Asia/Shanghai、漏跑补一次）→ 面板例程区显示标题/启用/时区/策略/未运行，派发记录可读 | 通过 |
+| 新建一个「页面观察员」Bot，发一条真实网页任务 → 证据区显示公开页面 `https://example.com/`、页面文本快照、截图 `example_com.png`（文件真实存在、可点开） | 通过 |
+| 同一任务的发布结果如实显示 `not_written`（截图是观察证据，不是交付物） | 通过 |
+
+该网页任务本身以 `failed` 结束（`errorCode=runtime_current_receipt_authorization_required`，4 次工具调用均已成功）。这是 Runtime 侧的授权要求，与本分支无关，但记录在此以免被误读成"任务完成"。
 
 真跑修掉的三个问题：
 
