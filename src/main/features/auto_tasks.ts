@@ -2074,6 +2074,31 @@ export async function replayMissedRoutineRun(
 }
 
 /**
+ * 这条例程现在可以补跑哪个触发点（没有就返回 null）。
+ *
+ * 先按策略与启用状态筛掉不该补的，再算最近一个已过去、且账本里没有记录
+ * 的计划时间点——账本里有记录说明那个点已经处理过（派了、跳了或待核对）。
+ */
+export async function personalBotReplayCandidate(
+  uid: string,
+  routineId: string,
+  now = new Date(),
+): Promise<string | null> {
+  if (!_isValidTaskId(routineId)) return null;
+  const task = await _readOne(uid, routineId);
+  if (!task || !task.personal_bot || !task.enabled) return null;
+  if (task.device_id && task.device_id !== getCurrentDevice().id) return null;
+  if ((task.personal_bot.missed_run_policy || 'skip') === 'skip') return null;
+  const ledger = await import('./personal_bot_routine_runs');
+  const candidate = ledger.latestMissedBoundary(task.schedule as never, now, {
+    ...(task.last_run_at ? { lastRunAt: task.last_run_at } : {}),
+  });
+  if (!candidate) return null;
+  const existing = await ledger.readRoutineRun(uid, routineId, candidate);
+  return existing ? null : candidate;
+}
+
+/**
  * 唤醒/重启后核对个人 Bot 例程的派发记录（P1-B2）。
  *
  * 只核对有 personal_bot 配置的例程；记录里带会话引用的才查得到原任务，

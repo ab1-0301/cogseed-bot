@@ -357,6 +357,14 @@ function personalBotRoutinesHtml(routines, state) {
         : '<span>' + _pbEsc(t('personal_bot.routine_never_run')) + '</span>',
       routine.backgroundConfirmed ? '<span>' + _pbEsc(t('personal_bot.routine_background_ok')) + '</span>' : '',
       '</div>',
+      (routine.enabled && routine.missedRunPolicy && routine.missedRunPolicy !== 'skip')
+        ? uiButton({
+          label: t('personal_bot.routine_replay'),
+          role: 'ghost',
+          size: 'sm',
+          attrs: { 'data-personal-bot-replay-routine': routine.routineId },
+        })
+        : '',
       '</div>',
     ].join('');
   }).join('');
@@ -611,6 +619,43 @@ async function confirmPersonalBotRuleFromEvidence(taskId, key) {
   return true;
 }
 
+/**
+ * 补跑最近一次漏掉的触发点。
+ *
+ * 先问主进程有没有可补的点：没有就明说没有，不猜一个时间去跑。真正补跑仍
+ * 走带账本约束的 `personal_bot.replay_routine`。
+ */
+async function replayPersonalBotRoutine(routineId) {
+  if (!routineId) return false;
+  const binding = _personalBotPane.binding;
+  if (!binding) return false;
+  if (typeof uiConfirm === 'function') {
+    const ok = await uiConfirm(t('personal_bot.routine_replay_confirm')).catch(() => false);
+    if (!ok) return false;
+  }
+  try {
+    const candidate = await window.cogseed.invoke('personal_bot.replay_candidate', { routineId });
+    if (!candidate || candidate.ok === false) throw new Error((candidate && candidate.error) || 'candidate failed');
+    const plannedAtUtc = candidate.plannedAtUtc || '';
+    if (!plannedAtUtc) {
+      if (typeof uiToast === 'function') uiToast(t('personal_bot.routine_replay_none'), { variant: 'warning' });
+      return false;
+    }
+    const res = await window.cogseed.invoke('personal_bot.replay_routine', { routineId, plannedAtUtc });
+    if (!res || res.ok === false) throw new Error((res && res.error) || 'replay failed');
+    if (typeof uiToast === 'function') uiToast(t('personal_bot.routine_replay_done'), { variant: 'success' });
+  } catch (error) {
+    _personalBotLog.warn('replay personal bot routine failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    if (typeof uiToast === 'function') uiToast(t('personal_bot.routine_replay_failed'), { variant: 'warning' });
+    return false;
+  }
+  await refreshPersonalBotRoutines();
+  await refreshPersonalBotWorkbench();
+  return true;
+}
+
 async function revokePersonalBotRule(ruleId) {
   const binding = _personalBotPane.binding;
   const rule = (_personalBotPane.rules || []).find((item) => item.ruleId === ruleId);
@@ -732,6 +777,12 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
       );
       return;
     }
+    const replay = target.closest('[data-personal-bot-replay-routine]');
+    if (replay) {
+      if (typeof event.preventDefault === 'function') event.preventDefault();
+      void replayPersonalBotRoutine(replay.getAttribute('data-personal-bot-replay-routine') || '');
+      return;
+    }
     const revoke = target.closest('[data-personal-bot-revoke-rule]');
     if (revoke) {
       if (typeof event.preventDefault === 'function') event.preventDefault();
@@ -834,6 +885,7 @@ if (typeof module !== 'undefined' && module.exports) {
     personalBotRulesHtml,
     personalBotRoutinesHtml,
     personalBotBackgroundHtml,
+    replayPersonalBotRoutine,
     runPersonalBotTaskAction,
     confirmPersonalBotRuleFromEvidence,
     personalBotWorkbenchBodyHtml,

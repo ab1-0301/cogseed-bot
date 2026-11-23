@@ -202,3 +202,47 @@ describe('routine ledger — missed runs', () => {
       .toEqual([weekly[1], weekly[0]]);
   });
 });
+
+describe('missed boundary calculation', () => {
+  const NOW = new Date('2026-11-24T05:00:00.000Z'); // local 13:00 in Asia/Shanghai
+
+  it('finds the most recent daily or weekly boundary in the past', async () => {
+    const ledger = await load();
+    const daily = ledger.latestMissedBoundary({ type: 'daily', hour: 9, minute: 0 }, NOW);
+    expect(daily).toBeTruthy();
+    expect(new Date(daily!).getHours()).toBe(9);
+    expect(new Date(daily!).getTime()).toBeLessThan(NOW.getTime());
+
+    const weekly = ledger.latestMissedBoundary({ type: 'weekly', weekday: 1, hour: 10, minute: 30 }, NOW);
+    expect(weekly).toBeTruthy();
+    expect(new Date(weekly!).getDay()).toBe(1);
+    expect(new Date(weekly!).getMinutes()).toBe(30);
+  });
+
+  it('never offers a boundary that already ran or is still ahead', async () => {
+    const ledger = await load();
+    const daily = ledger.latestMissedBoundary({ type: 'daily', hour: 23, minute: 59 }, NOW);
+    // 23:59 today is still ahead -> yesterday's slot.
+    expect(new Date(daily!).getTime()).toBeLessThan(NOW.getTime());
+    expect(new Date(daily!).getDate()).toBe(new Date(NOW).getDate() - 1);
+
+    const ran = ledger.latestMissedBoundary({ type: 'daily', hour: 9, minute: 0 }, NOW, {
+      lastRunAt: new Date('2026-11-24T01:00:00.000Z').toISOString(),
+    });
+    expect(ran).toBeNull();
+  });
+
+  it('stays inside the lookback window', async () => {
+    const ledger = await load();
+    const old = ledger.latestMissedBoundary({ type: 'one_time', at: '2026-01-01T00:00:00.000Z' }, NOW);
+    expect(old).toBeNull();
+  });
+
+  it('handles a monthly day that does not exist in the previous month', async () => {
+    const ledger = await load();
+    const monthly = ledger.latestMissedBoundary({ type: 'monthly', day: 31, hour: 9, minute: 0 }, new Date('2026-03-15T05:00:00.000Z'));
+    expect(monthly).toBeTruthy();
+    // February has no 31st -> clamped to its last day.
+    expect(new Date(monthly!).getDate()).toBe(28);
+  });
+});

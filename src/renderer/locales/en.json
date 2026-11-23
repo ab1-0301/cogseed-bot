@@ -11987,5 +11987,10 @@
   "personal_bot.action_retry": "Retry",
   "personal_bot.action_resume": "Resume",
   "personal_bot.action_stop_confirm": "Stop this task? The final state follows the executor’s confirmation.",
-  "personal_bot.action_failed": "The action failed"
+  "personal_bot.action_failed": "The action failed",
+  "personal_bot.routine_replay": "Replay last missed",
+  "personal_bot.routine_replay_confirm": "Replay the most recent missed trigger point for this routine?",
+  "personal_bot.routine_replay_none": "Nothing to replay",
+  "personal_bot.routine_replay_done": "Replayed",
+  "personal_bot.routine_replay_failed": "Replay failed"
 }

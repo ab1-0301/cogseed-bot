@@ -9489,5 +9489,10 @@
   "personal_bot.action_retry": "再試行",
   "personal_bot.action_resume": "再開",
   "personal_bot.action_stop_confirm": "このタスクを停止しますか？最終状態は実行側の確認によります。",
-  "personal_bot.action_failed": "操作に失敗しました"
+  "personal_bot.action_failed": "操作に失敗しました",
+  "personal_bot.routine_replay": "直近の未実行を補う",
+  "personal_bot.routine_replay_confirm": "この例程の直近の未実行分を補いますか？",
+  "personal_bot.routine_replay_none": "補える実行はありません",
+  "personal_bot.routine_replay_done": "補いました",
+  "personal_bot.routine_replay_failed": "補えませんでした"
 }

@@ -304,6 +304,79 @@ export async function reconcileRoutineRuns(
   return { checked: rows.length, awaiting, completed };
 }
 
+export type RoutineScheduleLike =
+  | { type: 'one_time'; at: string }
+  | { type: 'daily'; hour: number; minute: number }
+  | { type: 'weekly'; weekday: number; hour: number; minute: number }
+  | { type: 'monthly'; day: number; hour: number; minute: number };
+
+/**
+ * 最近一个"已经过去、但还没跑过"的计划时间点。
+ *
+ * 只算本地墙上时间（调度基线本来就是本地时间），只在有限窗口内回看：
+ * 每日/每周 14 天、每月 3 个月、单次 30 天。超出窗口的老触发点不再补——
+ * 补一个两个月前的点对用户没有意义，只会在错误的时间跑一次。
+ *
+ * `lastRunAt` 之后的点才算错过；已经跑过的边界不重复提供。
+ */
+export function latestMissedBoundary(
+  schedule: RoutineScheduleLike | null | undefined,
+  now: Date,
+  opts: { lastRunAt?: string; lookbackDays?: number } = {},
+): string | null {
+  if (!schedule || !(now instanceof Date) || Number.isNaN(now.getTime())) return null;
+  const lastRunMs = opts.lastRunAt ? Date.parse(opts.lastRunAt) : 0;
+  const lookbackDays = Math.max(1, Math.min(90, opts.lookbackDays ?? 14));
+  const candidate = (d: Date, windowDays = lookbackDays): string | null => {
+    const ms = d.getTime();
+    if (!Number.isFinite(ms) || ms >= now.getTime()) return null;
+    if (lastRunMs && ms <= lastRunMs) return null;
+    if (now.getTime() - ms > windowDays * 86_400_000) return null;
+    return d.toISOString();
+  };
+  if (schedule.type === 'one_time') {
+    const at = Date.parse(schedule.at);
+    return Number.isFinite(at) ? candidate(new Date(at)) : null;
+  }
+  const hour = Number(schedule.hour);
+  const minute = Number(schedule.minute);
+  if (!Number.isInteger(hour) || !Number.isInteger(minute)) return null;
+  if (schedule.type === 'daily') {
+    for (let back = 0; back <= lookbackDays; back += 1) {
+      const d = new Date(now);
+      d.setDate(d.getDate() - back);
+      d.setHours(hour, minute, 0, 0);
+      const found = candidate(d);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (schedule.type === 'weekly') {
+    const weekday = Number(schedule.weekday);
+    if (!Number.isInteger(weekday)) return null;
+    for (let back = 0; back <= lookbackDays; back += 1) {
+      const d = new Date(now);
+      d.setDate(d.getDate() - back);
+      if (d.getDay() !== weekday) continue;
+      d.setHours(hour, minute, 0, 0);
+      const found = candidate(d);
+      if (found) return found;
+    }
+    return null;
+  }
+  const day = Number(schedule.day);
+  if (!Number.isInteger(day)) return null;
+  for (let back = 0; back <= 3; back += 1) {
+    const d = new Date(now.getFullYear(), now.getMonth() - back, 1, hour, minute, 0, 0);
+    const lastDom = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    d.setDate(Math.min(day, lastDom));
+    // 月例程的两个触发点本来就相隔约一个月，窗口必须覆盖它，否则永远补不到。
+    const found = candidate(d, Math.max(lookbackDays, 31));
+    if (found) return found;
+  }
+  return null;
+}
+
 /** 最近一个"错过的、且从未派发过"的触发点（供补跑用）。 */
 export async function latestReplayableMissedRun(
   userId: string,

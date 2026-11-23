@@ -123,6 +123,14 @@ export const invokeHandlers: Record<string, Handler> = {
     routines: await personalBot.listPersonalBotRoutines(ctx.userId, payload.agentId),
   }),
 
+  // 补跑候选：界面上"补跑"按钮先问有没有可补的点，没有就不给按钮。
+  'personal_bot.replay_candidate': async (payload, ctx) => {
+    const routineId = typeof payload.routineId === 'string' ? payload.routineId.trim() : '';
+    if (!routineId) throw new Error('invalid routine id');
+    const { personalBotReplayCandidate } = await import('../features/auto_tasks');
+    return { plannedAtUtc: await personalBotReplayCandidate(ctx.userId, routineId) };
+  },
+
   // 补跑一次漏掉的触发点：仍走同一账本，重复点不会派发第二次。
   'personal_bot.replay_routine': async (payload, ctx) => {
     const routineId = typeof payload.routineId === 'string' ? payload.routineId.trim() : '';
