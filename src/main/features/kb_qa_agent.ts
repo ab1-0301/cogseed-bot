@@ -7,6 +7,7 @@ import { streamChatWithModel, type StreamEvent } from '../model/client';
 import { recordCognitionContextTrace, type RecordCognitionContextTraceInput } from './cognition/context/receipts';
 import {
   buildCognitionKBContext,
+  buildCognitionCitations,
   KB_AGENT_TOOL_ALLOWLIST,
   KB_AGENT_TOOL_DENYLIST,
   formatCognitionContextPrompt,
@@ -146,6 +147,7 @@ export async function* kbAgentStream(
     for await (const event of events) {
       if (event.type === 'final') {
         const verification = verifyCognitionAnswer(event.text || '', packet);
+        const citations = buildCognitionCitations(packet, verification);
         const answerText = event.text || '';
         const outputHash = createHash('sha256').update(answerText).digest('hex');
         try {
@@ -170,6 +172,13 @@ export async function* kbAgentStream(
             error: (traceError as Error).message,
           });
         }
+        yield {
+          type: 'event',
+          event: {
+            stream: 'answer_citations',
+            data: citations,
+          },
+        };
         if (verification.status !== 'pass') {
           yield {
             type: 'event',

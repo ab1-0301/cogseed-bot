@@ -418,6 +418,34 @@ export interface CognitionAnswerVerification {
   unsupportedSourceTypes: Array<'kb' | 'ontology' | 'kstar' | 'mathGraph'>;
   candidateCitations: string[];
   issues: string[];
+  citedCitations: ReturnType<typeof extractUnifiedCitations>;
+}
+
+export type CognitionCitationSource = 'kb' | 'ontology' | 'kstar' | 'mathGraph';
+
+export interface CognitionCitationView {
+  source: CognitionCitationSource;
+  citation: string;
+  title: string;
+  statement?: string;
+  status?: string;
+  kind?: string;
+  targetId?: string;
+  taskId?: string;
+  moduleId?: string;
+  version?: number;
+  path?: string;
+  chunkIdx?: number;
+  scope?: string;
+  spaceId?: string;
+}
+
+export interface CognitionCitationsPayload {
+  traceId: string;
+  sources: CognitionCitationView[];
+  counts: Record<CognitionCitationSource, number>;
+  verification: Pick<CognitionAnswerVerification, 'status' | 'candidateCitations' | 'issues'>;
+  degradation: UnifiedCognitionContextPacket['degradation'];
 }
 
 function extractUnifiedCitations(answer: string): { kb: string[]; ontology: string[]; kstar: string[]; mathGraph: string[] } {
@@ -520,5 +548,125 @@ export function verifyCognitionAnswer(
     unsupportedSourceTypes,
     candidateCitations: [...candidateCitations],
     issues,
+    citedCitations: cited,
+  };
+}
+
+/** Project only citations that actually appear in the answer into stable UI data. */
+export function buildCognitionCitations(
+  packet: UnifiedCognitionContextPacket,
+  verification: CognitionAnswerVerification,
+): CognitionCitationsPayload {
+  const cited = verification.citedCitations;
+  const kbCitations = new Set(cited.kb);
+  const ontologyCitations = new Set(cited.ontology.map(value => value.replace(/^\[\[?/, '').replace(/\]\]?$/, '')));
+  const kstarCitations = new Set(cited.kstar.map(value => value.replace(/^\[\[?/, '').replace(/\]\]?$/, '')));
+  const graphCitations = new Set(cited.mathGraph);
+  const sources: CognitionCitationView[] = [];
+
+  for (const chunk of packet.kb.chunks) {
+    if (!kbCitations.has(chunk.citation)) continue;
+    sources.push({
+      source: 'kb',
+      citation: chunk.citation,
+      title: chunk.title || chunk.path,
+      statement: chunk.text,
+      kind: 'kb-chunk',
+      path: chunk.path,
+      chunkIdx: chunk.chunkIndex,
+      scope: chunk.scope,
+      ...(packet.kb.scope.spaceId ? { spaceId: packet.kb.scope.spaceId } : {}),
+    });
+  }
+  for (const record of packet.ontology.records) {
+    const normalized = record.citation.replace(/^\[\[?/, '').replace(/\]\]?$/, '');
+    if (!ontologyCitations.has(normalized)) continue;
+    sources.push({
+      source: 'ontology',
+      citation: record.citation,
+      title: record.domainKind || record.recordType,
+      statement: record.statement,
+      kind: record.domainKind || record.recordType,
+      targetId: record.recordId,
+      moduleId: record.moduleId,
+      version: record.version,
+    });
+  }
+  for (const asset of packet.kstar.applicableAssets) {
+    const normalized = asset.citation.replace(/^\[\[?/, '').replace(/\]\]?$/, '');
+    if (!kstarCitations.has(normalized)) continue;
+    sources.push({
+      source: 'kstar',
+      citation: asset.citation,
+      title: asset.title,
+      statement: asset.statement,
+      status: asset.status,
+      kind: asset.assetType,
+      targetId: asset.assetId,
+    });
+  }
+  for (const task of packet.kstar.relatedPastTasks) {
+    if (!kstarCitations.has(task.citation)) continue;
+    sources.push({
+      source: 'kstar',
+      citation: task.citation,
+      title: task.title || task.summary,
+      statement: task.summary,
+      status: task.outcome,
+      kind: 'past-task',
+      targetId: task.taskId,
+      taskId: task.taskId,
+    });
+  }
+  for (const forecast of packet.kstar.forecasts) {
+    if (!kstarCitations.has(forecast.citation)) continue;
+    sources.push({
+      source: 'kstar',
+      citation: forecast.citation,
+      title: '风险预测',
+      statement: `${forecast.risk} — ${forecast.recommendedAction}`,
+      status: forecast.status,
+      kind: 'forecast',
+      targetId: forecast.forecastId,
+    });
+  }
+  for (const node of packet.mathGraph?.nodes ?? []) {
+    const citation = `mathgraph:node:${node.nodeId}`;
+    if (!graphCitations.has(citation)) continue;
+    sources.push({
+      source: 'mathGraph',
+      citation,
+      title: node.name,
+      statement: node.statement,
+      status: node.status,
+      kind: node.nodeType,
+      targetId: node.nodeId,
+    });
+  }
+  for (const edge of packet.mathGraph?.edges ?? []) {
+    const citation = `mathgraph:edge:${edge.edgeId}`;
+    if (!graphCitations.has(citation)) continue;
+    sources.push({
+      source: 'mathGraph',
+      citation,
+      title: edge.relation,
+      statement: edge.explanation,
+      status: edge.status,
+      kind: 'relation',
+      targetId: edge.edgeId,
+    });
+  }
+  const counts = { kb: 0, ontology: 0, kstar: 0, mathGraph: 0 };
+  for (const source of sources) counts[source.source] += 1;
+  return {
+    traceId: packet.traceId,
+    sources,
+    counts,
+    verification: {
+      status: verification.status,
+      candidateCitations: verification.candidateCitations,
+      issues: verification.issues,
+    },
+    degradation: packet.degradation,
   };
 }

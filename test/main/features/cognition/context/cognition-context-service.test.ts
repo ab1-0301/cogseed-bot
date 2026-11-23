@@ -18,6 +18,7 @@ import { runOntologyTaskQuery } from '../../../../../src/main/features/cognition
 import { listAbilityAssets } from '../../../../../src/main/features/recall/asset-service';
 import {
   buildCognitionKBContext,
+  buildCognitionCitations,
   formatCognitionContextPrompt,
   verifyCognitionAnswer,
   KB_AGENT_TOOL_ALLOWLIST,
@@ -365,6 +366,28 @@ describe('CognitionKBContextService', () => {
     expect(good.status).toBe('pass');
     expect(good.candidateCitations).toContain('mathgraph:node:node-critical');
     expect(good.issues).toEqual([]);
+    const citations = buildCognitionCitations(packet, good);
+    expect(citations.counts).toMatchObject({ kb: 1, ontology: 1, mathGraph: 1 });
+    expect(citations.sources).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        source: 'kb',
+        citation: 'calculus/ch3.pdf#chunk 34',
+        path: 'calculus/ch3.pdf',
+        chunkIdx: 34,
+      }),
+      expect.objectContaining({
+        source: 'ontology',
+        citation: '[[ontology:math/rule-1@2]]',
+        moduleId: 'math',
+        targetId: 'rule-1',
+        version: 2,
+      }),
+      expect.objectContaining({
+        source: 'mathGraph',
+        citation: 'mathgraph:node:node-critical',
+        status: 'candidate',
+      }),
+    ]));
   });
 
   it('requires candidate experience to be disclosed and supports math eval oracles', async () => {

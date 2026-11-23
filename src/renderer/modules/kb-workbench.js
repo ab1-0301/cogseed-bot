@@ -4922,6 +4922,7 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
         role: m.role,
         content: m.content,
         ...(Array.isArray(m.evidence) && m.evidence.length ? { evidence: m.evidence } : {}),
+        ...(m.cognitionCitations ? { cognitionCitations: m.cognitionCitations } : {}),
         ...(m.mm && m.mm.key ? { mm: m.mm } : {}),
       };
     }).filter(Boolean);
@@ -4972,6 +4973,10 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
       // 历史恢复：AI 回答重建引用 chips 与「生成脑图/重新生成脑图」按钮
       if (m.role === 'assistant') {
         if (Array.isArray(m.evidence) && m.evidence.length) el.appendChild(_qaRefsElement(m.evidence));
+        if (m.cognitionCitations) {
+          const cogPanel = _qaCognitionCitationsElement(m.cognitionCitations);
+          if (cogPanel) el.appendChild(cogPanel);
+        }
         const mmRow = _qaMmButtonRow(m.content || '', m);
         el.appendChild(mmRow);
         if (m.mm && m.mm.key) _qaSnapshotInto(mmRow, m.mm.key);
@@ -5132,6 +5137,185 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
     toggle.addEventListener('click', () => {
       list.hidden = !list.hidden;
       setLabel(!list.hidden);
+    });
+    box.appendChild(toggle);
+    box.appendChild(list);
+    return box;
+  }
+
+  const _QA_COG_SOURCE_LABEL = {
+    kb: '知识库',
+    ontology: '本体',
+    kstar: 'KSTAR',
+    mathGraph: '数学图谱',
+  };
+  const _QA_COG_SOURCE_KEY = {
+    kb: 'kb.workbench.citation_source_kb',
+    ontology: 'kb.workbench.citation_source_ontology',
+    kstar: 'kb.workbench.citation_source_kstar',
+    mathGraph: 'kb.workbench.citation_source_math_graph',
+  };
+
+  function _qaCognitionCitationRows(payload) {
+    const sources = Array.isArray(payload?.sources) ? payload.sources : [];
+    return sources
+      .filter((source) => source && source.citation && _QA_COG_SOURCE_LABEL[source.source])
+      .map((source) => ({
+        source: source.source,
+        citation: String(source.citation),
+        sourceLabel: _tr(_QA_COG_SOURCE_KEY[source.source], _QA_COG_SOURCE_LABEL[source.source]),
+        title: String(source.title || source.citation),
+        statement: String(source.statement || '').slice(0, 500),
+        status: String(source.status || ''),
+        kind: String(source.kind || ''),
+        targetId: source.targetId ? String(source.targetId) : '',
+        taskId: source.taskId ? String(source.taskId) : '',
+        moduleId: source.moduleId ? String(source.moduleId) : '',
+        version: Number(source.version) || 0,
+        path: source.path ? String(source.path) : '',
+        chunkIdx: Number.isFinite(Number(source.chunkIdx)) ? Number(source.chunkIdx) : undefined,
+        scope: source.scope ? String(source.scope) : '',
+        spaceId: source.spaceId ? String(source.spaceId) : '',
+        candidate: source.status === 'candidate' || source.status === 'needs_review',
+      }));
+  }
+
+  function _qaCompactCognitionCitations(payload) {
+    if (!payload) return null;
+    const hasDegradation = Object.values(payload.degradation || {}).some(Boolean);
+    const hasVerification = payload.verification?.status && payload.verification.status !== 'pass';
+    if ((!Array.isArray(payload.sources) || !payload.sources.length) && !hasDegradation && !hasVerification) return null;
+    const sources = (Array.isArray(payload.sources) ? payload.sources : []).slice(0, 24).map((source) => ({
+      source: String(source.source || ''),
+      citation: String(source.citation || ''),
+      title: String(source.title || '').slice(0, 200),
+      statement: String(source.statement || '').slice(0, 500),
+      ...(source.status ? { status: String(source.status) } : {}),
+      ...(source.kind ? { kind: String(source.kind) } : {}),
+      ...(source.targetId ? { targetId: String(source.targetId) } : {}),
+      ...(source.taskId ? { taskId: String(source.taskId) } : {}),
+      ...(source.moduleId ? { moduleId: String(source.moduleId) } : {}),
+      ...(source.version ? { version: Number(source.version) } : {}),
+      ...(source.path ? { path: String(source.path) } : {}),
+      ...(Number.isFinite(Number(source.chunkIdx)) ? { chunkIdx: Number(source.chunkIdx) } : {}),
+      ...(source.scope ? { scope: String(source.scope) } : {}),
+      ...(source.spaceId ? { spaceId: String(source.spaceId) } : {}),
+    }));
+    return {
+      traceId: String(payload.traceId || ''),
+      sources,
+      counts: payload.counts || {},
+      verification: payload.verification || {},
+      degradation: payload.degradation || {},
+    };
+  }
+
+  function _openRecallCitationTarget(open) {
+    if (open()) return;
+    const loader = typeof window.loadRendererFeature === 'function' ? window.loadRendererFeature : null;
+    if (loader) loader('recall').then(() => open()).catch(() => {});
+  }
+
+  function _openQaCognitionCitation(row) {
+    if (row.source === 'kb') {
+      _openAnchor({
+        source: 'library',
+        scope: row.scope || 'global',
+        path: row.path,
+        ...(row.chunkIdx !== undefined ? { chunkIdx: row.chunkIdx } : {}),
+        ...(row.spaceId ? { spaceId: row.spaceId } : {}),
+      });
+      return;
+    }
+    if (row.source === 'ontology' && row.moduleId && row.targetId) {
+      _openRecallCitationTarget(() => {
+        if (typeof window.openCognitionOntologyRecord !== 'function') return false;
+        window.openCognitionOntologyRecord(row.moduleId, row.targetId, row.version || 1);
+        return true;
+      });
+      return;
+    }
+    if (row.source === 'kstar' && row.targetId) {
+      _openRecallCitationTarget(() => {
+        if (row.kind === 'past-task' && typeof window.openCognitionObjectById === 'function') {
+          window.openCognitionObjectById(row.taskId || row.targetId);
+          return true;
+        }
+        if (typeof window.openCognitionAssetById === 'function') {
+          window.openCognitionAssetById(row.targetId);
+          return true;
+        }
+        return false;
+      });
+    }
+  }
+
+  function _qaCognitionCitationsElement(payload) {
+    const rows = _qaCognitionCitationRows(payload);
+    const hasDegradation = Object.values(payload?.degradation || {}).some(Boolean);
+    const hasVerification = payload?.verification?.status && payload.verification.status !== 'pass';
+    if (!rows.length && !hasDegradation && !hasVerification) return null;
+    const count = rows.length;
+    const box = document.createElement('section');
+    box.className = 'kb-qa-cog-citations';
+    const toggle = _elementFromHtml(_uiButton({
+      label: count
+        ? _tr('kb.workbench.qa_citations', '回答引用 · {count}', { count })
+        : _tr('kb.workbench.qa_citation_status', '系统状态'),
+      role: 'ghost',
+      size: 'sm',
+      className: 'kb-qa-cog-toggle',
+      attrs: { 'aria-expanded': 'false' },
+    }));
+    const list = document.createElement('div');
+    list.className = 'kb-qa-cog-list';
+    list.hidden = true;
+    for (const row of rows) {
+      const item = document.createElement('div');
+      item.className = 'kb-qa-cog-row';
+      const clickable = row.source === 'kb'
+        || (row.source === 'ontology' && row.moduleId && row.targetId)
+        || (row.source === 'kstar' && row.targetId);
+      const link = _elementFromHtml(_uiButton({
+        label: `${row.sourceLabel} · ${row.title}`,
+        role: 'ghost',
+        size: 'sm',
+        className: 'kb-qa-cog-link',
+        disabled: !clickable,
+        attrs: { title: row.citation },
+      }));
+      if (clickable) link.addEventListener('click', () => _openQaCognitionCitation(row));
+      else link.classList.add('is-static');
+      item.appendChild(link);
+      if (row.candidate) {
+        const badge = document.createElement('span');
+        badge.className = 'kb-qa-cog-badge';
+        badge.textContent = _tr('kb.workbench.qa_citation_candidate', '候选');
+        item.appendChild(badge);
+      }
+      if (row.statement) {
+        const statement = document.createElement('small');
+        statement.textContent = row.statement;
+        item.appendChild(statement);
+      }
+      list.appendChild(item);
+    }
+    const degradation = Object.entries(payload?.degradation || {})
+      .filter(([, reason]) => Boolean(reason))
+      .map(([source, reason]) => `${source}: ${reason}`);
+    const verification = payload?.verification || {};
+    if (verification.status && verification.status !== 'pass') {
+      degradation.unshift(`verification: ${verification.status}`);
+    }
+    if (degradation.length) {
+      const note = document.createElement('small');
+      note.className = 'kb-qa-cog-status';
+      note.textContent = `${_tr('kb.workbench.qa_citation_status', '系统状态')}：${degradation.join(' · ')}`;
+      list.appendChild(note);
+    }
+    toggle.addEventListener('click', () => {
+      list.hidden = !list.hidden;
+      toggle.setAttribute('aria-expanded', String(!list.hidden));
     });
     box.appendChild(toggle);
     box.appendChild(list);
@@ -5396,6 +5580,7 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
         _renderQaAttachments();
       }
       const useAgentMode = _kbQaMode === 'agent';
+      let cognitionCitations = null;
       const handle = window.cogseed.stream(useAgentMode ? 'kbqa.agentStream' : 'kbqa.askStream', {
         question: q,
         space_id: _state.spaceId || null,
@@ -5423,6 +5608,9 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
           streamBody.insertAdjacentHTML('afterbegin', `<div class="kb-qa-sysnote">${sysIcon}<span>${_esc(`已读取 ${parts.join(' · ')}`)}</span></div>`);
           box.scrollTop = box.scrollHeight;
         }
+        if (ev.type === 'event' && ev.event?.stream === 'answer_citations' && useAgentMode) {
+          cognitionCitations = _qaCompactCognitionCitations(ev.event.data);
+        }
         if (ev.type === 'delta' && ev.text) {
           text += ev.text;
           // 流式期间证据尚未下发：先走常规消解，final 会用 evidence 白名单重渲染一遍
@@ -5445,6 +5633,7 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
           // 多轮上下文：回答入 history + 持久化当前会话（AI 回答额外存引用锚点，
           // 供“打开历史会话”时恢复引用 chips 与脑图按钮）
           const asstMsg = { role: 'assistant', content: text };
+          if (cognitionCitations) asstMsg.cognitionCitations = cognitionCitations;
           _state.qaHistory.push(asstMsg);
           const evidence = Array.isArray(ev.evidence) ? ev.evidence : [];
           if (evidence.length) {
@@ -5458,6 +5647,10 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
               ...(r.spaceId ? { spaceId: r.spaceId } : {}),
             }));
             streamBody.appendChild(_qaRefsElement(asstMsg.evidence));
+          }
+          if (useAgentMode && cognitionCitations) {
+            const cogPanel = _qaCognitionCitationsElement(cognitionCitations);
+            if (cogPanel) streamBody.appendChild(cogPanel);
           }
           _qaSaveCurrentSession(q);
           // 每条 AI 回答末尾附「生成脑图」按钮：基于本条回答文本生成（不是整库）
@@ -8050,6 +8243,8 @@ let _mmZoom = 1, _mmPanX = 0, _mmPanY = 0, _mmPanning = false, _mmPanStart = nul
     citationVariants: _citationVariants,
     citeChipHtml: _citeChipHtml,
     decorateAnswerHtml: _decorateAnswerHtml,
+    cognitionCitationRows: _qaCognitionCitationRows,
+    compactCognitionCitations: _qaCompactCognitionCitations,
   };
 
   // 整篇原文打开桥（供 KB 面板外的引用点击复用，如 chat-citation）：
