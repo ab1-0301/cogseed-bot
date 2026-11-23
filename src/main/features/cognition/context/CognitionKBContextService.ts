@@ -9,9 +9,12 @@ import { askMaterials } from '../../../model/core-agent/ask-materials';
 import { runOntologyTaskQuery } from '../ontology/task-query';
 import type { OntologyQueryFactRow, OntologyQueryRuleRow } from '../ontology/task-query';
 import { analyzeMathQuery } from '../../kb_agent/math/query-understanding';
+import {
+  readKstarAssets,
+  readKstarExperience,
+  type KstarExperienceResult,
+} from '../../kb_agent/kstar/experience-provider';
 import { listAbilityAssets } from '../../recall/asset-service';
-import type { RecallAbilityAssetRecord } from '../../recall/candidate-service';
-import { evaluateAssetRuntimeEligibility } from '../runtime-eligibility';
 import { retrieveLocalMathGraph } from '../../kb_agent/graph/math-graph-local-provider';
 import type { MathCandidateGraph } from '../../kb_agent/graph/math-graph-types';
 import { recordCognitionContextTrace, type RecordCognitionContextTraceInput } from './receipts';
@@ -69,6 +72,7 @@ export interface BuildCognitionContextDeps {
   askMaterials?: typeof askMaterials;
   runOntologyTaskQuery?: typeof runOntologyTaskQuery;
   listAbilityAssets?: typeof listAbilityAssets;
+  readKstarExperience?: typeof readKstarExperience;
   retrieveMathGraph?: (input: RetrieveMathGraphDeps) => Promise<MathCandidateGraph>;
   recordTrace?: (input: RecordCognitionContextTraceInput) => Promise<void>;
   now?: () => Date;
@@ -210,37 +214,6 @@ async function buildOntologyPacket(
   }
 }
 
-function assetType(asset: RecallAbilityAssetRecord): KstarContextPacket['applicableAssets'][number]['assetType'] {
-  if (asset.type === 'rule') return 'rule';
-  if (asset.type === 'fact') return 'fact';
-  if (asset.type === 'skill_method') return 'skill';
-  if (asset.type === 'template') return 'checklist';
-  if (asset.type === 'cognition') return 'cognition';
-  return 'method';
-}
-
-function relevanceScore(asset: RecallAbilityAssetRecord, query: string): number {
-  const haystack = [
-    asset.title,
-    asset.statement,
-    asset.value,
-    ...(asset.tags || []),
-    ...(asset.applicableWhen || []),
-  ].filter(Boolean).join('\n').toLocaleLowerCase();
-  const terms = query.toLocaleLowerCase().split(/[\s,.，。？?！!;；:：()（）\[\]{}]+/).filter(term => term.length > 1);
-  if (!terms.length) return 0;
-  return terms.reduce((score, term) => score + (haystack.includes(term) ? 1 : 0), 0) / terms.length;
-}
-
-function confidenceForAsset(asset: RecallAbilityAssetRecord): number {
-  switch (asset.maturity) {
-    case 'effectiveness_validated': return 0.9;
-    case 'transfer_validated': return 0.8;
-    case 'bud': return 0.6;
-    default: return asset.lifecycleStatus === 'user_confirmed_unverified' ? 0.5 : 0.35;
-  }
-}
-
 async function buildKstarPacket(
   input: CognitionContextRequest,
   deps: BuildCognitionContextDeps,
@@ -256,42 +229,48 @@ async function buildKstarPacket(
       degradationReason: 'disabled_by_mode',
     };
   }
-  const listAssets = deps.listAbilityAssets || listAbilityAssets;
   try {
-    const assets = await listAssets(input.userId);
-    const runtimeContext = {
+    const understanding = analyzeMathQuery(input.query);
+    const readExperience = deps.readKstarExperience || readKstarExperience;
+    const experienceInput = {
+      userId: input.userId,
+      query: input.query,
+      ...(input.cid ? { cid: input.cid } : {}),
       ...(input.spaceId ? { workspaceId: input.spaceId } : {}),
-      ...(input.agentId ? { agentId: input.agentId } : {}),
-      taskText: input.query,
-      operation: 'inspect' as const,
+      problemType: understanding.problemType,
+      concepts: understanding.concepts,
+      maxPastTasks: 3,
+      maxForecasts: 3,
     };
-    const usable = assets
-      .map(asset => ({ asset, eligibility: evaluateAssetRuntimeEligibility(asset, runtimeContext) }))
-      .filter(row => row.eligibility.accessAllowed)
-      .map(row => ({ ...row, score: relevanceScore(row.asset, input.query) }))
-      .filter(row => row.score > 0)
-      .sort((left, right) => right.score - left.score
-        || confidenceForAsset(right.asset) - confidenceForAsset(left.asset))
-      .slice(0, input.maxKstarAssets ?? 6);
-    const applicableAssets = usable.map(({ asset }) => ({
-      assetId: asset.id,
-      assetType: assetType(asset),
-      title: boundedText(asset.title, 200),
-      statement: boundedText(asset.statement),
-      version: asset.activeVersion || asset.version,
-      citation: `kstar:${asset.id}@${asset.activeVersion || asset.version}`,
-      confidence: confidenceForAsset(asset),
-      status: asset.lifecycleStatus === 'user_confirmed_unverified' ? 'active' as const : 'candidate' as const,
-      evidenceRefs: asset.evidenceRefs.map(ref => `${ref.kind}:${ref.id}`),
-    }));
+    const [assetResult, experience] = await Promise.all([
+      readKstarAssets({
+        ...experienceInput,
+        ...(input.agentId ? { agentId: input.agentId } : {}),
+        maxAssets: input.maxKstarAssets ?? 6,
+      }, {
+        listAssets: deps.listAbilityAssets || listAbilityAssets,
+      }),
+      readExperience(experienceInput) as Promise<KstarExperienceResult>,
+    ]);
+    const { applicableAssets } = assetResult;
     return {
       query: input.query,
       applicableRules: [],
       applicableAssets,
-      relatedPastTasks: [],
-      forecasts: [],
-      evidenceRefs: [...new Set(applicableAssets.flatMap(asset => asset.evidenceRefs))],
-      ...(applicableAssets.length ? {} : { degradationReason: 'kstar_empty' }),
+      relatedPastTasks: experience.relatedPastTasks,
+      forecasts: experience.forecasts,
+      evidenceRefs: [...new Set([
+        ...applicableAssets.flatMap(asset => asset.evidenceRefs),
+        ...experience.relatedPastTasks.flatMap(task => task.evidenceRefs),
+        ...experience.forecasts.flatMap(forecast => forecast.evidenceRefs),
+      ])],
+      ...(applicableAssets.length || experience.relatedPastTasks.length || experience.forecasts.length
+        ? {}
+        : {
+          degradationReason: assetResult.degradationReason === 'query_error'
+            ? 'query_error'
+            : experience.degradationReason ?? assetResult.degradationReason ?? 'kstar_empty',
+        }),
     };
   } catch {
     return {
@@ -332,6 +311,12 @@ export function formatCognitionContextPrompt(packet: UnifiedCognitionContextPack
   const kstarLines = packet.kstar.applicableAssets.map(asset =>
     `- [KSTAR${asset.status === 'candidate' ? '/candidate' : ''}] ${asset.citation} ${asset.statement}`,
   );
+  const kstarTaskLines = packet.kstar.relatedPastTasks.map(task =>
+    `- [KSTAR past/${task.outcome}] ${task.citation} ${task.title ? `${task.title} — ` : ''}${task.summary}`,
+  );
+  const kstarForecastLines = packet.kstar.forecasts.map(forecast =>
+    `- [KSTAR forecast/${forecast.status}] ${forecast.citation} risk=${forecast.risk}; action=${forecast.recommendedAction}`,
+  );
   const graphNodes = packet.mathGraph?.nodes ?? [];
   const graphNodeById = new Map(graphNodes.map(node => [node.nodeId, node]));
   const graphNodeLines = graphNodes.map(node => {
@@ -357,7 +342,11 @@ export function formatCognitionContextPrompt(packet: UnifiedCognitionContextPack
     intentLines.length ? ['Query understanding:', ...intentLines].join('\n') : '',
     packet.kb.noMaterial ? 'KB: no material.' : ['KB evidence:', ...kbLines].join('\n'),
     packet.ontology.records.length ? ['Ontology evidence:', ...ontologyLines].join('\n') : `Ontology: unavailable${packet.ontology.degradationReason ? ` (${packet.ontology.degradationReason})` : ''}.`,
-    packet.kstar.applicableAssets.length ? ['KSTAR experience:', ...kstarLines].join('\n') : `KSTAR: unavailable${packet.kstar.degradationReason ? ` (${packet.kstar.degradationReason})` : ''}.`,
+    packet.kstar.applicableAssets.length
+    || packet.kstar.relatedPastTasks.length
+    || packet.kstar.forecasts.length
+    ? ['KSTAR experience:',
+      ...[...kstarLines, ...kstarTaskLines, ...kstarForecastLines]].join('\n') : `KSTAR: unavailable${packet.kstar.degradationReason ? ` (${packet.kstar.degradationReason})` : ''}.`,
     packet.mathGraph?.nodes.length || packet.mathGraph?.edges.length ? ['Math knowledge graph (candidate unless marked approved):', ...graphLines].join('\n') : `Math graph: unavailable${packet.mathGraph?.degradationReason ? ` (${packet.mathGraph.degradationReason})` : ''}.`,
     degradationLines.length ? ['Degradation:', ...degradationLines].join('\n') : 'Degradation: none.',
     `Trace: ${packet.traceId}`,
@@ -428,7 +417,11 @@ export async function buildCognitionKBContext(
     citations: {
       kb: kb.chunks.map(chunk => chunk.citation),
       ontology: ontologyPacket.records.map(record => record.citation),
-      kstar: kstarPacket.applicableAssets.map(asset => asset.citation),
+      kstar: [
+        ...kstarPacket.applicableAssets.map(asset => asset.citation),
+        ...kstarPacket.relatedPastTasks.map(task => task.citation),
+        ...kstarPacket.forecasts.map(forecast => forecast.citation),
+      ],
       mathGraph: mathGraph?.citations ?? [],
     },
     receipts: {
@@ -438,7 +431,11 @@ export async function buildCognitionKBContext(
         ...(mathGraph?.nodes.map(node => `math-graph-node-read:${node.nodeId}`) ?? []),
         ...(mathGraph?.edges.map(edge => `math-graph-edge-read:${edge.edgeId}`) ?? []),
       ],
-      injectionReceiptIds: kstarPacket.applicableAssets.map(asset => `kstar-inject:${asset.citation}`),
+      injectionReceiptIds: [
+        ...kstarPacket.applicableAssets.map(asset => `kstar-inject:${asset.citation}`),
+        ...kstarPacket.relatedPastTasks.map(task => `kstar-inject:${task.citation}`),
+        ...kstarPacket.forecasts.map(forecast => `kstar-inject:${forecast.citation}`),
+      ],
       graphReadReceiptIds: mathGraph?.nodes.map(node => `math-graph-read:${node.nodeId}`) ?? [],
     },
     degradation: {

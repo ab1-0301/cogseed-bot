@@ -119,14 +119,25 @@ export interface KstarContextPacket {
   }>;
   relatedPastTasks: Array<{
     taskId: string;
+    requirementId?: string;
+    title?: string;
     summary: string;
-    outcome: 'success' | 'failure' | 'partial';
+    outcome: 'success' | 'failure' | 'partial' | 'unknown';
     similarity: number;
+    problemType?: string;
+    citation: string;
+    evidenceRefs: string[];
   }>;
   forecasts: Array<{
     forecastId: string;
+    requirementId?: string;
     risk: string;
     recommendedAction: string;
+    status: 'active' | 'candidate' | 'expired';
+    severity?: 'high' | 'medium' | 'low';
+    confidence?: number;
+    evidenceRefs: string[];
+    citation: string;
   }>;
   evidenceRefs: string[];
   degradationReason?:
@@ -134,6 +145,7 @@ export interface KstarContextPacket {
     | 'permission_filtered'
     | 'hooks_not_ready'
     | 'seed_not_materialized'
+    | 'no_related_task'
     | 'query_error'
     | 'disabled_by_mode';
 }
