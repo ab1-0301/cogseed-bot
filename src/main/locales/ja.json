@@ -276,7 +276,7 @@
   "workspace.picker_title": "ワークスペースディレクトリを選択",
   "skills.errors.security_blocked": "セキュリティ検査に合格しなかったため、インポートを中止しました",
   "skills.errors.security_unavailable": "セキュリティ検査を実行できないため、インポートを中止しました",
-  "skills.fork.consequence": "自分のバージョンに変換すると編集できますが、自動更新されなくなり、Hub の停止の影響も受けません。",
+  "skills.fork.consequence": "自分のバージョンに変換すると個別に編集できますが、自動更新されなくなり Hub の停止の影響も受けません。公式版はそのまま保持され、更新され続けます。",
   "errors.message_edit_invalid_target": "このユーザーメッセージは編集できません。",
   "errors.message_edit_running": "現在の返信が完了してからメッセージを編集してください。",
   "errors.message_edit_prepare_failed": "メッセージ編集の準備ができませんでした。保存済みの履歴は変更されていません。",
