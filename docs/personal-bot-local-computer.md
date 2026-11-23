@@ -13,7 +13,9 @@
 | A3 · 任务与设备投影 | 已完成 | `ipc-service.ts::conversationTaskProjection`、`cogseed.task.conversation`、`personal_bot.binding`、右侧工作台面板（`#chat-side-workbench`） |
 | A4 · 浏览器与双产物 | 证据投影与面板展示已完成；真机网页任务未跑 | `ipc-service.ts::taskEvidenceProjection`、`cogseed.task.evidence`、面板证据区；发版审计 Skill 与确定性校验本来就在 `develop` |
 | A5 · KSTAR 规则复用 | 主进程 + 面板列举/撤销已完成；确认入口未做 | `features/personal_bot_rules.ts`、`runtime-asset-context.ts` 装配钩子、`personal_bot.{list,confirm,revoke}_rule` |
-| B1 / B2 / C1 | 未做 | — |
+| B2 · 例程派发记录与配置 | 核心已做；调度接线与界面未做 | `features/personal_bot_routine_runs.ts`、`AutoTask.personal_bot` 可选配置段 |
+| B1 · 托盘驻留 | 未做（复用既有 `prefs.getCloseToTray`） | — |
+| C1 · P3394 委派 | 未做 | — |
 
 ## 2. 三个关键结论
 
@@ -45,12 +47,15 @@
 
 未验证：真实 Electron 里的入口点击、面板展开与产物打开（本会话无法启动桌面应用，也没有做真机走查）；端到端首轮落到 runtime 的链路目前由既有 `followup-routing` 用例与本次定向用例间接背书，尚未在真机跑一次完整任务。面板已注册进 `chat-side-host` 并有纯渲染与宿主契约用例，但**视觉与交互验收仍待补**。
 
+**例程去重靠"先落盘再派发"。** 同一触发点（`routineId + plannedAtUtc`）只允许占位一次；占位失败就不派发，宁可这次不跑也不跑两次。重启后只核对 `reserved` / `dispatched` 记录：查到原任务补 `taskId`，确认没发出就关闭该触发点，确认不了就停在 `awaiting_reconciliation`——只能查，不能重发。人工试跑用不同 source，不消耗下一个计划触发点。
+
 ## 4. 剩余缺口（按依赖顺序）
 
 1. **A5 确认入口**：面板已经能列出规则（适用范围/确认版本/来源任务）并撤销；缺的是"确认"这一侧——按设计应挂在既有认知资产确认流程里（确认时显式选择「用于此 Bot 的同类任务」），而不是让用户手填资产 ID。FR-08 的"点确认规则 → 新会话验证引用"要它才能走完整条验收。
 2. **真机验收**：`scripts/restart-cogseed.sh` 起应用后走一遍「进入工作台 → 派一个文件任务 → 看面板状态/设备/产物」，并做桌面与窄宽度检查（面板、标签、键盘焦点）。
 3. **A4 真机验收**：用一个公开网页任务核对页面/快照证据与隔离浏览器生命周期；文件任务确认不起浏览器实例；用两批合成发版材料跑一次 JSON+Markdown 逐项核对（Skill 已具备确定性校验，缺的是端到端跑一遍）。
-4. **B1/B2/C1**：托盘驻留、例程与漏跑对账、P3394 单次委派。
+4. **B2 接线**：把 `reserveRoutineRun` → 既有 `_fireTask` → `updateRoutineRun` 接到 scheduler 的到点、唤醒、补跑三条入口；漏跑策略 UI；设备/时区变更后暂停。
+5. **B1/C1**：托盘驻留与 P3394 单次委派。
 
 ## 5. 回退
 

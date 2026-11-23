@@ -135,6 +135,26 @@ export interface AutoTask {
   enabled_at?: string;
   /** 最近一次「到点未执行」；下一次成功执行后清除（FR-051）。 */
   last_skip?: TaskSkipRecord;
+  /** 个人 Bot 例程的可选配置段（P1-B2）。缺失 = 既有自动任务，原路径与
+   *  既有语义完全不变。有这一段时才按 Bot 归属、IANA 时区、漏跑策略与
+   *  预授权派发，并写入机器本地的派发记录做触发点去重。 */
+  personal_bot?: PersonalBotRoutineConfig;
+}
+
+export type PersonalBotRoutineMissedRunPolicy = 'skip' | 'run_once' | 'ask';
+
+/** 个人 Bot 例程配置。新建默认暂停（前端不带 enabled 由调度侧决定）。 */
+export interface PersonalBotRoutineConfig {
+  /** 归属 Bot（稳定 Agent ID）。 */
+  agentId: string;
+  /** 绑定时设备的 IANA 时区；系统时区变化后暂停该例程待用户确认。 */
+  timezone: string;
+  /** 漏跑策略：默认跳过；只补最近一个触发点。 */
+  missed_run_policy?: PersonalBotRoutineMissedRunPolicy;
+  /** 用户显式确认过「关窗口也允许在后台触发」。 */
+  background_confirmed?: boolean;
+  /** 预授权范围引用（工作区/工具），派发前再校验一次。 */
+  grant_refs?: string[];
 }
 
 /** 到点复查不通过时记下的原因；任务行据此显示「到点未执行：原因」。 */
@@ -428,6 +448,8 @@ export type TaskDraft = {
   template_origin?: TaskTemplateOrigin;
   /** 模板任务依赖声明；手建任务不传。 */
   requirements?: TaskRequirements;
+  /** 个人 Bot 例程配置（P1-B2）；手建自动任务不传，语义不变。 */
+  personal_bot?: PersonalBotRoutineConfig | null;
   // Caller-supplied id (renderer pre-allocates so attachments can upload
   // before submit). The pre-allocated id IS also the on-disk dir name.
   id?: string;
@@ -452,6 +474,7 @@ export type TaskError =
   | 'too_many_tasks'
   | 'invalid_template_origin'
   | 'invalid_requirements'
+  | 'invalid_personal_bot'
   /** 模板单次任务的时间已经过去：启用被拒（FR-024）。 */
   | 'one_time_expired'
   /** 模板任务的依赖在启用 / 立即运行时不就绪；明细随结果返回（FR-050）。 */
@@ -518,6 +541,19 @@ function _normaliseRequirements(v: any): TaskRequirements | null {
   };
 }
 
+/** IANA 时区名（`Area/Location`，也接受 `UTC`）。非法名会让例程在错误
+ *  的时间触发，所以保存时就拒绝，而不是到点再猜。 */
+function _isValidIanaTimezone(value: string): boolean {
+  if (value === 'UTC') return true;
+  if (!/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z][A-Za-z0-9_+-]*)+$/.test(value)) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function _normaliseDraft(d: TaskDraft): { ok: true; fields: NormalisedFields } | { ok: false; error: TaskError } {
   if (!_isValidSchedule(d.schedule)) return { ok: false, error: 'invalid_schedule' };
   let messageParts: TaskMessagePart[] | undefined;
@@ -571,6 +607,28 @@ function _normaliseDraft(d: TaskDraft): { ok: true; fields: NormalisedFields } |
     if (!normalised) return { ok: false, error: 'invalid_requirements' };
     requirements = normalised;
   }
+  // 个人 Bot 例程（P1-B2）：可选段，缺失时既有自动任务语义完全不变。
+  let personalBot: PersonalBotRoutineConfig | undefined;
+  if ((d as TaskDraft).personal_bot !== undefined && (d as TaskDraft).personal_bot !== null) {
+    const raw = (d as TaskDraft).personal_bot as PersonalBotRoutineConfig;
+    const agentId = typeof raw?.agentId === 'string' ? raw.agentId.trim() : '';
+    if (!safeId(agentId)) return { ok: false, error: 'invalid_personal_bot' };
+    const timezone = typeof raw?.timezone === 'string' ? raw.timezone.trim() : '';
+    if (!timezone || !_isValidIanaTimezone(timezone)) return { ok: false, error: 'invalid_personal_bot' };
+    const policy: PersonalBotRoutineMissedRunPolicy = raw.missed_run_policy === 'run_once' || raw.missed_run_policy === 'ask'
+      ? raw.missed_run_policy
+      : 'skip';
+    const grants = Array.isArray(raw.grant_refs)
+      ? raw.grant_refs.filter((item): item is string => typeof item === 'string' && !!item).slice(0, 32)
+      : [];
+    personalBot = {
+      agentId,
+      timezone,
+      missed_run_policy: policy,
+      ...(raw.background_confirmed === true ? { background_confirmed: true } : {}),
+      ...(grants.length ? { grant_refs: grants } : {}),
+    };
+  }
   return {
     ok: true,
     fields: {
@@ -587,6 +645,7 @@ function _normaliseDraft(d: TaskDraft): { ok: true; fields: NormalisedFields } |
       ...(attachments && attachments.length ? { attachments } : {}),
       ...(templateOrigin ? { template_origin: templateOrigin } : {}),
       ...(requirements ? { requirements } : {}),
+      ...(personalBot ? { personal_bot: personalBot } : {}),
     },
   };
 }

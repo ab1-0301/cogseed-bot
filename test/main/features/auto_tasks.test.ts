@@ -1516,4 +1516,46 @@ describe('auto_tasks › 模板任务执行前复查（S5 / US3）', () => {
     expect(typeof saved.last_run_at).toBe('string');
     vi.useRealTimers();
   });
+
+  it('keeps a personal Bot routine config only when it is valid', async () => {
+    const invalidTz = await createTask(TEST_UID, {
+      id: 'at_ab000001',
+      content: 'personal bot routine',
+      schedule: { type: 'weekly', weekday: 1, hour: 9, minute: 0 },
+      personal_bot: { agentId: 'dev-progress', timezone: 'Mars/Olympus' },
+    } as any);
+    expect(invalidTz).toEqual({ ok: false, error: 'invalid_personal_bot' });
+
+    const invalidAgent = await createTask(TEST_UID, {
+      id: 'at_ab000002',
+      content: 'personal bot routine',
+      schedule: { type: 'weekly', weekday: 1, hour: 9, minute: 0 },
+      personal_bot: { agentId: '../escape', timezone: 'Asia/Shanghai' },
+    } as any);
+    expect(invalidAgent).toEqual({ ok: false, error: 'invalid_personal_bot' });
+
+    const created = await createTask(TEST_UID, {
+      id: 'at_ab000003',
+      content: 'personal bot routine',
+      schedule: { type: 'weekly', weekday: 1, hour: 9, minute: 0 },
+      personal_bot: { agentId: 'dev-progress', timezone: 'Asia/Shanghai', missed_run_policy: 'run_once' },
+    } as any);
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    expect(created.task.personal_bot).toEqual({
+      agentId: 'dev-progress',
+      timezone: 'Asia/Shanghai',
+      missed_run_policy: 'run_once',
+    });
+
+    // A plain auto task round-trips without the block, so existing behaviour is untouched.
+    const plain = await createTask(TEST_UID, {
+      id: 'at_ab000004',
+      content: 'plain automation',
+      schedule: { type: 'daily', hour: 9, minute: 0 },
+    });
+    expect(plain.ok).toBe(true);
+    if (!plain.ok) return;
+    expect(plain.task.personal_bot).toBeUndefined();
+  });
 });

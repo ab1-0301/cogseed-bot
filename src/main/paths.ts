@@ -169,6 +169,11 @@ export const userPersonalBotCloudDir  = (uid: string) => path.join(userCloudRoot
 export const userPersonalBotRulesFile = (uid: string, agentId: string) =>
   path.join(userPersonalBotCloudDir(uid), 'rules', `${agentId}.json`);
 
+/** 个人 Bot 例程的派发记录：机器本地（换机不继承"这个触发点已经派过"）。 */
+export const userPersonalBotLocalDir = (uid: string) => path.join(userLocalRoot(uid), 'personal_bot');
+export const userPersonalBotRoutineRunsFile = (uid: string) =>
+  path.join(userPersonalBotLocalDir(uid), 'routine-runs.jsonl');
+
 export const cogseedAgentCloudRoot    = (uid: string) => path.join(userCloudRoot(uid), 'cogseed');
 export const cogseedAgentTasksDir     = (uid: string) => path.join(cogseedAgentCloudRoot(uid), 'tasks');
 export const cogseedAgentTaskEventsDir = (uid: string) => path.join(cogseedAgentCloudRoot(uid), 'task-events');
