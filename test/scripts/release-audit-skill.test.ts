@@ -54,9 +54,23 @@ function run(mode: string, input: unknown, hashes?: unknown) {
   }));
 }
 
+function render(mode: string, source: unknown) {
+  const artifact = run(mode, source).artifact;
+  let offset = artifact.nextOffset;
+  let content = artifact.content;
+  while (offset !== undefined) {
+    const page = run(mode, source, offset).artifact;
+    expect(page.offset).toBe(offset);
+    expect(page.hash).toBe(artifact.hash);
+    content += page.content;
+    offset = page.nextOffset;
+  }
+  return { ...artifact, content };
+}
+
 it('renders both formats from the same dated evidence and blocked dependency graph', () => {
-  const json = run('json', evidence()).artifact;
-  const markdown = run('markdown', evidence()).artifact;
+  const json = render('json', evidence());
+  const markdown = render('markdown', evidence());
   expect(json.hash).toBe(hash(json.content));
   expect(markdown.hash).toBe(hash(markdown.content));
   const parsed = JSON.parse(json.content);
@@ -77,8 +91,8 @@ it('renders both formats from the same dated evidence and blocked dependency gra
 it('rejects a swapped decision even when the two artifacts still report the correct counts', () => {
   const source = evidence();
   source.checks[1].status = 'PASS';
-  const json = run('json', source).artifact;
-  const markdown = run('markdown', source).artifact;
+  const json = render('json', source);
+  const markdown = render('markdown', source);
   const swapped = JSON.parse(json.content);
   [swapped.items[0].decision, swapped.items[2].decision] = [swapped.items[2].decision, swapped.items[0].decision];
   expect(swapped.counts).toEqual({ READY: 2, HOLD: 1, DEFER: 1 });
@@ -97,7 +111,7 @@ it('checks the hashes observed from native write and verified read of both deliv
     beforeAction: async () => undefined,
   };
   const source = evidence();
-  const output = { json: run('json', source).artifact, markdown: run('markdown', source).artifact };
+  const output = { json: render('json', source), markdown: render('markdown', source) };
   const hashes: Record<string, string> = {};
   for (const [format, artifact] of Object.entries(output)) {
     const target = path.join(workspace, artifact.name);
@@ -125,4 +139,29 @@ it('rejects ambiguous or invalid input and a missing readback', () => {
   source.checks.pop();
   source.checks[0].at = '2026-02-30T10:00:00+08:00';
   expect(run('json', source)).toMatchObject({ ok: false, code: 'INVALID_INPUT', error: expect.stringContaining('timestamp') });
+});
+
+it('pages long reports without turning the successful response into a result-store preview', () => {
+  const source = evidence();
+  const chunks: string[] = [];
+  let offset: number | undefined = 0;
+  let expectedHash = '';
+  while (offset !== undefined) {
+    const before: number = offset;
+    const response = run('json', source, before);
+    expect(response.ok).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThanOrEqual(1500);
+    expect(response.artifact.offset).toBe(before);
+    expect(response.artifact.content.length).toBeGreaterThan(0);
+    chunks.push(response.artifact.content);
+    expectedHash ||= response.artifact.hash;
+    expect(response.artifact.hash).toBe(expectedHash);
+    offset = response.artifact.nextOffset;
+    if (offset !== undefined) expect(offset).toBeGreaterThan(before);
+  }
+  const content = chunks.join('');
+  expect(chunks.length).toBeGreaterThan(1);
+  expect(hash(content)).toBe(expectedHash);
+  expect(JSON.parse(content).items).toHaveLength(4);
+  expect(run('json', source, 999999)).toMatchObject({ ok: false, code: 'INVALID_INPUT' });
 });

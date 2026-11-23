@@ -231,17 +231,39 @@ function render(mode, result) {
   return { name: fileNames[mode], content, hash };
 }
 
+// Stay below the Skill runner's spill threshold even after JSON escaping.
+function renderPage(artifact, offset) {
+  const { content, ...metadata } = artifact;
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= content.length
+    || /[\uDC00-\uDFFF]/.test(content.charAt(offset))) fail('invalid artifact offset');
+  let length = 0;
+  let encodedBytes = 0;
+  for (const char of content.slice(offset, offset + 1202)) {
+    if (length + char.length > 1200) break;
+    const bytes = Buffer.byteLength(JSON.stringify(char)) - 2;
+    if (encodedBytes + bytes > 1100) break;
+    length += char.length;
+    encodedBytes += bytes;
+  }
+  const end = offset + length;
+  return { ...metadata, offset, content: content.slice(offset, end),
+    ...(end < content.length ? { nextOffset: end } : {}) };
+}
+
 export default async function runAudit({ args }) {
   try {
-    const [mode, input, readback] = args;
+    const [mode, input, optionArgument] = args;
     option(mode, ['json', 'markdown', 'verify'], 'mode');
-    if (args.length !== (mode === 'verify' ? 3 : 2) || !input || Buffer.byteLength(input) > maxInputBytes) {
-      fail('expected a mode and an evidence JSON argument of at most 16000 UTF-8 bytes, plus hashes for verify');
+    if ((mode === 'verify' ? args.length !== 3 : args.length < 2 || args.length > 3) || !input || Buffer.byteLength(input) > maxInputBytes) {
+      fail('expected a mode and an evidence JSON argument of at most 16000 UTF-8 bytes, plus optional artifact offset or required verify hashes');
     }
     const result = audit(parseEvidence(JSON.parse(input)));
-    if (mode !== 'verify') return { ok: true, counts: result.counts, artifact: render(mode, result) };
+    if (mode !== 'verify') {
+      const offset = optionArgument === undefined ? 0 : JSON.parse(optionArgument);
+      return { ok: true, counts: result.counts, artifact: renderPage(render(mode, result), offset) };
+    }
 
-    const hashes = record(JSON.parse(readback), 'readback hashes');
+    const hashes = record(JSON.parse(optionArgument), 'readback hashes');
     const mismatches = Object.keys(fileNames).filter(format => {
       const hash = hashes[format];
       if (typeof hash !== 'string' || !digestFormat.test(hash)) fail('a readback sha256 hash is required for ' + format);
