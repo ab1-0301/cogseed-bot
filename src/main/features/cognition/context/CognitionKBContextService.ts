@@ -10,6 +10,8 @@ import type { OntologyQueryFactRow, OntologyQueryRuleRow } from '../ontology/tas
 import { listAbilityAssets } from '../../recall/asset-service';
 import type { RecallAbilityAssetRecord } from '../../recall/candidate-service';
 import { evaluateAssetRuntimeEligibility } from '../runtime-eligibility';
+import { retrieveLocalMathGraph } from '../../kb_agent/graph/math-graph-local-provider';
+import type { MathCandidateGraph } from '../../kb_agent/graph/math-graph-types';
 import type {
   CognitionContextMode,
   CognitionContextRequest,
@@ -47,10 +49,22 @@ export const KB_AGENT_TOOL_DENYLIST = Object.freeze([
   'add_custom_connector',
 ]);
 
+export interface RetrieveMathGraphDeps {
+  userId: string;
+  domain: string;
+  query: string;
+  seedLabels?: string[];
+  maxNodes?: number;
+  maxHops?: number;
+  maxEdges?: number;
+  includeCandidate?: boolean;
+}
+
 export interface BuildCognitionContextDeps {
   askMaterials?: typeof askMaterials;
   runOntologyTaskQuery?: typeof runOntologyTaskQuery;
   listAbilityAssets?: typeof listAbilityAssets;
+  retrieveMathGraph?: (input: RetrieveMathGraphDeps) => Promise<MathCandidateGraph>;
   now?: () => Date;
 }
 
@@ -307,6 +321,22 @@ export function formatCognitionContextPrompt(packet: UnifiedCognitionContextPack
   const kstarLines = packet.kstar.applicableAssets.map(asset =>
     `- [KSTAR${asset.status === 'candidate' ? '/candidate' : ''}] ${asset.citation} ${asset.statement}`,
   );
+  const graphNodes = packet.mathGraph?.nodes ?? [];
+  const graphNodeById = new Map(graphNodes.map(node => [node.nodeId, node]));
+  const graphNodeLines = graphNodes.map(node => {
+    const status = node.status === 'approved' ? '' : '/candidate';
+    return `- [Graph${status}] ${node.nodeType}: ${node.name} — ${node.statement ?? ''} [mathgraph:node:${node.nodeId}]`;
+  });
+  const graphEdgeLines = packet.mathGraph?.edges.map(edge => {
+    const from = graphNodeById.get(edge.fromNodeId)?.name ?? edge.fromNodeId;
+    const to = graphNodeById.get(edge.toNodeId)?.name ?? edge.toNodeId;
+    const allEndpointNodes = [edge.fromNodeId, edge.toNodeId]
+      .map(id => graphNodeById.get(id))
+      .filter(Boolean) as typeof graphNodes;
+    const status = allEndpointNodes.some(node => node.status !== 'approved') ? '/candidate' : '';
+    return `- [Graph relation${status}] ${from} ${edge.relation} ${to}`;
+  }) ?? [];
+  const graphLines = [...graphNodeLines, ...graphEdgeLines];
   const degradationLines = Object.entries(packet.degradation)
     .filter(([, reason]) => Boolean(reason))
     .map(([source, reason]) => `- ${source}: ${reason}`);
@@ -316,9 +346,26 @@ export function formatCognitionContextPrompt(packet: UnifiedCognitionContextPack
     packet.kb.noMaterial ? 'KB: no material.' : ['KB evidence:', ...kbLines].join('\n'),
     packet.ontology.records.length ? ['Ontology evidence:', ...ontologyLines].join('\n') : `Ontology: unavailable${packet.ontology.degradationReason ? ` (${packet.ontology.degradationReason})` : ''}.`,
     packet.kstar.applicableAssets.length ? ['KSTAR experience:', ...kstarLines].join('\n') : `KSTAR: unavailable${packet.kstar.degradationReason ? ` (${packet.kstar.degradationReason})` : ''}.`,
+    packet.mathGraph?.nodes.length || packet.mathGraph?.edges.length ? ['Math knowledge graph (candidate unless marked approved):', ...graphLines].join('\n') : `Math graph: unavailable${packet.mathGraph?.degradationReason ? ` (${packet.mathGraph.degradationReason})` : ''}.`,
     degradationLines.length ? ['Degradation:', ...degradationLines].join('\n') : 'Degradation: none.',
     `Trace: ${packet.traceId}`,
   ].join('\n\n');
+}
+
+function emptyLocalGraph(userId: string): MathCandidateGraph {
+  return {
+    graphId: `math-graph:${userId}:math-calculus`,
+    userId,
+    domain: 'math-calculus',
+    status: 'empty',
+    nodes: [],
+    edges: [],
+    evidence: [],
+    traversal: [],
+    citations: [],
+    degradationReason: 'graph_unavailable',
+    tokenEstimate: 0,
+  };
 }
 
 export async function buildCognitionKBContext(
@@ -326,7 +373,7 @@ export async function buildCognitionKBContext(
   deps: BuildCognitionContextDeps = {},
 ): Promise<UnifiedCognitionContextPacket> {
   const now = deps.now ? deps.now() : new Date();
-  const [kbResult, ontologyPacket, kstarPacket] = await Promise.all([
+  const [kbResult, ontologyPacket, kstarPacket, mathGraphResult] = await Promise.all([
     (deps.askMaterials || askMaterials)({
       userId: input.userId,
       ...(input.spaceId ? { spaceId: input.spaceId } : {}),
@@ -337,37 +384,59 @@ export async function buildCognitionKBContext(
     }),
     buildOntologyPacket(input, deps, now),
     buildKstarPacket(input, deps),
+    input.mode === 'strict_kb'
+      ? Promise.resolve(undefined as MathCandidateGraph | undefined)
+      : (deps.retrieveMathGraph || retrieveLocalMathGraph)({
+          userId: input.userId,
+          domain: 'math-calculus',
+          query: input.query,
+          maxNodes: 12,
+          maxHops: 1,
+          maxEdges: 20,
+          includeCandidate: true,
+        }).catch(() => emptyLocalGraph(input.userId)),
   ]);
   const kb = kbPacketFromHits(input, kbResult);
+  const mathGraph = input.mode === 'strict_kb'
+    ? undefined
+    : mathGraphResult ?? emptyLocalGraph(input.userId);
   const packet: UnifiedCognitionContextPacket = {
+    schemaVersion: 2,
     traceId: randomUUID(),
     mode: input.mode,
     query: input.query,
     kb,
     ontology: ontologyPacket,
     kstar: kstarPacket,
+    mathGraph,
     citations: {
       kb: kb.chunks.map(chunk => chunk.citation),
       ontology: ontologyPacket.records.map(record => record.citation),
       kstar: kstarPacket.applicableAssets.map(asset => asset.citation),
+      mathGraph: mathGraph?.citations ?? [],
     },
     receipts: {
       readReceiptIds: [
         ...kb.chunks.map(chunk => `kb-read:${chunk.chunkId}`),
         ...ontologyPacket.records.map(record => `ontology-read:${record.citation}`),
+        ...(mathGraph?.nodes.map(node => `math-graph-node-read:${node.nodeId}`) ?? []),
+        ...(mathGraph?.edges.map(edge => `math-graph-edge-read:${edge.edgeId}`) ?? []),
       ],
       injectionReceiptIds: kstarPacket.applicableAssets.map(asset => `kstar-inject:${asset.citation}`),
+      graphReadReceiptIds: mathGraph?.nodes.map(node => `math-graph-read:${node.nodeId}`) ?? [],
     },
     degradation: {
       ...(kb.noMaterial && kb.reason ? { kb: kb.reason } : {}),
       ...(ontologyPacket.degradationReason ? { ontology: ontologyPacket.degradationReason } : {}),
       ...(kstarPacket.degradationReason ? { kstar: kstarPacket.degradationReason } : {}),
+      ...(mathGraph?.degradationReason ? { mathGraph: mathGraph.degradationReason } : {}),
     },
     tokenBudget: {
       kb: estimatedTokens(JSON.stringify(kb)),
       ontology: estimatedTokens(JSON.stringify(ontologyPacket)),
       kstar: estimatedTokens(JSON.stringify(kstarPacket)),
-      total: estimatedTokens(contextAsText({ kb, ontology: ontologyPacket, kstar: kstarPacket } as UnifiedCognitionContextPacket)),
+      mathGraph: estimatedTokens(JSON.stringify(mathGraph ?? {})),
+      total: estimatedTokens(contextAsText({ kb, ontology: ontologyPacket, kstar: kstarPacket, mathGraph } as UnifiedCognitionContextPacket)),
     },
   };
   return packet;
@@ -381,17 +450,19 @@ export type CognitionAnswerVerificationStatus =
 export interface CognitionAnswerVerification {
   status: CognitionAnswerVerificationStatus;
   hallucinatedCitations: string[];
-  unsupportedSourceTypes: Array<'kb' | 'ontology' | 'kstar'>;
+  unsupportedSourceTypes: Array<'kb' | 'ontology' | 'kstar' | 'mathGraph'>;
 }
 
-function extractUnifiedCitations(answer: string): { kb: string[]; ontology: string[]; kstar: string[] } {
+function extractUnifiedCitations(answer: string): { kb: string[]; ontology: string[]; kstar: string[]; mathGraph: string[] } {
   const kb = [...new Set([...answer.matchAll(/([A-Za-z0-9._\-/\u3400-\u9fff]+)#chunk\s*(\d+)/g)]
     .map(match => `${match[1]}#chunk ${match[2]}`))];
   const ontology = [...new Set([...answer.matchAll(/\[\[?(ontology:[^\]\n]+)\]?\]?/gi)]
     .map(match => match[1]))];
   const kstar = [...new Set([...answer.matchAll(/\[?(kstar:[^\]\s,，。;；)]+)/gi)]
     .map(match => match[1]))];
-  return { kb, ontology, kstar };
+  const mathGraph = [...new Set([...answer.matchAll(/\[?(mathgraph:(?:node|edge):[^\]\s,，。;；)]+)/gi)]
+    .map(match => match[1]))];
+  return { kb, ontology, kstar, mathGraph };
 }
 
 /** Deterministic citation reconciliation across the three unified sources.
@@ -407,19 +478,22 @@ export function verifyCognitionAnswer(
     kb: new Set(packet.citations.kb),
     ontology: new Set(packet.citations.ontology.map(normalize)),
     kstar: new Set(packet.citations.kstar.map(normalize)),
+    mathGraph: new Set(packet.citations.mathGraph ?? []),
   };
   const hallucinatedCitations = [
     ...cited.kb.filter(citation => !allowed.kb.has(citation)),
     ...cited.ontology.map(normalize).filter(citation => !allowed.ontology.has(citation)),
     ...cited.kstar.map(normalize).filter(citation => !allowed.kstar.has(citation)),
+    ...cited.mathGraph.filter(citation => !allowed.mathGraph.has(citation)),
   ];
   const unsupportedSourceTypes: CognitionAnswerVerification['unsupportedSourceTypes'] = [];
   if (cited.kb.length && !allowed.kb.size) unsupportedSourceTypes.push('kb');
   if (cited.ontology.length && !allowed.ontology.size) unsupportedSourceTypes.push('ontology');
   if (cited.kstar.length && !allowed.kstar.size) unsupportedSourceTypes.push('kstar');
+  if (cited.mathGraph.length && !(packet.citations.mathGraph?.length)) unsupportedSourceTypes.push('mathGraph');
   const status: CognitionAnswerVerificationStatus = hallucinatedCitations.length || unsupportedSourceTypes.length
     ? 'strip-citations'
-    : packet.citations.kb.length || packet.citations.ontology.length || packet.citations.kstar.length
+    : packet.citations.kb.length || packet.citations.ontology.length || packet.citations.kstar.length || packet.citations.mathGraph?.length
       ? 'pass'
       : 'low-confidence';
   return { status, hallucinatedCitations, unsupportedSourceTypes };

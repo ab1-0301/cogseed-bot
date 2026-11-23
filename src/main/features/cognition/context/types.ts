@@ -1,6 +1,7 @@
 /** Shared context contracts for the knowledge-agent and core-agent runners.
  * These packets are projection views, never storage documents: the host owns
  * scope filtering, version admission and receipt accounting. */
+import type { MathCandidateGraph } from '../../kb_agent/graph/math-graph-types';
 
 export interface CognitionContextRequest {
   query: string;
@@ -135,30 +136,38 @@ export interface KstarContextPacket {
 }
 
 export interface UnifiedCognitionContextPacket {
+  schemaVersion: 2;
   traceId: string;
   mode: CognitionContextMode;
   query: string;
   kb: KBContextPacket;
   ontology: OntologyContextPacket;
   kstar: KstarContextPacket;
+  /** Optional GraphRAG-derived candidate / approved subgraph. It is bounded and
+   *  must never be confused with confirmed ontology. */
+  mathGraph?: MathCandidateGraph;
   citations: {
     kb: string[];
     ontology: string[];
     kstar: string[];
+    mathGraph?: string[];
   };
   receipts: {
     readReceiptIds: string[];
     injectionReceiptIds: string[];
+    graphReadReceiptIds?: string[];
   };
   degradation: {
     kb?: string;
     ontology?: string;
     kstar?: string;
+    mathGraph?: string;
   };
   tokenBudget: {
     kb: number;
     ontology: number;
     kstar: number;
+    mathGraph?: number;
     total: number;
   };
 }
