@@ -149,6 +149,11 @@ function loadModule(overrides: { created?: boolean; conversationId?: string; ope
       'personal_bot.delegation.failed': '对端失败',
       'personal_bot.delegation.cancelled': '对端已取消',
       'personal_bot.delegation.awaiting_reconciliation': '结果待核对',
+      'personal_bot.action_stop': '停止',
+      'personal_bot.action_retry': '重试',
+      'personal_bot.action_resume': '恢复',
+      'personal_bot.action_stop_confirm': '停止这个任务？正在进行的步骤会以执行端的确认结果为准。',
+      'personal_bot.action_failed': '操作失败',
     }[key] || key, vars),
     setView,
     uiToast: toast,
@@ -509,5 +514,41 @@ describe('personal bot workbench pane — delegation state', () => {
       data: { pages: [], snapshots: [], publishes: [], assets: [] },
     });
     expect(html).not.toContain('P3394 委派');
+  });
+});
+
+describe('personal bot workbench pane — task actions', () => {
+  const ctx = loadModule();
+
+  it('offers only the actions the task record allows', () => {
+    const running = ctx.api.personalBotTaskHtml({
+      taskId: 'cogseed-task-1', title: '跑着', status: 'running', outputs: [],
+      actions: { abort: true, retry: false, resume: false, skip: false, recoverResult: false, archive: false },
+    });
+    expect(running).toContain('data-personal-bot-task-action="abort"');
+    expect(running).not.toContain('data-personal-bot-task-action="retry"');
+    expect(running).not.toContain('data-personal-bot-task-action="resume"');
+
+    const failed = ctx.api.personalBotTaskHtml({
+      taskId: 'cogseed-task-2', title: '失败了', status: 'failed', outputs: [],
+      actions: { abort: false, retry: true, resume: false, skip: false, recoverResult: true, archive: false },
+    });
+    expect(failed).toContain('data-personal-bot-task-action="retry"');
+    expect(failed).not.toContain('data-personal-bot-task-action="abort"');
+
+    // A task with no action set renders no task buttons at all.
+    const quiet = ctx.api.personalBotTaskHtml({ taskId: 'cogseed-task-3', title: 'x', status: 'completed', outputs: [], actions: {} });
+    expect(quiet).not.toContain('data-personal-bot-task-action');
+  });
+
+  it('sends the action through the existing task channel and never claims a result', async () => {
+    const c = loadModule();
+    c.api.renderPersonalBotEntry(baseAgent);
+    const opened = await c.api.runPersonalBotTaskAction('cogseed-task-1', 'abort');
+    expect(opened).toBe(true);
+    expect(c.open).toHaveBeenCalledWith('cogseed.task.action', { taskId: 'cogseed-task-1', action: 'abort' });
+    // No optimistic state write: the pane only re-reads (a no-op without a bound
+    // conversation), so nothing here can claim the task is cancelled already.
+    expect(c.setView).not.toHaveBeenCalled();
   });
 });

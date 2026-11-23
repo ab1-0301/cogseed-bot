@@ -9484,5 +9484,10 @@
   "personal_bot.delegation.delivered": "Entregue pelo par",
   "personal_bot.delegation.failed": "O par falhou",
   "personal_bot.delegation.cancelled": "Cancelada pelo par",
-  "personal_bot.delegation.awaiting_reconciliation": "Resultado não confirmado"
+  "personal_bot.delegation.awaiting_reconciliation": "Resultado não confirmado",
+  "personal_bot.action_stop": "Parar",
+  "personal_bot.action_retry": "Tentar novamente",
+  "personal_bot.action_resume": "Retomar",
+  "personal_bot.action_stop_confirm": "Parar esta tarefa? O estado final depende da confirmação do executor.",
+  "personal_bot.action_failed": "A ação falhou"
 }

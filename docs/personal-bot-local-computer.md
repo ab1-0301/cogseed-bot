@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | A1 · 个人 Bot 会话入口 | 已完成 | `Conversation.personal_bot_agent_id`、`features/personal_bot.ts`、`ipc/personal-bot.ts`、`renderer/modules/personal-bot.js` |
 | A2 · 本机派发与授权 | 已完成（首轮路由） | `group_chat/index.ts::send` 的个人 Bot 分支、楼层校正 |
-| A3 · 任务与设备投影 | 已完成 | `ipc-service.ts::conversationTaskProjection`、`cogseed.task.conversation`、`personal_bot.binding`、右侧工作台面板（`#chat-side-workbench`） |
+| A3 · 任务与设备投影 | 已完成（含停止/重试/恢复入口） | `ipc-service.ts::conversationTaskProjection`、`cogseed.task.conversation`、`personal_bot.binding`、右侧工作台面板（`#chat-side-workbench`） |
 | A4 · 浏览器与双产物 | 证据投影与面板展示已完成；真机网页任务未跑 | `ipc-service.ts::taskEvidenceProjection`、`cogseed.task.evidence`、面板证据区；发版审计 Skill 与确定性校验本来就在 `develop` |
 | A5 · KSTAR 规则复用 | 已完成（确认入口在工作台证据区） | `features/personal_bot_rules.ts`、`runtime-asset-context.ts` 装配钩子、`personal_bot.{list,confirm,revoke}_rule` |
 | B2 · 例程派发记录与配置 | 核心、调度接线、唤醒核对、读/核对/补跑 IPC、按 Bot 的例程投影与工作台展示已做；补跑按钮未做 | `features/personal_bot_routine_runs.ts`、`AutoTask.personal_bot` 可选配置段 |

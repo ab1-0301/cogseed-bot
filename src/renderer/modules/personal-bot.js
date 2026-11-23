@@ -280,12 +280,41 @@ function personalBotTaskHtml(task, evidence, ctx) {
         outputItems
           ? '<ul class="chat-side-workbench-outputs">' + outputItems + '</ul>'
           : '<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.outputs_empty')) + '</div>',
-        uiButton({
-          label: t('personal_bot.evidence'),
-          role: 'ghost',
-          size: 'sm',
-          attrs: { 'data-personal-bot-evidence': task.taskId, 'aria-expanded': evidence && evidence.data ? 'true' : 'false' },
-        }),
+        (() => {
+          const actions = task.actions || {};
+          const buttons = [];
+          if (actions.abort) {
+            buttons.push(uiButton({
+              label: t('personal_bot.action_stop'),
+              role: 'danger',
+              size: 'sm',
+              attrs: { 'data-personal-bot-task-action': 'abort', 'data-personal-bot-task': task.taskId },
+            }));
+          }
+          if (actions.retry) {
+            buttons.push(uiButton({
+              label: t('personal_bot.action_retry'),
+              role: 'secondary',
+              size: 'sm',
+              attrs: { 'data-personal-bot-task-action': 'retry', 'data-personal-bot-task': task.taskId },
+            }));
+          }
+          if (actions.resume) {
+            buttons.push(uiButton({
+              label: t('personal_bot.action_resume'),
+              role: 'secondary',
+              size: 'sm',
+              attrs: { 'data-personal-bot-task-action': 'resume', 'data-personal-bot-task': task.taskId },
+            }));
+          }
+          buttons.push(uiButton({
+            label: t('personal_bot.evidence'),
+            role: 'ghost',
+            size: 'sm',
+            attrs: { 'data-personal-bot-evidence': task.taskId, 'aria-expanded': evidence && evidence.data ? 'true' : 'false' },
+          }));
+          return buttons.join('');
+        })(),
         '<div class="chat-side-workbench-evidence" data-personal-bot-evidence-body="' + _pbEsc(task.taskId) + '">'
           + personalBotEvidenceHtml(evidence, { ...(ctx || {}), taskId: task.taskId, title: task.title || '' }) + '</div>',
       ].join(''),
@@ -614,6 +643,35 @@ function _setPersonalBotPaneAvailable(available) {
   if (typeof setSideTabAvailable === 'function') setSideTabAvailable('workbench', available);
 }
 
+/**
+ * 任务操作（停止 / 重试 / 恢复）走既有的 `cogseed.task.action`。
+ *
+ * 停止在拿到执行端确认之前不能自称已取消：请求发出后只刷新列表，状态仍由
+ * 任务记录决定。
+ */
+async function runPersonalBotTaskAction(taskId, action) {
+  if (!taskId || !action) return false;
+  if (action === 'abort') {
+    if (typeof uiConfirm === 'function') {
+      const ok = await uiConfirm(t('personal_bot.action_stop_confirm')).catch(() => false);
+      if (!ok) return false;
+    }
+  }
+  try {
+    const res = await window.cogseed.invoke('cogseed.task.action', { taskId, action });
+    if (!res || res.ok === false) throw new Error((res && res.error) || 'task action failed');
+  } catch (error) {
+    _personalBotLog.warn('personal bot task action failed', {
+      action,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    if (typeof uiToast === 'function') uiToast(t('personal_bot.action_failed'), { variant: 'warning' });
+    return false;
+  }
+  await refreshPersonalBotWorkbench();
+  return true;
+}
+
 /** 懒读一个任务的执行证据（runtime session 里的工具调用，不在任务行上）。 */
 async function loadPersonalBotEvidence(taskId) {
   if (!taskId) return;
@@ -674,6 +732,15 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
     if (revoke) {
       if (typeof event.preventDefault === 'function') event.preventDefault();
       void revokePersonalBotRule(revoke.getAttribute('data-personal-bot-revoke-rule') || '');
+      return;
+    }
+    const taskAction = target.closest('[data-personal-bot-task-action]');
+    if (taskAction) {
+      if (typeof event.preventDefault === 'function') event.preventDefault();
+      void runPersonalBotTaskAction(
+        taskAction.getAttribute('data-personal-bot-task') || '',
+        taskAction.getAttribute('data-personal-bot-task-action') || '',
+      );
       return;
     }
     const evidence = target.closest('[data-personal-bot-evidence]');
@@ -740,6 +807,7 @@ if (typeof module !== 'undefined' && module.exports) {
     personalBotRulesHtml,
     personalBotRoutinesHtml,
     personalBotBackgroundHtml,
+    runPersonalBotTaskAction,
     confirmPersonalBotRuleFromEvidence,
     personalBotWorkbenchBodyHtml,
   };

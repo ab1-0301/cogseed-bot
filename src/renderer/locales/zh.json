@@ -11982,5 +11982,10 @@
   "personal_bot.delegation.delivered": "对端已交付",
   "personal_bot.delegation.failed": "对端失败",
   "personal_bot.delegation.cancelled": "对端已取消",
-  "personal_bot.delegation.awaiting_reconciliation": "结果待核对"
+  "personal_bot.delegation.awaiting_reconciliation": "结果待核对",
+  "personal_bot.action_stop": "停止",
+  "personal_bot.action_retry": "重试",
+  "personal_bot.action_resume": "恢复",
+  "personal_bot.action_stop_confirm": "停止这个任务？正在进行的步骤会以执行端的确认结果为准。",
+  "personal_bot.action_failed": "操作失败"
 }

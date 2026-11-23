@@ -11982,5 +11982,10 @@
   "personal_bot.delegation.delivered": "Delivered by the peer",
   "personal_bot.delegation.failed": "Peer failed",
   "personal_bot.delegation.cancelled": "Cancelled by the peer",
-  "personal_bot.delegation.awaiting_reconciliation": "Result unconfirmed"
+  "personal_bot.delegation.awaiting_reconciliation": "Result unconfirmed",
+  "personal_bot.action_stop": "Stop",
+  "personal_bot.action_retry": "Retry",
+  "personal_bot.action_resume": "Resume",
+  "personal_bot.action_stop_confirm": "Stop this task? The final state follows the executor’s confirmation.",
+  "personal_bot.action_failed": "The action failed"
 }

@@ -9484,5 +9484,10 @@
   "personal_bot.delegation.delivered": "相手が納品済み",
   "personal_bot.delegation.failed": "相手側で失敗",
   "personal_bot.delegation.cancelled": "相手が取り消し",
-  "personal_bot.delegation.awaiting_reconciliation": "結果未確認"
+  "personal_bot.delegation.awaiting_reconciliation": "結果未確認",
+  "personal_bot.action_stop": "停止",
+  "personal_bot.action_retry": "再試行",
+  "personal_bot.action_resume": "再開",
+  "personal_bot.action_stop_confirm": "このタスクを停止しますか？最終状態は実行側の確認によります。",
+  "personal_bot.action_failed": "操作に失敗しました"
 }
