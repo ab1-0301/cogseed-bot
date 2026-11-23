@@ -15,7 +15,7 @@
 | A5 · KSTAR 规则复用 | 已完成（确认入口在工作台证据区） | `features/personal_bot_rules.ts`、`runtime-asset-context.ts` 装配钩子、`personal_bot.{list,confirm,revoke}_rule` |
 | B2 · 例程派发记录与配置 | 核心、调度接线、唤醒核对、读/核对/补跑 IPC、按 Bot 的例程投影与工作台展示已做；补跑按钮未做 | `features/personal_bot_routine_runs.ts`、`AutoTask.personal_bot` 可选配置段 |
 | B1 · 托盘驻留 | 能力投影、IPC 与工作台展示已做；例程页展示未做 | `background_run.ts::describeBackgroundCapability`、`personal_bot.background`；偏好本身复用既有 `prefs.getCloseToTray` |
-| C1 · P3394 委派 | 绑定/去重/载荷护栏、IPC 与工作台状态展示已做；发送接线与确认页未做 | `features/personal_bot_delegation.ts`、`personal_bot.{delegation_payload,bind_delegation,delegation_receipt}` |
+| C1 · P3394 委派 | 绑定/去重/载荷护栏/发送接线、IPC 与工作台状态展示已做；确认页未做 | `features/personal_bot_delegation.ts`、`personal_bot.{delegation_payload,bind_delegation,delegation_receipt}` |
 
 ## 2. 关键结论
 
@@ -64,7 +64,7 @@
 3. **A4 真机验收**：用一个公开网页任务核对页面/快照证据与隔离浏览器生命周期；文件任务确认不起浏览器实例；用两批合成发版材料跑一次 JSON+Markdown 逐项核对（Skill 已具备确定性校验，缺的是端到端跑一遍）。
 4. **B2 剩余**：漏跑记录与补跑按钮的界面；设备变更后的暂停与重新绑定。
 5. **B1 界面**：例程页展示 `personal_bot.background` 的真实能力（平台不支持 / 托盘没起来 / 偏好关着 / 会继续调度），启用每条例程时确认后台派发并写 `background_confirmed`。
-6. **C1 接线**：把 `bindDelegation` 接到既有 `sendAndWait` 之前的落盘步骤，把对端终态事件接进 `applyDelegationReceipt`；能力声明（查询/取消）不同的对端要分别显示；界面上的「发给谁/发什么」确认页。
+6. **C1 剩余**：确认页（发给谁/发什么）与对端终态事件的入口接线（`applyDelegationReceipt` 已就绪，尚未接到入站事件）。
 
 ## 5. FR 对照
 
@@ -82,7 +82,7 @@
 | FR-08 规则确认与跨会话复用 | P0 | ✅ | ✅ | ❌ | 确认入口在证据区；版本来自注入回执 |
 | FR-09 设备与能力可见 | P0 | ✅ | ✅ | ❌ | 设备只在记录里存在时才显示；能力来自能力投影 |
 | FR-10 例程与试跑 | P1 | ✅ | 例程列表 ✅ / 试跑走既有入口 | ❌ | 新建默认暂停由既有自动任务弹窗负责 |
-| FR-11 P3394 单次委派 | P1 | 契约 ✅ / 发送接线 ❌ | 状态展示 ✅ / 确认页 ❌ | ❌ | 绑定、去重、载荷护栏已就绪；真实发送未接 |
+| FR-11 P3394 单次委派 | P1 | ✅ | 状态展示 ✅ / 确认页 ❌ | ❌ | 发送前先绑定、发送失败分"确定未发"与"待核对"；确认页未做 |
 | FR-12 后台驻留或彻底退出 | P1 | ✅ | ✅ | ❌ | 能力三项同时成立才承诺继续调度 |
 | FR-13 漏跑记录与补跑 | P1 | ✅ | 列表 ✅ / 补跑按钮 ❌ | ❌ | 补跑受同一账本约束，重复点被拒 |
 

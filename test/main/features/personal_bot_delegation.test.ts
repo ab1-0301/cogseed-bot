@@ -8,15 +8,46 @@ vi.mock('../../../src/main/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
+const { PARENT_TASK_ID } = vi.hoisted(() => ({ PARENT_TASK_ID: 'cogseed-task-parent' }));
+const parentTasks = new Set<string>([PARENT_TASK_ID]);
+vi.mock('../../../src/main/features/cogseed_backend/task-store', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    async readCogSeedTask(_uid: string, taskId: string) {
+      return parentTasks.has(taskId) ? { taskId, conversationId: 'conv-a' } : null;
+    },
+    async listCogSeedTasks() { return []; },
+  };
+});
+
+const hubState = { available: true, failWith: '' as string, sent: [] as Array<{ peer: string; envelope: any }> };
+vi.mock('../../../src/main/features/p3394_bridge/app-wiring', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    getP3394OutboundHub: () => (hubState.available ? {
+      async sendOnce(peer: string, envelope: any) {
+        if (hubState.failWith) throw new Error(hubState.failWith);
+        hubState.sent.push({ peer, envelope });
+      },
+    } : null),
+    getP3394BridgeInfo: () => null,
+  };
+});
+
 let tmpDir: string;
 let prevWs: string | undefined;
 const TEST_UID = 'u1';
-const PARENT = 'cogseed-task-parent';
+const PARENT = PARENT_TASK_ID;
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-pb-delegation-'));
   prevWs = process.env.COGSEED_WORKSPACE_ROOT;
   process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
+  hubState.available = true;
+  hubState.failWith = '';
+  hubState.sent = [];
   vi.resetModules();
   const users = await import('../../../src/main/features/users');
   users.activateUser(TEST_UID);
@@ -148,5 +179,65 @@ describe('delegation receipts', () => {
     const delegation = await load();
     expect(await delegation.applyDelegationReceipt(TEST_UID, { ...receipt, parentTaskId: 'cogseed-task-none' }))
       .toMatchObject({ ok: false, reason: 'not_found' });
+  });
+});
+
+describe('delegation send', () => {
+  const base = { parentTaskId: PARENT, peerId: 'peer-abc', message: '请核对这条公开提交是否已合入' };
+
+  it('binds before it sends and keeps the delegation pending', async () => {
+    const delegation = await load();
+    const result = await delegation.sendDelegation(TEST_UID, base);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(hubState.sent).toHaveLength(1);
+    // The persisted binding must already know the protocol task id the hub got.
+    const bound = await delegation.readDelegationByParent(TEST_UID, PARENT);
+    expect(bound?.protocolTaskId).toBe(hubState.sent[0].envelope.task_id);
+    expect(bound?.state).toBe('pending');
+  });
+
+  it('refuses a second delegation for the same parent task', async () => {
+    const delegation = await load();
+    await delegation.sendDelegation(TEST_UID, base);
+    // A fresh envelope would carry a new protocol task id; that is a resend of a
+    // task that already has a delegation, so it is refused rather than re-bound.
+    const again = await delegation.sendDelegation(TEST_UID, base);
+    expect(again).toMatchObject({ ok: false, error: 'delegation_conflict' });
+    expect(hubState.sent).toHaveLength(1);
+  });
+
+  it('refuses payloads that carry local paths or an unknown parent', async () => {
+    const delegation = await load();
+    expect(await delegation.sendDelegation(TEST_UID, { ...base, message: '见 /Users/me/secret.md' }))
+      .toMatchObject({ ok: false, error: 'payload_contains_local_path' });
+    expect(await delegation.sendDelegation(TEST_UID, { ...base, parentTaskId: 'cogseed-task-none' }))
+      .toMatchObject({ ok: false, error: 'parent_task_not_found' });
+    expect(hubState.sent).toHaveLength(0);
+  });
+
+  it('parks an unconfirmed send instead of leaving it pending', async () => {
+    const delegation = await load();
+    hubState.failWith = 'write EPIPE';
+    const result = await delegation.sendDelegation(TEST_UID, base);
+    expect(result).toMatchObject({ ok: false, error: 'send_unconfirmed' });
+    const bound = await delegation.readDelegationByParent(TEST_UID, PARENT);
+    expect(bound).toMatchObject({ state: 'awaiting_reconciliation', errorCode: 'send_unconfirmed' });
+  });
+
+  it('fails a send when the peer is not registered, because nothing left the machine', async () => {
+    const delegation = await load();
+    hubState.failWith = 'p3394_peer_not_registered';
+    const result = await delegation.sendDelegation(TEST_UID, base);
+    expect(result).toMatchObject({ ok: false, error: 'peer_unavailable' });
+    const bound = await delegation.readDelegationByParent(TEST_UID, PARENT);
+    expect(bound).toMatchObject({ state: 'failed', errorCode: 'peer_unavailable' });
+  });
+
+  it('reports a missing bridge without sending or binding', async () => {
+    const delegation = await load();
+    hubState.available = false;
+    expect(await delegation.sendDelegation(TEST_UID, base)).toMatchObject({ ok: false, error: 'bridge_unavailable' });
+    expect(await delegation.readDelegationByParent(TEST_UID, PARENT)).toBeNull();
   });
 });

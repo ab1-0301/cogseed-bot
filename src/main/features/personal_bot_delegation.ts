@@ -193,6 +193,85 @@ export async function readDelegationByParent(
   return readDelegation(userId, parentTaskId);
 }
 
+const MAX_DELEGATION_MESSAGE_CHARS = 4_000;
+/** 自由文本里出现本机路径同样不该发出（结构化字段由 guardDelegationPayload 管）。 */
+const EMBEDDED_LOCAL_PATH_RE = /(?:\/Users\/|\/home\/|[A-Za-z]:\\|file:\/\/|~\/)/;
+
+export interface SendDelegationInput {
+  parentTaskId: string;
+  peerId: string;
+  message: string;
+  purpose?: string;
+  workingDir?: string;
+}
+
+/**
+ * 用户显式授权后发出**一个**有边界的子任务。
+ *
+ * 顺序是硬约束：载荷校验 → 父任务归属 → 构建信封 → **先绑定再发送**。
+ * 绑定失败就不发；发送失败分两类：对端未注册这类"确定没发出去"记 failed，
+ * 其余（超时/断线）记 awaiting_reconciliation——没证据说对端没执行，就不能
+ * 当作没发。
+ */
+export async function sendDelegation(
+  userId: string,
+  input: SendDelegationInput,
+): Promise<{ ok: true; delegation: PersonalBotDelegation } | { ok: false; error: string; delegation?: PersonalBotDelegation }> {
+  const parentTaskId = typeof input.parentTaskId === 'string' ? input.parentTaskId.trim() : '';
+  const peerId = typeof input.peerId === 'string' ? input.peerId.trim() : '';
+  const message = typeof input.message === 'string' ? input.message.trim() : '';
+  if (!safeId(parentTaskId) || !safeId(peerId)) return { ok: false, error: 'invalid' };
+  if (!message) return { ok: false, error: 'empty_message' };
+  if (message.length > MAX_DELEGATION_MESSAGE_CHARS) return { ok: false, error: 'message_too_long' };
+  if (EMBEDDED_LOCAL_PATH_RE.test(message)) return { ok: false, error: 'payload_contains_local_path' };
+
+  try {
+    const { readCogSeedTask } = await import('./cogseed_backend/task-store');
+    const parent = await readCogSeedTask(userId, parentTaskId);
+    if (!parent) return { ok: false, error: 'parent_task_not_found' };
+  } catch {
+    return { ok: false, error: 'parent_task_not_found' };
+  }
+
+  const wiring = await import('./p3394_bridge/app-wiring');
+  const hub = wiring.getP3394OutboundHub();
+  if (!hub) return { ok: false, error: 'bridge_unavailable' };
+  const { buildP3394OutboundEnvelope } = await import('./cogseed_backend/p3394-host-adapter');
+  const envelope = buildP3394OutboundEnvelope(peerId, message, `pbdeleg:${parentTaskId}`, {
+    ...(input.purpose ? { goal: input.purpose.slice(0, 200) } : {}),
+    ...(input.workingDir ? { workingDir: input.workingDir } : {}),
+  });
+
+  const bound = await bindDelegation(userId, {
+    parentTaskId,
+    peerId,
+    protocolTaskId: envelope.task_id,
+    purpose: input.purpose || '',
+  });
+  if (bound.ok === false) {
+    // 同一父任务同一协议任务号 = 同一次委派的重试尝试；换号才是冲突。
+    if (bound.reason === 'already_bound' && bound.delegation) {
+      return { ok: false as const, error: 'already_sent', delegation: bound.delegation };
+    }
+    return { ok: false as const, error: bound.reason === 'conflict' ? 'delegation_conflict' : 'invalid' };
+  }
+
+  try {
+    await hub.sendOnce(peerId, envelope);
+    return { ok: true, delegation: bound.delegation };
+  } catch (error) {
+    const messageText = error instanceof Error ? error.message : String(error);
+    log.warn('personal bot delegation send failed', { peer: peerId, reason: messageText.slice(0, 120) });
+    if (messageText.includes('p3394_peer_not_registered')) {
+      // 对端不在注册表：确定没发出，绑定可安全作废。
+      const failed = await updateDelegationState(userId, parentTaskId, 'failed', 'peer_unavailable');
+      return { ok: false, error: 'peer_unavailable', ...(failed ? { delegation: failed } : {}) };
+    }
+    const parked = await markDelegationAwaitingReconciliation(userId, parentTaskId, 'send_unconfirmed');
+    return { ok: false, error: 'send_unconfirmed', ...(parked ? { delegation: parked } : {}) };
+  }
+}
+
 export type DelegationReceiptOutcome = 'delivered' | 'failed' | 'cancelled';
 
 export interface ApplyDelegationReceiptInput {
@@ -242,6 +321,28 @@ export async function applyDelegationReceipt(
     };
     await writeJson(file, next);
     return { ok: true as const, applied: true, delegation: next };
+  });
+}
+
+async function updateDelegationState(
+  userId: string,
+  parentTaskId: string,
+  state: PersonalBotDelegationState,
+  reason: string,
+): Promise<PersonalBotDelegation | null> {
+  if (!safeId(parentTaskId)) return null;
+  const file = userPersonalBotDelegationFile(userId, parentTaskId);
+  return fileEditLock(file).runExclusive(async () => {
+    const delegation = await readDelegation(userId, parentTaskId);
+    if (!delegation) return null;
+    const next: PersonalBotDelegation = {
+      ...delegation,
+      state,
+      updatedAt: nowIso(),
+      ...(reason ? { errorCode: reason } : {}),
+    };
+    await writeJson(file, next);
+    return next;
   });
 }
 

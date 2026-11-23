@@ -95,6 +95,14 @@ export const invokeHandlers: Record<string, Handler> = {
     return personalBotDelegation.guardDelegationPayload(candidate);
   },
 
+  'personal_bot.delegate': async (payload, ctx) => personalBotDelegation.sendDelegation(ctx.userId, {
+    parentTaskId: String(payload.parentTaskId || ''),
+    peerId: String(payload.peerId || ''),
+    message: String(payload.message || ''),
+    purpose: String(payload.purpose || ''),
+    ...(typeof payload.workingDir === 'string' && payload.workingDir ? { workingDir: payload.workingDir } : {}),
+  }),
+
   'personal_bot.bind_delegation': async (payload, ctx) => personalBotDelegation.bindDelegation(ctx.userId, {
     parentTaskId: String(payload.parentTaskId || ''),
     peerId: String(payload.peerId || ''),
