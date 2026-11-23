@@ -23,11 +23,16 @@ vi.mock('../../../../src/main/features/cogseed_runtime/kernel/session-store', ()
 
 vi.mock('../../../../src/main/features/cogseed_backend/browser-manager', async () => {
   // Real gate logic for public URLs: only http(s), no credentials, no local hosts.
-  const { publicUrl } = await vi.importActual<typeof import('../../../../src/main/features/cogseed_backend/browser-manager')>(
+  const actual = await vi.importActual<typeof import('../../../../src/main/features/cogseed_backend/browser-manager')>(
     '../../../../src/main/features/cogseed_backend/browser-manager',
   );
-  return { publicUrl };
+  return actual;
 });
+
+let injectedAssets: Array<Record<string, unknown>> = [];
+vi.mock('../../../../src/main/features/recall/injection-receipt', () => ({
+  async listInjectionReceipts() { return injectedAssets; },
+}));
 
 const session: CogSeedSessionRecord = {
   schemaVersion: 1,
@@ -93,6 +98,7 @@ function toolTurn(name: string, input: Record<string, unknown>, resultContent = 
 beforeEach(() => {
   sessionRecords = [];
   sessionReadError = null;
+  injectedAssets = [];
 });
 
 describe('task evidence projection', () => {
@@ -149,6 +155,18 @@ describe('task evidence projection', () => {
     const evidence = await serviceFor(task()).evidence(TEST_UID, { taskId: 'cogseed-task-a' });
     expect(evidence).toMatchObject({ taskId: 'cogseed-task-a', pages: [], snapshots: [], publishes: [] });
     expect(evidence.unavailable).toContain('ENOENT');
+  });
+
+  it('reports the assets the run actually loaded, with their versions', async () => {
+    injectedAssets = [
+      { taskRunId: 'cogseed-task-a', assetId: 'aa-release-rule', assetVersion: 'v3', status: 'injected', channel: 'runtime' },
+      { taskRunId: 'cogseed-task-a', assetId: 'aa-release-rule', assetVersion: 'v3', status: 'injected', channel: 'runtime' },
+      { taskRunId: 'cogseed-task-a', assetId: 'aa-skipped', assetVersion: 'v1', status: 'omitted' },
+    ];
+    const evidence = await serviceFor(task()).evidence(TEST_UID, { taskId: 'cogseed-task-a' });
+    // Only real injections, deduped by asset+version — this is what the user
+    // is asked to confirm as a rule for the Bot.
+    expect(evidence.assets).toEqual([{ assetId: 'aa-release-rule', assetVersion: 'v3', channel: 'runtime' }]);
   });
 
   it('rejects an unknown task', async () => {

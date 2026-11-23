@@ -9457,5 +9457,11 @@
   "personal_bot.rule_source": "出所 {task}",
   "personal_bot.rule_revoke": "取り消す",
   "personal_bot.rule_revoke_confirm": "ルール「{purpose}」を取り消しますか？新しいセッションでは使われなくなります。",
-  "personal_bot.rule_revoke_failed": "ルールを取り消せませんでした"
+  "personal_bot.rule_revoke_failed": "ルールを取り消せませんでした",
+  "personal_bot.evidence_assets": "この実行で読み込んだルール資産",
+  "personal_bot.confirm_for_bot": "このボットの同種タスクに使う",
+  "personal_bot.confirm_for_bot_hint": "この実行で実際に使ったバージョンをボットのルールとして記録します",
+  "personal_bot.rule_default_purpose": "同種タスク",
+  "personal_bot.rule_confirm_failed": "ルールを確認できませんでした",
+  "personal_bot.rule_confirmed": "このボットのルールとして記録しました"
 }

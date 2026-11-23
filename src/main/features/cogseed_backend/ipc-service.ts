@@ -259,6 +259,9 @@ export interface CogSeedTaskEvidence {
   snapshots: Array<{ at: string; kind: 'screenshot' | 'snapshot'; path?: string; exists?: boolean }>;
   /** publish_outputs 的逐文件结果（added/skipped/failed/not_written/...）。 */
   publishes: Array<{ path: string; status: string; reason?: string }>;
+  /** 这次任务真的带入过的认知资产（来自注入回执，含实际版本）。
+   *  工作台据此提供「用于此 Bot 的同类任务」——用户确认的版本就是这次跑的版本。 */
+  assets: Array<{ assetId: string; assetVersion: string; channel?: string }>;
   /** runtime session 不可读时的原因；此时上面三项为空而不是"没有证据"。 */
   unavailable?: string;
 }
@@ -1511,7 +1514,7 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
       const taskId = assertCogSeedTaskId(typeof raw.taskId === 'string' ? raw.taskId.trim() : '');
       const task = await readTask(userId, taskId);
       if (!task) throw new Error('CogSeed task not found');
-      const empty: CogSeedTaskEvidence = { taskId, pages: [], snapshots: [], publishes: [] };
+      const empty: CogSeedTaskEvidence = { taskId, pages: [], snapshots: [], publishes: [], assets: [] };
       let records: import('../cogseed_runtime/kernel/session-store').NativeRuntimeSessionRecord[] = [];
       try {
         const { readNativeRuntimeSession } = await import('../cogseed_runtime/kernel/session-store');
@@ -1522,6 +1525,27 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
       }
       const { publicUrl } = await import('./browser-manager');
       const evidence: CogSeedTaskEvidence = { ...empty };
+      try {
+        const { listInjectionReceipts } = await import('../recall/injection-receipt');
+        const receipts = await listInjectionReceipts(userId, taskId);
+        const seen = new Set<string>();
+        for (const receipt of receipts) {
+          if (receipt.status !== 'injected' || !receipt.assetId) continue;
+          const key = `${receipt.assetId}@${receipt.assetVersion}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          evidence.assets.push({
+            assetId: receipt.assetId,
+            assetVersion: receipt.assetVersion,
+            ...(receipt.channel ? { channel: receipt.channel } : {}),
+          });
+        }
+      } catch (error) {
+        log.warn('task evidence could not read injection receipts', {
+          task: taskId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       const statPath = async (target: string): Promise<boolean> => {
         try {
           const { stat } = await import('node:fs/promises');

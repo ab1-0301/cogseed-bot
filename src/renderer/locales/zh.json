@@ -11955,5 +11955,11 @@
   "personal_bot.rule_source": "来源 {task}",
   "personal_bot.rule_revoke": "撤销",
   "personal_bot.rule_revoke_confirm": "撤销规则「{purpose}」？之后的新会话不再引用它。",
-  "personal_bot.rule_revoke_failed": "撤销规则失败"
+  "personal_bot.rule_revoke_failed": "撤销规则失败",
+  "personal_bot.evidence_assets": "这次带入的规则资产",
+  "personal_bot.confirm_for_bot": "用于此 Bot 的同类任务",
+  "personal_bot.confirm_for_bot_hint": "按这次实际运行的版本记为本 Bot 的规则",
+  "personal_bot.rule_default_purpose": "同类任务",
+  "personal_bot.rule_confirm_failed": "确认规则失败",
+  "personal_bot.rule_confirmed": "已记为该 Bot 的规则"
 }

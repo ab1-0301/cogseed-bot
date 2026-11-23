@@ -122,6 +122,12 @@ function loadModule(overrides: { created?: boolean; conversationId?: string; ope
       'personal_bot.rule_revoke': '撤销',
       'personal_bot.rule_revoke_confirm': '撤销规则「{purpose}」？之后的新会话不再引用它。',
       'personal_bot.rule_revoke_failed': '撤销规则失败',
+      'personal_bot.evidence_assets': '这次带入的规则资产',
+      'personal_bot.confirm_for_bot': '用于此 Bot 的同类任务',
+      'personal_bot.confirm_for_bot_hint': '按这次实际运行的版本记为本 Bot 的规则',
+      'personal_bot.rule_default_purpose': '同类任务',
+      'personal_bot.rule_confirm_failed': '确认规则失败',
+      'personal_bot.rule_confirmed': '已记为该 Bot 的规则',
     }[key] || key, vars),
     setView,
     uiToast: toast,
@@ -344,5 +350,37 @@ describe('personal bot workbench pane — rules', () => {
     });
     expect(html).toContain('已确认的规则');
     expect(html.indexOf('任务')).toBeLessThan(html.indexOf('已确认的规则'));
+  });
+});
+
+describe('personal bot workbench pane — confirming a rule from evidence', () => {
+  const ctx = loadModule();
+
+  it('offers the confirm action only for an asset version that is not yet a rule', () => {
+    const evidence = {
+      data: {
+        pages: [], snapshots: [], publishes: [],
+        assets: [
+          { assetId: 'aa-release-rule', assetVersion: 'v3' },
+          { assetId: 'aa-other-rule', assetVersion: 'v7' },
+        ],
+      },
+    };
+    const html = ctx.api.personalBotEvidenceHtml(evidence, {
+      confirmed: new Set(['aa-release-rule@v3']),
+      taskId: 'cogseed-task-1',
+    });
+    expect(html).toContain('这次带入的规则资产');
+    expect(html).toContain('aa-other-rule · v7');
+    expect(html).toContain('data-personal-bot-confirm-rule="aa-other-rule@v7"');
+    expect(html).toContain('data-personal-bot-rule-task="cogseed-task-1"');
+    // The already-confirmed version shows a state, not another button.
+    expect(html).not.toContain('data-personal-bot-confirm-rule="aa-release-rule@v3"');
+    expect(html).toContain('生效中');
+  });
+
+  it('does not offer confirmation when no asset was actually loaded', () => {
+    const html = ctx.api.personalBotEvidenceHtml({ data: { pages: [], snapshots: [], publishes: [], assets: [] } });
+    expect(html).toContain('没有可展示的执行证据');
   });
 });

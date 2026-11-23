@@ -9457,5 +9457,11 @@
   "personal_bot.rule_source": "De {task}",
   "personal_bot.rule_revoke": "Revogar",
   "personal_bot.rule_revoke_confirm": "Revogar a regra “{purpose}”? As novas sessões deixarão de usá-la.",
-  "personal_bot.rule_revoke_failed": "Não foi possível revogar a regra"
+  "personal_bot.rule_revoke_failed": "Não foi possível revogar a regra",
+  "personal_bot.evidence_assets": "Ativos de regra carregados nesta execução",
+  "personal_bot.confirm_for_bot": "Usar nas tarefas semelhantes deste Bot",
+  "personal_bot.confirm_for_bot_hint": "Registrar a versão realmente usada nesta execução como regra deste Bot",
+  "personal_bot.rule_default_purpose": "Tarefas semelhantes",
+  "personal_bot.rule_confirm_failed": "Não foi possível confirmar a regra",
+  "personal_bot.rule_confirmed": "Salva como regra deste Bot"
 }

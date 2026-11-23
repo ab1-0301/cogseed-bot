@@ -11955,5 +11955,11 @@
   "personal_bot.rule_source": "From {task}",
   "personal_bot.rule_revoke": "Revoke",
   "personal_bot.rule_revoke_confirm": "Revoke the rule “{purpose}”? New sessions will stop using it.",
-  "personal_bot.rule_revoke_failed": "Could not revoke the rule"
+  "personal_bot.rule_revoke_failed": "Could not revoke the rule",
+  "personal_bot.evidence_assets": "Rule assets loaded this run",
+  "personal_bot.confirm_for_bot": "Use for this Bot's similar tasks",
+  "personal_bot.confirm_for_bot_hint": "Record the version this run actually used as a rule for this Bot",
+  "personal_bot.rule_default_purpose": "Similar tasks",
+  "personal_bot.rule_confirm_failed": "Could not confirm the rule",
+  "personal_bot.rule_confirmed": "Saved as a rule for this Bot"
 }

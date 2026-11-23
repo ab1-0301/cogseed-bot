@@ -154,8 +154,8 @@ function personalBotDeviceLabel(task) {
   return task.deviceIsCurrent ? t('personal_bot.device_this_machine') : t('personal_bot.device_other');
 }
 
-/** 证据区（纯函数）：页面、快照、逐文件发布结果。 */
-function personalBotEvidenceHtml(evidence) {
+/** 证据区（纯函数）：页面、快照、逐文件发布结果，以及这次真的带入过的资产。 */
+function personalBotEvidenceHtml(evidence, ctx) {
   const state = evidence || {};
   if (state.loading && !state.data) return _pbEsc(t('personal_bot.evidence_loading'));
   if (state.error) return _pbEsc(t('personal_bot.evidence_failed'));
@@ -165,7 +165,8 @@ function personalBotEvidenceHtml(evidence) {
   const pages = Array.isArray(data.pages) ? data.pages : [];
   const snapshots = Array.isArray(data.snapshots) ? data.snapshots : [];
   const publishes = Array.isArray(data.publishes) ? data.publishes : [];
-  if (!pages.length && !snapshots.length && !publishes.length) {
+  const assets = Array.isArray(data.assets) ? data.assets : [];
+  if (!pages.length && !snapshots.length && !publishes.length && !assets.length) {
     return _pbEsc(t('personal_bot.evidence_none'));
   }
   const rows = [];
@@ -204,11 +205,34 @@ function personalBotEvidenceHtml(evidence) {
         + '</div>');
     }
   }
+  if (assets.length) {
+    const context = ctx || {};
+    const confirmed = context.confirmed || new Set();
+    rows.push('<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.evidence_assets')) + '</div>');
+    for (const asset of assets) {
+      const key = `${asset.assetId}@${asset.assetVersion}`;
+      const already = confirmed.has(key);
+      rows.push('<div class="chat-side-workbench-meta"><span>' + _pbEsc(asset.assetId) + ' · ' + _pbEsc(asset.assetVersion) + '</span>'
+        + (already
+          ? uiStatusPill({ label: t('personal_bot.rule_active'), tone: 'success' })
+          : uiButton({
+            label: t('personal_bot.confirm_for_bot'),
+            role: 'ghost',
+            size: 'sm',
+            attrs: {
+              'data-personal-bot-confirm-rule': key,
+              'data-personal-bot-rule-task': context.taskId || '',
+              title: t('personal_bot.confirm_for_bot_hint'),
+            },
+          }))
+        + '</div>');
+    }
+  }
   return rows.join('');
 }
 
 /** 单个任务卡（纯函数，便于直接断言）。 */
-function personalBotTaskHtml(task, evidence) {
+function personalBotTaskHtml(task, evidence, ctx) {
   if (!task || !task.taskId) return '';
   const outputs = Array.isArray(task.outputs) ? task.outputs : [];
   const outputItems = outputs.map((output) => (
@@ -246,7 +270,7 @@ function personalBotTaskHtml(task, evidence) {
           attrs: { 'data-personal-bot-evidence': task.taskId, 'aria-expanded': evidence && evidence.data ? 'true' : 'false' },
         }),
         '<div class="chat-side-workbench-evidence" data-personal-bot-evidence-body="' + _pbEsc(task.taskId) + '">'
-          + personalBotEvidenceHtml(evidence) + '</div>',
+          + personalBotEvidenceHtml(evidence, { ...(ctx || {}), taskId: task.taskId, title: task.title || '' }) + '</div>',
       ].join(''),
     }),
     '</div>',
@@ -308,7 +332,12 @@ function personalBotWorkbenchBodyHtml(state) {
     return uiEmptyState({ title: t('personal_bot.tasks_empty') });
   }
   const evidence = snapshot.evidence || {};
-  const tasksHtml = tasks.map((task) => personalBotTaskHtml(task, evidence[task.taskId])).join('');
+  const confirmedRules = new Set((Array.isArray(snapshot.rules) ? snapshot.rules : [])
+    .filter((rule) => !rule.revokedAt)
+    .map((rule) => `${rule.assetId}@${rule.assetVersion}`));
+  const tasksHtml = tasks
+    .map((task) => personalBotTaskHtml(task, evidence[task.taskId], { confirmed: confirmedRules }))
+    .join('');
   const rulesSection = [
     '<div class="chat-side-workbench-section">',
     '<div class="chat-side-workbench-section-title">' + _pbEsc(t('personal_bot.rules_title')) + '</div>',
@@ -409,6 +438,42 @@ async function refreshPersonalBotRules() {
   _pbRenderPane();
 }
 
+/**
+ * 把"这次任务实际带入的某个资产版本"确认为这个 Bot 的规则。
+ *
+ * 证据来自注入回执，所以用户确认的版本就是这次跑的版本；适用范围取来源任务
+ * 标题，来源任务 ID 一并存下，之后回查得到。
+ */
+async function confirmPersonalBotRuleFromEvidence(taskId, key) {
+  const binding = _personalBotPane.binding;
+  if (!binding || !key) return false;
+  const at = key.lastIndexOf('@');
+  const assetId = at > 0 ? key.slice(0, at) : '';
+  const assetVersion = at > 0 ? key.slice(at + 1) : '';
+  if (!assetId || !assetVersion) return false;
+  const task = (Array.isArray(_personalBotPane.tasks) ? _personalBotPane.tasks : [])
+    .find((item) => item.taskId === taskId);
+  try {
+    const res = await window.cogseed.invoke('personal_bot.confirm_rule', {
+      agentId: binding.agentId,
+      assetId,
+      assetVersion,
+      purpose: (task && task.title) || t('personal_bot.rule_default_purpose'),
+      sourceTaskId: taskId,
+    });
+    if (!res || res.ok === false) throw new Error((res && res.error) || 'confirm failed');
+  } catch (error) {
+    _personalBotLog.warn('confirm personal bot rule failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    if (typeof uiToast === 'function') uiToast(t('personal_bot.rule_confirm_failed'), { variant: 'warning' });
+    return false;
+  }
+  await refreshPersonalBotRules();
+  if (typeof uiToast === 'function') uiToast(t('personal_bot.rule_confirmed'), { variant: 'success' });
+  return true;
+}
+
 async function revokePersonalBotRule(ruleId) {
   const binding = _personalBotPane.binding;
   const rule = (_personalBotPane.rules || []).find((item) => item.ruleId === ruleId);
@@ -492,6 +557,15 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
       void refreshPersonalBotWorkbench();
       return;
     }
+    const confirmRule = target.closest('[data-personal-bot-confirm-rule]');
+    if (confirmRule) {
+      if (typeof event.preventDefault === 'function') event.preventDefault();
+      void confirmPersonalBotRuleFromEvidence(
+        confirmRule.getAttribute('data-personal-bot-rule-task') || '',
+        confirmRule.getAttribute('data-personal-bot-confirm-rule') || '',
+      );
+      return;
+    }
     const revoke = target.closest('[data-personal-bot-revoke-rule]');
     if (revoke) {
       if (typeof event.preventDefault === 'function') event.preventDefault();
@@ -560,6 +634,7 @@ if (typeof module !== 'undefined' && module.exports) {
     personalBotTaskHtml,
     personalBotEvidenceHtml,
     personalBotRulesHtml,
+    confirmPersonalBotRuleFromEvidence,
     personalBotWorkbenchBodyHtml,
   };
 }

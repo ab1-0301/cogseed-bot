@@ -12,7 +12,7 @@
 | A2 · 本机派发与授权 | 已完成（首轮路由） | `group_chat/index.ts::send` 的个人 Bot 分支、楼层校正 |
 | A3 · 任务与设备投影 | 已完成 | `ipc-service.ts::conversationTaskProjection`、`cogseed.task.conversation`、`personal_bot.binding`、右侧工作台面板（`#chat-side-workbench`） |
 | A4 · 浏览器与双产物 | 证据投影与面板展示已完成；真机网页任务未跑 | `ipc-service.ts::taskEvidenceProjection`、`cogseed.task.evidence`、面板证据区；发版审计 Skill 与确定性校验本来就在 `develop` |
-| A5 · KSTAR 规则复用 | 主进程 + 面板列举/撤销已完成；确认入口未做 | `features/personal_bot_rules.ts`、`runtime-asset-context.ts` 装配钩子、`personal_bot.{list,confirm,revoke}_rule` |
+| A5 · KSTAR 规则复用 | 已完成（确认入口在工作台证据区） | `features/personal_bot_rules.ts`、`runtime-asset-context.ts` 装配钩子、`personal_bot.{list,confirm,revoke}_rule` |
 | B2 · 例程派发记录与配置 | 核心、调度接线与唤醒核对已做；漏跑界面未做 | `features/personal_bot_routine_runs.ts`、`AutoTask.personal_bot` 可选配置段 |
 | B1 · 托盘驻留 | 能力投影与 IPC 已做；例程页展示未做 | `background_run.ts::describeBackgroundCapability`、`personal_bot.background`；偏好本身复用既有 `prefs.getCloseToTray` |
 | C1 · P3394 委派 | 绑定/去重/载荷护栏已做；发送接线与界面未做 | `features/personal_bot_delegation.ts` |
@@ -47,6 +47,8 @@
 
 未验证：真实 Electron 里的入口点击、面板展开与产物打开（本会话无法启动桌面应用，也没有做真机走查）；端到端首轮落到 runtime 的链路目前由既有 `followup-routing` 用例与本次定向用例间接背书，尚未在真机跑一次完整任务。面板已注册进 `chat-side-host` 并有纯渲染与宿主契约用例，但**视觉与交互验收仍待补**。
 
+**规则确认要用户看得见版本。** 确认入口不做"填资产 ID"，而是放在工作台的证据区：`cogseed.task.evidence` 现在同时给出这次任务**实际带入**的资产与版本（来自注入回执，只取 `injected` 且按 asset+version 去重）。用户对"自己这一跑用过的版本"点「用于此 Bot 的同类任务」，主进程再用 Recall 复核一次才写入引用。
+
 **委派是一笔只能收一次的账。** 绑定（父任务 → 对端 → 协议任务号 → 幂等键）先落盘再发出；同一个终态事件重复回传只应用一次；终态不可被后到的不同结果覆盖；超时/断线停在待核对并沿用原协议任务号查询，而不是新开一个。载荷另有护栏：本机路径、`file://` 与私有资产引用一律拒发，且只记录被拒字段名、不记录值。
 
 **"关窗口还能不能跑"要如实回答。** 只有"平台支持 + 托盘真的起来了 + 用户开着最小化到托盘"三者同时成立才敢说会继续调度；托盘创建失败（图标缺失、原生创建抛错）时 `startBackgroundRun` 会退回 noop，能力投影据此回答 `tray_unavailable`，而不是照着偏好撒谎。
@@ -55,7 +57,7 @@
 
 ## 4. 剩余缺口（按依赖顺序）
 
-1. **A5 确认入口**：面板已经能列出规则（适用范围/确认版本/来源任务）并撤销；缺的是"确认"这一侧——按设计应挂在既有认知资产确认流程里（确认时显式选择「用于此 Bot 的同类任务」），而不是让用户手填资产 ID。FR-08 的"点确认规则 → 新会话验证引用"要它才能走完整条验收。
+1. **A5 真机串**：确认入口已按"证据驱动"落地（见下），但 FR-08 的完整验收（第一批材料生成候选 → 确认 → 第二批新会话验证引用）仍需在真机跑一遍。
 2. **真机验收**：`scripts/restart-cogseed.sh` 起应用后走一遍「进入工作台 → 派一个文件任务 → 看面板状态/设备/产物」，并做桌面与窄宽度检查（面板、标签、键盘焦点）。
 3. **A4 真机验收**：用一个公开网页任务核对页面/快照证据与隔离浏览器生命周期；文件任务确认不起浏览器实例；用两批合成发版材料跑一次 JSON+Markdown 逐项核对（Skill 已具备确定性校验，缺的是端到端跑一遍）。
 4. **B2 剩余**：漏跑策略 UI 与「恢复后补跑/问我」入口；设备变更后的暂停与重新绑定；补跑入口（`latestReplayableMissedRun` 已就绪）。
