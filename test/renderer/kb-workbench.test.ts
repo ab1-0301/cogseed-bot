@@ -926,7 +926,8 @@ describe('KB workbench (S1 skeleton)', () => {
     for (const id of ['kb-qa-popout', 'kb-qa-history', 'kb-qa-clear', 'kb-qa-attach', 'kb-qa-send']) {
       expect(qaMarkup).toMatch(new RegExp(`_uiIconButton\\(\\{[\\s\\S]*?id: '${id}'`));
     }
-    expect((qaMarkup.match(/<button\b/g) || [])).toHaveLength(1);
+    // The QA markup has two intentionally native chips: mode and model picker.
+    expect((qaMarkup.match(/<button\b/g) || [])).toHaveLength(2);
     expect(qaMarkup).toContain('class="kb-qa-model-chip"');
     expect(attachments).toContain("_uiIconButton({ label: _tr('kb.workbench.qa_attach_remove', '移除附件'), icon: 'x', variant: 'danger'");
     expect(historyPanel).toContain("_uiButton({ label: _tr('kb.workbench.qa_new_session', '新建对话')");
@@ -2562,5 +2563,52 @@ describe('排版类原文依据高亮：摘录被行内元素切开（跨文本�
 
     expect(windowMock.__kbFvUtils.highlightContainer(container, '检索改写要先用词表兜住转写错词')).toBe(true);
     expect(marked()).toBe('检索改写要先用词表兜住转写错词');
+  });
+});
+
+describe('KB answer cognition citations', () => {
+  it('groups cited sources and marks candidate experience and graph rows', () => {
+    const { windowMock } = loadScript();
+    const rows = windowMock.__kbAnswerUtils.cognitionCitationRows({
+      traceId: 'trace-citation',
+      sources: [
+        { source: 'kb', citation: 'notes/a.md#chunk 2', title: 'a.md', statement: 'KB evidence', path: 'notes/a.md', chunkIdx: 2, scope: 'global' },
+        { source: 'ontology', citation: '[[ontology:math/theorem@3]]', title: 'theorem', statement: '定理', targetId: 'theorem', moduleId: 'math', version: 3 },
+        { source: 'kstar', citation: 'kstar:asset-endpoint@1', title: '端点比较', statement: '必须比较端点', status: 'candidate', kind: 'mistake-rule', targetId: 'asset-endpoint' },
+        { source: 'mathGraph', citation: 'mathgraph:node:n1', title: '驻点', statement: '候选节点', status: 'needs_review', kind: 'concept', targetId: 'n1' },
+      ],
+      counts: { kb: 1, ontology: 1, kstar: 1, mathGraph: 1 },
+      verification: { status: 'rewrite', candidateCitations: ['kstar:asset-endpoint@1'], issues: ['candidate_citation_not_disclosed'] },
+      degradation: { mathGraph: 'graph_empty' },
+    });
+
+    expect(rows).toHaveLength(4);
+    expect(rows.map((row: any) => row.source)).toEqual(['kb', 'ontology', 'kstar', 'mathGraph']);
+    expect(rows.find((row: any) => row.source === 'kstar')).toMatchObject({
+      targetId: 'asset-endpoint',
+      status: 'candidate',
+      candidate: true,
+    });
+    expect(rows.find((row: any) => row.source === 'mathGraph')).toMatchObject({
+      status: 'needs_review',
+      candidate: true,
+    });
+    const compact = windowMock.__kbAnswerUtils.compactCognitionCitations({
+      sources: rows,
+      counts: { kb: 1, ontology: 1, kstar: 1, mathGraph: 1 },
+      verification: { status: 'rewrite', candidateCitations: [], issues: [] },
+      degradation: { mathGraph: 'graph_empty' },
+    });
+    expect(compact.sources).toHaveLength(4);
+    expect(compact.sources[0].statement.length).toBeLessThanOrEqual(500);
+    expect(windowMock.__kbAnswerUtils.compactCognitionCitations({
+      sources: [],
+      verification: { status: 'no-answer', candidateCitations: [], issues: [] },
+      degradation: { kb: 'no_material' },
+    })).toMatchObject({
+      sources: [],
+      verification: { status: 'no-answer' },
+      degradation: { kb: 'no_material' },
+    });
   });
 });

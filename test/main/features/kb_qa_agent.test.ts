@@ -6,8 +6,26 @@ vi.mock('../../../src/main/model/client', () => ({
 
 vi.mock('../../../src/main/features/cognition/context/CognitionKBContextService', () => ({
   buildCognitionKBContext: vi.fn(),
+  buildCognitionCitations: vi.fn((packet: any, verification: any) => ({
+    traceId: packet.traceId,
+    sources: [],
+    counts: { kb: 0, ontology: 0, kstar: 0, mathGraph: 0 },
+    verification: {
+      status: verification.status,
+      candidateCitations: verification.candidateCitations || [],
+      issues: verification.issues || [],
+    },
+    degradation: packet.degradation,
+  })),
   formatCognitionContextPrompt: vi.fn(() => '## Unified cognition context\ntest'),
-  verifyCognitionAnswer: vi.fn(() => ({ status: 'pass', hallucinatedCitations: [], unsupportedSourceTypes: [] })),
+  verifyCognitionAnswer: vi.fn(() => ({
+    status: 'pass',
+    hallucinatedCitations: [],
+    unsupportedSourceTypes: [],
+    candidateCitations: [],
+    issues: [],
+    citedCitations: { kb: [], ontology: [], kstar: [], mathGraph: [] },
+  })),
   KB_AGENT_TOOL_ALLOWLIST: ['kb_search', 'kb_context', 'create_artifact'],
   KB_AGENT_TOOL_DENYLIST: ['bash', 'write_file'],
 }));
@@ -83,7 +101,11 @@ describe('kbqa agent stream', () => {
       math_graph_edges: 0,
     });
     expect(events[1]).toEqual({ type: 'delta', text: '计划' });
-    expect(events[2]).toEqual({ type: 'final', text: '复习计划' });
+    expect(events[2]).toMatchObject({
+      type: 'event',
+      event: { stream: 'answer_citations', data: { traceId: 'trace-1', counts: { kb: 0, ontology: 0, kstar: 0, mathGraph: 0 } } },
+    });
+    expect(events[3]).toEqual({ type: 'final', text: '复习计划' });
     expect(streamMock).toHaveBeenCalledWith(expect.objectContaining({
       userId: 'u1',
       toolAllowlist: ['kb_search', 'kb_context', 'create_artifact'],

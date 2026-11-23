@@ -32558,6 +32558,60 @@ section.kb-wb-right { display: flex; flex-direction: column; min-width: 0; min-h
 .kb-qa-src-copy.ui-icon-button { flex: none; width: 20px; height: 20px; color: #999; opacity: 0; transition: opacity .12s, color .12s; }
 .kb-qa-src-row:hover .kb-qa-src-copy { opacity: 1; }
 .kb-qa-src-copy:hover { color: var(--kb-accent, #2F6FED); background: rgba(47, 111, 237, .08); }
+.kb-qa-cog-citations {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid rgba(47, 111, 237, .14);
+  border-radius: 8px;
+  background: rgba(247, 250, 255, .72);
+}
+.kb-qa-cog-toggle.ui-button {
+  width: 100%;
+  color: #5d6b82;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  justify-content: flex-start;
+}
+.kb-qa-cog-toggle.ui-button:hover { color: var(--kb-accent, #2F6FED); background: transparent; }
+.kb-qa-cog-list { margin-top: 8px; display: flex; flex-direction: column; gap: 7px; }
+.kb-qa-cog-list[hidden] { display: none; }
+.kb-qa-cog-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; align-items: start; }
+.kb-qa-cog-link.ui-button {
+  min-width: 0;
+  color: #355f9d;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  justify-content: flex-start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-qa-cog-link.ui-button .ui-button__label {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-qa-cog-link.ui-button:hover { color: var(--kb-accent, #2F6FED); background: transparent; text-decoration: underline; }
+.kb-qa-cog-link.ui-button.is-static { color: #6e7b8f; cursor: default; text-decoration: none; }
+.kb-qa-cog-badge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #fff4d8;
+  color: #91651b;
+  font-size: 10px;
+  white-space: nowrap;
+}
+.kb-qa-cog-row small {
+  grid-column: 1 / -1;
+  color: #7c8799;
+  font-size: 11px;
+  line-height: 1.55;
+}
+.kb-qa-cog-status { color: #9a6a32 !important; }
 
 /* 「生成脑图」主操作按钮：主题色填充，与引用区拉开间距 */
 .kb-qa-mm-action { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--kb-border, #E4EAE4); }
