@@ -110,6 +110,8 @@ const _personalBotPane = {
   tasks: [],
   rules: [],
   rulesError: '',
+  routines: [],
+  routinesError: '',
   background: null,   // { scheduling, code } from personal_bot.background
   loading: false,
   error: '',
@@ -278,7 +280,42 @@ function personalBotTaskHtml(task, evidence, ctx) {
   ].join('');
 }
 
-/** 后台驻留能力一行（纯函数）：关窗口后到底还会不会继续调度。 */
+/** 例程区（纯函数）：这个 Bot 的例程、时区、漏跑策略与上次运行。 */
+function personalBotRoutinesHtml(routines, state) {
+  const list = Array.isArray(routines) ? routines : [];
+  const snapshot = state || {};
+  if (snapshot.routinesError) {
+    return '<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.routines_failed')) + '</div>';
+  }
+  if (!list.length) {
+    return '<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.routines_empty')) + '</div>';
+  }
+  return list.map((routine) => {
+    const policyKey = `personal_bot.missed_${routine.missedRunPolicy}`;
+    const policyLabel = t(policyKey);
+    return [
+      '<div class="chat-side-workbench-rule">',
+      '<div class="chat-side-workbench-task-head">',
+      '<span class="chat-side-workbench-task-title">' + _pbEsc(routine.title || routine.routineId) + '</span>',
+      uiStatusPill({
+        label: routine.enabled ? t('personal_bot.routine_enabled') : t('personal_bot.routine_disabled'),
+        tone: routine.enabled ? 'success' : 'neutral',
+      }),
+      '</div>',
+      '<div class="chat-side-workbench-meta">',
+      '<span>' + _pbEsc(routine.timezone || '') + '</span>',
+      '<span>' + _pbEsc(policyLabel === policyKey ? String(routine.missedRunPolicy || '') : policyLabel) + '</span>',
+      routine.lastRunAt
+        ? '<span>' + _pbEsc(t('personal_bot.routine_last_run', { at: String(routine.lastRunAt).replace('T', ' ').slice(0, 16) })) + '</span>'
+        : '<span>' + _pbEsc(t('personal_bot.routine_never_run')) + '</span>',
+      routine.backgroundConfirmed ? '<span>' + _pbEsc(t('personal_bot.routine_background_ok')) + '</span>' : '',
+      '</div>',
+      '</div>',
+    ].join('');
+  }).join('');
+}
+
+/** 后台驻留能力一行（纯函数）：关窗口后到底还会不会继续调度。 *//** 后台驻留能力一行（纯函数）：关窗口后到底还会不会继续调度。 */
 function personalBotBackgroundHtml(capability) {
   const state = capability || null;
   if (!state || !state.code) return '';
@@ -340,24 +377,28 @@ function personalBotWorkbenchBodyHtml(state) {
     return uiEmptyState({ title: t('personal_bot.pane_unbound') });
   }
   const tasks = Array.isArray(snapshot.tasks) ? snapshot.tasks : [];
-  if (!tasks.length) {
-    return uiEmptyState({ title: t('personal_bot.tasks_empty') });
-  }
   const evidence = snapshot.evidence || {};
   const confirmedRules = new Set((Array.isArray(snapshot.rules) ? snapshot.rules : [])
     .filter((rule) => !rule.revokedAt)
     .map((rule) => `${rule.assetId}@${rule.assetVersion}`));
-  const tasksHtml = tasks
-    .map((task) => personalBotTaskHtml(task, evidence[task.taskId], { confirmed: confirmedRules }))
-    .join('');
+  // 没有任务不代表没有别的可看：规则、例程和后台能力仍要显示。
+  const tasksHtml = tasks.length
+    ? tasks.map((task) => personalBotTaskHtml(task, evidence[task.taskId], { confirmed: confirmedRules })).join('')
+    : uiEmptyState({ title: t('personal_bot.tasks_empty') });
   const rulesSection = [
     '<div class="chat-side-workbench-section">',
     '<div class="chat-side-workbench-section-title">' + _pbEsc(t('personal_bot.rules_title')) + '</div>',
     personalBotRulesHtml(snapshot.rules, snapshot),
     '</div>',
   ].join('');
+  const routinesSection = [
+    '<div class="chat-side-workbench-section">',
+    '<div class="chat-side-workbench-section-title">' + _pbEsc(t('personal_bot.routines_title')) + '</div>',
+    personalBotRoutinesHtml(snapshot.routines, snapshot),
+    '</div>',
+  ].join('');
   const backgroundSection = personalBotBackgroundHtml(snapshot.background);
-  return tasksHtml + rulesSection + backgroundSection;
+  return tasksHtml + rulesSection + routinesSection + backgroundSection;
 }
 
 function _pbRenderPane() {
@@ -406,11 +447,31 @@ async function syncPersonalBotWorkbench(cid) {
   _personalBotPane.evidence = {};
   _personalBotPane.rules = [];
   _personalBotPane.rulesError = '';
+  _personalBotPane.routines = [];
+  _personalBotPane.routinesError = '';
   _personalBotPane.background = null;
   _setPersonalBotPaneAvailable(!!binding);
   if (!binding) { _pbRenderPane(); return; }
   await refreshPersonalBotWorkbench();
+  void refreshPersonalBotRoutines();
   void refreshPersonalBotBackground();
+}
+
+/** 例程与规则同源（都属于这个 Bot），失败只影响这一段。 */
+async function refreshPersonalBotRoutines() {
+  const binding = _personalBotPane.binding;
+  if (!binding) return;
+  const agentId = binding.agentId;
+  try {
+    const res = await window.cogseed.invoke('personal_bot.routines', { agentId });
+    if (_personalBotPane.binding && _personalBotPane.binding.agentId !== agentId) return;
+    _personalBotPane.routines = res && res.ok !== false && Array.isArray(res.routines) ? res.routines : [];
+    _personalBotPane.routinesError = '';
+  } catch (error) {
+    _personalBotPane.routinesError = error instanceof Error ? error.message : String(error);
+    _personalBotPane.routines = [];
+  }
+  _pbRenderPane();
 }
 
 /** 能力只读一次：它回答的是"整台机器现在能不能后台调度"，与具体任务无关。 */
@@ -663,6 +724,7 @@ if (typeof module !== 'undefined' && module.exports) {
     personalBotTaskHtml,
     personalBotEvidenceHtml,
     personalBotRulesHtml,
+    personalBotRoutinesHtml,
     personalBotBackgroundHtml,
     confirmPersonalBotRuleFromEvidence,
     personalBotWorkbenchBodyHtml,

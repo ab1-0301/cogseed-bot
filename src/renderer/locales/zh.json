@@ -11965,5 +11965,16 @@
   "personal_bot.background.scheduling_enabled": "关窗口后仍会继续调度",
   "personal_bot.background.tray_off": "关窗口会退出，不再调度",
   "personal_bot.background.tray_unavailable": "托盘不可用，关窗口会退出",
-  "personal_bot.background.unsupported_platform": "当前平台不支持后台驻留"
+  "personal_bot.background.unsupported_platform": "当前平台不支持后台驻留",
+  "personal_bot.routines_title": "这个 Bot 的例程",
+  "personal_bot.routines_empty": "还没有为这个 Bot 建过例程",
+  "personal_bot.routines_failed": "例程读取失败",
+  "personal_bot.routine_enabled": "已启用",
+  "personal_bot.routine_disabled": "已暂停",
+  "personal_bot.routine_never_run": "还没运行过",
+  "personal_bot.routine_last_run": "上次 {at}",
+  "personal_bot.routine_background_ok": "已确认可后台触发",
+  "personal_bot.missed_skip": "漏跑：跳过",
+  "personal_bot.missed_run_once": "漏跑：补一次",
+  "personal_bot.missed_ask": "漏跑：先问我"
 }

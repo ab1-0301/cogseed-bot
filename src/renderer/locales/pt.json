@@ -9467,5 +9467,16 @@
   "personal_bot.background.scheduling_enabled": "Continua agendando após fechar a janela",
   "personal_bot.background.tray_off": "Fechar a janela encerra e para o agendamento",
   "personal_bot.background.tray_unavailable": "Sem bandeja; fechar a janela encerra",
-  "personal_bot.background.unsupported_platform": "Esta plataforma não pode ficar residente"
+  "personal_bot.background.unsupported_platform": "Esta plataforma não pode ficar residente",
+  "personal_bot.routines_title": "Rotinas deste Bot",
+  "personal_bot.routines_empty": "Ainda não há rotinas para este Bot",
+  "personal_bot.routines_failed": "Não foi possível carregar as rotinas",
+  "personal_bot.routine_enabled": "Ativa",
+  "personal_bot.routine_disabled": "Pausada",
+  "personal_bot.routine_never_run": "Nunca executou",
+  "personal_bot.routine_last_run": "Última {at}",
+  "personal_bot.routine_background_ok": "Execução em segundo plano confirmada",
+  "personal_bot.missed_skip": "Perdida: ignorar",
+  "personal_bot.missed_run_once": "Perdida: executar uma vez",
+  "personal_bot.missed_ask": "Perdida: perguntar"
 }

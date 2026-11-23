@@ -9467,5 +9467,16 @@
   "personal_bot.background.scheduling_enabled": "ウィンドウを閉じてもスケジュールは継続します",
   "personal_bot.background.tray_off": "ウィンドウを閉じると終了し、スケジュールは止まります",
   "personal_bot.background.tray_unavailable": "トレイが使えないため、閉じると終了します",
-  "personal_bot.background.unsupported_platform": "このプラットフォームは常駐できません"
+  "personal_bot.background.unsupported_platform": "このプラットフォームは常駐できません",
+  "personal_bot.routines_title": "このボットの例程",
+  "personal_bot.routines_empty": "このボットの例程はまだありません",
+  "personal_bot.routines_failed": "例程を読み込めませんでした",
+  "personal_bot.routine_enabled": "有効",
+  "personal_bot.routine_disabled": "一時停止",
+  "personal_bot.routine_never_run": "未実行",
+  "personal_bot.routine_last_run": "前回 {at}",
+  "personal_bot.routine_background_ok": "バックグラウンド実行を確認済み",
+  "personal_bot.missed_skip": "未実行分：スキップ",
+  "personal_bot.missed_run_once": "未実行分：1 回だけ実行",
+  "personal_bot.missed_ask": "未実行分：確認する"
 }

@@ -11965,5 +11965,16 @@
   "personal_bot.background.scheduling_enabled": "Keeps scheduling after you close the window",
   "personal_bot.background.tray_off": "Closing the window quits; scheduling stops",
   "personal_bot.background.tray_unavailable": "No tray available; closing the window quits",
-  "personal_bot.background.unsupported_platform": "This platform cannot stay resident"
+  "personal_bot.background.unsupported_platform": "This platform cannot stay resident",
+  "personal_bot.routines_title": "Routines for this Bot",
+  "personal_bot.routines_empty": "No routines created for this Bot yet",
+  "personal_bot.routines_failed": "Could not load routines",
+  "personal_bot.routine_enabled": "Enabled",
+  "personal_bot.routine_disabled": "Paused",
+  "personal_bot.routine_never_run": "Never ran",
+  "personal_bot.routine_last_run": "Last run {at}",
+  "personal_bot.routine_background_ok": "Background dispatch confirmed",
+  "personal_bot.missed_skip": "Missed: skip",
+  "personal_bot.missed_run_once": "Missed: run once",
+  "personal_bot.missed_ask": "Missed: ask me"
 }

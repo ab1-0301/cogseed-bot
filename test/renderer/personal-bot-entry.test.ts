@@ -132,6 +132,17 @@ function loadModule(overrides: { created?: boolean; conversationId?: string; ope
       'personal_bot.background.tray_off': '关窗口会退出，不再调度',
       'personal_bot.background.tray_unavailable': '托盘不可用，关窗口会退出',
       'personal_bot.background.unsupported_platform': '当前平台不支持后台驻留',
+      'personal_bot.routines_title': '这个 Bot 的例程',
+      'personal_bot.routines_empty': '还没有为这个 Bot 建过例程',
+      'personal_bot.routines_failed': '例程读取失败',
+      'personal_bot.routine_enabled': '已启用',
+      'personal_bot.routine_disabled': '已暂停',
+      'personal_bot.routine_never_run': '还没运行过',
+      'personal_bot.routine_last_run': '上次 {at}',
+      'personal_bot.routine_background_ok': '已确认可后台触发',
+      'personal_bot.missed_skip': '漏跑：跳过',
+      'personal_bot.missed_run_once': '漏跑：补一次',
+      'personal_bot.missed_ask': '漏跑：先问我',
     }[key] || key, vars),
     setView,
     uiToast: toast,
@@ -409,5 +420,60 @@ describe('personal bot workbench pane — background capability', () => {
     const blocked = ctx.api.personalBotBackgroundHtml({ scheduling: false, code: 'tray_off' });
     expect(capable).toContain('ui-status-pill--success');
     expect(blocked).toContain('ui-status-pill--neutral');
+  });
+});
+
+describe('personal bot workbench pane — routines', () => {
+  const ctx = loadModule();
+
+  it('shows timezone, missed-run policy and whether it ever ran', () => {
+    const html = ctx.api.personalBotRoutinesHtml([
+      {
+        routineId: 'at_ab000001',
+        title: '周报',
+        enabled: true,
+        timezone: 'Asia/Shanghai',
+        missedRunPolicy: 'run_once',
+        backgroundConfirmed: true,
+        scheduleType: 'weekly',
+        lastRunAt: '2026-11-23T01:00:00.000Z',
+      },
+      {
+        routineId: 'at_ab000002',
+        title: '日更',
+        enabled: false,
+        timezone: 'UTC',
+        missedRunPolicy: 'skip',
+        backgroundConfirmed: false,
+        scheduleType: 'daily',
+      },
+    ]);
+    expect(html).toContain('周报');
+    expect(html).toContain('已启用');
+    expect(html).toContain('Asia/Shanghai');
+    expect(html).toContain('漏跑：补一次');
+    expect(html).toContain('上次 2026-11-23 01:00');
+    expect(html).toContain('已确认可后台触发');
+    expect(html).toContain('日更');
+    expect(html).toContain('已暂停');
+    expect(html).toContain('还没运行过');
+    expect(html).toContain('漏跑：跳过');
+  });
+
+  it('distinguishes an empty list from a read failure', () => {
+    expect(ctx.api.personalBotRoutinesHtml([], {})).toContain('还没有为这个 Bot 建过例程');
+    expect(ctx.api.personalBotRoutinesHtml([], { routinesError: 'boom' })).toContain('例程读取失败');
+  });
+
+  it('puts the routines section between the rules and the background line', () => {
+    const html = ctx.api.personalBotWorkbenchBodyHtml({
+      binding: { agentId: 'dev-progress', bot: { name: 'Bot' } },
+      tasks: [],
+      rules: [],
+      routines: [],
+      background: { scheduling: false, code: 'tray_off' },
+    });
+    expect(html.indexOf('已确认的规则')).toBeLessThan(html.indexOf('这个 Bot 的例程'));
+    expect(html.indexOf('这个 Bot 的例程')).toBeLessThan(html.indexOf('关窗口会退出'));
   });
 });
