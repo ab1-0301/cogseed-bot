@@ -11934,5 +11934,16 @@
   "personal_bot.status.failed": "失败",
   "personal_bot.status.cancelled": "已取消",
   "personal_bot.status.recoverable": "可恢复",
-  "personal_bot.status.background": "后台运行"
+  "personal_bot.status.background": "后台运行",
+  "personal_bot.evidence": "执行证据",
+  "personal_bot.evidence_loading": "正在读取执行证据…",
+  "personal_bot.evidence_failed": "执行证据读取失败",
+  "personal_bot.evidence_unavailable": "这个任务的执行记录已不可读",
+  "personal_bot.evidence_none": "这个任务没有可展示的执行证据",
+  "personal_bot.evidence_pages": "公开页面",
+  "personal_bot.evidence_snapshots": "页面快照",
+  "personal_bot.evidence_snapshot_text": "页面文本快照",
+  "personal_bot.evidence_snapshot_unlabeled": "截图",
+  "personal_bot.evidence_file_missing": "文件已不存在",
+  "personal_bot.evidence_publishes": "产物发布结果"
 }

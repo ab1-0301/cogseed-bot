@@ -246,6 +246,23 @@ export interface CogSeedRendererTaskSummary {
   actions: CogSeedRendererActionSet;
 }
 
+/** 任务执行证据（P0-A4）。
+ *
+ * 浏览器动作与 `publish_outputs` 的逐文件回执都不在任务记录上：它们只存在于
+ * 该任务 runtime session 的工具调用记录里。任务记录上只有 host 校验过的
+ * milestone 回执，所以证据必须按任务懒读，不能从任务行推断。 */
+export interface CogSeedTaskEvidence {
+  taskId: string;
+  /** 真正打开过的公开页面（仅接受 publicUrl 语义下的 http/https）。 */
+  pages: Array<{ url: string; at: string }>;
+  /** 观察/截图证据；只有落了文件的才有 path。 */
+  snapshots: Array<{ at: string; kind: 'screenshot' | 'snapshot'; path?: string; exists?: boolean }>;
+  /** publish_outputs 的逐文件结果（added/skipped/failed/not_written/...）。 */
+  publishes: Array<{ path: string; status: string; reason?: string }>;
+  /** runtime session 不可读时的原因；此时上面三项为空而不是"没有证据"。 */
+  unavailable?: string;
+}
+
 /** 会话级任务投影（个人 Bot 工作台，P0-A3）。
  *
  * 与 Run Center 读同一份任务记录，只按 `conversationId` 收窄，并补上执行设备
@@ -1468,6 +1485,11 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
       return this.conversationTaskProjection(userId, payload);
     },
 
+    /** 一个任务的执行证据：公开页面、观察/截图、逐文件发布回执（P0-A4）。 */
+    async evidence(userId: string, payload: unknown): Promise<CogSeedTaskEvidence> {
+      return this.taskEvidenceProjection(userId, payload);
+    },
+
     async purgeArchived(userId: string) {
       assertCogSeedUserId(userId);
       return purgeArchivedTasks(userId);
@@ -1481,6 +1503,77 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
       // separate AI team screen has been opened.
       await reconcileAgentDirectory().catch(() => undefined);
       return listAgentRegistry(userId);
+    },
+
+    async taskEvidenceProjection(userId: string, payload: unknown): Promise<CogSeedTaskEvidence> {
+      assertCogSeedUserId(userId);
+      const raw = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {};
+      const taskId = assertCogSeedTaskId(typeof raw.taskId === 'string' ? raw.taskId.trim() : '');
+      const task = await readTask(userId, taskId);
+      if (!task) throw new Error('CogSeed task not found');
+      const empty: CogSeedTaskEvidence = { taskId, pages: [], snapshots: [], publishes: [] };
+      let records: import('../cogseed_runtime/kernel/session-store').NativeRuntimeSessionRecord[] = [];
+      try {
+        const { readNativeRuntimeSession } = await import('../cogseed_runtime/kernel/session-store');
+        records = (await readNativeRuntimeSession(userId, task.runtimeSessionId)).records;
+      } catch (error) {
+        // A purged/never-written session is "no readable evidence", not "no evidence".
+        return { ...empty, unavailable: error instanceof Error ? error.message : String(error) };
+      }
+      const { publicUrl } = await import('./browser-manager');
+      const evidence: CogSeedTaskEvidence = { ...empty };
+      const statPath = async (target: string): Promise<boolean> => {
+        try {
+          const { stat } = await import('node:fs/promises');
+          return (await stat(target)).isFile();
+        } catch {
+          return false;
+        }
+      };
+      for (const record of records) {
+        if (!record || record.type !== 'turn' || !record.tool) continue;
+        const { name, input } = record.tool;
+        if (name === 'browser_open') {
+          const url = typeof input.url === 'string' ? input.url : '';
+          const parsed = url ? publicUrl(url) : null;
+          // Only a URL that passes the same public-URL gate the tool uses is
+          // evidence of a public page; anything else is not shown as one.
+          if (parsed) evidence.pages.push({ url: parsed.toString(), at: record.created_at });
+          continue;
+        }
+        if (name === 'browser_snapshot') {
+          evidence.snapshots.push({ at: record.created_at, kind: 'snapshot' });
+          continue;
+        }
+        if (name === 'browser_screenshot') {
+          const path = typeof input.path === 'string' ? input.path : '';
+          evidence.snapshots.push({
+            at: record.created_at,
+            kind: 'screenshot',
+            ...(path ? { path, exists: await statPath(path) } : {}),
+          });
+          continue;
+        }
+        if (name === 'publish_outputs') {
+          const result = record.tool.result as { content?: unknown } | undefined;
+          const text = typeof result?.content === 'string' ? result.content : '';
+          if (!text) continue;
+          try {
+            const parsed = JSON.parse(text) as { results?: Array<Record<string, unknown>> };
+            for (const entry of parsed.results ?? []) {
+              const path = typeof entry.path === 'string' ? entry.path : '';
+              const status = typeof entry.status === 'string' ? entry.status : '';
+              if (!path || !status) continue;
+              evidence.publishes.push({
+                path,
+                status,
+                ...(typeof entry.reason === 'string' && entry.reason ? { reason: entry.reason } : {}),
+              });
+            }
+          } catch { /* a malformed receipt is not evidence */ }
+        }
+      }
+      return evidence;
     },
 
     async conversationTaskProjection(

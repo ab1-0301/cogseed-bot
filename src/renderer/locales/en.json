@@ -11934,5 +11934,16 @@
   "personal_bot.status.failed": "Failed",
   "personal_bot.status.cancelled": "Cancelled",
   "personal_bot.status.recoverable": "Recoverable",
-  "personal_bot.status.background": "In background"
+  "personal_bot.status.background": "In background",
+  "personal_bot.evidence": "Evidence",
+  "personal_bot.evidence_loading": "Loading evidence…",
+  "personal_bot.evidence_failed": "Could not load evidence",
+  "personal_bot.evidence_unavailable": "The execution record for this task is no longer readable",
+  "personal_bot.evidence_none": "This task has no evidence to show",
+  "personal_bot.evidence_pages": "Public pages",
+  "personal_bot.evidence_snapshots": "Page snapshots",
+  "personal_bot.evidence_snapshot_text": "Page text snapshot",
+  "personal_bot.evidence_snapshot_unlabeled": "Screenshot",
+  "personal_bot.evidence_file_missing": "file no longer exists",
+  "personal_bot.evidence_publishes": "Deliverable results"
 }

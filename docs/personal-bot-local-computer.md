@@ -11,7 +11,7 @@
 | A1 · 个人 Bot 会话入口 | 已完成 | `Conversation.personal_bot_agent_id`、`features/personal_bot.ts`、`ipc/personal-bot.ts`、`renderer/modules/personal-bot.js` |
 | A2 · 本机派发与授权 | 已完成（首轮路由） | `group_chat/index.ts::send` 的个人 Bot 分支、楼层校正 |
 | A3 · 任务与设备投影 | 已完成 | `ipc-service.ts::conversationTaskProjection`、`cogseed.task.conversation`、`personal_bot.binding`、右侧工作台面板（`#chat-side-workbench`） |
-| A4 · 浏览器与双产物 | 未做（发版审计 Skill 与校验已在 `develop`） | — |
+| A4 · 浏览器与双产物 | 证据投影与面板展示已完成；真机网页任务未跑 | `ipc-service.ts::taskEvidenceProjection`、`cogseed.task.evidence`、面板证据区；发版审计 Skill 与确定性校验本来就在 `develop` |
 | A5 · KSTAR 规则复用 | 主进程已完成；确认/撤销界面未做 | `features/personal_bot_rules.ts`、`runtime-asset-context.ts` 装配钩子、`personal_bot.{list,confirm,revoke}_rule` |
 | B1 / B2 / C1 | 未做 | — |
 
@@ -22,6 +22,8 @@
 **首轮必须满足 `implicitFloor`，否则会落到 Group Chat 执行器。** 用户消息若带 `userRoute`（结构化收件人）或 `forceTo`，`followup-routing` 的首轮分支就不成立，任务变成 `group-chat` 投影任务且没有 runtime session；此后每一轮都被"所有者原则"留在 Group Chat。个人 Bot 因此改为：打开即写入楼层 `active_recipient`，发送时**不附加**结构化路由，让既有 `隐含楼层 → 原生 Runtime` 链路接管首轮，追问自然复用同一个 runtime session。没有新增 enqueue 路径。
 
 **右侧面板必须挂进既有 `chat-side-host`，不能自建侧栏。** 宿主按 `#chat-side-tab-<paneId>` 查找标签元素并自己管显隐与选中，这个形状就是接口契约；仓库里没有共享的「侧栏标签」seam，所以补一个同形状标签并把面板内容全部交给共享件（`uiCard` / `uiStatusPill` / `uiEmptyState` / `uiButton`）。在 `docs/renderer-structural-registry.md` 记为 `COG-PV-029`（Proposed）。
+
+**执行证据不在任务记录上。** 浏览器动作与 `publish_outputs` 的逐文件回执只存在于该任务 runtime session 的工具调用记录里，任务行上只有 host 校验过的 milestone 回执。所以证据必须按 taskId 懒读（新通道），列表调用不去读每个任务的 session；session 已删则报"不可读"，而不是"没有证据"。公开页面还要再过一次 `publicUrl` 闸门，本机地址不进证据。
 
 **规则只存引用，不存正文。** 正文与版本留在既有 Recall 资产记录里；Bot 侧只存 `{assetId, assetVersion, purpose, sourceTaskId}`。确认时用既有派发装配路径复核"当前能不能注入、当前是哪一版"，两者不一致就拒绝——既不能把用户没看过的版本记成已确认，也不能把不可注入的资产记成已确认。装配时按"撤销 → 版本是否仍等于确认版本 → Recall 是否仍允许注入"三级过滤，任一条不过就只丢那一条；没有实际注入就不会有"规则已复用"。
 
@@ -36,6 +38,8 @@
 - `test/main/features/cogseed_backend/conversation-task-projection.test.ts` — 单会话过滤与排序、归档排除、只投影 host 校验过的文件回执、设备标识与"未知"、非法 cid 拒绝。
 - `test/main/features/personal_bot_rules.test.ts` — 只记录用户确认的版本、拒绝版本漂移与不可注入资产、同一 (任务, 资产) 只有一条引用、上限拒绝而不是静默淘汰、撤销留墓碑且不再注入、装配只保留仍匹配的引用并给出丢弃原因。
 - `test/main/features/cogseed_backend/personal-bot-rule-injection.test.ts` — 已确认规则只注入 Bot 会话（同 Agent 的普通会话不注入）、撤销后停止注入、资产升版后停止注入。
+- `test/main/features/cogseed_backend/task-evidence.test.ts` — 只记录真正打开过的公开页面（localhost / file:// 被排除）、快照与截图分开且校验文件是否还在、逐文件发布回执按实际状态读出（失败不被说成已交付）、session 不可读报不可读、非法 taskId 拒绝。
+- 面板证据渲染 3 例：页面/快照/发布结果分区、加载/失败/不可读/真空四态区分、每个任务都有证据开关。
 - 回归：`chats.test.ts`(60)、`conversation-copy-merge.test.ts`(15)、`group_chat/bus.test.ts`(85)、`ipc-service.test.ts`(23)、`ipc/cogseed-backend.test.ts`，以及渲染层护栏（`chat-side-host` 27、`chat-side-browser` 24、脚本完整性、共享组件基线、同步面、i18n 切换共 83 例）。
 
 未验证：真实 Electron 里的入口点击、面板展开与产物打开（本会话无法启动桌面应用，也没有做真机走查）；端到端首轮落到 runtime 的链路目前由既有 `followup-routing` 用例与本次定向用例间接背书，尚未在真机跑一次完整任务。面板已注册进 `chat-side-host` 并有纯渲染与宿主契约用例，但**视觉与交互验收仍待补**。
@@ -44,7 +48,7 @@
 
 1. **A5 界面**：确认/撤销规则的入口（工作台面板或资产页），并展示来源任务、适用范围与版本；FR-08 的"点确认规则 → 新会话验证引用"需要它才能走完整条验收。
 2. **真机验收**：`scripts/restart-cogseed.sh` 起应用后走一遍「进入工作台 → 派一个文件任务 → 看面板状态/设备/产物」，并做桌面与窄宽度检查（面板、标签、键盘焦点）。
-3. **A4**：浏览事件与快照接进面板。数据源是 `readNativeRuntimeSession(uid, task.runtimeSessionId).records[]` 里的 `browser_open` / `browser_snapshot` 调用，**不是**任务记录（任务上只有 milestone 回执，`publish_outputs` 的逐文件 added/skipped/failed 也只在那条 tool 结果里）。建议加一个按 taskId 懒读的证据通道，避免列表调用去读每个任务的 runtime session；产物打开前再核一次可读性，失败要给出"已不可访问"而不是空面板。双产物一致性校验收发版审计 Skill 已有确定性实现与用例（`test/scripts/release-audit-skill.test.ts`），不需要重写。
+3. **A4 真机验收**：用一个公开网页任务核对页面/快照证据与隔离浏览器生命周期；文件任务确认不起浏览器实例；用两批合成发版材料跑一次 JSON+Markdown 逐项核对（Skill 已具备确定性校验，缺的是端到端跑一遍）。
 4. **B1/B2/C1**：托盘驻留、例程与漏跑对账、P3394 单次委派。
 
 ## 5. 回退

@@ -1020,6 +1020,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'cogseed.task.list': async (_payload, ctx) => cogseedBackend.cogseedIpcService.board(ctx.userId),
   // 个人 Bot 工作台：一条会话下的任务、执行设备与已交付产物（P0-A3）。
   'cogseed.task.conversation': async (payload, ctx) => cogseedBackend.cogseedIpcService.conversation(ctx.userId, payload),
+  // 任务执行证据：公开页面、截图与逐文件发布回执（P0-A4）。按任务懒读。
+  'cogseed.task.evidence': async (payload, ctx) => cogseedBackend.cogseedIpcService.evidence(ctx.userId, payload),
   'cogseed.agent.list': async (_payload, ctx) => cogseedBackend.cogseedIpcService.agents(ctx.userId),
   // 消费；dashboard/decideCognitionCandidate 的服务文件已随通道退役删除。
   'cogseed.dashboard.diagnostics': async (_payload, ctx) => cogseedBackend.cogseedIpcService.diagnostics(ctx.userId),

@@ -26076,6 +26076,16 @@ body:has(#panel-settings.active) .main-top-actions {
   gap: 2px;
   font-size: 11px;
 }
+.chat-side-workbench-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.chat-side-workbench-evidence:empty { display: none; }
+.chat-side-workbench-evidence .ui-status-pill { margin-left: 6px; }
+
 /* Delivered files are opened through the shared uiButton (ghost), so the
    pane only aligns them into the list instead of restyling a raw control. */
 .chat-side-workbench-outputs .ui-button {

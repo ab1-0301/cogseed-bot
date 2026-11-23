@@ -71,7 +71,7 @@ function loadModule(overrides: { created?: boolean; conversationId?: string; ope
       return `<button class="${opts.className || ''}" ${attrs}>${opts.label}</button>`;
     },
     uiCard: (opts: any) => `<article class="ui-card">${opts.bodyHtml || ''}</article>`,
-    uiStatusPill: (opts: any) => `<span class="ui-status-pill">${opts.label}</span>`,
+    uiStatusPill: (opts: any) => `<span class="ui-status-pill ui-status-pill--${opts.tone}">${opts.label}</span>`,
     uiEmptyState: (opts: any) => `<div class="ui-empty">${opts.title}</div>`,
     registerSidePane: vi.fn(() => true),
     setSideTabAvailable: vi.fn(),
@@ -95,6 +95,17 @@ function loadModule(overrides: { created?: boolean; conversationId?: string; ope
       'personal_bot.status.running': '运行中',
       'personal_bot.status.waiting_user': '待确认',
       'personal_bot.status.failed': '失败',
+      'personal_bot.evidence': '执行证据',
+      'personal_bot.evidence_loading': '正在读取执行证据…',
+      'personal_bot.evidence_failed': '执行证据读取失败',
+      'personal_bot.evidence_unavailable': '这个任务的执行记录已不可读',
+      'personal_bot.evidence_none': '这个任务没有可展示的执行证据',
+      'personal_bot.evidence_pages': '公开页面',
+      'personal_bot.evidence_snapshots': '页面快照',
+      'personal_bot.evidence_snapshot_text': '页面文本快照',
+      'personal_bot.evidence_snapshot_unlabeled': '截图',
+      'personal_bot.evidence_file_missing': '文件已不存在',
+      'personal_bot.evidence_publishes': '产物发布结果',
     }[key] || key),
     setView,
     uiToast: toast,
@@ -233,5 +244,45 @@ describe('personal bot workbench pane — pure rendering', () => {
     expect(ctx.api.personalBotWorkbenchBodyHtml({ binding: { agentId: 'a' }, tasks: [] })).toContain('还没有任务');
     expect(ctx.api.personalBotWorkbenchBodyHtml({ binding: { agentId: 'a' }, tasks: [], loading: true })).toContain('正在读取任务');
     expect(ctx.api.personalBotWorkbenchBodyHtml({ binding: { agentId: 'a' }, tasks: [{ taskId: 't', title: 'x' }], error: 'boom' })).toContain('任务读取失败');
+  });
+});
+
+describe('personal bot workbench pane — evidence', () => {
+  const ctx = loadModule();
+
+  it('shows the pages the task actually opened and flags a missing screenshot', () => {
+    const html = ctx.api.personalBotEvidenceHtml({
+      data: {
+        taskId: 't1',
+        pages: [{ url: 'https://example.com/releases', at: '2026-11-23T00:00:00.000Z' }],
+        snapshots: [
+          { kind: 'snapshot', at: '2026-11-23T00:00:01.000Z' },
+          { kind: 'screenshot', at: '2026-11-23T00:00:02.000Z', path: '/tmp/gone.png', exists: false },
+        ],
+        publishes: [{ path: '/work/out/release-audit.json', status: 'failed', reason: 'outside_roots' }],
+      },
+    });
+    expect(html).toContain('公开页面');
+    expect(html).toContain('https://example.com/releases');
+    expect(html).toContain('页面文本快照');
+    expect(html).toContain('gone.png');
+    expect(html).toContain('文件已不存在');
+    expect(html).toContain('产物发布结果');
+    // A failed publish must not look like a delivered file.
+    expect(html).toContain('ui-status-pill--critical');
+  });
+
+  it('distinguishes loading, failure, unreadable and genuinely empty', () => {
+    expect(ctx.api.personalBotEvidenceHtml({ loading: true })).toContain('正在读取执行证据');
+    expect(ctx.api.personalBotEvidenceHtml({ error: 'boom' })).toContain('执行证据读取失败');
+    expect(ctx.api.personalBotEvidenceHtml({ data: { unavailable: 'ENOENT' } })).toContain('执行记录已不可读');
+    expect(ctx.api.personalBotEvidenceHtml({ data: { pages: [], snapshots: [], publishes: [] } })).toContain('没有可展示的执行证据');
+    expect(ctx.api.personalBotEvidenceHtml(undefined)).toBe('');
+  });
+
+  it('offers an evidence toggle on every task card', () => {
+    const html = ctx.api.personalBotTaskHtml({ taskId: 'cogseed-task-9', title: 'x', status: 'running', outputs: [] });
+    expect(html).toContain('data-personal-bot-evidence="cogseed-task-9"');
+    expect(html).toContain('data-personal-bot-evidence-body="cogseed-task-9"');
   });
 });

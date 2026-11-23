@@ -110,6 +110,9 @@ const _personalBotPane = {
   tasks: [],
   loading: false,
   error: '',
+  // taskId → { loading, error, data }: evidence is read lazily per task because
+  // it comes from the runtime session, not from the task record.
+  evidence: {},
 };
 
 function _pbPaneEl(id) {
@@ -149,8 +152,61 @@ function personalBotDeviceLabel(task) {
   return task.deviceIsCurrent ? t('personal_bot.device_this_machine') : t('personal_bot.device_other');
 }
 
+/** 证据区（纯函数）：页面、快照、逐文件发布结果。 */
+function personalBotEvidenceHtml(evidence) {
+  const state = evidence || {};
+  if (state.loading && !state.data) return _pbEsc(t('personal_bot.evidence_loading'));
+  if (state.error) return _pbEsc(t('personal_bot.evidence_failed'));
+  const data = state.data;
+  if (!data) return '';
+  if (data.unavailable) return _pbEsc(t('personal_bot.evidence_unavailable'));
+  const pages = Array.isArray(data.pages) ? data.pages : [];
+  const snapshots = Array.isArray(data.snapshots) ? data.snapshots : [];
+  const publishes = Array.isArray(data.publishes) ? data.publishes : [];
+  if (!pages.length && !snapshots.length && !publishes.length) {
+    return _pbEsc(t('personal_bot.evidence_none'));
+  }
+  const rows = [];
+  if (pages.length) {
+    rows.push('<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.evidence_pages')) + '</div>');
+    for (const page of pages) {
+      rows.push('<div class="chat-side-workbench-meta"><span>' + _pbEsc(page.url) + '</span></div>');
+    }
+  }
+  if (snapshots.length) {
+    rows.push('<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.evidence_snapshots')) + '</div>');
+    for (const shot of snapshots) {
+      const label = shot.kind === 'screenshot'
+        ? (shot.path ? String(shot.path).split(/[\\/]/).pop() : t('personal_bot.evidence_snapshot_unlabeled'))
+        : t('personal_bot.evidence_snapshot_text');
+      if (shot.kind === 'screenshot' && shot.path && shot.exists) {
+        rows.push('<div>' + uiButton({
+          label,
+          role: 'ghost',
+          size: 'sm',
+          icon: 'file',
+          attrs: { 'data-personal-bot-snapshot': shot.path, title: shot.path },
+        }) + '</div>');
+      } else {
+        rows.push('<div class="chat-side-workbench-meta"><span>' + _pbEsc(label)
+          + (shot.kind === 'screenshot' ? ' · ' + _pbEsc(t('personal_bot.evidence_file_missing')) : '')
+          + '</span></div>');
+      }
+    }
+  }
+  if (publishes.length) {
+    rows.push('<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.evidence_publishes')) + '</div>');
+    for (const entry of publishes) {
+      rows.push('<div class="chat-side-workbench-meta"><span>' + _pbEsc(entry.path) + '</span>'
+        + uiStatusPill({ label: String(entry.status || ''), tone: entry.status === 'added' ? 'success' : entry.status === 'skipped' ? 'neutral' : 'critical' })
+        + '</div>');
+    }
+  }
+  return rows.join('');
+}
+
 /** 单个任务卡（纯函数，便于直接断言）。 */
-function personalBotTaskHtml(task) {
+function personalBotTaskHtml(task, evidence) {
   if (!task || !task.taskId) return '';
   const outputs = Array.isArray(task.outputs) ? task.outputs : [];
   const outputItems = outputs.map((output) => (
@@ -181,6 +237,14 @@ function personalBotTaskHtml(task) {
         outputItems
           ? '<ul class="chat-side-workbench-outputs">' + outputItems + '</ul>'
           : '<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.outputs_empty')) + '</div>',
+        uiButton({
+          label: t('personal_bot.evidence'),
+          role: 'ghost',
+          size: 'sm',
+          attrs: { 'data-personal-bot-evidence': task.taskId, 'aria-expanded': evidence && evidence.data ? 'true' : 'false' },
+        }),
+        '<div class="chat-side-workbench-evidence" data-personal-bot-evidence-body="' + _pbEsc(task.taskId) + '">'
+          + personalBotEvidenceHtml(evidence) + '</div>',
       ].join(''),
     }),
     '</div>',
@@ -203,7 +267,8 @@ function personalBotWorkbenchBodyHtml(state) {
   if (!tasks.length) {
     return uiEmptyState({ title: t('personal_bot.tasks_empty') });
   }
-  return tasks.map(personalBotTaskHtml).join('');
+  const evidence = snapshot.evidence || {};
+  return tasks.map((task) => personalBotTaskHtml(task, evidence[task.taskId])).join('');
 }
 
 function _pbRenderPane() {
@@ -249,6 +314,7 @@ async function syncPersonalBotWorkbench(cid) {
   _personalBotPane.binding = binding;
   _personalBotPane.tasks = [];
   _personalBotPane.error = '';
+  _personalBotPane.evidence = {};
   _setPersonalBotPaneAvailable(!!binding);
   if (!binding) { _pbRenderPane(); return; }
   await refreshPersonalBotWorkbench();
@@ -289,6 +355,30 @@ function _setPersonalBotPaneAvailable(available) {
   if (typeof setSideTabAvailable === 'function') setSideTabAvailable('workbench', available);
 }
 
+/** 懒读一个任务的执行证据（runtime session 里的工具调用，不在任务行上）。 */
+async function loadPersonalBotEvidence(taskId) {
+  if (!taskId) return;
+  const current = _personalBotPane.evidence[taskId] || {};
+  if (current.data) {
+    // 再点一次收起：数据留着，避免反复读盘。
+    delete _personalBotPane.evidence[taskId];
+    _pbRenderPane();
+    return;
+  }
+  if (current.loading) return;
+  _personalBotPane.evidence[taskId] = { loading: true };
+  _pbRenderPane();
+  try {
+    const res = await window.cogseed.invoke('cogseed.task.evidence', { taskId });
+    if (!res || res.ok === false) throw new Error((res && res.error) || 'evidence failed');
+    _personalBotPane.evidence[taskId] = { data: res };
+  } catch (error) {
+    _personalBotPane.evidence[taskId] = { error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    _pbRenderPane();
+  }
+}
+
 function _pbFindOutput(taskId, receiptRef) {
   const tasks = Array.isArray(_personalBotPane.tasks) ? _personalBotPane.tasks : [];
   const task = tasks.find((item) => item.taskId === taskId);
@@ -310,6 +400,19 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
     if (refresh) {
       if (typeof event.preventDefault === 'function') event.preventDefault();
       void refreshPersonalBotWorkbench();
+      return;
+    }
+    const evidence = target.closest('[data-personal-bot-evidence]');
+    if (evidence) {
+      if (typeof event.preventDefault === 'function') event.preventDefault();
+      void loadPersonalBotEvidence(evidence.getAttribute('data-personal-bot-evidence') || '');
+      return;
+    }
+    const snapshot = target.closest('[data-personal-bot-snapshot]');
+    if (snapshot) {
+      if (typeof event.preventDefault === 'function') event.preventDefault();
+      const file = snapshot.getAttribute('data-personal-bot-snapshot') || '';
+      if (file && typeof window.openSideBrowser === 'function') window.openSideBrowser(file, '');
       return;
     }
     const output = target.closest('[data-personal-bot-output]');
@@ -359,6 +462,7 @@ if (typeof module !== 'undefined' && module.exports) {
     personalBotStatusLabel,
     personalBotDeviceLabel,
     personalBotTaskHtml,
+    personalBotEvidenceHtml,
     personalBotWorkbenchBodyHtml,
   };
 }

@@ -9436,5 +9436,16 @@
   "personal_bot.status.failed": "Falhou",
   "personal_bot.status.cancelled": "Cancelada",
   "personal_bot.status.recoverable": "Recuperável",
-  "personal_bot.status.background": "Em segundo plano"
+  "personal_bot.status.background": "Em segundo plano",
+  "personal_bot.evidence": "Evidências",
+  "personal_bot.evidence_loading": "Carregando evidências…",
+  "personal_bot.evidence_failed": "Não foi possível carregar as evidências",
+  "personal_bot.evidence_unavailable": "O registro de execução desta tarefa não está mais legível",
+  "personal_bot.evidence_none": "Esta tarefa não tem evidências para mostrar",
+  "personal_bot.evidence_pages": "Páginas públicas",
+  "personal_bot.evidence_snapshots": "Capturas da página",
+  "personal_bot.evidence_snapshot_text": "Captura de texto da página",
+  "personal_bot.evidence_snapshot_unlabeled": "Captura de tela",
+  "personal_bot.evidence_file_missing": "arquivo não existe mais",
+  "personal_bot.evidence_publishes": "Resultados dos entregáveis"
 }
