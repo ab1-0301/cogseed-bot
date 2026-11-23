@@ -7,8 +7,10 @@ export interface CognitionContextRequest {
   query: string;
   userId: string;
   mode: CognitionContextMode;
+  traceId?: string;
   sessionId?: string;
   taskId?: string;
+  taskRunId?: string;
   spaceId?: string | null;
   dir?: string | null;
   cid?: string | null;
@@ -137,6 +139,7 @@ export interface KstarContextPacket {
 
 export interface UnifiedCognitionContextPacket {
   schemaVersion: 2;
+  userId: string;
   traceId: string;
   mode: CognitionContextMode;
   query: string;

@@ -3,7 +3,8 @@
  * citation-bearing views. It deliberately does not index ontology JSON or raw
  * KSTAR episodes into the vector store. */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { createLogger } from '../../../logger';
 import { askMaterials } from '../../../model/core-agent/ask-materials';
 import { runOntologyTaskQuery } from '../ontology/task-query';
 import type { OntologyQueryFactRow, OntologyQueryRuleRow } from '../ontology/task-query';
@@ -12,6 +13,7 @@ import type { RecallAbilityAssetRecord } from '../../recall/candidate-service';
 import { evaluateAssetRuntimeEligibility } from '../runtime-eligibility';
 import { retrieveLocalMathGraph } from '../../kb_agent/graph/math-graph-local-provider';
 import type { MathCandidateGraph } from '../../kb_agent/graph/math-graph-types';
+import { recordCognitionContextTrace, type RecordCognitionContextTraceInput } from './receipts';
 import type {
   CognitionContextMode,
   CognitionContextRequest,
@@ -21,6 +23,8 @@ import type {
   OntologyContextRecordType,
   UnifiedCognitionContextPacket,
 } from './types';
+
+const log = createLogger('cognition-context');
 
 const CONTEXT_STATEMENT_MAX_CHARS = 1_200;
 
@@ -65,6 +69,7 @@ export interface BuildCognitionContextDeps {
   runOntologyTaskQuery?: typeof runOntologyTaskQuery;
   listAbilityAssets?: typeof listAbilityAssets;
   retrieveMathGraph?: (input: RetrieveMathGraphDeps) => Promise<MathCandidateGraph>;
+  recordTrace?: (input: RecordCognitionContextTraceInput) => Promise<void>;
   now?: () => Date;
 }
 
@@ -402,7 +407,8 @@ export async function buildCognitionKBContext(
     : mathGraphResult ?? emptyLocalGraph(input.userId);
   const packet: UnifiedCognitionContextPacket = {
     schemaVersion: 2,
-    traceId: randomUUID(),
+    userId: input.userId,
+    traceId: input.traceId ?? randomUUID(),
     mode: input.mode,
     query: input.query,
     kb,
@@ -439,6 +445,22 @@ export async function buildCognitionKBContext(
       total: estimatedTokens(contextAsText({ kb, ontology: ontologyPacket, kstar: kstarPacket, mathGraph } as UnifiedCognitionContextPacket)),
     },
   };
+  if (input.taskRunId && deps.recordTrace) {
+    try {
+      await deps.recordTrace({
+        userId: input.userId,
+        traceId: packet.traceId,
+        taskRunId: input.taskRunId,
+        entry: input.mode === 'core_agent' ? 'core_agent' : input.mode === 'kb_agent' ? 'kbqa_agent' : 'kbqa_strict',
+        mode: input.mode,
+        eventType: 'context_built',
+        query: input.query,
+        packet,
+      });
+    } catch (error) {
+      log.warn('cognition context trace write failed', { traceId: packet.traceId, error: (error as Error).message });
+    }
+  }
   return packet;
 }
 

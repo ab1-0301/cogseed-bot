@@ -4,6 +4,7 @@
 
 import { createHash } from 'node:crypto';
 import { streamChatWithModel, type StreamEvent } from '../model/client';
+import { recordCognitionContextTrace, type RecordCognitionContextTraceInput } from './cognition/context/receipts';
 import {
   buildCognitionKBContext,
   KB_AGENT_TOOL_ALLOWLIST,
@@ -41,10 +42,13 @@ export interface KbAgentInput {
   maxKbChunks?: number;
   maxOntologyRecords?: number;
   maxKstarAssets?: number;
+  traceId?: string;
+  taskRunId?: string;
 }
 
 export interface KbAgentDeps {
   stream?: typeof streamChatWithModel;
+  recordTrace?: (input: RecordCognitionContextTraceInput) => Promise<void>;
   now?: () => Date;
 }
 
@@ -73,6 +77,8 @@ function contextEvent(packet: Awaited<ReturnType<typeof buildCognitionKBContext>
         kb_chunks: packet.kb.chunks.length,
         ontology_records: packet.ontology.records.length,
         kstar_assets: packet.kstar.applicableAssets.length,
+        math_graph_nodes: packet.mathGraph?.nodes.length ?? 0,
+        math_graph_edges: packet.mathGraph?.edges.length ?? 0,
         degradation: packet.degradation,
       },
     },
@@ -93,17 +99,27 @@ export async function* kbAgentStream(
     || input.mode === 'kb_agent' || input.mode === 'core_agent'
     ? input.mode : 'kb_agent';
   try {
+    const traceId = input.traceId ?? crypto.randomUUID();
+    const taskRunId = `kbqa-${traceId.replace(/-/g, '')}`;
     const packet = await buildCognitionKBContext({
       query,
       userId,
       mode,
+      traceId: input.traceId ?? traceId,
+      taskRunId: input.taskRunId ?? taskRunId,
       ...(input.spaceId ? { spaceId: input.spaceId } : {}),
       ...(input.dir ? { dir: input.dir } : {}),
       ...(input.cid ? { cid: input.cid } : {}),
       ...(Number.isFinite(input.maxKbChunks) ? { maxKbChunks: input.maxKbChunks } : {}),
       ...(Number.isFinite(input.maxOntologyRecords) ? { maxOntologyRecords: input.maxOntologyRecords } : {}),
       ...(Number.isFinite(input.maxKstarAssets) ? { maxKstarAssets: input.maxKstarAssets } : {}),
-    }, { ...(deps.now ? { now: deps.now } : {}) });
+    }, {
+      ...(deps.now ? { now: deps.now } : {}),
+      recordTrace: async traceInput => {
+        if (deps.recordTrace) await deps.recordTrace(traceInput);
+        else await recordCognitionContextTrace(userId, traceInput);
+      },
+    });
     log.info('knowledge agent turn start', {
       user_id: maskId(userId),
       mode,
@@ -130,6 +146,30 @@ export async function* kbAgentStream(
     for await (const event of events) {
       if (event.type === 'final') {
         const verification = verifyCognitionAnswer(event.text || '', packet);
+        const answerText = event.text || '';
+        const outputHash = createHash('sha256').update(answerText).digest('hex');
+        try {
+          const traceInput = {
+            userId,
+            traceId: packet.traceId,
+            taskRunId,
+            entry: 'kbqa_agent' as const,
+            mode,
+            eventType: 'answer_verified' as const,
+            query,
+            packet,
+            verification,
+            outputHash,
+          };
+          if (deps.recordTrace) await deps.recordTrace(traceInput);
+          else await recordCognitionContextTrace(userId, traceInput);
+        } catch (traceError) {
+          log.warn('knowledge agent answer trace failed', {
+            user_id: maskId(userId),
+            trace_id: packet.traceId,
+            error: (traceError as Error).message,
+          });
+        }
         if (verification.status !== 'pass') {
           yield {
             type: 'event',

@@ -20,16 +20,23 @@ const streamMock = vi.mocked(streamChatWithModel);
 const contextMock = vi.mocked(buildCognitionKBContext);
 
 const PACKET = {
+  schemaVersion: 2,
+  userId: 'u1',
   traceId: 'trace-1',
   mode: 'kb_agent',
   query: '生成复习计划',
   kb: { query: '生成复习计划', scope: { userId: 'u1' }, chunks: [{ path: 'a.pdf', chunkIndex: 1, citation: 'a.pdf#chunk 1' }] },
   ontology: { query: '生成复习计划', modules: [], records: [{ citation: 'ontology:x@1' }] },
   kstar: { query: '生成复习计划', applicableAssets: [{ citation: 'kstar:x@1' }], applicableRules: [], relatedPastTasks: [], forecasts: [], evidenceRefs: [] },
-  citations: { kb: ['a.pdf#chunk 1'], ontology: ['ontology:x@1'], kstar: ['kstar:x@1'] },
-  receipts: { readReceiptIds: [], injectionReceiptIds: [] },
+  mathGraph: {
+    graphId: 'math-graph:u1:math-calculus', userId: 'u1', domain: 'math-calculus', status: 'candidate',
+    nodes: [{ nodeId: 'node-1', name: '闭区间最值', nodeType: 'concept', status: 'candidate' }],
+    edges: [], evidence: [], traversal: [], citations: ['mathgraph:node:node-1'], tokenEstimate: 8,
+  },
+  citations: { kb: ['a.pdf#chunk 1'], ontology: ['ontology:x@1'], kstar: ['kstar:x@1'], mathGraph: ['mathgraph:node:node-1'] },
+  receipts: { readReceiptIds: [], injectionReceiptIds: [], graphReadReceiptIds: ['graph-read:1'] },
   degradation: {},
-  tokenBudget: { kb: 1, ontology: 1, kstar: 1, total: 3 },
+  tokenBudget: { kb: 1, ontology: 1, kstar: 1, mathGraph: 1, total: 4 },
 } as any;
 
 beforeEach(() => {
@@ -72,6 +79,8 @@ describe('kbqa agent stream', () => {
       kb_chunks: 1,
       ontology_records: 1,
       kstar_assets: 1,
+      math_graph_nodes: 1,
+      math_graph_edges: 0,
     });
     expect(events[1]).toEqual({ type: 'delta', text: '计划' });
     expect(events[2]).toEqual({ type: 'final', text: '复习计划' });
