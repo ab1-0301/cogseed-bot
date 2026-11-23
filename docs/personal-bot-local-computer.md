@@ -104,12 +104,14 @@
 | 重新打开仍是同一条会话（不新建） | 通过 |
 | 在真实输入框发一条任务 → 首轮落到**原生 Runtime**（`executionKind=cogseed-native`，设备为本机，状态 `waiting_user`），模型实际调用了 4 次工具 | 通过 |
 | 面板任务卡出现停止/执行证据按钮；停止后状态 `waiting_user → cancelled` 且面板自动刷新 | 通过 |
+| 通过真实 IPC 建一条个人 Bot 例程（周报、Asia/Shanghai、漏跑补一次）→ 面板例程区显示标题/启用/时区/策略/未运行，派发记录可读 | 通过 |
 
 真跑修掉的三个问题：
 
 1. **首轮被 enqueue 拒绝**：`stable dispatch turn ids do not cover every executable recipient`。个人 Bot 会话不生成结构化路由，而稳定派发 turn id 只覆盖了路由/成员/点名收件人，缺少楼层里的 Bot。已把绑定的 Bot 加入候选收件人——不修这条，首轮根本发不出去。
 2. **管理专用 Agent 被当成 Bot**：`management_only` 的 Agent 有独立管理界面（报销工作台等）。已在渲染层与主进程两侧排除（新错误码 `agent_management_only`）。
 3. **工作台不随任务变化刷新**：任务在面板打开之后才创建/变更时，面板一直显示「还没有任务」。已订阅既有 `conversations:updated` 推送，命中当前会话就防抖刷新。
+4. **例程配置根本没有入口**：`autoTasks.create` 的入参白名单里没有 `personal_bot`，任何客户端都建不出个人 Bot 例程（更新路径也只按需透传）。已补齐创建与更新的透传，并在真机验证「建例程 → 面板显示 → 派发记录可读」。
 
 ## 7. 待真机确认清单
 

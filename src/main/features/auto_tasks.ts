@@ -769,6 +769,11 @@ export async function updateTask(
       // 来源一经写入不可改（FR-041）：patch 只能给还没有来源的任务补写。
       template_origin: cur.template_origin ?? patch.template_origin ?? undefined,
       requirements: patch.requirements !== undefined ? patch.requirements : cur.requirements,
+      // 个人 Bot 例程配置只有在 patch 明确给出时才写：`null` 表示摘掉绑定，
+      // `undefined` 保持原值（与其它可选字段同语义）。
+      personal_bot: patch.personal_bot === null
+        ? undefined
+        : (patch.personal_bot !== undefined ? patch.personal_bot : cur.personal_bot),
     };
     const norm = _normaliseDraft(merged);
     if (!norm.ok) return { ok: false as const, error: (norm as { error: TaskError }).error };

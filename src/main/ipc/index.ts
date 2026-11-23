@@ -2013,7 +2013,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { tasks };
   },
 
-  'autoTasks.create': async ({ id, content, message_parts, schedule, title, enabled, recipient, skill, connector, project_id, attachments, template_origin, requirements }, ctx) => {
+  'autoTasks.create': async ({ id, content, message_parts, schedule, title, enabled, recipient, skill, connector, project_id, attachments, template_origin, requirements, personal_bot }, ctx) => {
     const result = await autoTasks.createTask(ctx.userId, {
       // S5：模板任务来源与依赖声明；形状由 features 侧校验，这里只透传。
       ...(template_origin && typeof template_origin === 'object' ? { template_origin } : {}),
@@ -2028,6 +2028,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       skill: skill && typeof skill === 'object' ? skill : undefined,
       connector: connector && typeof connector === 'object' ? connector : undefined,
       project_id: typeof project_id === 'string' ? project_id : undefined,
+      // 个人 Bot 例程的可选配置段；形状与取值由 features 侧校验。
+      ...(personal_bot && typeof personal_bot === 'object' ? { personal_bot } : {}),
       attachments: Array.isArray(attachments) ? attachments.filter((n: any) => typeof n === 'string' && n) : undefined,
     });
     if (!result.ok) throw new Error((result as { error: string }).error);
