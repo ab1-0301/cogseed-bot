@@ -88,41 +88,39 @@
 
 ## 6. 真机验收记录（2026-11-24）
 
-用 `Electron --remote-debugging-port` 直接驱动真实渲染层走查，12 项全部通过，并在过程中修掉三个只有真跑才会暴露的问题。
+用 `Electron --remote-debugging-port` 直接驱动真实渲染层走查（真实视图切换、真实详情页、真实输入框与发送按钮、真实 IPC 通道），18 项全部通过，并在过程中修掉 4 个只有真跑才会暴露的问题。
 
-| 走查项 | 结果 |
-| --- | --- |
-| 详情页出现「进入个人工作台」入口，且排在「使用」之前 | 通过 |
-| 点击入口 → 进入 Bot 会话（`view=conversation`，`currentCid` 为该会话） | 通过 |
-| 右侧出现工作台标签并展开 | 通过 |
-| 面板渲染：任务 / 已确认的规则 / 例程 / 后台能力四段 | 通过 |
-| 主进程确认会话归属（`personal_bot.binding`） | 通过 |
-| 任务投影可读（空闲时为 0 条） | 通过 |
-| 后台能力回答「关窗口后仍会继续调度」 | 通过 |
-| 规则与例程初始为空 | 通过 |
-| 普通会话不出现工作台标签 | 通过 |
-| 重新打开仍是同一条会话（不新建） | 通过 |
-| 在真实输入框发一条任务 → 首轮落到**原生 Runtime**（`executionKind=cogseed-native`，设备为本机，状态 `waiting_user`），模型实际调用了 4 次工具 | 通过 |
-| 面板任务卡出现停止/执行证据按钮；停止后状态 `waiting_user → cancelled` 且面板自动刷新 | 通过 |
-| 通过真实 IPC 建一条个人 Bot 例程（周报、Asia/Shanghai、漏跑补一次）→ 面板例程区显示标题/启用/时区/策略/未运行，派发记录可读 | 通过 |
-| 新建一个「页面观察员」Bot，发一条真实网页任务 → 证据区显示公开页面 `https://example.com/`、页面文本快照、截图 `example_com.png`（文件真实存在、可点开） | 通过 |
-| 同一任务的发布结果如实显示 `not_written`（截图是观察证据，不是交付物） | 通过 |
+| # | 走查项 | 结果 |
+| --- | --- | --- |
+| 1 | 详情页出现「进入个人工作台」入口，排在「使用」之前 | 通过 |
+| 2 | 点击入口 → 进入 Bot 会话（`view=conversation`） | 通过 |
+| 3 | 右侧出现工作台标签并展开 | 通过 |
+| 4 | 面板渲染任务 / 已确认的规则 / 例程 / 后台能力四段 | 通过 |
+| 5 | 主进程确认会话归属（`personal_bot.binding`） | 通过 |
+| 6 | 任务投影可读（空闲时为 0 条） | 通过 |
+| 7 | 后台能力回答「关窗口后仍会继续调度」 | 通过 |
+| 8 | 规则与例程初始为空 | 通过 |
+| 9 | 普通会话不出现工作台标签 | 通过 |
+| 10 | 重新打开仍是同一条会话（不新建） | 通过 |
+| 11 | 真实输入框发任务 → 首轮落到**原生 Runtime**（`executionKind=cogseed-native`、设备为本机、`waiting_user`），模型实际调用 4 次工具 | 通过 |
+| 12 | 任务卡出现停止/证据按钮；停止后 `waiting_user → cancelled` 且面板自动刷新 | 通过 |
+| 13 | 通过真实 IPC 建个人 Bot 例程（周报 / Asia/Shanghai / 漏跑补一次）→ 例程区显示标题、启用、时区、策略、「还没运行过」，派发记录可读 | 通过 |
+| 14 | 「页面观察员」Bot 跑真实网页任务 → 证据区显示公开页面 `https://example.com/`、页面文本快照、截图 `example_com.png`（文件真实存在、可点开） | 通过 |
+| 15 | 同一任务的发布结果如实显示 `not_written`（截图是观察证据，不是交付物） | 通过 |
+| 16 | 确认规则 `aa-d386… v2`（「代码注释惯例」）→ 规则区显示「生效中 / 版本 2 / 来源任务 / 撤销」 | 通过 |
+| 17 | 该 Bot **新开一条会话**发任务 → 完成，`task.evidence.assets` 正是本次注入的 `aa-d386… v2`（channel=runtime） | 通过 |
+| 18 | 两个 Bot 各自打开 → 最新会话不同、会话历史无交集、规则无交集、各看各的任务 | 通过 |
 
-| 确认规则（`aa-d386…` v2，「代码注释惯例」）→ 面板规则区显示「生效中 / 版本 2 / 来源任务 / 撤销」 | 通过 |
-| 用该 Bot **新开一条会话**发任务 → 任务完成，`cogseed.task.evidence.assets` 里就是这次注入的 `aa-d386… v2`（channel=runtime） | 通过 |
+第 16–17 条合起来就是 FR-08 的完整串：用户确认的版本 → 新会话真的注入了同一版本。撤销后不再注入由 `personal-bot-rule-injection.test.ts` 覆盖，未在真机重跑。
 
-| 两个 Bot 各自打开 → 最新会话不同、会话历史无交集、规则无交集，各自只看到自己的任务 | 通过 |
+第 14 条的网页任务本身以 `failed` 结束（`runtime_current_receipt_authorization_required`，4 次工具调用均已成功）。这是 Runtime 侧的授权要求、与本分支无关，记录在此以免被误读成「任务完成」。
 
-最后两条合起来就是 FR-08 的完整串：用户确认的版本 → 新会话真的注入了同一版本。撤销后不再注入由 `personal-bot-rule-injection.test.ts` 覆盖（未在真机重跑）。
+真跑修掉的问题：
 
-该网页任务本身以 `failed` 结束（`errorCode=runtime_current_receipt_authorization_required`，4 次工具调用均已成功）。这是 Runtime 侧的授权要求，与本分支无关，但记录在此以免被误读成"任务完成"。
-
-真跑修掉的三个问题：
-
-1. **首轮被 enqueue 拒绝**：`stable dispatch turn ids do not cover every executable recipient`。个人 Bot 会话不生成结构化路由，而稳定派发 turn id 只覆盖了路由/成员/点名收件人，缺少楼层里的 Bot。已把绑定的 Bot 加入候选收件人——不修这条，首轮根本发不出去。
-2. **管理专用 Agent 被当成 Bot**：`management_only` 的 Agent 有独立管理界面（报销工作台等）。已在渲染层与主进程两侧排除（新错误码 `agent_management_only`）。
-3. **工作台不随任务变化刷新**：任务在面板打开之后才创建/变更时，面板一直显示「还没有任务」。已订阅既有 `conversations:updated` 推送，命中当前会话就防抖刷新。
-4. **例程配置根本没有入口**：`autoTasks.create` 的入参白名单里没有 `personal_bot`，任何客户端都建不出个人 Bot 例程（更新路径也只按需透传）。已补齐创建与更新的透传，并在真机验证「建例程 → 面板显示 → 派发记录可读」。
+1. **首轮被 enqueue 拒绝**：`stable dispatch turn ids do not cover every executable recipient`。个人 Bot 会话不生成结构化路由，而稳定派发 turn id 只覆盖路由/成员/点名收件人，漏了楼层里的 Bot。不修这条首轮根本发不出去。
+2. **管理专用 Agent 被当成 Bot**：`management_only` 的 Agent 有独立管理界面。渲染层与主进程两侧排除，新错误码 `agent_management_only`。
+3. **工作台不随任务变化刷新**：任务在面板打开后才创建/变更时一直显示「还没有任务」。改为订阅既有 `conversations:updated` 推送并按会话防抖刷新。
+4. **例程配置没有入口**：`autoTasks.create` 的入参白名单没有 `personal_bot`，任何客户端都建不出 Bot 例程。已补齐创建与更新透传。
 
 ## 7. 待真机确认清单
 
