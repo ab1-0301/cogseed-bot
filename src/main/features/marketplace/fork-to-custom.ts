@@ -64,9 +64,9 @@ export const FORK_CONSEQUENCE_I18N_KEY = 'skills.fork.consequence';
 /** 认知副本显示名后缀：与原件区分，避免提示去重遮蔽。自定义 Skill 名须 ASCII（skill_id.ts）。 */
 const FORK_NAME_SUFFIX = '-my-version';
 
-/** 由原名派生副本基础名：截断原名以容纳后缀，整体不超过显示宽度上限。 */
-function forkBaseName(originalName: string): string {
-  const stem = originalName.slice(0, Math.max(1, NAME_DISPLAY_MAX_UNITS - FORK_NAME_SUFFIX.length));
+function forkBaseName(originalName: string, fallbackId: string): string {
+  const asciiName = /^[A-Za-z][A-Za-z0-9_-]*$/.test(originalName) ? originalName : `fork-${fallbackId}`;
+  const stem = asciiName.slice(0, Math.max(1, NAME_DISPLAY_MAX_UNITS - FORK_NAME_SUFFIX.length));
   return `${stem}${FORK_NAME_SUFFIX}`;
 }
 
@@ -219,10 +219,10 @@ export async function forkOfficialSkillToCustom(
   if (!originalName) throw new Error(t('skills.errors.fork_source_unavailable'));
 
   const skills = await import('../skills');
-  const nameError = skills.validateSkillName(originalName);
+  const baseName = forkBaseName(originalName, contentId);
+  const nameError = skills.validateSkillName(baseName);
   if (nameError) throw new Error(nameError);
-  // 副本带 `-my-version` 后缀与原件区分（避免提示去重遮蔽），再按现有同名规则去重。
-  const customId = skills.reserveFreeCustomSkillId(forkBaseName(originalName));
+  const customId = skills.reserveFreeCustomSkillId(baseName);
   const forkedFrom: ForkedFrom = { content_id: contentId, version };
 
   // ② 意图先落盘，③④ 之间崩溃才有恢复依据。
@@ -280,9 +280,10 @@ export async function forkSystemSkillToCustom(
   if (!originalName) throw new Error(t('skills.errors.fork_source_unavailable'));
 
   const skills = await import('../skills');
-  const nameError = skills.validateSkillName(originalName);
+  const baseName = forkBaseName(originalName, skillId);
+  const nameError = skills.validateSkillName(baseName);
   if (nameError) throw new Error(nameError);
-  const customId = skills.reserveFreeCustomSkillId(forkBaseName(originalName));
+  const customId = skills.reserveFreeCustomSkillId(baseName);
   const forkedFrom: ForkedFrom = { content_id: skillId, version: updateAt, source: 'system' };
 
   const staging = await stageForkTree(uid, treeDir, customId);

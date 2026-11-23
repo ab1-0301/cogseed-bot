@@ -15,6 +15,7 @@ import {
   writeCognitionScanState,
 } from './store';
 import { readCognitionAssetSnapshot, readCognitionConversationSnapshot } from './snapshot';
+import { advanceSkillForkedFromVersionForUser } from '../../skills';
 import { judgeCognitionAsset, extractKnowledgeFromConversation, selectSemanticCreateOrders, selectSemanticOrders } from './semantic';
 import type {
   CognitionAssetRef,
@@ -284,6 +285,10 @@ export async function runCognitionScan(
             receipt.proposals.push(outcome.proposal);
             known.set(outcome.proposal.id, outcome.proposal);
             await writeCognitionScanProposal(userId, outcome.proposal);
+          }
+          if (entry.ref.kind === 'skill' && entry.upstreamUpdate && !outcome.proposal
+            && outcome.order.reason === 'semantic_no_change') {
+            advanceSkillForkedFromVersionForUser(userId, entry.ref.id, entry.upstreamUpdate.toVersion);
           }
           consecutiveFailures = 0;
         } catch (error) {

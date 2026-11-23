@@ -89,6 +89,47 @@ describe('只读技能的已安装行', () => {
   });
 });
 
+describe('首页卡片菜单只读闭环', () => {
+  function loadWithMenu(skills: any[]) {
+    const menu: any = {
+      id: '', className: '', innerHTML: '', style: {}, dataset: {},
+      classList: { add() {}, remove() {} },
+      setAttribute() {}, appendChild() {}, addEventListener() {},
+      querySelectorAll: () => [], querySelector: () => null,
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+    };
+    const ctx = baseContext({
+      document: {
+        getElementById: (id: string) => (id === 'skill-row-menu' ? menu : null),
+        createElement: () => ({ ...menu, dataset: {}, style: {} }),
+        body: { appendChild() {} },
+        querySelectorAll: () => [],
+        addEventListener() {},
+      },
+    });
+    ctx.window.innerWidth = 1200;
+    ctx.window.innerHeight = 800;
+    vm.runInContext(skillsSource, ctx, { filename: 'skills.js' });
+    vm.runInContext(`_skillsCache = ${JSON.stringify(skills)}`, ctx);
+    return { ctx, menu };
+  }
+  const anchor = () => ({ closest: () => null, getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }) });
+
+  it('随包 / 系统技能首页菜单不给停用，只留转换；普通平台技能仍有停用', () => {
+    const skills = [
+      { id: 'b1', name: '随包', source: 'marketplace', bundled: true },
+      { id: 's1', name: '系统', source: 'system', readOnly: true },
+      { id: 'p1', name: '普通', source: 'marketplace' },
+    ];
+    for (const [id, source, expectToggle] of [['b1', 'marketplace', false], ['s1', 'system', false], ['p1', 'marketplace', true]] as const) {
+      const { ctx, menu } = loadWithMenu(skills);
+      vm.runInContext('_openSkillRowMenu', ctx)(anchor(), id, source);
+      expect(menu.innerHTML.includes('data-action="toggle-enabled"')).toBe(expectToggle);
+      if (id !== 'p1') expect(menu.innerHTML.includes('data-action="fork-to-cognition"')).toBe(true);
+    }
+  });
+});
+
 describe('只读技能的卡片与弹窗', () => {
   it('卡片不渲染启停开关，只留「⋯」', () => {
     const ctx = loadCatalog();

@@ -1,6 +1,7 @@
 import { nowIso } from '../../storage';
 import { createLogger } from '../../logger';
 import { normalizeCognitionSourceRefs } from '../recall/source-service';
+import { SKILL_SYSTEMS, type SkillSystem } from '../expert_signals/types';
 import type { ActionDeltaDetail, ResultDeltaDetail } from '../recall/world-model-types';
 import {
   listKstarJsonRecords,
@@ -107,7 +108,7 @@ function isSkillUsage(value: unknown): value is import('./types').KstarSkillUsag
       const row = raw as Record<string, unknown>;
       return typeof row.skillId === 'string' && row.skillId.length > 0
         && typeof row.version === 'string' && row.version.length > 0
-        && ['A.custom', 'A.platform', 'B', 'system', 'external'].includes(String(row.system))
+        && SKILL_SYSTEMS.includes(String(row.system) as SkillSystem)
         && typeof row.invokedTurns === 'number' && Number.isFinite(row.invokedTurns) && row.invokedTurns >= 0
         && typeof row.lastInvokedAt === 'string'
         && ['signal', 'session_path', 'pin_fallback'].includes(String(row.source));

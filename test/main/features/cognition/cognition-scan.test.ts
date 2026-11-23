@@ -712,6 +712,22 @@ describe('cognition scan single chain', () => {
     expect(readSkillForkedFromForUser(UID, 'skill-scan-owned')).toEqual({ content_id: UPSTREAM_CONTENT_ID, version: '2.0.0' });
   });
 
+  it('advances the fork baseline when the upstream update is judged no_change', async () => {
+    await seed();
+    await seedUpstreamUpdate('1.0.0', '2.0.0');
+    const model = vi.fn(async () => JSON.stringify({ decision: 'no_change', reason: '上游变更已覆盖，无需整合。' }));
+    const { runCognitionScan } = await import('../../../../src/main/features/cognition/scan/service');
+    const receipt = await runCognitionScan(UID, 'manual', {
+      now: new Date('2026-11-12T01:00:00.000Z'), runModel: model, maxSemanticAssets: 2,
+    });
+    expect(receipt.proposals.some(row => row.upstream)).toBe(false);
+    const { readSkillForkedFromForUser } = await import('../../../../src/main/features/skills');
+    expect(readSkillForkedFromForUser(UID, 'skill-scan-owned')).toEqual({ content_id: UPSTREAM_CONTENT_ID, version: '2.0.0' });
+    const { readCognitionAssetSnapshot } = await import('../../../../src/main/features/cognition/scan/snapshot');
+    const snapshot = await readCognitionAssetSnapshot(UID);
+    expect(snapshot.entries.find(row => row.ref.id === 'skill-scan-owned')?.upstreamUpdate).toBeUndefined();
+  });
+
   it('does not flag an upstream integration when the original has not advanced', async () => {
     await seed();
     await seedUpstreamUpdate('2.0.0', '2.0.0');

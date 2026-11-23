@@ -38,6 +38,8 @@ export type SignalType =
  *  do not self-evolve. */
 export type SkillSystem = 'A.custom' | 'A.platform' | 'B' | 'system' | 'external';
 
+export const SKILL_SYSTEMS: readonly SkillSystem[] = ['A.custom', 'A.platform', 'B', 'system', 'external'];
+
 /** How a skill body was reached. `bash_path`: the shell command referenced a
  *  concrete skill package path (read/execute via bash), emitted after success. */
 export type SkillInvokeTrigger = 'read_file' | 'bash_path';

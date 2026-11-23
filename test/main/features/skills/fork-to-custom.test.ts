@@ -542,5 +542,14 @@ describe('Phase 9 派生为自定义 Skill（FR-054–FR-060）', () => {
       expect(prefill.locked).toBe(false);
       expect(prefill.type).toBeNull();
     });
+
+    it('非 ASCII 原名的系统技能可派生，副本名回退 ASCII 前缀', async () => {
+      await landSystemSkill('sys-cn', 100);
+      fs.writeFileSync(path.join(paths.userSystemSkillDir(UID, 'sys-cn'), 'SKILL.md'), '---\nname: 中文技能\ndescription: system\n---\n\n# body\n', 'utf8');
+      const result = await fork.forkSystemSkillToCustom(UID, 'sys-cn', { confirmed: true });
+      expect(result.customId).toBe('fork-sys-cn-my-version');
+      expect(fs.existsSync(customDir(result.customId))).toBe(true);
+      expect(fs.existsSync(paths.userSystemSkillDir(UID, 'sys-cn'))).toBe(true);
+    });
   });
 });

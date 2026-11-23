@@ -5,10 +5,8 @@
  * conversation/time window.
  */
 import { querySignals, type Signal } from '../expert_signals';
-import type { SkillSystem } from '../expert_signals/types';
+import { SKILL_SYSTEMS, type SkillSystem } from '../expert_signals/types';
 import type { KstarEpisodeRecord, KstarSkillUsage, KstarSkillUsageEntry } from './types';
-
-const SKILL_SYSTEMS: readonly SkillSystem[] = ['A.custom', 'A.platform', 'B', 'system', 'external'];
 
 export function aggregateTaskSkillUsage(
   signals: readonly Signal[],

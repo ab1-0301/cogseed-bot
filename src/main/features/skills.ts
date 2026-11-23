@@ -1433,14 +1433,17 @@ export async function listSkillsForUser(
  *  系统技能不进共享目录（listSkills / listSkillCatalogForUser），以免波及智能体技能解析、
  *  安全扫描、搜索索引、空间有效集等消费方；只有技能库面板看到它们，只读、可转为认知技能。
  *  同名以用户技能为准（系统技能让位），与能力索引同一口径。 */
+async function listSystemSkillSpecs(userId: string) {
+  const core = await import('#core-agent');
+  return new core.SkillLoader({ dirs: [userSystemSkillsDir(userId)] }).list();
+}
+
 export async function listSkillsForLibrary(userId: string): Promise<SkillListing[]> {
   if (!safeId(userId)) return [];
   const base = await listSkillsForUser(userId);
   const seen = new Set(base.map((s) => s.id));
-  const core = await import('#core-agent');
-  const systemLoader = new core.SkillLoader({ dirs: [userSystemSkillsDir(userId)] });
   const systemRows: SkillListing[] = [];
-  for (const spec of systemLoader.list()) {
+  for (const spec of await listSystemSkillSpecs(userId)) {
     if (seen.has(spec.id)) continue;
     seen.add(spec.id);
     systemRows.push({
@@ -1508,8 +1511,7 @@ export async function listSkillCapabilityIndexForUser(userId: string): Promise<S
     });
   }
   const core = await import('#core-agent');
-  const systemLoader = new core.SkillLoader({ dirs: [userSystemSkillsDir(userId)] });
-  for (const spec of systemLoader.list()) {
+  for (const spec of await listSystemSkillSpecs(userId)) {
     if (entries.has(spec.id)) continue;
     entries.set(spec.id, {
       id: spec.id,

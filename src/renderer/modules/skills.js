@@ -1948,10 +1948,6 @@ async function _flipOpenSkillEnabled(id) {
   return _setOpenSkillEnabled(id, !(row && row.enabled));
 }
 
-/** Flip a skill's enabled override (used by both the ⋯ menu's toggle item
- *  and the detail-page enable/disable button). On failure, alerts and does
- *  not mutate UI state; on success, refreshes the grid + detail page. */
-/** 市场技能转为认知技能：先展示后果并取得确认（FR-054），确认后调后端，原件保留、两份并存。 */
 async function _forkSkillToCognition(source, id) {
   const confirmed = typeof uiConfirm === 'function'
     ? await uiConfirm({ message: t('skills.fork_consequence'), okLabel: t('skills.fork_to_cognition') })
@@ -2429,9 +2425,11 @@ function _openSkillRowMenu(anchorBtn, id, source) {
   if (canEdit) {
     items.push(`<div class="skill-row-menu-item" data-action="edit">${escapeHtml(t('skills.edit') + editLabelSuffix)}</div>`);
   }
-  items.push(
-    `<div class="skill-row-menu-item" data-action="toggle-enabled">${escapeHtml(enabled ? t('component.disable') : t('component.enable'))}</div>`,
-  );
+  if (!_isSkillReadOnlyInstalled(cached)) {
+    items.push(
+      `<div class="skill-row-menu-item" data-action="toggle-enabled">${escapeHtml(enabled ? t('component.disable') : t('component.enable'))}</div>`,
+    );
+  }
   // 平台 / 系统自带技能可转为认知技能（原件保留、两份并存）；系统技能只读列出。
   if (!isOpenTier && (_isSkillPlatformSource(source) || source === 'system')) {
     items.push(`<div class="skill-row-menu-item" data-action="fork-to-cognition">${escapeHtml(t('skills.fork_to_cognition'))}</div>`);
