@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "content_tree_sha256": "9f039f4846742a7b484db86c9e4ce4a44d92b0449f6daf4b49c6256e83324dac",
+  "content_tree_sha256": "afcd14f2e9885dd43c0191605360dec8b115a581506a0b39c15a00337f86fad0",
   "files": [
     {
       "path": "marketplace/agents/0fdb4da8a080/agent.json",
@@ -2156,6 +2156,21 @@
       "path": "marketplace/skills/2b7f7c8621d5/SKILL.md",
       "bytes": 4431,
       "sha256": "ccc13e40868c83fff0449c0ffdf713a4be68d208a8ddebbc8bfca6583d3c9700"
+    },
+    {
+      "path": "marketplace/skills/39fc950a4b2e/_meta.json",
+      "bytes": 70,
+      "sha256": "f5f6642985a4f6ca9aa2cc547b25f7a8fb0eed6f652b6875f92f4e92c2b71db3"
+    },
+    {
+      "path": "marketplace/skills/39fc950a4b2e/scripts/audit.mjs",
+      "bytes": 10628,
+      "sha256": "dd0d1cfb441223cf05c8b23ce654e85efa2b718086bb4c0358f02f2a9df52d45"
+    },
+    {
+      "path": "marketplace/skills/39fc950a4b2e/SKILL.md",
+      "bytes": 3976,
+      "sha256": "1139f9465eac38db6215b18e78f0eec1be31c8559d5e7a43b5d537f3fb2d0867"
     },
     {
       "path": "marketplace/skills/3def7f0eb34a/_meta.json",
@@ -7419,6 +7434,12 @@
         "name": "question-refinement",
         "version": "0.2.1-review.3",
         "updated_at": "2026-08-11T00:00:00"
+      },
+      {
+        "id": "39fc950a4b2e",
+        "name": "release-audit",
+        "version": "1.0.0",
+        "updated_at": "2026-11-23T00:00:00+08:00"
       },
       {
         "id": "3def7f0eb34a",
