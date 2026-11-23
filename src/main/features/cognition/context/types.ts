@@ -76,6 +76,11 @@ export interface OntologyContextPacket {
     version: number;
     citation: string;
     confidence: number;
+    domainKind?: 'theorem' | 'formula' | 'method' | 'mistake-rule' | 'fact';
+    applicableWhen?: string[];
+    forbiddenWhen?: string[];
+    prerequisites?: string[];
+    relatedConcepts?: string[];
   }>;
   relations?: Array<{
     fromRecordId: string;
