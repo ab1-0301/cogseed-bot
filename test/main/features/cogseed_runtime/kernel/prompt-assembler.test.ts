@@ -61,6 +61,15 @@ describe('native Runtime prompt assembler', () => {
     expect(buildRuntimeSystemPrompt()).not.toContain('/Users/');
   });
 
+  it('prompts for batched ready reads without dropping rich-file or continuation prerequisites', () => {
+    const { system } = assembleRuntimePrompt({ request: request() });
+    expect(system).toMatch(/independent.*read.*same assistant response/i);
+    expect(system).toMatch(/known authorized paths.*text.*read_file.*without.*stat_file/i);
+    expect(system).toMatch(/stat_file.*uncached PDF and Office/i);
+    expect(system).toMatch(/when the previous read returns next_char.*next charStart/i);
+    expect(system).toMatch(/wait for prerequisites before dependent calls/i);
+  });
+
   it('formats an empty-context request without inventing history', () => {
     const prompt = assembleRuntimePrompt({ request: request() });
     expect(prompt.system).toContain('CogSeed Runtime worker');
