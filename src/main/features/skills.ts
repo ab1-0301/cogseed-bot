@@ -25,6 +25,7 @@ import * as path from 'node:path';
 import {
   userSkillsDir, userSkillChatDir, userSessionFile, WS_ROOT, SRC_ROOT,
   userMarketplaceSkillsDir, userSystemSkillsDir, userSkillCatalogCacheFile,
+  userAgentsDir, agentEvolvedSkillsDir, agentPrivateSkillsDir,
 } from '../paths';
 import { currentAppVersion } from './marketplace';
 import { isBundledSkillId } from './builtin_bundled';
@@ -1444,14 +1445,14 @@ export async function listCognitionSkillsForUser(userId: string): Promise<SkillL
 }
 
 /** 全来源技能能力索引：使用链路给模型判断「读不读」的清单，只含名称与描述，不含正文。
- *  覆盖自建/平台/随包/外部/工作区与系统自带能力；Agent 私有技能归特定 Agent，
- *  不在技能库公共索引内。认知技能额外标 cognitionOwned，供知识侧区分归属。 */
+ *  覆盖自建/平台/随包/外部/工作区/系统自带与 Agent 私有技能。认知技能额外标
+ *  cognitionOwned，供知识侧区分归属；Agent 私有技能标 source:'agent'，只用不改。 */
 export interface SkillCapabilityIndexEntry {
   id: string;
   name: string;
   description_zh: string;
   description_en: string;
-  source: 'custom' | 'platform' | 'builtin' | 'external' | 'workspace' | 'system';
+  source: 'custom' | 'platform' | 'builtin' | 'external' | 'workspace' | 'system' | 'agent';
   enabled: boolean;
   cognitionOwned?: boolean;
 }
@@ -1487,6 +1488,30 @@ export async function listSkillCapabilityIndexForUser(userId: string): Promise<S
       source: 'system',
       enabled: true,
     });
+  }
+  // Agent 私有技能（自进化 skills + private_skills）：归特定 Agent，只用不改，
+  // 仍进能力索引供模型可见。按 Agent 目录枚举，同名以先入者为准。
+  let agentIds: string[] = [];
+  try {
+    agentIds = fs.readdirSync(userAgentsDir(userId), { withFileTypes: true })
+      .filter((e) => e.isDirectory() && safeId(e.name))
+      .map((e) => e.name);
+  } catch { /* 无 Agent 目录 */ }
+  for (const agentId of agentIds) {
+    const agentLoader = new core.SkillLoader({
+      dirs: [agentEvolvedSkillsDir(userId, agentId), agentPrivateSkillsDir(userId, agentId)],
+    });
+    for (const spec of agentLoader.list()) {
+      if (entries.has(spec.id)) continue;
+      entries.set(spec.id, {
+        id: spec.id,
+        name: spec.name || spec.id,
+        description_zh: spec.description_zh || '',
+        description_en: spec.description_en || '',
+        source: 'agent',
+        enabled: true,
+      });
+    }
   }
   return [...entries.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
