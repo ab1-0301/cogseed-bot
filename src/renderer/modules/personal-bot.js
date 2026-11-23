@@ -64,6 +64,14 @@ async function openPersonalBotWorkbench(agentId, mode = 'latest') {
   }
   const cid = result.conversation_id;
   if (!cid) throw new Error(t('personal_bot.open_failed'));
+  // 主进程可能刚建了这条会话：先让侧栏读到它，否则按 cid 切过去会落在空列表上。
+  if (result.created && typeof loadConversations === 'function') {
+    await loadConversations().catch((error) => {
+      _personalBotLog.warn('reload after opening personal bot failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
   if (typeof setView === 'function') setView('conversation', cid);
   return result;
 }

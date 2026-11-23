@@ -54,14 +54,18 @@ function makeDom() {
   };
 }
 
-function loadModule(overrides: { eligible?: boolean } = {}) {
+function loadModule(overrides: { created?: boolean; conversationId?: string; openError?: string } = {}) {
   const dom = makeDom();
-  const open = vi.fn(async () => ({ ok: true, conversation_id: 'conv-1' }));
+  const open = vi.fn(async () => (overrides.openError
+    ? { ok: false, error: overrides.openError }
+    : { ok: true, created: overrides.created === true, conversation_id: overrides.conversationId || 'conv-1' }));
   const setView = vi.fn();
   const toast = vi.fn();
+  const loadConversations = vi.fn(async () => undefined);
   const sandbox: any = {
     document: dom.document,
     console,
+    loadConversations,
     uiButton: (opts: any) => `<button class="${opts.className}" data-personal-bot-enter title="${opts.attrs.title}">${opts.label}</button>`,
     t: (key: string) => ({ 'personal_bot.enter': '进入个人工作台', 'personal_bot.enter_tooltip': '打开这个 Bot 的最近会话', 'personal_bot.open_failed': '打开个人工作台失败' }[key] || key),
     setView,
@@ -71,8 +75,7 @@ function loadModule(overrides: { eligible?: boolean } = {}) {
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(MODULE_SRC, 'utf8'), sandbox);
-  void overrides;
-  return { ...dom, api: sandbox, open, setView, toast };
+  return { ...dom, api: sandbox, open, setView, toast, loadConversations };
 }
 
 function fireClick(ctx: ReturnType<typeof loadModule>, target: any) {
@@ -128,9 +131,30 @@ describe('personal bot entry — click', () => {
   it('opens the latest conversation and switches to it', async () => {
     const ctx = loadModule();
     ctx.api.renderPersonalBotEntry(baseAgent);
-    const trigger = { disabled: false };
-    fireClick(ctx, trigger);
+    fireClick(ctx, { disabled: false });
     expect(ctx.open).toHaveBeenCalledWith('personal_bot.open', { agentId: 'dev-progress', mode: 'latest' });
     await vi.waitFor(() => expect(ctx.setView).toHaveBeenCalledWith('conversation', 'conv-1'));
+  });
+
+  it('refreshes the sidebar only when the open created a conversation', async () => {
+    const created = loadModule({ created: true, conversationId: 'conv-new' });
+    created.api.renderPersonalBotEntry(baseAgent);
+    fireClick(created, { disabled: false });
+    await vi.waitFor(() => expect(created.setView).toHaveBeenCalledWith('conversation', 'conv-new'));
+    expect(created.loadConversations).toHaveBeenCalledTimes(1);
+
+    const existing = loadModule({ created: false });
+    existing.api.renderPersonalBotEntry(baseAgent);
+    fireClick(existing, { disabled: false });
+    await vi.waitFor(() => expect(existing.setView).toHaveBeenCalled());
+    expect(existing.loadConversations).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed open without switching views', async () => {
+    const ctx = loadModule({ openError: 'agent_disabled' });
+    ctx.api.renderPersonalBotEntry(baseAgent);
+    fireClick(ctx, { disabled: false });
+    await vi.waitFor(() => expect(ctx.toast).toHaveBeenCalled());
+    expect(ctx.setView).not.toHaveBeenCalled();
   });
 });
