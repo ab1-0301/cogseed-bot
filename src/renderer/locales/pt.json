@@ -9447,5 +9447,15 @@
   "personal_bot.evidence_snapshot_text": "Captura de texto da página",
   "personal_bot.evidence_snapshot_unlabeled": "Captura de tela",
   "personal_bot.evidence_file_missing": "arquivo não existe mais",
-  "personal_bot.evidence_publishes": "Resultados dos entregáveis"
+  "personal_bot.evidence_publishes": "Resultados dos entregáveis",
+  "personal_bot.rules_title": "Regras confirmadas",
+  "personal_bot.rules_empty": "Ainda não há regras confirmadas",
+  "personal_bot.rules_failed": "Não foi possível carregar as regras",
+  "personal_bot.rule_active": "Ativa",
+  "personal_bot.rule_revoked": "Revogada",
+  "personal_bot.rule_version": "Versão {version}",
+  "personal_bot.rule_source": "De {task}",
+  "personal_bot.rule_revoke": "Revogar",
+  "personal_bot.rule_revoke_confirm": "Revogar a regra “{purpose}”? As novas sessões deixarão de usá-la.",
+  "personal_bot.rule_revoke_failed": "Não foi possível revogar a regra"
 }

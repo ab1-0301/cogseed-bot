@@ -11945,5 +11945,15 @@
   "personal_bot.evidence_snapshot_text": "页面文本快照",
   "personal_bot.evidence_snapshot_unlabeled": "截图",
   "personal_bot.evidence_file_missing": "文件已不存在",
-  "personal_bot.evidence_publishes": "产物发布结果"
+  "personal_bot.evidence_publishes": "产物发布结果",
+  "personal_bot.rules_title": "已确认的规则",
+  "personal_bot.rules_empty": "还没有确认过的规则",
+  "personal_bot.rules_failed": "规则读取失败",
+  "personal_bot.rule_active": "生效中",
+  "personal_bot.rule_revoked": "已撤销",
+  "personal_bot.rule_version": "版本 {version}",
+  "personal_bot.rule_source": "来源 {task}",
+  "personal_bot.rule_revoke": "撤销",
+  "personal_bot.rule_revoke_confirm": "撤销规则「{purpose}」？之后的新会话不再引用它。",
+  "personal_bot.rule_revoke_failed": "撤销规则失败"
 }

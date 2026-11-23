@@ -108,6 +108,8 @@ const _personalBotPane = {
   cid: '',
   binding: null,     // { agentId, bot } | null
   tasks: [],
+  rules: [],
+  rulesError: '',
   loading: false,
   error: '',
   // taskId → { loading, error, data }: evidence is read lazily per task because
@@ -251,7 +253,45 @@ function personalBotTaskHtml(task, evidence) {
   ].join('');
 }
 
-/** 面板正文（纯函数）。 */
+/** 规则引用区（纯函数）：适用范围、确认版本、来源任务，可撤销。 */
+function personalBotRulesHtml(rules, state) {
+  const list = Array.isArray(rules) ? rules : [];
+  const snapshot = state || {};
+  if (snapshot.rulesError) {
+    return '<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.rules_failed')) + '</div>';
+  }
+  if (!list.length) {
+    return '<div class="chat-side-workbench-meta">' + _pbEsc(t('personal_bot.rules_empty')) + '</div>';
+  }
+  return list.map((rule) => {
+    const active = !rule.revokedAt;
+    return [
+      '<div class="chat-side-workbench-rule">',
+      '<div class="chat-side-workbench-task-head">',
+      '<span class="chat-side-workbench-task-title">' + _pbEsc(rule.purpose || rule.assetId) + '</span>',
+      uiStatusPill({
+        label: active ? t('personal_bot.rule_active') : t('personal_bot.rule_revoked'),
+        tone: active ? 'success' : 'neutral',
+      }),
+      '</div>',
+      '<div class="chat-side-workbench-meta">',
+      '<span>' + _pbEsc(t('personal_bot.rule_version', { version: rule.assetVersion })) + '</span>',
+      rule.sourceTaskId ? '<span>' + _pbEsc(t('personal_bot.rule_source', { task: rule.sourceTaskId })) + '</span>' : '',
+      '</div>',
+      active
+        ? uiButton({
+          label: t('personal_bot.rule_revoke'),
+          role: 'ghost',
+          size: 'sm',
+          attrs: { 'data-personal-bot-revoke-rule': rule.ruleId, 'data-personal-bot-rule-agent': rule.agentId || '' },
+        })
+        : '',
+      '</div>',
+    ].join('');
+  }).join('');
+}
+
+/** 面板正文（纯函数）。 *//** 面板正文（纯函数）。 */
 function personalBotWorkbenchBodyHtml(state) {
   const snapshot = state || {};
   if (snapshot.loading && !(snapshot.tasks || []).length) {
@@ -268,7 +308,14 @@ function personalBotWorkbenchBodyHtml(state) {
     return uiEmptyState({ title: t('personal_bot.tasks_empty') });
   }
   const evidence = snapshot.evidence || {};
-  return tasks.map((task) => personalBotTaskHtml(task, evidence[task.taskId])).join('');
+  const tasksHtml = tasks.map((task) => personalBotTaskHtml(task, evidence[task.taskId])).join('');
+  const rulesSection = [
+    '<div class="chat-side-workbench-section">',
+    '<div class="chat-side-workbench-section-title">' + _pbEsc(t('personal_bot.rules_title')) + '</div>',
+    personalBotRulesHtml(snapshot.rules, snapshot),
+    '</div>',
+  ].join('');
+  return tasksHtml + rulesSection;
 }
 
 function _pbRenderPane() {
@@ -315,6 +362,8 @@ async function syncPersonalBotWorkbench(cid) {
   _personalBotPane.tasks = [];
   _personalBotPane.error = '';
   _personalBotPane.evidence = {};
+  _personalBotPane.rules = [];
+  _personalBotPane.rulesError = '';
   _setPersonalBotPaneAvailable(!!binding);
   if (!binding) { _pbRenderPane(); return; }
   await refreshPersonalBotWorkbench();
@@ -340,6 +389,47 @@ async function refreshPersonalBotWorkbench() {
       _pbRenderPane();
     }
   }
+  await refreshPersonalBotRules();
+}
+
+/** 规则引用与任务一样按 Bot 读；失败只影响这一段。 */
+async function refreshPersonalBotRules() {
+  const binding = _personalBotPane.binding;
+  if (!binding) return;
+  const agentId = binding.agentId;
+  try {
+    const res = await window.cogseed.invoke('personal_bot.list_rules', { agentId });
+    if (_personalBotPane.binding && _personalBotPane.binding.agentId !== agentId) return;
+    _personalBotPane.rules = res && res.ok !== false && Array.isArray(res.rules) ? res.rules : [];
+    _personalBotPane.rulesError = '';
+  } catch (error) {
+    _personalBotPane.rulesError = error instanceof Error ? error.message : String(error);
+    _personalBotPane.rules = [];
+  }
+  _pbRenderPane();
+}
+
+async function revokePersonalBotRule(ruleId) {
+  const binding = _personalBotPane.binding;
+  const rule = (_personalBotPane.rules || []).find((item) => item.ruleId === ruleId);
+  if (!binding || !rule) return false;
+  if (typeof uiConfirm === 'function') {
+    const ok = await uiConfirm(t('personal_bot.rule_revoke_confirm', { purpose: rule.purpose || rule.assetId }))
+      .catch(() => false);
+    if (!ok) return false;
+  }
+  try {
+    const res = await window.cogseed.invoke('personal_bot.revoke_rule', { agentId: binding.agentId, ruleId });
+    if (!res || res.ok === false) throw new Error((res && res.error) || 'revoke failed');
+  } catch (error) {
+    _personalBotLog.warn('revoke personal bot rule failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    if (typeof uiToast === 'function') uiToast(t('personal_bot.rule_revoke_failed'), { variant: 'warning' });
+    return false;
+  }
+  await refreshPersonalBotRules();
+  return true;
 }
 
 function openPersonalBotWorkbenchPane(cid) {
@@ -400,6 +490,12 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
     if (refresh) {
       if (typeof event.preventDefault === 'function') event.preventDefault();
       void refreshPersonalBotWorkbench();
+      return;
+    }
+    const revoke = target.closest('[data-personal-bot-revoke-rule]');
+    if (revoke) {
+      if (typeof event.preventDefault === 'function') event.preventDefault();
+      void revokePersonalBotRule(revoke.getAttribute('data-personal-bot-revoke-rule') || '');
       return;
     }
     const evidence = target.closest('[data-personal-bot-evidence]');
@@ -463,6 +559,7 @@ if (typeof module !== 'undefined' && module.exports) {
     personalBotDeviceLabel,
     personalBotTaskHtml,
     personalBotEvidenceHtml,
+    personalBotRulesHtml,
     personalBotWorkbenchBodyHtml,
   };
 }

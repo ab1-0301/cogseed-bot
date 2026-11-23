@@ -12,7 +12,7 @@
 | A2 · 本机派发与授权 | 已完成（首轮路由） | `group_chat/index.ts::send` 的个人 Bot 分支、楼层校正 |
 | A3 · 任务与设备投影 | 已完成 | `ipc-service.ts::conversationTaskProjection`、`cogseed.task.conversation`、`personal_bot.binding`、右侧工作台面板（`#chat-side-workbench`） |
 | A4 · 浏览器与双产物 | 证据投影与面板展示已完成；真机网页任务未跑 | `ipc-service.ts::taskEvidenceProjection`、`cogseed.task.evidence`、面板证据区；发版审计 Skill 与确定性校验本来就在 `develop` |
-| A5 · KSTAR 规则复用 | 主进程已完成；确认/撤销界面未做 | `features/personal_bot_rules.ts`、`runtime-asset-context.ts` 装配钩子、`personal_bot.{list,confirm,revoke}_rule` |
+| A5 · KSTAR 规则复用 | 主进程 + 面板列举/撤销已完成；确认入口未做 | `features/personal_bot_rules.ts`、`runtime-asset-context.ts` 装配钩子、`personal_bot.{list,confirm,revoke}_rule` |
 | B1 / B2 / C1 | 未做 | — |
 
 ## 2. 三个关键结论
@@ -40,13 +40,14 @@
 - `test/main/features/cogseed_backend/personal-bot-rule-injection.test.ts` — 已确认规则只注入 Bot 会话（同 Agent 的普通会话不注入）、撤销后停止注入、资产升版后停止注入。
 - `test/main/features/cogseed_backend/task-evidence.test.ts` — 只记录真正打开过的公开页面（localhost / file:// 被排除）、快照与截图分开且校验文件是否还在、逐文件发布回执按实际状态读出（失败不被说成已交付）、session 不可读报不可读、非法 taskId 拒绝。
 - 面板证据渲染 3 例：页面/快照/发布结果分区、加载/失败/不可读/真空四态区分、每个任务都有证据开关。
+- 面板规则区 4 例：生效规则展示适用范围/版本/来源并可撤销、已撤销保留但不给撤销按钮、空列表与读失败区分、规则区排在任务之后。
 - 回归：`chats.test.ts`(60)、`conversation-copy-merge.test.ts`(15)、`group_chat/bus.test.ts`(85)、`ipc-service.test.ts`(23)、`ipc/cogseed-backend.test.ts`，以及渲染层护栏（`chat-side-host` 27、`chat-side-browser` 24、脚本完整性、共享组件基线、同步面、i18n 切换共 83 例）。
 
 未验证：真实 Electron 里的入口点击、面板展开与产物打开（本会话无法启动桌面应用，也没有做真机走查）；端到端首轮落到 runtime 的链路目前由既有 `followup-routing` 用例与本次定向用例间接背书，尚未在真机跑一次完整任务。面板已注册进 `chat-side-host` 并有纯渲染与宿主契约用例，但**视觉与交互验收仍待补**。
 
 ## 4. 剩余缺口（按依赖顺序）
 
-1. **A5 界面**：确认/撤销规则的入口（工作台面板或资产页），并展示来源任务、适用范围与版本；FR-08 的"点确认规则 → 新会话验证引用"需要它才能走完整条验收。
+1. **A5 确认入口**：面板已经能列出规则（适用范围/确认版本/来源任务）并撤销；缺的是"确认"这一侧——按设计应挂在既有认知资产确认流程里（确认时显式选择「用于此 Bot 的同类任务」），而不是让用户手填资产 ID。FR-08 的"点确认规则 → 新会话验证引用"要它才能走完整条验收。
 2. **真机验收**：`scripts/restart-cogseed.sh` 起应用后走一遍「进入工作台 → 派一个文件任务 → 看面板状态/设备/产物」，并做桌面与窄宽度检查（面板、标签、键盘焦点）。
 3. **A4 真机验收**：用一个公开网页任务核对页面/快照证据与隔离浏览器生命周期；文件任务确认不起浏览器实例；用两批合成发版材料跑一次 JSON+Markdown 逐项核对（Skill 已具备确定性校验，缺的是端到端跑一遍）。
 4. **B1/B2/C1**：托盘驻留、例程与漏跑对账、P3394 单次委派。

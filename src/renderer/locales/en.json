@@ -11945,5 +11945,15 @@
   "personal_bot.evidence_snapshot_text": "Page text snapshot",
   "personal_bot.evidence_snapshot_unlabeled": "Screenshot",
   "personal_bot.evidence_file_missing": "file no longer exists",
-  "personal_bot.evidence_publishes": "Deliverable results"
+  "personal_bot.evidence_publishes": "Deliverable results",
+  "personal_bot.rules_title": "Confirmed rules",
+  "personal_bot.rules_empty": "No confirmed rules yet",
+  "personal_bot.rules_failed": "Could not load rules",
+  "personal_bot.rule_active": "Active",
+  "personal_bot.rule_revoked": "Revoked",
+  "personal_bot.rule_version": "Version {version}",
+  "personal_bot.rule_source": "From {task}",
+  "personal_bot.rule_revoke": "Revoke",
+  "personal_bot.rule_revoke_confirm": "Revoke the rule “{purpose}”? New sessions will stop using it.",
+  "personal_bot.rule_revoke_failed": "Could not revoke the rule"
 }

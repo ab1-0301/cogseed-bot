@@ -54,6 +54,12 @@ function makeDom() {
   };
 }
 
+function _pbInterpolate(template: string, vars?: Record<string, string | number>) {
+  let out = String(template);
+  for (const [k, v] of Object.entries(vars || {})) out = out.split(`{${k}}`).join(String(v));
+  return out;
+}
+
 function loadModule(overrides: { created?: boolean; conversationId?: string; openError?: string } = {}) {
   const dom = makeDom();
   const open = vi.fn(async () => (overrides.openError
@@ -76,7 +82,7 @@ function loadModule(overrides: { created?: boolean; conversationId?: string; ope
     registerSidePane: vi.fn(() => true),
     setSideTabAvailable: vi.fn(),
     activateSidePane: vi.fn(),
-    t: (key: string) => ({
+    t: (key: string, vars?: Record<string, string | number>) => _pbInterpolate({
       'personal_bot.enter': '进入个人工作台',
       'personal_bot.enter_tooltip': '打开这个 Bot 的最近会话',
       'personal_bot.open_failed': '打开个人工作台失败',
@@ -106,7 +112,17 @@ function loadModule(overrides: { created?: boolean; conversationId?: string; ope
       'personal_bot.evidence_snapshot_unlabeled': '截图',
       'personal_bot.evidence_file_missing': '文件已不存在',
       'personal_bot.evidence_publishes': '产物发布结果',
-    }[key] || key),
+      'personal_bot.rules_title': '已确认的规则',
+      'personal_bot.rules_empty': '还没有确认过的规则',
+      'personal_bot.rules_failed': '规则读取失败',
+      'personal_bot.rule_active': '生效中',
+      'personal_bot.rule_revoked': '已撤销',
+      'personal_bot.rule_version': '版本 {version}',
+      'personal_bot.rule_source': '来源 {task}',
+      'personal_bot.rule_revoke': '撤销',
+      'personal_bot.rule_revoke_confirm': '撤销规则「{purpose}」？之后的新会话不再引用它。',
+      'personal_bot.rule_revoke_failed': '撤销规则失败',
+    }[key] || key, vars),
     setView,
     uiToast: toast,
     window: { cogseed: { invoke: open }, addEventListener: vi.fn() },
@@ -284,5 +300,49 @@ describe('personal bot workbench pane — evidence', () => {
     const html = ctx.api.personalBotTaskHtml({ taskId: 'cogseed-task-9', title: 'x', status: 'running', outputs: [] });
     expect(html).toContain('data-personal-bot-evidence="cogseed-task-9"');
     expect(html).toContain('data-personal-bot-evidence-body="cogseed-task-9"');
+  });
+});
+
+describe('personal bot workbench pane — rules', () => {
+  const ctx = loadModule();
+
+  it('lists an active rule with its scope, version, source and a revoke action', () => {
+    const html = ctx.api.personalBotRulesHtml([{
+      ruleId: 'pbrule_task-1_aa-release-rule',
+      assetId: 'aa-release-rule',
+      assetVersion: 'v3',
+      purpose: '发版审计口径',
+      sourceTaskId: 'cogseed-task-1',
+      confirmedAt: '2026-11-23T00:00:00.000Z',
+    }]);
+    expect(html).toContain('发版审计口径');
+    expect(html).toContain('生效中');
+    expect(html).toContain('版本 v3');
+    expect(html).toContain('来源 cogseed-task-1');
+    expect(html).toContain('data-personal-bot-revoke-rule="pbrule_task-1_aa-release-rule"');
+  });
+
+  it('keeps a revoked rule visible without offering revoke again', () => {
+    const html = ctx.api.personalBotRulesHtml([{
+      ruleId: 'r1', assetId: 'a1', assetVersion: 'v1', purpose: '旧规则',
+      confirmedAt: '2026-11-23T00:00:00.000Z', revokedAt: '2026-11-23T01:00:00.000Z',
+    }]);
+    expect(html).toContain('已撤销');
+    expect(html).not.toContain('data-personal-bot-revoke-rule');
+  });
+
+  it('distinguishes an empty list from a read failure', () => {
+    expect(ctx.api.personalBotRulesHtml([], {})).toContain('还没有确认过的规则');
+    expect(ctx.api.personalBotRulesHtml([], { rulesError: 'boom' })).toContain('规则读取失败');
+  });
+
+  it('includes the rules section in the pane body after the tasks', () => {
+    const html = ctx.api.personalBotWorkbenchBodyHtml({
+      binding: { agentId: 'dev-progress', bot: { name: 'Bot' } },
+      tasks: [{ taskId: 't1', title: '任务', status: 'completed', outputs: [] }],
+      rules: [],
+    });
+    expect(html).toContain('已确认的规则');
+    expect(html.indexOf('任务')).toBeLessThan(html.indexOf('已确认的规则'));
   });
 });

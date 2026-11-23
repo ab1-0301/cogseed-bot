@@ -26076,6 +26076,25 @@ body:has(#panel-settings.active) .main-top-actions {
   gap: 2px;
   font-size: 11px;
 }
+.chat-side-workbench-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.chat-side-workbench-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.chat-side-workbench-rule {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 .chat-side-workbench-evidence {
   display: flex;
   flex-direction: column;

@@ -9447,5 +9447,15 @@
   "personal_bot.evidence_snapshot_text": "ページテキストのスナップショット",
   "personal_bot.evidence_snapshot_unlabeled": "スクリーンショット",
   "personal_bot.evidence_file_missing": "ファイルは既に存在しません",
-  "personal_bot.evidence_publishes": "成果物の公開結果"
+  "personal_bot.evidence_publishes": "成果物の公開結果",
+  "personal_bot.rules_title": "確認済みのルール",
+  "personal_bot.rules_empty": "確認済みのルールはまだありません",
+  "personal_bot.rules_failed": "ルールを読み込めませんでした",
+  "personal_bot.rule_active": "有効",
+  "personal_bot.rule_revoked": "取り消し済み",
+  "personal_bot.rule_version": "バージョン {version}",
+  "personal_bot.rule_source": "出所 {task}",
+  "personal_bot.rule_revoke": "取り消す",
+  "personal_bot.rule_revoke_confirm": "ルール「{purpose}」を取り消しますか？新しいセッションでは使われなくなります。",
+  "personal_bot.rule_revoke_failed": "ルールを取り消せませんでした"
 }
