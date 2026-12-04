@@ -26,10 +26,10 @@ jobs:
     if: github.repository == 'bonc-ai/cogseed-internal'
     runs-on: [self-hosted, macOS, cogseed-internal]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
@@ -76,7 +76,7 @@ jobs:
         run: |
           node scripts/check-fuses.cjs dist/mac-arm64/CogSeed.app dist/mac/CogSeed.app
           npm run verify:package:launch
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: CogSeed-${{ inputs.label }}-macOS
           path: |
@@ -92,10 +92,10 @@ jobs:
     if: github.repository == 'bonc-ai/cogseed-internal'
     runs-on: [self-hosted, Windows, cogseed-internal]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
@@ -111,7 +111,7 @@ jobs:
           npm run verify:package:launch
           npm run verify:package:stt:win
           node scripts/check-fuses.cjs dist/win-unpacked/CogSeed.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: CogSeed-${{ inputs.label }}-Windows
           path: dist/CogSeed-*-win-x64.exe
