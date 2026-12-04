@@ -1,3 +1,4 @@
+import { captureSessionAccountGuard } from '../../model/core-agent/session-store';
 /**
  * P3394 bridge wiring for the running app (built-in, always on).
  *
@@ -14,10 +15,12 @@
  */
 
 import * as fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import * as http from 'node:http';
 import * as net from 'node:net';
 import * as path from 'node:path';
 import { createLogger } from '../../logger';
+import { logErrorRef } from '../../util/log-redact';
 import { settleBackgroundJob } from '../background-job-settler';
 import { t } from '../../i18n';
 import { getActiveUserId } from '../users';
@@ -27,8 +30,16 @@ import { P3394BridgeExecutor, isP3394LoopbackEndpoint } from './executor';
 import { buildP3394BridgeManifest } from './manifest';
 import { P3394CogseedRuntimeAdapter } from './cogseed-runtime-adapter';
 import { P3394ConversationRuntimeAdapter, p3394PeerActorId, stableCid } from './conversation-runtime';
+import { recoverP3394ConversationRequest } from './conversation-native-recovery';
 import { P3394HttpChannel } from './http-channel';
 import { missingP3394ChannelCapabilities } from './channel-adapter';
+import { createServiceHttpIdentity } from './service-admission';
+import { P3394ServiceReceiver, consumeAuthenticatedServiceIngress } from './service-receiver';
+import { publicServiceAgentId, isPublicServiceAgentId } from './service-identity';
+import { getServicePeerPin } from '../contacts/service-authorizations';
+import { findDelegationByProtocolTask, consumePersonalBotDelegationEnvelope } from '../personal_bot_delegation';
+import { outboxListRecords } from './outbound-outbox';
+import { consumeDelegationIngress } from './delegation-ingress';
 import { P3394OutboundHub, type P3394BackgroundResultInput } from './outbound-hub';
 import { P3394PeerRegistry, type P3394Locality, type P3394NodeKind } from './registry';
 import type { P3394Envelope } from './envelope';
@@ -70,8 +81,11 @@ export interface P3394AppBridgeHandle {
   registry: P3394PeerRegistry;
   /** 出站会话绑定：conversation 模式下把 session 绑定到发起对话，对端
    *  回复路由回同一对话（不新建 [P3394] peer 独立对话）。 */
-  bindSessionCid?: (sessionId: string, cid: string) => void;
+  bindSessionCid?: (sessionId: string, cid: string) => Promise<void> | void;
   close: () => Promise<void>;
+  /** LOCAL bridge publication/account ownership, never a wire credential. */
+  ownerUserId?: string;
+  assertCurrentAccount?:()=>void;
 }
 
 let activeHandle: P3394AppBridgeHandle | null = null;
@@ -182,6 +196,7 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
   const resultFile = path.join(variantRoot(), 'p3394-bridge-result.jsonl');
 
   const userId = getActiveUserId();
+  const bridgeAccount = captureSessionAccountGuard(userId);
   const manifestOf = (id: string) => {
     const r = buildP3394BridgeManifest({
       agent_id: id, name: id, description_zh: '', description_en: '', workflow: '', category: 'general',
@@ -214,7 +229,14 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
   // the UI. COGSEED_P3394_CONVERSATION=0 switches to the cogseed-task backend.
   const adapter = conversation
     ? new P3394ConversationRuntimeAdapter({
-        userId: () => userId,
+        userId: () => { bridgeAccount(); return userId; },
+        assertCurrent: bridgeAccount,
+        recoverRequest: async (uid, request) => {
+          bridgeAccount();
+          const evidence = await recoverP3394ConversationRequest(uid, request);
+          bridgeAccount();
+          return evidence;
+        },
         bus: groupChatBus,
         // Peer display names come from the registry (Hermes, …); auto-registered
         // senders fall back to their agent id.
@@ -240,6 +262,7 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
   const channel = new P3394HttpChannel('cogseed-app', {
     listen: { host: listenHost, port },
     authToken: token,
+    serviceIdentity: createServiceHttpIdentity(userId, () => process.env.COGSEED_P3394_SERVICE_ENDPOINT || `http://${listenHost}:${port}`, bridgeAccount),
     // C-04：认证失败进入内核审计（可追溯；入站速率限制兜底审计量）。
     audit: (record) => {
       bridge.audit.append({ ...record, actor_id: 'http-listener' });
@@ -250,11 +273,14 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
   // 决策 2 两段式（第二段）：后台结果走独立通道落回发起会话——按 job_id
   // 幂等（`appendProjectedAgentMessage` 的 turn_id 即 job_id），不触发额外模型
   // 回合；会话已被删除时返回 null → 上层按「丢弃不重试」处理。
-  const deliverBackgroundResultToConversation = async (input: P3394BackgroundResultInput): Promise<'delivered' | 'discarded'> => {
+  const deliverBackgroundResultToConversation = async (input: P3394BackgroundResultInput, authorize?:()=>Promise<()=>void>): Promise<'delivered' | 'discarded'> => {
+    // Bound jobs require the separately installed original-execution consumer.
+    // This compatibility projection/neutral settler can never authorize them.
+    if (input.job.hostBindingError || input.job.hostBinding && !authorize) throw new Error('p3394_owned_background_consumer_required');
     const uid = userId;
     if (!uid) return 'discarded';
     const cid = input.job.conversation_id || stableCid(input.job.session_id);
-    const actorId = projectedTeamAgentId(input.job.peer) || p3394PeerActorId(input.job.peer);
+    const actorId = input.job.hostBinding?.actorId || projectedTeamAgentId(input.job.peer) || p3394PeerActorId(input.job.peer);
     const headingKey = input.result.outcome === 'completed'
       ? 'p3394.background.completed'
       : input.result.outcome === 'timeout'
@@ -268,6 +294,7 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
     const appended = await groupChatBus.appendProjectedAgentMessage({
       uid,
       cid,
+      ...(authorize?{authorize}:{}),
       agentId: actorId,
       // Deterministic idempotency key: a duplicate phase 2 must reuse the same
       // projected message instead of creating a second bubble.
@@ -288,9 +315,15 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
     return appended ? 'delivered' : 'discarded';
   };
   outboundHub = new P3394OutboundHub({
+    captureAccountGuard:uid=>{bridgeAccount();const guard=captureSessionAccountGuard(uid);return()=>{bridgeAccount();guard();};},
+    // Service peers are visible to the host sender only; the hub requires a
+    // per-call signed serviceDelivery and refuses every legacy svc send.
     listPeers: () => bridge.registry.list(),
     userId: () => userId,
     deliverBackgroundResult: deliverBackgroundResultToConversation,
+    deliverOwnedBackgroundResult:(uid,input)=>consumeP3394OwnedBackgroundResult(uid,input,deliverBackgroundResultToConversation,()=>{try{bridgeAccount();return activeHandle?.channel===channel;}catch{return false;}}),
+    revalidateDeliveredBackground:true,
+    retainBackgroundUncertainty:retainLocalBackgroundUncertainty,
     // A turn may bind its P3394 session to the user-visible conversation
     // (`bindSessionCid`); persist that binding with the job so phase 2 reaches
     // the same conversation after a restart.
@@ -300,6 +333,10 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
         : stableCid(sessionId)
     ),
   });
+
+  const serviceOutboundHub = outboundHub;
+  const serviceReceiver = new P3394ServiceReceiver({ userId,assertCurrent:bridgeAccount,bus:groupChatBus,
+    sendOnce:(peer,envelope,cancelFor,delegation,serviceDelivery) => serviceOutboundHub.sendOnce(peer,envelope,cancelFor,delegation,serviceDelivery) });
 
   // 事件游标（R-06/S-05）：记录最后确认写入 resultFile 的事件序列，
   // 断线恢复按游标续读，不重放已确认事件。
@@ -356,18 +393,68 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
       log.info('P3394 recovery attempt', { task_id: taskId, ok, ...(error ? { error } : {}) });
     },
   });
+  void serviceReceiver.recover().catch(() => { log.warn('Service receiver recovery deferred'); });
   const recoveryTimer = setInterval(() => {
-    void recoveryController.sweep().then((result) => {
+    void recoveryController.sweep().then(async (result) => {
+      await serviceReceiver.recover();
       if (result.recovered.length > 0 || result.pending.length > 0) {
         log.info('P3394 recovery sweep', result);
       }
-    });
+    }).catch(() => { log.warn('P3394 recovery deferred'); });
     // Peer 健康 sweep：长期无活动的节点自动清理（僵尸防堆积），与任务恢复
     // 共用同一个低频定时器，不额外起定时器。
     void sweepP3394Peers();
   }, 30_000);
   if (typeof recoveryTimer.unref === 'function') recoveryTimer.unref();
-  channel.subscribe(async (envelope) => {
+  const consumeOwnedDelegation = (envelope: P3394Envelope, admitted?: import('./channel-adapter').P3394ChannelListenerResult) => consumeDelegationIngress(userId, envelope, {
+    find: findDelegationByProtocolTask, records: outboxListRecords,
+    admit: input => admitted ?? bridge.send(input), consume: consumePersonalBotDelegationEnvelope,
+    assertCurrent: bridgeAccount,
+  });
+  channel.subscribe(async (envelope, authentication) => {
+    bridgeAccount();
+    // Only the existing local bearer lane may bootstrap hello identities.
+    // It is not an account/BOT identity and cannot impersonate a pinned peer.
+    const service = authentication?.kind === 'service-bot' ? authentication : null;
+    const senderRecord = bridge.registry.list().find(peer => peer.identity.agent_id === envelope.sender.agent_id);
+    const registeredSender = bridge.registry.resolve(envelope.sender.agent_id);
+    if (!service && (!['local-bearer', 'legacy-bearer'].includes(authentication?.kind ?? '') || senderRecord?.service_pin_id || isPublicServiceAgentId(envelope.sender.agent_id))) {
+      return { ok: false, error: { message: 'p3394_service_identity_required' } };
+    }
+    if (service) {
+      const pin = await getServicePeerPin(userId, service.pin.id);
+      bridgeAccount();
+      if (!pin || pin.publicKey !== service.pin.publicKey || publicServiceAgentId(pin) !== envelope.sender.agent_id
+        || envelope.recipients.length !== 1 || envelope.recipients[0].agent_id !== publicServiceAgentId(service.target)
+        || senderRecord && (senderRecord.disabled || senderRecord.service_pin_id !== pin.id)) {
+        return { ok: false, error: { message: 'p3394_service_pin_changed' } };
+      }
+      // This registry row comes from the confirmed pin, never a remote hello.
+      if (!registeredSender.ok) {
+        const registered = bridge.registry.register({ identity: { agent_id: publicServiceAgentId(pin), display_name: pin.botId }, manifest: manifestOf(publicServiceAgentId(pin)),
+          endpoints: [pin.endpoint], expected_identity: pin.applicationId, locality: 'external', service_pin_id: pin.id, trust_policy: 'owner-pinned-service' });
+        if (!registered.ok) return registered;
+      }
+      // Authenticated requests and replies share kernel admission only. Native
+      // execution is a separate exact guest lane, never ConversationRuntime.
+      const recipientId = publicServiceAgentId(service.target);
+      const recipient = bridge.registry.list().find(peer => peer.identity.agent_id === recipientId);
+      if (recipient && (recipient.disabled || recipient.service_pin_id || recipient.trust_policy !== 'local-service-bot')) {
+        return { ok: false, error: { message: 'p3394_service_target_conflict' } };
+      }
+      if (!recipient) {
+        const registered = bridge.registry.register({ identity: { agent_id: recipientId, display_name: service.target.botId },
+          manifest: manifestOf(recipientId), locality: 'in_process', trust_policy: 'local-service-bot' });
+        if (!registered.ok) return registered;
+      }
+      return consumeAuthenticatedServiceIngress(envelope,service,{
+        admit:input => bridge.send(input),
+        receive:(input,principal) => serviceReceiver.receive(input,principal),
+        tryResolveReply:input => serviceOutboundHub.tryResolveReply(input),
+        delegation:(input,admitted) => consumeOwnedDelegation(input,admitted),
+        assertCurrent:bridgeAccount,
+      });
+    }
     // 自举接入：本机已通过 Bearer 认证但尚未注册的 sender，自报身份即注册
     // （minimal manifest）。这样任何本机智能体/自研 Agent 无需预配置即可入网。
     // 发送方可用 sender.alias 声明人类可读的显示名（用户自建 Agent 用来自报名字）。
@@ -488,8 +575,11 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
     // 并把目标回复回发给原 sender。不进入本地 executor（不本地执行）。
     // 安全：sender/target 都必须已注册；幂等按 (target, idempotency_key)；
     // 审计每条转发。gateway 永远只与本桥通信，不暴露其他节点端点。
+    const ownedDelegation = await consumeOwnedDelegation(envelope);
+    bridgeAccount();
+    if (ownedDelegation) return ownedDelegation;
     const rawForwardTo = ext && typeof ext.forward_to === 'string' ? ext.forward_to.trim() : '';
-    if (rawForwardTo) {
+    if (rawForwardTo && ext?.background === undefined) {
       const { forwardEnvelopeToPeer } = await import('./peer-forward');
       try {
         const outcome = await forwardEnvelopeToPeer(envelope, rawForwardTo, {
@@ -551,7 +641,10 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
       }
       return;
     }
-    executor.execute(envelope);
+    const result = executor.execute(envelope);
+    if (result.ok) await result.completion;
+    bridgeAccount();
+    return result;
   });
 
   const handle: P3394AppBridgeHandle = {
@@ -560,15 +653,18 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
     token,
     channel,
     registry: bridge.registry,
+    ownerUserId:userId,
+    assertCurrentAccount:bridgeAccount,
     // conversation 模式下出站会话绑定（对端回复回当前对话）。
     ...(adapter instanceof P3394ConversationRuntimeAdapter
       ? {
           bindSessionCid: (sessionId: string, cid: string) => {
-            (adapter as P3394ConversationRuntimeAdapter).bindSession(sessionId, cid);
+            return (adapter as P3394ConversationRuntimeAdapter).bindSession(sessionId, cid);
           },
         }
       : {}),
     close: async () => {
+      serviceReceiver.close();
       clearInterval(recoveryTimer);
       await channel.close();
     },
@@ -628,7 +724,13 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
   // 以 p3394_bridge_unavailable 失败。显式带上本桥自己的 endpoint/token。
   try {
     const { respawnManagedGateways } = await import('./external-gateways');
-    const outcome = await respawnManagedGateways({ bridgeInfo: { endpoint: `http://${listenHost}:${port}`, token } });
+    const outcome = await respawnManagedGateways({ bridgeInfo: { endpoint: `http://${listenHost}:${port}`, token },
+      captureBackgroundBootstrap:async peer=>{
+        bridgeAccount();
+        const proof=await captureManagedBackgroundBootstrap(userId,peer);bridgeAccount();
+        return {associations:proof.associations,isCurrent:()=>{bridgeAccount();proof.isCurrent();}};
+      },
+    });
     if (outcome.restarted.length > 0 || outcome.failed.length > 0) {
       log.info('P3394 managed gateways recovered at boot', outcome);
     }
@@ -671,7 +773,9 @@ export async function maybeStartP3394Bridge(): Promise<P3394AppBridgeHandle | nu
       log.warn('P3394 bridge default port in use — falling back to a free port', { desired: port, fallback });
       handle = await buildBridge(fallback, token, conversation);
     }
+    handle?.assertCurrentAccount?.();
     activeHandle = handle;
+    if(handle)await resumePublishedBackgroundContinuations(handle.ownerUserId!,handle);
     // 运行时 wiring 事实落盘：CLI p3394:doctor 读这份导出反映真实 14 项
     // 检查（V-01/A15——此前 CLI 只能读到磁盘布局 3 项）。
     exportP3394DoctorState();
@@ -775,10 +879,12 @@ export function resolveP3394Peer(
   if (!activeHandle) return { ok: false, error: 'p3394_bridge_unavailable' };
   const byId = activeHandle.registry.resolve(requested);
   if (byId.ok) {
+    if (byId.value.service_pin_id || isPublicServiceAgentId(byId.value.identity.agent_id)) return { ok: false, error: 'p3394_service_host_admission_required' };
     return { ok: true, agent_id: byId.value.identity.agent_id, display_name: byId.value.identity.display_name };
   }
   const byCapability = activeHandle.registry.findByCapability(requested, { preferLocal: true });
   if (byCapability.ok) {
+    if (byCapability.value.service_pin_id || isPublicServiceAgentId(byCapability.value.identity.agent_id)) return { ok: false, error: 'p3394_service_host_admission_required' };
     return { ok: true, agent_id: byCapability.value.identity.agent_id, display_name: byCapability.value.identity.display_name };
   }
   return { ok: false, error: 'p3394_peer_not_registered' };
@@ -810,7 +916,7 @@ const ONLINE_WINDOW_MS = 90 * 1000;
 export function listP3394Peers(): P3394PeerSummary[] {
   if (!activeHandle) return [];
   const now = Date.now();
-  return activeHandle.registry.list().map((peer) => ({
+  return activeHandle.registry.list().filter(peer => !peer.service_pin_id && !isPublicServiceAgentId(peer.identity.agent_id)).map((peer) => ({
     agent_id: peer.identity.agent_id,
     display_name: peer.identity.display_name,
     capabilities: [...(peer.capabilities ?? [])],
@@ -901,6 +1007,27 @@ export async function stopP3394Bridge(): Promise<void> {
 }
 
 /** Outbound hub for host tools (p3394_send); null when the bridge is off. */
+/** Feature seam for the original remote-node owner flow. Parent IPC supplies
+ * the active uid; it must never accept a model-supplied owner/caller/root. No
+ * network probe, service grant, Renderer API or new dispatcher is implied. */
+export async function configureP3394RemoteService(userId: string, remoteNodeId: string, input: Parameters<typeof import('./remote-nodes').bindRemoteNodeServiceIdentity>[2]) {
+  const handle = activeHandle;
+  if (!handle || handle.ownerUserId !== userId || !handle.assertCurrentAccount) throw new Error('service_bridge_owner_required');
+  const assert = () => {
+    if (activeHandle !== handle || getActiveUserId() !== userId) throw new Error('service_bridge_owner_changed');
+    handle.assertCurrentAccount!();
+  };
+  assert();
+  const { bindRemoteNodeServiceIdentity, registerServiceRemoteNode } = await import('./remote-nodes');
+  assert();
+  const paired = await bindRemoteNodeServiceIdentity(userId, remoteNodeId, input, assert);
+  assert();
+  const registered = await registerServiceRemoteNode(userId, remoteNodeId, paired.pin.id, handle.registry, assert);
+  assert();
+  if (!registered.ok) throw new Error('service_registry_registration_failed');
+  return { pin: paired.pin, nodeId: paired.nodeId, publicAgentId: paired.publicAgentId };
+}
+
 export function getP3394OutboundHub(): P3394OutboundHub | null {
   return outboundHub;
 }
@@ -999,4 +1126,272 @@ export function setP3394PeerEnabled(
   else activeHandle.registry.enable(id);
   log.info('P3394 peer toggled', { agent_id: id, disabled });
   return { ok: true, agent_id: id, disabled };
+}
+
+/** Installed before listen/replay. Startup replay can retain an owed claim;
+ * only the published bridge may admit the existing FIFO continuation. */
+export async function consumeP3394OwnedBackgroundResult(uid:string,input:P3394BackgroundResultInput,legacySink?:(input:P3394BackgroundResultInput,authorize:()=>Promise<()=>void>)=>Promise<'delivered'|'discarded'>,mayResume?:()=>boolean):Promise<import('./outbound-hub').P3394OwnedBackgroundDeliveryReceipt> {
+  const guard=captureSessionAccountGuard(uid);guard();
+  const {job}=input,binding=job.hostBinding;
+  if(job.hostBindingError||!binding||binding.uid!==uid||!job.outboundWire||!job.resultWire||!job.result)throw new Error('p3394_owned_background_proof_required');
+  if((await import('./background-jobs')).backgroundExecutionIsUnknown(input.result)) {
+    // Keep the original durable no-fallback barrier. This is diagnosis only;
+    // there is no known-failure accounting, canonical result or FIFO claim.
+    await retainOwnedBackgroundUncertainty(uid,job);guard();
+    throw Object.assign(new Error('original background execution is unknown'),{code:'unsupported'});
+  }
+  if(!('parentInvocation' in binding)) {
+    if(!legacySink)throw new Error('p3394_legacy_local_sink_unavailable');
+    const authorize=()=>captureLegacyFlatBackgroundDelivery(uid,input);
+    const fence=await authorize();guard();fence();
+    if(await legacySink(input,authorize)!=='delivered')throw new Error('p3394_legacy_original_projection_unavailable');guard();
+    const readback=await authorize();guard();readback();
+    return {status:'delivered',job_id:job.job_id,hostBinding:binding,outboundWire:job.outboundWire,result:job.result,resultWire:job.resultWire};
+  }
+  const receipts=await import('../group_chat/execution-receipts');guard();
+  const settled=await receipts.consumeOriginalExternalDelivery(uid,binding);guard();
+  // A delivered original replay already has its durable own receipt and
+  // remaining batch obligation. Revalidating/retiring a continuation here is
+  // unrelated authority and may race normal parent final writes. First
+  // delivery still owns the existing preparation/retired recovery flow below.
+  if(job.state!=='delivered' && !settled.remainingOriginalBatchCalls.length) {
+    const {readRun}=await import('../group_chat/run_store');guard();
+    const run=await readRun(uid,binding.cid,binding.runId!);guard();
+    const owners=run?.execution_ledger?.executions.filter(e=>e.policy?.planHash===settled.planHash)||[];
+    // A native form can have a committed SDK result while business execution
+    // still waits for its durable F2 token. Preserve it; do not wait for humans.
+    if(owners.length && owners.every(e=>e.settlement)) {
+      const existing=run!.execution_ledger!.continuations.find(c=>c.policy?.planHash===settled.planHash);
+      const prepared=existing ? {claim:existing} : await receipts.prepareRunContinuation(uid,binding.cid,binding.runId!,settled.owner.parentInvocation);guard();
+      if(!groupChatBus.isOriginalExternalTurnLive(uid,settled.owner) && mayResume?.() && getActiveUserId()===uid) {
+        await groupChatBus.recoverOwedRunContinuation(uid,binding.cid,binding.runId!,prepared.claim.id);guard();
+      }
+    }
+  }
+  await receipts.readOriginalExternalDelivery(uid,binding);guard();
+  return {status:'delivered',job_id:job.job_id,hostBinding:binding,outboundWire:job.outboundWire,result:job.result,resultWire:job.resultWire};
+}
+
+/** Exact existing direct/flat route only. This LOCAL projection authorization
+ * cannot create execution/P/continuation authority or adopt declared parents. */
+async function captureLegacyFlatBackgroundDelivery(uid:string,input:Pick<P3394BackgroundResultInput,"job">,pending=false,cancelOnly=false):Promise<()=>void> {
+  const guard=captureSessionAccountGuard(uid);guard();const b=input.job.hostBinding!;
+  const {validateHostExecutionBinding,outboxFindHostExecution}=await import('./outbound-outbox');guard();
+  if(!validateHostExecutionBinding(b)||b.uid!==uid||b.executionId!==`turn-${b.turnId}`||b.nested===true
+    ||['parentInvocation','workflowRunId','workflowAttempt'].some(k=>k in b)
+    ||!b.runId||!b.rootTaskId||!b.observedTaskId||!b.sourceMessageId)throw new Error('p3394_legacy_original_binding_invalid');
+  const origin=outboxFindHostExecution(b);
+  if(!origin||origin.peer!==input.job.peer||!(['completed',...(cancelOnly?['cancelled']:[])].includes(origin.status))||origin.message_id!==input.job.outboundWire?.message_id)throw new Error('p3394_legacy_original_wire_invalid');
+  const proof=(await import('../../util/read-input-proof')).createReadInputProof();guard();
+  const {cogseedTaskFile}=await import('../cogseed_backend/paths');guard();
+  proof.file(cogseedTaskFile(uid,b.rootTaskId));proof.file(cogseedTaskFile(uid,b.observedTaskId));
+  const {readCogSeedTask}=await import('../cogseed_backend/task-store');guard();
+  const root=await readCogSeedTask(uid,b.rootTaskId);guard();const task=await readCogSeedTask(uid,b.observedTaskId);guard();
+  const scope=(t:typeof task)=>t&&!t.archivedAt&&t.ownerId===uid&&t.conversationId===b.cid&&t.executionKind==='group-chat'&&t.groupChatRunId===b.runId;
+  if(!scope(root)||root!.parentTaskId||!scope(task)||task!.parentTaskId!==root!.taskId||task!.agentId!==b.actorId
+    ||task!.groupChatActorKind!=='agent'||task!.groupChatTurnId!==b.turnId||task!.groupChatSourceMessageId!==b.sourceMessageId
+    ||(!cancelOnly&&['cancelled','failed'].includes(root!.status))
+    ||!(cancelOnly?['running','completed','cancelled']:pending?['running','completed']:['completed']).includes(task!.status)
+    ||(task!.status==='completed'&&!task!.groupChatMessageId))throw new Error('p3394_legacy_original_task_invalid');
+  const {conversationLayout}=await import('../../util/project-layout');guard();const layout=conversationLayout(uid,b.cid);
+  proof.file(layout.metaFile);proof.file(layout.membersFile);
+  const conversation=await(await import('../chats')).getConversation(uid,b.cid);guard();
+  const members=await(await import('../group_chat/state')).readMembers(uid,b.cid);guard();
+  const agent=await(await import('../agents')).getAgentForChatDispatch(uid,b.actorId,proof);guard();
+  if(!conversation||conversation.deleted_at||!agent||agent.enabled===false||agent.interaction_mode==='management_only'
+    ||!members.actors.some(a=>a.kind==='agent'&&a.id===b.actorId))throw new Error('p3394_legacy_original_permission_invalid');
+  const store=await import('../group_chat/run_store');guard();
+  // Observe exact owning inputs BEFORE either asynchronous reader. Absence of
+  // the ephemeral edit/direct Run is itself an input, never a fabricated Run.
+  // Select only this actor/source/result; sibling ledger/message writes may
+  // proceed without invalidating this independent LOCAL projection proof.
+  const runSelection=(r:any)=>{
+    if(r===null)return null;
+    const actors=r.actors?.filter((a:any)=>a.agent_id===b.actorId);
+    return {id:r.run_id,cid:r.cid,stopped:r.status==='stopped',interruption:r.interruption_reason,
+      input:r.input_snapshot,actors:actors?.map((a:any)=>({latest:a.dispatched?.at(-1),terminal:a.terminal,retry:a.retry_operation_id})),
+      declared:r.execution_ledger?.executions?.filter((e:any)=>e.owner?.executionId===b.executionId)};
+  };
+  const readRunInput=()=>{
+    try{return JSON.parse(fs.readFileSync(store.runFileOf(uid,b.cid,b.runId!),'utf8'));}
+    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return null;throw error;}
+  };
+  const messageSelection=(rows:any[])=>({source:rows.filter(m=>m.id===b.sourceMessageId),result:rows.filter(m=>m.id===task!.groupChatMessageId),
+    laterUsers:rows.slice(rows.findIndex(m=>m.id===b.sourceMessageId)+1).filter(m=>m.from==='user'&&!m.deleted_at)});
+  const readMessages=()=>fs.readFileSync(layout.messageFile,'utf8').split('\n').filter(l=>l.trim()).map(l=>JSON.parse(l));
+  const runInput=runSelection(readRunInput()),messageInput=messageSelection(readMessages());
+  const same=(a:unknown,c:unknown)=>JSON.stringify(a)===JSON.stringify(c);
+  const finalFence=()=>{
+    guard();proof.assertCurrent();
+    if(!same(runInput,runSelection(readRunInput()))||!same(messageInput,messageSelection(readMessages())))throw new Error('p3394_legacy_original_inputs_changed');
+  };
+  const run=await store.readRun(uid,b.cid,b.runId);guard();
+  if(!same(runInput,runSelection(run)))throw new Error('p3394_legacy_original_run_changed');
+  const actor=run?.actors.find(a=>a.agent_id===b.actorId);
+  if(run&&(run.cid!==b.cid||run.run_id!==b.runId||(!cancelOnly&&run.status==='stopped')||run.interruption_reason||!actor||actor.dispatched.at(-1)!==b.turnId
+    ||(!cancelOnly&&['stopped','removed'].includes(actor.terminal))||run.execution_ledger?.executions.some(e=>e.owner.executionId===b.executionId)))throw new Error('p3394_legacy_original_run_invalid');
+  const rows=await(await import('../../storage')).readJsonl<any>(layout.messageFile,0);guard();
+  if(!same(messageInput,messageSelection(rows)))throw new Error('p3394_legacy_original_messages_changed');
+  const source=rows.filter(m=>m.id===b.sourceMessageId),result=rows.filter(m=>m.id===task!.groupChatMessageId);
+  if(source.length!==1||source[0].deleted_at||source[0].from!=='user'||(run?source[0].run_id!==b.runId:source[0].run_id!==undefined)||b.fromActorId!=='user'
+    ||(task!.status==='completed'&&(result.length!==1||result[0].deleted_at||result[0].from!==b.actorId||result[0].turn_id!==b.turnId||!result[0].turn_end))
+    ||(task!.status==='running'&&result.length)
+    ||(pending&&run&&actor?.terminal!=='pending'&&!(cancelOnly&&['stopped','removed'].includes(actor!.terminal))))throw new Error('p3394_legacy_original_message_invalid');
+  finalFence();return finalFence;
+}
+
+export interface ManagedBackgroundAssociation {
+  job_id:string; gateway_id:string; peer:string; message_id:string; session_id:string; task_id:string;
+}
+export interface ManagedBackgroundBootstrap {
+  associations:ManagedBackgroundAssociation[];
+  isCurrent:()=>void;
+}
+/** LOCAL bootstrap only: per-UID ledger plus the exact LOCAL saved outbox wire.
+ * The variant-wide bridge token/home and remote binding metadata confer no
+ * ownership. A stale generation invalidates even an empty/partially built set. */
+export async function captureManagedBackgroundBootstrap(uid:string,peer:string):Promise<ManagedBackgroundBootstrap> {
+  const account=captureSessionAccountGuard(uid);account();
+  const jobs=await import('./background-job-store');account();
+  const associations:ManagedBackgroundAssociation[]=[],fences:Array<()=>void>=[];
+  for(const job of jobs.loadBackgroundJobs(uid)) {
+    if(job.peer!==peer||job.hostBindingError||!job.hostBinding||job.hostBinding.uid!==uid
+      ||!job.outboundWire||!job.task_id||!['pending','finished','delivered'].includes(job.state)
+      ||job.result?.outcome==='timeout')continue;
+    try {
+      account();
+      const fence=await captureBackgroundCallbackOwner(uid,job);account();
+      const association:ManagedBackgroundAssociation={job_id:job.job_id,gateway_id:peer,peer:job.outboundWire.sender_id,
+        message_id:job.outboundWire.message_id,session_id:job.session_id,task_id:job.task_id};
+      if(associations.length===128||Buffer.byteLength(JSON.stringify([...associations,association]))>32768)break;
+      fence();associations.push(association);fences.push(fence);
+    } catch { account(); /* An invalid original row remains retained, unrefreshed. */ }
+  }
+  const isCurrent=()=>{account();for(const fence of fences)fence();};isCurrent();return{associations,isCurrent};
+}
+
+export async function captureBackgroundCallbackOwner(uid:string,job:import('./background-job-store').P3394BackgroundJobRecord):Promise<()=>void> {
+  const account=captureSessionAccountGuard(uid);account();
+  const jobs=await import('./background-job-store'),transport=await import('./outbound-outbox');account();
+  const same=isDeepStrictEqual;
+  if(job.hostBindingError||!job.hostBinding||job.hostBinding.uid!==uid||!job.outboundWire||!job.task_id)throw new Error('managed original binding unavailable');
+  const origin=transport.outboxFindBackgroundOrigin({session_id:job.session_id,task_id:job.task_id} as P3394Envelope,job.outboundWire.message_id);
+  if(!origin||origin.peer!==job.peer||origin.status!=='completed'||!same(origin.hostBinding,job.hostBinding)
+    ||!same(jobs.backgroundOutboundWire(origin.envelope),job.outboundWire)
+    ||job.session_id!==origin.envelope.session_id||job.task_id!==origin.envelope.task_id
+    ||job.outboundWire.recipient_ids.length!==1||job.outboundWire.recipient_ids[0]!==job.peer)throw new Error('managed original wire unavailable');
+  const owner='parentInvocation' in job.hostBinding
+    ? await(await import('../group_chat/execution-receipts')).captureOriginalExternalRecoveryOwnership(uid,job.hostBinding)
+    : await captureLegacyFlatBackgroundDelivery(uid,{job},job.state==='pending'||job.result?.outcome==='timeout'||job.result?.error?.code==='p3394_execution_uncertain');
+  const fence=()=>{
+    account();owner();
+    if(!same(jobs.getBackgroundJob(uid,job.job_id),job))throw new Error('managed original job changed');
+    if(!same(transport.outboxFindBackgroundOrigin(origin.envelope,origin.message_id),origin))throw new Error('managed original outbox changed');
+  };fence();return fence;
+}
+
+/** Existing Run write lock + original callback proof. Stop/removal/rebind
+ * wins; a rejected diagnostic may remain on the job without new authority. */
+async function retainOwnedBackgroundUncertainty(uid:string,job:import('./background-job-store').P3394BackgroundJobRecord):Promise<void> {
+  const account=captureSessionAccountGuard(uid);account();const b=job.hostBinding!;
+  const store=await import('../group_chat/run_store');account();
+  if(!b.runId)return;
+  const run=await store.readRun(uid,b.cid,b.runId);account();
+  if(!run)return; // actual no-Run flat/direct route; never fabricate one
+  const actor=run.actors.find(a=>a.agent_id===b.actorId);
+  if(!actor||run.status==='stopped'||run.interruption_reason||['stopped','removed','done'].includes(actor.terminal)
+    ||actor.dispatched.at(-1)!==b.turnId)return;
+  if(actor.reason==='p3394_execution_uncertain')return;
+  let authorize:(()=>void)|undefined;
+  let failed:unknown;
+  const result=await store.updateRun(uid,b.cid,b.runId,async current=>{
+    try {
+      account();const own=current.actors.find(a=>a.agent_id===b.actorId);
+      if(!own||own.terminal!=='pending'||own.dispatched.at(-1)!==b.turnId
+        ||own.retry_operation_id!==actor.retry_operation_id||current.status!=='running'||current.interruption_reason)throw new Error('unknown original superseded');
+      authorize=await captureBackgroundCallbackOwner(uid,job);account();authorize();
+      own.terminal='failed';own.reason='p3394_execution_uncertain';return current;
+    } catch(error){failed=error;return null;}
+  },undefined,(expected,persisted)=>{
+    account();
+    if(failed)return;
+    if(!persisted||JSON.stringify(expected.actors)!==JSON.stringify(persisted.actors)
+      ||JSON.stringify(expected.execution_ledger)!==JSON.stringify(persisted.execution_ledger))throw new Error('unknown original barrier readback failed');
+  },()=>{account();authorize?.();return !failed;});
+  account();if(failed)throw failed;if(!result)throw new Error('unknown original barrier persistence failed');
+}
+
+/** Only the existing bridge-published owning flow may wake retained strong
+ * claims, including jobs already delivered during prepublication replay. */
+export async function resumePublishedBackgroundContinuations(uid:string,handle:P3394AppBridgeHandle|null):Promise<{admitted:number;deferred:number}> {
+  const account=captureSessionAccountGuard(uid);account();const result={admitted:0,deferred:0};
+  const current=()=>{account();if(!handle||activeHandle!==handle||handle.ownerUserId!==uid||!handle.assertCurrentAccount)throw new Error('original bridge not published');handle.assertCurrentAccount();};
+  const {listConversations}=await import('../chats'),{listRunIds,readRun}=await import('../group_chat/run_store');account();
+  const receipts=await import('../group_chat/execution-receipts');account();
+  const {readOriginalBackgroundProtection}=await import('./background-recovery');account();
+  for(const conversation of await listConversations(uid)) {
+    account();const cid=conversation.conversation_id;
+    for(const runId of await listRunIds(uid,cid)) {
+      account();const run=await readRun(uid,cid,runId);account();const deferredPlans=new Set<string>();
+      // An actual foreground terminal has no background job to replay. The
+      // published owner alone may finish its protected retired P stage, using
+      // unchanged narrow H2 producer proof. Pure boot/history stays read-only.
+      for(const execution of (run?.status==='running'?run.execution_ledger?.executions:[])||[]) {
+        if(execution.kind!=='external'||!execution.policy||execution.retainedOutcome?.source.kind!=='foreground')continue;
+        try {
+          current();const staged=await receipts.captureOriginalStagedExternalProtection(uid,cid,runId,execution.owner.executionId);current();staged.isCurrent();
+          // H3's live delivery reader is background-only. H2 already verifies
+          // an existing foreground canonical without replacing it, including
+          // the exact retained normal message/task/workflow receipt.
+          const settled=await receipts.settleRetainedRunExternalExecution(uid,cid,runId,execution.owner.executionId);current();
+          if(!settled.remainingOriginalBatchCalls.length) {
+            const saved=await readRun(uid,cid,runId);current();
+            const owned=saved?.execution_ledger?.executions.filter(e=>e.policy?.planHash===settled.planHash)||[];
+            if(owned.length&&owned.every(e=>e.settlement))await receipts.prepareRunContinuation(uid,cid,runId,settled.owner.parentInvocation);
+            current();
+          }
+        } catch(error) {
+          account();current();result.deferred++;deferredPlans.add(execution.policy.planHash);
+          log.warn('original foreground stage recovery deferred',{error:logErrorRef(error)});
+        }
+      }
+      const proof=await readOriginalBackgroundProtection(uid,cid,runId);account();
+      const latest=deferredPlans.size?await readRun(uid,cid,runId):null;account();
+      for(const claimId of proof.claimIds) {
+        if(latest?.execution_ledger?.continuations.some(c=>c.id===claimId&&c.policy&&deferredPlans.has(c.policy.planHash)))continue;
+        try {
+          current();proof.isCurrent();
+          const outcome=await groupChatBus.recoverOwedRunContinuation(uid,cid,runId,claimId);current();
+          if(outcome==='admitted')result.admitted++;
+        } catch { account();result.deferred++; }
+      }
+    }
+  }
+  return result;
+}
+
+/** Native local-deadline diagnosis only; never a remote terminal receipt. */
+export async function retainLocalBackgroundUncertainty(uid:string,job:import('./background-job-store').P3394BackgroundJobRecord):Promise<void> {
+  if(!job.result||!(await import('./background-jobs')).backgroundExecutionIsUnknown(job.result))throw new Error('local background uncertainty required');
+  await retainOwnedBackgroundUncertainty(uid,job);
+}
+
+/** Same independently LOCAL flat source/task/permission proof, restricted to
+ * cancelling the exact original. It confers no strong/P/continuation right. */
+export async function captureFlatBackgroundCancellation(uid:string,job:import('./background-job-store').P3394BackgroundJobRecord):Promise<()=>void> {
+  return captureLegacyFlatBackgroundDelivery(uid,{job},job.state==='pending'||!!job.result&&job.result.outcome==='timeout',true);
+}
+
+/** Existing start/watchdog routes capture the actually published LOCAL bridge
+ * and real current account generation before any launch await. An unrelated
+ * explicit bridge pair never obtains recovery authority through token match. */
+export function capturePublishedManagedBackgroundBootstrap(uid:string,bridgeInfo:{endpoint:string;token:string}):((peer:string)=>Promise<ManagedBackgroundBootstrap>)|undefined {
+  const handle=activeHandle;
+  if(!handle||handle.endpoint!==bridgeInfo.endpoint||handle.token!==bridgeInfo.token)return undefined;
+  const account=captureSessionAccountGuard(uid);if(getActiveUserId()!==uid)throw new Error('managed active account changed');
+  const current=()=>{account();if(activeHandle!==handle||handle.ownerUserId!==uid||!handle.assertCurrentAccount)throw new Error('managed bridge owner changed');handle.assertCurrentAccount();};
+  current();return async peer=>{
+    current();const proof=await captureManagedBackgroundBootstrap(uid,peer);current();
+    return{associations:proof.associations,isCurrent:()=>{current();proof.isCurrent();}};
+  };
 }

@@ -535,9 +535,58 @@ describe('CogSeed Group Chat projection bridge', () => {
       agentId: 'agent-projection-state',
       turnId: 'cogseed-exec-projection-state',
       text: 'done',
-      process: [{ type: 'progress', text: 'working' }],
+      process: [],
     })]);
     expect(processEvents).toEqual([expect.objectContaining({ turnId: 'cogseed-exec-projection-state' })]);
+  });
+
+  it('streams all five native reply fragments but persists only canonical operations', async () => {
+    const { createCogSeedGroupChatProjection } = await import('../../../../src/main/features/cogseed_backend/group-chat-projection');
+    const live: any[] = [], messages: any[] = [];
+    const bridge = createCogSeedGroupChatProjection({
+      conversationExists: async () => true,
+      appendProcessEvent: async (event) => { live.push(event); },
+      appendTerminalMessage: async (message) => { messages.push(message); },
+    });
+    const base = { userId: 'w3-user', conversationId: '1399edbb5755', agentId: 'ecc7d75d6355',
+      taskId: 'cogseed-task-59b11a416384', executionId: 'cogseed-exec-741d199fd9d2', sessionId: 'cogseed-session-w3' };
+    const fragments = ['验收', '1128', '：', '4', '2'];
+    await bridge.project({ ...base, event: { eventId: 'w3-start', type: 'task.started', payload: { kind: 'task.failed' } } });
+    for (const [i, text] of fragments.entries()) await bridge.project({ ...base, event: { eventId: `w3-delta-${i}`, type: 'model.delta', payload: { text } } });
+    const end = { ...base, event: { eventId: 'w3-done', type: 'task.completed' as const, payload: { text: fragments.join('') } } };
+    await bridge.project(end);
+    await bridge.project(end);
+    expect(live.filter(e => e.kind === 'model.delta').map(e => e.data.text)).toEqual(fragments);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({ text: '验收1128：42', process: [
+      { type: 'event', event: { stream: 'runtime', data: { kind: 'task.started' } } },
+    ] });
+    const paths = await import('../../../../src/main/features/cogseed_backend/paths');
+    const state = JSON.parse(fs.readFileSync(paths.cogseedTaskProjectionFile(base.userId, base.taskId), 'utf8'));
+    expect(state.process).toEqual(messages[0].process);
+    expect(state.processedEventIds).toHaveLength(7);
+  });
+
+  it.each(['task.failed', 'task.waiting_user'] as const)('retains undelivered partial reply once at a native exceptional terminal: %s', async type => {
+    const { createCogSeedGroupChatProjection } = await import('../../../../src/main/features/cogseed_backend/group-chat-projection');
+    const messages: any[] = [];
+    const bridge = createCogSeedGroupChatProjection({ conversationExists: async () => true,
+      appendProcessEvent: async () => undefined, appendTerminalMessage: async message => { messages.push(message); } });
+    const base = { userId: 'w3-partial-user', conversationId: 'w3-partial-cid', agentId: 'w3-partial-agent',
+      taskId: 'cogseed-task-partial', executionId: 'cogseed-exec-partial', sessionId: 'cogseed-session-partial' };
+    await bridge.project({ ...base, event: { eventId: 'start-partial', type: 'task.started', payload: {} } });
+    for (const [i, text] of ['Useful ', 'partial reply'].entries()) {
+      await bridge.project({ ...base, event: { eventId: `delta-partial-${i}`, type: 'model.delta', payload: { text } } });
+    }
+    const end = { ...base, event: { eventId: 'end-partial', type, payload: { text: 'Please confirm.', error: 'connection lost' } } };
+    await bridge.project(end); await bridge.project(end);
+    expect(messages).toHaveLength(1);
+    expect(messages[0].process.filter((item: any) => item.type === 'progress')).toEqual([
+      { type: 'progress', text: 'Useful partial reply' },
+    ]);
+    expect(messages[0].process.at(-1).event.data.kind).toBe(type);
+    expect(messages[0].text).toContain(type === 'task.failed' ? 'connection lost' : 'Please confirm.');
+    expect(messages[0].terminalStatus).toBe(type === 'task.failed' ? 'failed' : 'waiting_input');
   });
 
   it('drops events for a deleted conversation without creating projection state', async () => {

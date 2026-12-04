@@ -3239,6 +3239,7 @@ async function writeBoundRecallSkillFile(
   relpath: string,
   content: string,
   sidecarPatch: SkillCogSeedMeta,
+  beforeMutation?: (phase:'before_swap'|'after_swap')=>Promise<void>,
 ): Promise<WriteSkillFileResult | undefined> {
   const bindings = await import('./recall/skill-binding-service');
   const binding = (await bindings.listSkillBindings(userId)).find((item) => item.skillId === skillId);
@@ -3263,6 +3264,9 @@ async function writeBoundRecallSkillFile(
   const mutation = await import('./skills/version-mutation-service');
   const envelope = await versionStore.readSkillVersionEnvelope(userId, skillId);
   await mutation.applySkillTreeVersion({
+    ...(beforeMutation ? { beforeMutation,
+      withCommitOwner: <T>(work: () => Promise<T>) => import('./cognition_bridge').then(bridge => bridge.withCognitionTransition(userId, work)),
+    } : {}),
     userId,
     skillId,
     files,
@@ -3410,6 +3414,7 @@ export async function writeSkillFileForEditCheckedForUser(
   skillId: string,
   relpath: string,
   content: string,
+  beforeMutation?: (phase:'before_swap'|'after_swap')=>Promise<void>,
 ): Promise<WriteSkillFileResult> {
   const isSkillMdWrite = relpath.toUpperCase() === 'SKILL.MD';
   const sidecarPatch = isSkillMdWrite
@@ -3418,9 +3423,13 @@ export async function writeSkillFileForEditCheckedForUser(
   const contentForWrite = isSkillMdWrite ? normalizeSkillMdForWrite(content, skillId) : content;
   const customDir = customSkillDirForUser(userId, skillId);
   if (fs.existsSync(customDir) && fs.statSync(customDir).isDirectory()) {
-    const versioned = await writeBoundRecallSkillFile(userId, skillId, relpath, contentForWrite, sidecarPatch);
+    const versioned = await writeBoundRecallSkillFile(userId, skillId, relpath, contentForWrite, sidecarPatch,beforeMutation);
     if (versioned) return versioned;
-    return writeCustomSkillFileCheckedForUser(userId, skillId, relpath, content);
+    if(!beforeMutation)return writeCustomSkillFileCheckedForUser(userId,skillId,relpath,content);
+    return (await import('./cognition_bridge')).withCognitionTransition(userId,async()=>{
+      await beforeMutation('before_swap');
+      return writeCustomSkillFileCheckedForUser(userId,skillId,relpath,content);
+    });
   }
   if (fs.existsSync(path.join(userMarketplaceSkillsDir(userId), skillId))) {
     return { ok: false };

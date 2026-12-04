@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "uid": "bot-root-sdk-user",
+  "ranAt": "2026-12-01T17:37:29.537Z",
+  "outcomes": [
+    {
+      "id": "session-ids",
+      "status": "applied"
+    },
+    {
+      "id": "agent-layout",
+      "status": "applied"
+    },
+    {
+      "id": "kb-to-local",
+      "status": "applied"
+    },
+    {
+      "id": "project-layout-v4",
+      "status": "applied"
+    },
+    {
+      "id": "project-layout-v5",
+      "status": "applied"
+    },
+    {
+      "id": "space-dir-names",
+      "status": "applied"
+    },
+    {
+      "id": "chats-ghost-cleanup",
+      "status": "applied"
+    }
+  ]
+}

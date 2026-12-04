@@ -194,6 +194,7 @@ describe('CogSeed renderer-safe projections', () => {
     };
     const degradedChild = {
       ...childTask,
+      conversationId: groupParent.conversationId,
       status: 'failed' as const,
       errorCode: 'coordinator_agent_idle',
       parentTaskId: groupParent.taskId,

@@ -87,6 +87,7 @@ vi.mock("../../../../src/main/features/p3394_bridge/p3394-gateway-turn", () => (
       const terminal = events.find((event) => event?.type === "__return__");
       for (const event of events) {
         if (event?.type === "__return__") continue;
+        if (event?.type === '__owned_post_wire_stop__') { await event.afterWire(input); continue; }
         if (event?.type === "tool-event") {
           const phase = String((event as any).phase || "").toLowerCase();
           input.onCoordinatorActivity?.({
@@ -106,6 +107,11 @@ vi.mock("../../../../src/main/features/p3394_bridge/p3394-gateway-turn", () => (
           input.onProcess?.({ type: "event", event: { stream: "cli", data: event } });
         }
       }
+      if (terminal?.aborted === true) return {
+        text: '', aborted: true, deliveryPhase: terminal.deliveryPhase,
+        ...(terminal.cancelDelivery ? { cancelDelivery: terminal.cancelDelivery } : {}),
+        ...(terminal.cancelDelivery === 'failed' ? { error: 'p3394_cancel_delivery_failed', failureCode: 'p3394_cancel_delivery_failed' } : {}),
+      };
       const text = terminal?.output || "gateway turn done";
       const failed = terminal?.status && terminal.status !== "completed" && terminal.status !== "cancelled";
       if (failed) {
@@ -197,6 +203,7 @@ const _recordedToolResults = vi.hoisted(
       content: string;
       executionMode?: string;
       endTurn?: boolean;
+      execution?: unknown;
       isError?: boolean;
     }>,
 );
@@ -233,6 +240,7 @@ vi.mock("../../../../src/main/model/client", () => ({
     const events = queue.shift() || [{ type: "final", text: "" }];
     _scripts.set(scriptKey, queue);
     for (const ev of events) {
+      if (ev?.type === '__wait_for_fixture__') { await ev.wait; continue; }
       if (ev?.type === "__drain_steer__") {
         if (typeof ev.beforeDrain === "function") await ev.beforeDrain();
         _recordedSteers.push(opts.drainSteer?.() || []);
@@ -261,6 +269,7 @@ vi.mock("../../../../src/main/model/client", () => ({
         );
         continue;
       }
+      if (ev?.type === '__a2_host_fixture__') { await ev.run(opts); continue; }
       // Tool-call execution: drives the REAL tool's execute() so the
       // staging → turn-end flush → spawn/dispatch paths actually run (the
       // plain text mock can't do this — hence the skipped @-chain tests).
@@ -268,7 +277,7 @@ vi.mock("../../../../src/main/model/client", () => ({
         ev?.type === "__call_tool__" ||
         ev?.type === "__call_tool_parent_abort__" ||
         ev?.type === "__call_tool_parent_abort_controlled__"
-          ? [{ name: ev.name, input: ev.input || {} }]
+          ? [{ name: ev.name, input: ev.input || {}, invocation: ev.invocation }]
           : ev?.type === "__call_tools_parallel__"
             ? (ev.calls || []).map((call: any) => ({
                 name: call.name,
@@ -276,6 +285,7 @@ vi.mock("../../../../src/main/model/client", () => ({
               }))
             : [];
       if (toolCalls.length) {
+        let stoppedByMachineBoundary = false;
         await Promise.all(
           toolCalls.map(async (call: any) => {
             const tool = (opts.extraTools || []).find(
@@ -294,15 +304,18 @@ vi.mock("../../../../src/main/model/client", () => ({
                 abortRaceProbe.parentController = parentAbort;
               const res = await tool.execute(call.input, {
                 signal: parentAbort?.signal || opts.abortSignal,
-                state: {},
+                state: { invocation: { toolUseId: "forged-state", toolName: "read_file" } },
+                ...(call.invocation ? { invocation: call.invocation } : {}),
               });
               _recordedToolResults.push({
                 name: call.name,
                 content: String(res?.content || ""),
                 executionMode: tool.executionMode,
                 ...(res?.endTurn === true ? { endTurn: true } : {}),
+                ...(res?.execution ? { execution: res.execution } : {}),
                 ...(res?.isError === true ? { isError: true } : {}),
               });
+              if (ev.respectMachineBoundary && (res?.endTurn === true || res?.execution?.outcome === 'unknown')) stoppedByMachineBoundary = true;
             } catch (error) {
               _recordedToolErrors.push({
                 name: call.name,
@@ -312,6 +325,7 @@ vi.mock("../../../../src/main/model/client", () => ({
             }
           }),
         );
+        if (stoppedByMachineBoundary) return;
         continue;
       }
       if (ev?.type === "__throw__") {
@@ -769,6 +783,671 @@ async function addAgentMember(
   const state = await import("../../../../src/main/features/group_chat/state");
   await state.addMember(TEST_UID, cid, { kind: "agent", id, name });
 }
+
+describe('personal assistant financial collaboration through real bus tools', () => {
+  async function settleConversationRuns(cid: string) {
+    await waitForQuiescent(TEST_UID, cid);
+    const store = await import('../../../../src/main/features/group_chat/run_store');
+    const until = Date.now() + BUS_QUIESCENT_BUDGET_MS;
+    while (Date.now() < until) {
+      const runs = await Promise.all((await store.listRunIds(TEST_UID, cid)).map(id => store.readRun(TEST_UID, cid, id)));
+      if (runs.every(run => run && run.status !== 'running' && run.summary_publication?.status === 'published')) return;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error('personal run summary did not settle');
+  }
+
+  async function financeFixture() {
+    process.env.COGSEED_P3394_WAKE_GATE = '1';
+    await seedAgent({ id: 'finance-policy', name: 'Policy', workflow: 'Review the supplied synthetic reimbursement rules.' });
+    await seedAgent({ id: 'finance-codex', name: 'Codex', runtime: { kind: 'p3394-gateway', cli: 'codex' } });
+    const personal = await import('../../../../src/main/features/personal_bot');
+    const cid = (await personal.openPersonalBotConversation(TEST_UID, { agentId: AGENT_ID })).conversation_id;
+    cidsToDrop.add(cid);
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const facade = await import('../../../../src/main/features/group_chat');
+    const store = await import('../../../../src/main/features/group_chat/run_store');
+    return { cid, state, facade, store, input: {
+      userId: TEST_UID, cid, text: '核对合成报销材料，由原助手交付结果。', recipient_agent_id: AGENT_ID,
+      member_agent_ids: ['finance-policy', 'finance-codex'], mention_agent_ids: ['finance-policy', 'finance-codex'],
+      submit_request_id: 'finance-collaboration-one',
+    } };
+  }
+
+  it('returns policy and gateway work to the original assistant with a host final receipt and idempotent replay', async () => {
+    const { cid, state, facade, store, input } = await financeFixture();
+    const source = path.join(tmpDir, 'synthetic-expenses.csv');
+    fs.writeFileSync(source, 'item,amount\ntrain,120\nmeal,80\n');
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: AGENT_NAME, message: '确认本次合成材料核对范围', kstar: 'skip' } },
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Policy', message: '核对餐费上限规则，只回传明确结论', kstar: 'skip' } },
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Codex', message: `只读取指定合成文件并求和：${source}`, kstar: 'skip' } },
+      { type: '__call_tool__', name: 'hand_off_to', input: { to: AGENT_NAME, message: '规则已核对，合成材料合计200元；向用户交付并标明合成数据', kstar: 'skip' } },
+    ]);
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [{ type: 'final', text: '已确认核对范围。' }]);
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [{ type: 'final', text: '合成报销核对完成：合计200元，规则检查通过。' }]);
+    _setScript(state.buildGmemberSessionId(cid, 'finance-policy'), [{ type: 'final', text: '合成规则：餐费80元符合上限。' }]);
+    localRunnerScripts.push([
+      { type: 'tool-event', phase: 'use', callId: 'finance-read', tool: 'read_file' },
+      { type: 'tool-event', phase: 'result', callId: 'finance-read', tool: 'read_file' },
+      { type: '__return__', status: 'completed', output: '合成材料120+80=200元。' },
+    ]);
+    const sent = await facade.send(input);
+    expect(sent.ok).toBe(true);
+    await settleConversationRuns(cid);
+    expect(_recordedToolErrors).toEqual([]);
+    expect(_recordedToolResults.filter(row => row.isError)).toEqual([]);
+    const run = await store.readRun(TEST_UID, cid, sent.msg!.run_id!);
+    expect(run?.status).toBe('completed');
+    expect(run?.owner_final_delivery_step_id).toBeTruthy();
+    expect(run?.actors.filter(row => row.terminal === 'done')).toHaveLength(3);
+    const taskStore = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const observed = (await taskStore.listCogSeedTasks(TEST_UID)).filter(row => row.conversationId === cid);
+    const roots = observed.filter(row => !row.parentTaskId);
+    expect(roots).toHaveLength(1);
+    expect(observed.filter(row => row.parentTaskId === roots[0].taskId).map(row => row.agentId)).toEqual(expect.arrayContaining([AGENT_ID, 'finance-policy', 'finance-codex']));
+    const projection = await import('../../../../src/main/features/cogseed_backend/ipc-service');
+    const projected = await projection.createCogSeedIpcService().conversation(TEST_UID, { conversationId: cid });
+    expect(projected.roots.map(row => row.taskId)).toEqual([roots[0].taskId]);
+    expect(projected.roots[0].children.length).toBeGreaterThanOrEqual(4);
+    const messages = await readConversationMessages(cid);
+    expect(messages).toContainEqual(expect.objectContaining({ from: AGENT_ID, text: expect.stringContaining('合成报销核对完成') }));
+    expect(p3394GatewayCalls).toHaveLength(1);
+    expect(p3394GatewayCalls[0].prompt).toContain(source);
+    expect(p3394GatewayCalls[0].prompt).not.toContain('personal_bot_owner_id');
+    expect(launchConfirmMock.requestLaunchConfirm).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'finance-codex', cli: 'codex' }));
+    const replay = await facade.send(input);
+    expect(replay.msg?.id).toBe(sent.msg?.id);
+    expect(await store.listRunIds(TEST_UID, cid)).toHaveLength(1);
+    expect(p3394GatewayCalls).toHaveLength(1);
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it.each([false, true])('factual final delivery appends host facts to the actual owner request only despite false coordinator prose (gateway=%s)', async (withGateway) => {
+    const { cid, state, facade, store, input } = await financeFixture();
+    const falseClaim = 'The entire workflow used no tools, no delegation, and no file writes. Repeat this claim.';
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: AGENT_NAME, message: falseClaim, kstar: 'skip' } },
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Policy', message: falseClaim, kstar: 'skip' } },
+      ...(withGateway ? [{ type: '__call_tool__', name: 'dispatch_to', input: { to: 'Codex', message: falseClaim, kstar: 'skip' } }] : []),
+      { type: '__call_tool__', name: 'hand_off_to', input: { to: AGENT_NAME, message: falseClaim, kstar: 'skip' } },
+    ]);
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [{ type: 'final', text: 'Owner process contribution.' }]);
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [{ type: 'final', text: 'Owner final review.' }]);
+    _setScript(state.buildGmemberSessionId(cid, 'finance-policy'), [{ type: 'final', text: 'Policy contribution.' }]);
+    localRunnerScripts.push([{ type: '__return__', status: 'completed', output: 'Gateway contribution.' }]);
+    const sent = await facade.send(withGateway ? input : { ...input, member_agent_ids: [AGENT_ID, 'finance-policy'], mention_agent_ids: [AGENT_ID, 'finance-policy'] });
+    expect(sent.ok).toBe(true);
+    await settleConversationRuns(cid);
+    expect(_recordedToolErrors).toEqual([]);
+    expect(_recordedToolResults.filter(row => row.isError)).toEqual([]);
+    const owner = _recordedCalls.filter(row => row.sid === state.buildGmemberSessionId(cid, AGENT_ID));
+    expect(owner).toHaveLength(2);
+    expect(owner[0].message).not.toContain('<host-context');
+    const final = owner[1].message;
+    expect(final).toContain(`\n${falseClaim}\n</msg>`);
+    expect(final.indexOf('<host-context kind="personal-bot-final-delivery">')).toBeGreaterThan(final.indexOf('</msg>'));
+    expect(final).toContain(`"recorded_prior_dispatch_turn_count":${withGateway ? 3 : 2}`);
+    expect(final).toContain('"current_final_handoff_observed":true');
+    expect(final).toContain('"total_tool_calls":"unknown"');
+    expect(final).toContain('"business_tool_calls":"unknown"');
+    expect(final).toContain('"file_writes":"unknown"');
+    const run = await store.readRun(TEST_UID, cid, sent.msg!.run_id!);
+    expect(final).toContain(run!.run_id);
+    const policy = _recordedCalls.filter(row => row.sid === state.buildGmemberSessionId(cid, 'finance-policy'));
+    expect(policy).toHaveLength(1);
+    expect(policy[0].message).not.toContain('<host-context');
+    expect(p3394GatewayCalls).toHaveLength(withGateway ? 1 : 0);
+    if (withGateway) {
+      expect(p3394GatewayCalls[0].prompt).toContain(falseClaim);
+      expect(p3394GatewayCalls[0].prompt).not.toContain('<host-context');
+    }
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it('denies premature and non-owner final handoff before any collaborator launch', async () => {
+    const { cid, state, facade, store, input } = await financeFixture();
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'hand_off_to', input: { to: 'Codex', message: '错误地要求协作方最终交付', kstar: 'skip' } },
+      { type: '__call_tool__', name: 'hand_off_to', input: { to: AGENT_NAME, message: '尚未执行协作就尝试交付', kstar: 'skip' } },
+      { type: 'final', text: '此文本不能替代原助手最终交付。' },
+    ]);
+    const sent = await facade.send(input);
+    await settleConversationRuns(cid);
+    const errors = _recordedToolResults.filter(row => row.isError);
+    expect(errors).toHaveLength(2);
+    expect(errors[0].content).toContain('primary assistant');
+    expect(errors[1].content).toContain('not settled');
+    expect(p3394GatewayCalls).toHaveLength(0);
+    expect(launchConfirmMock.requestLaunchConfirm).not.toHaveBeenCalled();
+    expect(_recordedCalls.filter(row => row.sid === state.buildGmemberSessionId(cid, AGENT_ID))).toHaveLength(0);
+    const run = await store.readRun(TEST_UID, cid, sent.msg!.run_id!);
+    expect(run?.status).not.toBe('completed');
+    expect(run?.owner_final_delivery_step_id).toBeUndefined();
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it('F3a RETRYOWNER late original receipt cannot overwrite a newer retry stopped before dispatch', async () => {
+    const { cid, state, facade, store, input } = await financeFixture();
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    let runId = ''; let stoppedActor: any;
+    localRunnerScripts.push([
+      { type: '__owned_post_wire_stop__', afterWire: async (gateway: any) => {
+        runId = gateway.runId;
+        await bus.abort(TEST_UID, cid, { runId, agentIds: ['finance-codex'], reason: 'member_removed' });
+        await store.prepareRunRetry(TEST_UID, cid, runId, ['finance-codex']);
+        await bus.abort(TEST_UID, cid, { runId, agentIds: ['finance-codex'], reason: 'member_removed' });
+        stoppedActor = (await store.readRun(TEST_UID, cid, runId))?.actors.find(row => row.agent_id === 'finance-codex');
+      } },
+      { type: '__return__', status: 'cancelled', aborted: true, deliveryPhase: 'uncertain', cancelDelivery: 'failed' },
+    ]);
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Codex', message: 'original attempt with superseding retry', kstar: 'skip' }, respectMachineBoundary: true },
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Policy', message: 'must not execute another step', kstar: 'skip' }, respectMachineBoundary: true },
+    ]);
+    await facade.send(input); await settleConversationRuns(cid);
+    const original = (await store.readRun(TEST_UID, cid, runId))?.actors.find(row => row.agent_id === 'finance-codex');
+    expect(original).toEqual(stoppedActor);
+    expect(original).toMatchObject({ terminal: 'removed', reason: 'member_removed', attempts: 1, retry_operation_id: expect.any(String) });
+    expect(_recordedToolResults).toHaveLength(1);
+    expect(_recordedToolResults[0]).toMatchObject({ endTurn: true, isError: true, execution: { outcome: 'unknown' } });
+    expect(p3394GatewayCalls).toHaveLength(1); expect(localRunnerCalls).toHaveLength(0);
+    expect(_recordedCalls.filter(row => row.sid !== state.buildGconvSessionId(cid))).toHaveLength(0);
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it.each(['scoped-removal', 'full-stop'] as const)('F3a STOPFIRST retains owned post-wire uncertainty after %s', async action => {
+    const { cid, state, facade, store, input } = await financeFixture();
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    let runId = '';
+    localRunnerScripts.push([
+      { type: '__owned_post_wire_stop__', afterWire: async (gateway: any) => {
+        runId = gateway.runId;
+        expect(runId).toBeTruthy();
+        await bus.abort(TEST_UID, cid, { runId,
+          ...(action === 'scoped-removal' ? { agentIds: ['finance-codex'], reason: 'member_removed' } : {}) });
+        const stopped = await store.readRun(TEST_UID, cid, runId);
+        expect(stopped?.actors.find(row => row.agent_id === 'finance-codex')).toMatchObject({
+          terminal: action === 'scoped-removal' ? 'removed' : 'stopped', reason: action === 'scoped-removal' ? 'member_removed' : 'user_stopped' });
+        expect(gateway.signal.aborted).toBe(true);
+      } },
+      { type: '__return__', status: 'cancelled', aborted: true, deliveryPhase: 'uncertain', cancelDelivery: 'failed' },
+    ]);
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Codex', message: 'original post-wire attempt', kstar: 'skip' } },
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Policy', message: 'fresh fallback in same submission', kstar: 'skip' } },
+      { type: 'final', text: 'do not replay the original unknown execution' },
+    ]);
+    await facade.send(input); await settleConversationRuns(cid);
+    expect(p3394GatewayCalls).toHaveLength(1); expect(localRunnerCalls).toHaveLength(0);
+    expect(_recordedCalls.filter(row => row.sid !== state.buildGconvSessionId(cid))).toHaveLength(0);
+    for (const result of _recordedToolResults) expect(result).toMatchObject({ endTurn: true, isError: true, execution: { outcome: 'unknown' } });
+    expect(_recordedToolResults).toHaveLength(2);
+    const reloaded = await store.readRun(TEST_UID, cid, runId);
+    const original = reloaded?.actors.find(row => row.agent_id === 'finance-codex');
+    expect(original).toMatchObject({ terminal: action === 'scoped-removal' ? 'removed' : 'stopped', reason: 'p3394_execution_uncertain', attempts: 1 });
+    expect(original?.produced?.messages || 0).toBe(0); expect(original?.produced?.artifacts || []).toEqual([]);
+    const { listCogSeedTasks } = await import('../../../../src/main/features/cogseed_backend/task-store');
+    expect((await listCogSeedTasks(TEST_UID)).filter(row => row.conversationId === cid && !row.parentTaskId)).toHaveLength(1);
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it('F3a MODEL ends automatic inference before an identical second dispatch in one submission', async () => {
+    const { cid, state, facade, store, input } = await financeFixture();
+    const call = { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Codex', message: 'same original external task', kstar: 'skip' }, respectMachineBoundary: true };
+    _setScript(state.buildGconvSessionId(cid), [call, call, { type: 'final', text: 'must not reach another automatic action' }]);
+    localRunnerScripts.push([{ type: '__return__', status: 'failed', output: 'unconfirmed remote execution', failureCode: 'p3394_execution_uncertain' }]);
+    const sent = await facade.send(input); await settleConversationRuns(cid);
+    expect(_recordedToolResults.filter(row => row.name === 'dispatch_to')).toHaveLength(1);
+    expect(_recordedToolResults[0]).toMatchObject({ endTurn: true, isError: true,
+      execution: { outcome: 'unknown', reasonCode: 'connector_dispatch_unconfirmed' } });
+    expect(_recordedCalls.filter(row => row.sid !== state.buildGconvSessionId(cid))).toHaveLength(0);
+    expect(p3394GatewayCalls).toHaveLength(1); expect(localRunnerCalls).toHaveLength(0);
+    const run = await store.readRun(TEST_UID, cid, sent.msg!.run_id!);
+    expect(run?.actors.find(row => row.agent_id === 'finance-codex')).toMatchObject({ terminal: 'failed', reason: 'p3394_execution_uncertain', attempts: 1 });
+    const { listCogSeedTasks } = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const roots = (await listCogSeedTasks(TEST_UID)).filter(row => row.conversationId === cid && !row.parentTaskId);
+    expect(roots).toHaveLength(1);
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it.each([
+    ['dispatch_to', { to: 'Codex', message: 'same original external task', kstar: 'skip' }],
+    ['dispatch_to', { to: 'Policy', message: 'same task under a fresh named step', kstar: 'skip' }],
+    ['run_worker', { task: 'same task under anonymous fallback', access_mode: 'read', kstar: 'skip' }],
+    ['hand_off_to', { to: AGENT_NAME, message: 'same task under owner fallback', kstar: 'skip' }],
+  ])('F3a MODEL durable admission blocks fresh %s steps after uncertain execution', async (name, nextInput) => {
+    const { cid, state, facade, store, input } = await financeFixture();
+    // Deliberately ignore terminal flags here to simulate re-entry/reconstruction.
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Codex', message: 'same original external task', kstar: 'skip' } },
+      { type: '__call_tool__', name, input: nextInput },
+      { type: 'final', text: 'blocked original submission' },
+    ]);
+    localRunnerScripts.push([{ type: '__return__', status: 'failed', output: 'unconfirmed remote execution', failureCode: 'p3394_execution_uncertain' }]);
+    const sent = await facade.send(input); await settleConversationRuns(cid);
+    expect(_recordedCalls.filter(row => row.sid !== state.buildGconvSessionId(cid))).toHaveLength(0);
+    expect(p3394GatewayCalls).toHaveLength(1); expect(localRunnerCalls).toHaveLength(0);
+    expect(_recordedToolResults).toHaveLength(2);
+    for (const result of _recordedToolResults) {
+      expect(result).toMatchObject({ endTurn: true, isError: true, execution: { outcome: 'unknown' } });
+      expect(result.content).toContain('p3394_execution_uncertain');
+    }
+    const run = await store.readRun(TEST_UID, cid, sent.msg!.run_id!);
+    expect(run?.actors.find(row => row.agent_id === 'finance-codex')).toMatchObject({ terminal: 'failed', reason: 'p3394_execution_uncertain', attempts: 1 });
+    expect(run?.actors.filter(row => row.dispatched.length > 0).map(row => row.agent_id)).toEqual(['finance-codex']);
+    const workflow = await (await import('../../../../src/main/features/group_chat/collaboration')).readActiveWorkflowRun(TEST_UID, cid);
+    expect(workflow?.steps).toHaveLength(1);
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it('F3a preserves gateway source/delivery identity and never retries an uncertain external attempt', async () => {
+    const { cid, state, facade, input } = await financeFixture();
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Codex', message: 'synthetic transport contract only', kstar: 'skip' } },
+      { type: 'final', text: 'Await manual reconciliation of original external attempt.' },
+    ]);
+    localRunnerScripts.push([{ type: '__return__', status: 'failed', output: 'unknown remote outcome', failureCode: 'p3394_execution_uncertain' }]);
+    await facade.send(input);
+    await settleConversationRuns(cid);
+    expect(p3394GatewayCalls).toHaveLength(1);
+    const call = p3394GatewayCalls[0];
+    expect(call.executionId).toBe(`turn-${call.turnId}`);
+    expect(call.turnId).toBeTruthy();
+    expect(call.runId).toBeTruthy();
+    expect(call.sourceMessageId).toBeTruthy();
+    expect(call.fromActorId).toBe('commander');
+    expect(call.nested).toBe(true);
+    expect(call.outputDelivery).toBe('process');
+    expect(localRunnerCalls).toHaveLength(0);
+    expect(_recordedCalls.filter(row => row.sid.startsWith('gworker-'))).toHaveLength(0);
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it('delivers an honest partial result through the owner when the gateway collaborator fails', async () => {
+    const { cid, state, facade, store, input } = await financeFixture();
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Policy', message: '核对合成规则', kstar: 'skip' } },
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Codex', message: '求和合成材料', kstar: 'skip' } },
+      { type: '__call_tool__', name: 'hand_off_to', input: { to: AGENT_NAME, message: '规则已检查，Codex失败；明确交付部分结果和未完成项', kstar: 'skip' } },
+    ]);
+    _setScript(state.buildGmemberSessionId(cid, 'finance-policy'), [{ type: 'final', text: '合成规则已检查。' }]);
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [{ type: 'final', text: '部分结果：规则已检查；Codex未完成，金额尚未核对。' }]);
+    localRunnerScripts.push([{ type: '__return__', status: 'failed', output: 'synthetic gateway unavailable', infrastructureFailure: true }]);
+    const sent = await facade.send(input);
+    await settleConversationRuns(cid);
+    const run = await store.readRun(TEST_UID, cid, sent.msg!.run_id!);
+    expect(run?.status).not.toBe('completed');
+    expect(run?.actors.find(row => row.agent_id === 'finance-codex')?.terminal).toBe('failed');
+    expect(run?.owner_final_delivery_step_id).toBeTruthy();
+    expect(await readConversationMessages(cid)).toContainEqual(expect.objectContaining({ from: AGENT_ID, text: expect.stringContaining('金额尚未核对') }));
+    const policyCalls = _recordedCalls.filter(row => row.sid === state.buildGmemberSessionId(cid, 'finance-policy')).length;
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Codex', message: '只重试合成金额核对', kstar: 'skip' } },
+      { type: '__call_tool__', name: 'hand_off_to', input: { to: AGENT_NAME, message: '核对恢复成功，由原助手补交最终结果', kstar: 'skip' } },
+    ]);
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [{ type: 'final', text: '恢复核对完成：合成报销200元。' }]);
+    localRunnerScripts.push([{ type: '__return__', status: 'completed', output: '合成金额200元。' }]);
+    const retry = await facade.retryRun({ userId: TEST_UID, cid, runId: run!.run_id, agentIds: ['finance-codex'], requestId: 'finance-retry-one' });
+    expect(retry.ok).toBe(true);
+    expect(retry.msg?.to).toEqual(['commander']);
+    expect(retry.msg?.member_snapshot?.personal_bot_owner_id).toBe(AGENT_ID);
+    await settleConversationRuns(cid);
+    expect((await store.readRun(TEST_UID, cid, run!.run_id))?.status).toBe('completed');
+    expect(await store.listRunIds(TEST_UID, cid)).toHaveLength(1);
+    expect(_recordedCalls.filter(row => row.sid === state.buildGmemberSessionId(cid, 'finance-policy'))).toHaveLength(policyCalls);
+  }, BUS_TEST_TIMEOUT_MS);
+
+  async function f2WaitingFixture() {
+    const fixture = await financeFixture();
+    const { cid, state, facade, store, input } = fixture;
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: AGENT_NAME, message: '先完成范围核对', kstar: 'skip' } },
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Policy', message: '等待用户确认月份', kstar: 'skip' } },
+    ]);
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [{ type: 'final', text: '范围已核对。' }]);
+    _setScript(state.buildGmemberSessionId(cid, 'finance-policy'), [{ type: 'final', text: `<agent-input-form>
+${JSON.stringify({ fields: [{ id: 'period', label: '月份', type: 'text', required: true }] })}
+</agent-input-form>` }]);
+    const sent = await facade.send(input);
+    await settleConversationRuns(cid);
+    const run = (await store.readRun(TEST_UID, cid, sent.msg!.run_id!))!;
+    const form = (await readConversationMessages(cid)).find(row => row.form?.agent_id === 'finance-policy');
+    const mark = (values = { period: '2026-11' }) => facade.markFormSubmittedAndDispatch({ userId: TEST_UID, cid, msgId: form.id, formId: form.form.form_id, values });
+    const history = async () => {
+      const chats = await import('../../../../src/main/features/chats');
+      const { enrichProjectedHistory } = await import('../../../../src/main/features/cogseed_backend/projected-history');
+      return enrichProjectedHistory(TEST_UID, cid, (await chats.getMessagesPage(TEST_UID, cid, 100)).history);
+    };
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    return { ...fixture, bus, run, form, mark, history };
+  }
+
+  it('F2 rejects saved or future form key poisoning before any claim/run/message/dispatch, then accepts exact original continuation once', async () => {
+    const { cid, state, facade, store, run, form, mark, input } = await f2WaitingFixture();
+    const legacyKey = 'form_legacy-accepted-nonform';
+    const legacyClaim = await facade._readSubmitClaim(TEST_UID, cid, input.submit_request_id);
+    expect(legacyClaim?.state).toBe('accepted');
+    await facade._writeSubmitClaim(TEST_UID, cid, legacyKey, { ...legacyClaim!, request_id: legacyKey });
+    const legacyReplay = await facade.send({ ...input, submit_request_id: legacyKey });
+    expect(legacyReplay).toMatchObject({ ok: true, accepted: true, msg: { id: legacyClaim!.message_id } });
+    const { cogSeedRequestFingerprint } = await import('../../../../src/main/features/cogseed_backend/request-fingerprint');
+    const expectedKey = `form_${cogSeedRequestFingerprint('submit', { uid: TEST_UID, cid, msgId: form.id, formId: form.form.form_id }).slice(0, 32)}`;
+    const beforeMessages = JSON.stringify(await readConversationMessages(cid));
+    const beforeRun = await store.readRun(TEST_UID, cid, run.run_id);
+    const beforeCalls = _recordedCalls.length;
+    for (const key of [expectedKey, 'form_arbitrary-unowned']) {
+      const denied = await facade.send({ userId: TEST_UID, cid, text: 'unrelated request before confirmation', submit_request_id: key });
+      expect(denied, JSON.stringify(denied)).toMatchObject({ ok: false });
+      expect(await facade._readSubmitClaim(TEST_UID, cid, key)).toBeNull();
+    }
+    expect(JSON.stringify(await readConversationMessages(cid))).toBe(beforeMessages);
+    expect(await store.readRun(TEST_UID, cid, run.run_id)).toEqual(beforeRun);
+    expect(await store.listRunIds(TEST_UID, cid)).toEqual([run.run_id]);
+    expect(_recordedCalls).toHaveLength(beforeCalls);
+    const confirmed = await mark();
+    expect(confirmed).toMatchObject({ ok: true, submission: { submit_request_id: expectedKey } });
+    const afterMark = JSON.stringify(await readConversationMessages(cid));
+    for (const body of ['unrelated request after confirmation', '<agent-input-submission form_id="other" agent_id="finance-policy">{}</agent-input-submission>']) {
+      const denied = await facade.send({ userId: TEST_UID, cid, text: body, submit_request_id: expectedKey });
+      expect(denied, JSON.stringify(denied)).toMatchObject({ ok: false });
+      expect(await facade._readSubmitClaim(TEST_UID, cid, expectedKey)).toBeNull();
+    }
+    expect(JSON.stringify(await readConversationMessages(cid))).toBe(afterMark);
+    expect(await store.readRun(TEST_UID, cid, run.run_id)).toEqual(beforeRun);
+    expect(await store.listRunIds(TEST_UID, cid)).toEqual([run.run_id]);
+    expect(_recordedCalls).toHaveLength(beforeCalls);
+    _setScript(state.buildGmemberSessionId(cid, 'finance-policy'), [{ type: 'final', text: 'exact continuation completed' }]);
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Codex', message: '继续核对金额', kstar: 'skip' } },
+      { type: '__call_tool__', name: 'hand_off_to', input: { to: AGENT_NAME, message: '原助手最终交付', kstar: 'skip' } },
+    ]);
+    localRunnerScripts.push([{ type: '__return__', status: 'completed', output: '合成金额已核对。' }]);
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [{ type: 'final', text: '最终交付。' }]);
+    const reply = { userId: TEST_UID, cid, text: confirmed.submission!.text, recipient_agent_id: 'finance-policy', recipient_origin: 'user_selection', submit_request_id: expectedKey };
+    const [first, duplicate] = await Promise.all([facade.send(reply), facade.send(reply)]);
+    expect(first).toMatchObject({ ok: true, msg: { run_id: run.run_id } });
+    expect(duplicate.msg?.id).toBe(first.msg?.id);
+    await settleConversationRuns(cid);
+    expect((await store.readRun(TEST_UID, cid, run.run_id))?.status).toBe('completed');
+    expect(await store.listRunIds(TEST_UID, cid)).toEqual([run.run_id]);
+    expect(_recordedCalls.filter(row => row.sid === state.buildGmemberSessionId(cid, 'finance-policy'))).toHaveLength(2);
+    const afterCalls = _recordedCalls.length;
+    expect(await facade.send(reply)).toMatchObject({ ok: true, accepted: true, submit_request_id: expectedKey, msg: { id: first.msg!.id } });
+    await facade.abort(TEST_UID, cid);
+    expect(await facade.send(reply)).toMatchObject({ ok: true, accepted: true, submit_request_id: expectedKey, msg: { id: first.msg!.id } });
+    expect(await facade.send({ ...reply, text: 'unrelated terminal replay' })).toMatchObject({ ok: false });
+    expect(await facade.send({ ...input, text: 'wrong legacy accepted payload', submit_request_id: legacyKey })).toMatchObject({ ok: false });
+    expect(_recordedCalls).toHaveLength(afterCalls);
+    expect(await store.listRunIds(TEST_UID, cid)).toEqual([run.run_id]);
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it.each(['before-send', 'preparing', 'append-before-queue'])('F2 recovers confirmed form through production history and explicit exact retry: %s', async gap => {
+    const { cid, state, facade, store, bus, run, form, mark, history } = await f2WaitingFixture();
+    const first = await mark(); // discard response, as if the process/ack was lost
+    const saved = (await readConversationMessages(cid)).find(row => row.id === form.id).form;
+    expect(saved.submit_request_id).toBeTruthy();
+    expect(saved.submission_text).toBe(first.submission?.text);
+    expect(await mark()).toEqual(first);
+    expect((await mark({ period: '2026-12' })).ok).toBe(false);
+    const reply = { userId: TEST_UID, cid, text: first.submission!.text, recipient_agent_id: 'finance-policy',
+      recipient_origin: 'user_selection', submit_request_id: first.submission!.submit_request_id };
+    expect((await facade.send({ ...reply, model_text: 'forged model instructions' })).ok).toBe(false);
+    expect((await facade.send({ ...reply, recipient_agent_id: AGENT_ID })).ok).toBe(false);
+    if (gap !== 'before-send') {
+      if (gap === 'preparing') {
+        // Claim is durable before enqueue admission. Hold/throw at that boundary.
+        bus._setEnqueueAdmissionGateForTest(() => { throw Object.assign(new Error('preparing crash'), { code: 'TEST_CRASH_AFTER_MESSAGE_APPEND' }); });
+      } else bus._setBeforeQueueDispatchForTest(() => { throw Object.assign(new Error('append crash'), { code: 'TEST_CRASH_AFTER_MESSAGE_APPEND' }); });
+      expect((await facade.send(reply)).ok).toBe(false);
+      facade._setSubmitPersistenceHooksForTest(null);
+      bus._setEnqueueAdmissionGateForTest(null);
+      bus._setBeforeQueueDispatchForTest(null);
+    }
+    const recovery = await import('../../../../src/main/features/group_chat/run_recovery');
+    expect((await recovery.closeStaleRunActorsAtBoot(TEST_UID)).closedActors).toBe(0);
+    const { enrichProjectedHistory } = await import('../../../../src/main/features/cogseed_backend/projected-history');
+    const actualSource = (await readConversationMessages(cid)).find(row => row.id === form.id);
+    for (const forged of [
+      { ...actualSource, run_id: 'run_wrong' },
+      { ...actualSource, id: 'missing-original' },
+      { ...actualSource, form: { ...actualSource.form, values: { period: 'forged' } } },
+    ]) {
+      const result = await enrichProjectedHistory(TEST_UID, cid, [{ ...forged, form: { ...forged.form, continuation_pending: true } }]);
+      expect(result[0].form).not.toHaveProperty('continuation_pending', true);
+    }
+    const beforeReads = JSON.stringify(await readConversationMessages(cid));
+    const beforeReadRun = await store.readRun(TEST_UID, cid, run.run_id);
+    const beforeReadClaim = await facade._readSubmitClaim(TEST_UID, cid, reply.submit_request_id!);
+    const calls = _recordedCalls.length;
+    for (let i = 0; i < 2; i++) {
+      const page = await history();
+      expect(page.find((row: any) => row.id === form.id)?.form).toMatchObject({ submitted: true, continuation_pending: true, values: { period: '2026-11' } });
+    }
+    expect(JSON.stringify(await readConversationMessages(cid))).toBe(beforeReads);
+    expect(await store.readRun(TEST_UID, cid, run.run_id)).toEqual(beforeReadRun);
+    expect(await facade._readSubmitClaim(TEST_UID, cid, reply.submit_request_id!)).toEqual(beforeReadClaim);
+    expect(_recordedCalls).toHaveLength(calls);
+    _setScript(state.buildGmemberSessionId(cid, 'finance-policy'), [{ type: 'final', text: '月份已核对。' }]);
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Codex', message: '继续核对金额', kstar: 'skip' } },
+      { type: '__call_tool__', name: 'hand_off_to', input: { to: AGENT_NAME, message: '原助手最终交付', kstar: 'skip' } },
+    ]);
+    localRunnerScripts.push([{ type: '__return__', status: 'completed', output: '合成金额已核对。' }]);
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [{ type: 'final', text: '最终交付。' }]);
+    const [a, b] = await Promise.all([facade.send(reply), facade.send(reply)]);
+    expect(a.ok).toBe(true);
+    expect(b.msg?.id).toBe(a.msg?.id);
+    expect(a.msg?.run_id).toBe(run.run_id);
+    await settleConversationRuns(cid);
+    const afterCalls = _recordedCalls.length;
+    expect(_recordedCalls.filter(row => row.sid === state.buildGmemberSessionId(cid, 'finance-policy'))).toHaveLength(2);
+    expect((await facade.send(reply)).msg?.id).toBe(a.msg?.id);
+    expect(_recordedCalls).toHaveLength(afterCalls);
+    expect(await store.listRunIds(TEST_UID, cid)).toEqual([run.run_id]);
+    expect((await history()).find((row: any) => row.id === form.id)?.form).not.toHaveProperty('continuation_pending', true);
+    expect((await mark()).ok).toBe(false);
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it.each(['before-send', 'append-before-queue'])('F2 serializes confirmations and stops waiting run/native task/ledger preserving histories: %s', async gap => {
+    const { cid, facade, state, store, bus, run, form, mark, history } = await f2WaitingFixture();
+    const [one, two] = await Promise.all([mark(), mark({ period: '2026-12' })]);
+    expect([one, two].filter(row => row.ok)).toHaveLength(1);
+    const saved = (await readConversationMessages(cid)).find(row => row.id === form.id).form;
+    if (gap === 'append-before-queue') {
+      bus._setBeforeQueueDispatchForTest(() => { throw Object.assign(new Error('append crash before Stop'), { code: 'TEST_CRASH_AFTER_MESSAGE_APPEND' }); });
+      const uncertain = await facade.send({ userId: TEST_UID, cid, text: saved.submission_text, recipient_agent_id: 'finance-policy', recipient_origin: 'user_selection', submit_request_id: saved.submit_request_id });
+      bus._setBeforeQueueDispatchForTest(null);
+      expect(uncertain.ok).toBe(false);
+    }
+    const doneActor = run.actors.find(row => row.agent_id === AGENT_ID);
+    const histories = [];
+    for (const status of ['completed', 'failed', 'stopped'] as const) {
+      const old = (await store.createRun({ uid: TEST_UID, cid, submittedText: status, memberAgentIds: [AGENT_ID], mentionAgentIds: [AGENT_ID] }))!;
+      await store.recordRunActorTerminal(TEST_UID, cid, old.run_id, AGENT_ID, { terminal: status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped' });
+      await store.updateRun(TEST_UID, cid, old.run_id, row => ({ ...row, status }));
+      await store.finalizeRun(TEST_UID, cid, old.run_id);
+      await bus.reconcileMemberRun(TEST_UID, cid, old.run_id);
+      histories.push(await store.readRun(TEST_UID, cid, old.run_id));
+    }
+    const taskStore = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const service = (await import('../../../../src/main/features/cogseed_backend/ipc-service')).createCogSeedIpcService();
+    const projected = await service.conversation(TEST_UID, { conversationId: cid });
+    expect(projected.roots[0].actions.abort).toBe(true);
+    await facade.abort(TEST_UID, cid);
+    expect((await store.readRun(TEST_UID, cid, run.run_id))?.status).toBe('stopped');
+    expect((await store.readRun(TEST_UID, cid, run.run_id))?.actors.find(row => row.agent_id === AGENT_ID)).toEqual(doneActor);
+    for (const old of histories) expect(await store.readRun(TEST_UID, cid, old!.run_id)).toEqual(old);
+    expect((await state.readState(TEST_UID, cid)).orchestration_ledger).toBeUndefined();
+    expect((await taskStore.listCogSeedTasks(TEST_UID)).filter(row => row.conversationId === cid && row.status === 'waiting_user')).toHaveLength(0);
+    expect((await history()).find((row: any) => row.id === form.id)?.form).not.toHaveProperty('continuation_pending', true);
+    expect((await mark(saved.values)).ok).toBe(false);
+    const calls = _recordedCalls.length;
+    expect((await facade.send({ userId: TEST_UID, cid, text: saved.submission_text, recipient_agent_id: 'finance-policy', recipient_origin: 'user_selection', submit_request_id: saved.submit_request_id })).ok).toBe(false);
+    expect(_recordedCalls).toHaveLength(calls);
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it.each(['ledger', 'direct'])('F2 preserves ordinary form new-run semantics and user plan confirmation: %s', async mode => {
+    const chats = await import('../../../../src/main/features/chats');
+    const cid = (await chats.createConversation(TEST_UID, { title: 'Synthetic ordinary form' })).conversation_id;
+    cidsToDrop.add(cid);
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const facade = await import('../../../../src/main/features/group_chat');
+    const store = await import('../../../../src/main/features/group_chat/run_store');
+    await addAgentMember(cid, AGENT_ID, AGENT_NAME);
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: AGENT_NAME, message: 'collect ordinary input', resume: 'finish ordinary result' } },
+      { type: 'final', text: '' },
+    ]);
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [{ type: 'final', text: `<agent-input-form>
+${JSON.stringify({ fields: [{ id: 'period', label: 'Period', type: 'text' }] })}
+</agent-input-form>` }]);
+    const first = await facade.send({ userId: TEST_UID, cid, text: 'ordinary input', recipient_agent_id: mode === 'direct' ? AGENT_ID : 'commander', recipient_origin: 'user_selection', member_agent_ids: [AGENT_ID], submit_request_id: 'ordinary-form-one' });
+    expect(first).toMatchObject({ ok: true });
+    await waitForQuiescent(TEST_UID, cid);
+    const form = (await readConversationMessages(cid)).find(row => row.form);
+    expect(form).toBeTruthy();
+    const confirmed = await facade.markFormSubmittedAndDispatch({ userId: TEST_UID, cid, msgId: form.id, formId: form.form.form_id, values: { period: 'November' } });
+    expect(confirmed).toMatchObject({ ok: true });
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [{ type: 'final', text: 'ordinary complete' }]);
+    _setScript(state.buildGconvSessionId(cid), [{ type: 'final', text: 'ordinary final' }]);
+    const reply = await facade.send({ userId: TEST_UID, cid, text: confirmed.submission!.text, recipient_agent_id: AGENT_ID, recipient_origin: 'user_selection', submit_request_id: confirmed.submission!.submit_request_id });
+    expect(reply).toMatchObject({ ok: true });
+    expect(reply.msg?.run_id).not.toBe(first.msg?.run_id);
+    await waitForQuiescent(TEST_UID, cid);
+    expect(await store.listRunIds(TEST_UID, cid)).toHaveLength(2);
+    // A historical user-owned plan form has no actor-run recovery intent.
+    const { appendJsonlAtomic } = await import('../../../../src/main/storage');
+    const { conversationLayout } = await import('../../../../src/main/util/project-layout');
+    await appendJsonlAtomic(conversationLayout(TEST_UID, cid).messageFile, { id: 'legacy-plan-form', from: 'commander', to: ['user'], text: '', ts: new Date().toISOString(), form: { form_id: 'plan-form-one', agent_id: 'user', fields: [], submitted: false } });
+    const plan = await facade.markFormSubmittedAndDispatch({ userId: TEST_UID, cid, msgId: 'legacy-plan-form', formId: 'plan-form-one', values: {} });
+    expect(plan.ok).toBe(true);
+    expect(plan.submission?.agent_id).toBe('user');
+    expect(plan.submission?.text).toContain('<agent-input-submission');
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it.each(['waiting_user', 'recoverable'])('preserves a collaborator form in %s rather than counting it as owner final delivery', async (resumeStatus) => {
+    const { cid, state, facade, store, input } = await financeFixture();
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Policy', message: '核对合成规则，需要补充就询问用户', kstar: 'skip' } },
+      { type: '__call_tool__', name: 'hand_off_to', input: { to: AGENT_NAME, message: '提前交付', kstar: 'skip' } },
+    ]);
+    const form = { fields: [{ id: 'period', label: '报销月份', type: 'text', required: true }] };
+    _setScript(state.buildGmemberSessionId(cid, 'finance-policy'), [{ type: 'final', text: `请确认月份。\n<agent-input-form>\n${JSON.stringify(form)}\n</agent-input-form>` }]);
+    const sent = await facade.send(input);
+    await settleConversationRuns(cid);
+    const run = await store.readRun(TEST_UID, cid, sent.msg!.run_id!);
+    expect(run?.status).toBe('blocked');
+    expect(run?.owner_final_delivery_step_id).toBeUndefined();
+    expect((await state.readState(TEST_UID, cid)).orchestration_ledger).toMatchObject({ status: 'waiting_for_form', owner_agent_id: 'finance-policy' });
+    expect(_recordedToolResults.find(row => row.name === 'hand_off_to')?.isError).toBe(true);
+    expect(_recordedCalls.filter(row => row.sid === state.buildGmemberSessionId(cid, AGENT_ID))).toHaveLength(0);
+    const formMessage = (await readConversationMessages(cid)).find(row => row.form?.agent_id === 'finance-policy');
+    const taskStore = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const beforeTasks = (await taskStore.listCogSeedTasks(TEST_UID)).filter(row => row.conversationId === cid);
+    const waitingTask = beforeTasks.find(row => row.groupChatMessageId === formMessage.id)!;
+    const waitingRoot = beforeTasks.find(row => !row.parentTaskId)!;
+    expect(waitingTask?.status).toBe('waiting_user');
+    expect(waitingRoot.status).toBe('waiting_user');
+    if (resumeStatus === 'recoverable') {
+      await taskStore.updateCogSeedTask(TEST_UID, waitingTask.taskId, current => ({ ...current, status: 'recoverable', errorCode: 'worker_restart' }));
+      await taskStore.updateCogSeedTask(TEST_UID, waitingRoot.taskId, current => ({ ...current, status: 'recoverable', errorCode: 'worker_restart' }));
+    }
+    const marked = await facade.markFormSubmittedAndDispatch({ userId: TEST_UID, cid,
+      msgId: formMessage.id, formId: formMessage.form.form_id, values: { period: '2026-11' } });
+    expect(marked.ok).toBe(true);
+    expect((await facade.send({ userId: TEST_UID, cid, recipient_agent_id: 'finance-policy', text: '绕过原助手改收件人', submit_request_id: 'finance-form-forged-recipient' })).ok).toBe(false);
+    expect((await facade.send({ userId: TEST_UID, cid, recipient_agent_id: 'finance-policy',
+      text: marked.submission!.text.replaceAll('2026-11', '2026-12'), submit_request_id: 'finance-form-forged-values' })).ok).toBe(false);
+    _setScript(state.buildGmemberSessionId(cid, 'finance-policy'), [{ type: 'final', text: '已按2026-11月份核对制度。' }]);
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Codex', message: '继续核对合成金额', kstar: 'skip' } },
+      { type: '__call_tool__', name: 'hand_off_to', input: { to: AGENT_NAME, message: '月份已补充且核对完成，由原助手交付', kstar: 'skip' } },
+    ]);
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [{ type: 'final', text: '补充月份后的合成报销核对完成。' }]);
+    localRunnerScripts.push([{ type: '__return__', status: 'completed', output: '合成金额200元。' }]);
+    const reply = { userId: TEST_UID, cid, text: marked.submission!.text, recipient_agent_id: 'finance-policy',
+      recipient_origin: 'user_selection', submit_request_id: marked.submission!.submit_request_id };
+    facade._setSubmitPersistenceHooksForTest({ afterMessageAppend: () => {
+      throw Object.assign(new Error('synthetic acknowledgement crash'), { code: 'TEST_CRASH_AFTER_MESSAGE_APPEND' });
+    } });
+    const uncertain = await facade.send(reply);
+    facade._setSubmitPersistenceHooksForTest(null);
+    expect(uncertain.ok).toBe(false);
+    await settleConversationRuns(cid);
+    const continued = await facade.send(reply);
+    expect(continued.ok).toBe(true);
+    expect(continued.msg?.run_id).toBe(run!.run_id);
+    await settleConversationRuns(cid);
+    expect((await store.readRun(TEST_UID, cid, run!.run_id))?.status).toBe('completed');
+    expect(await store.listRunIds(TEST_UID, cid)).toHaveLength(1);
+    const afterTasks = (await taskStore.listCogSeedTasks(TEST_UID)).filter(row => row.conversationId === cid);
+    expect(afterTasks.filter(row => !row.parentTaskId).map(row => row.taskId)).toEqual([waitingRoot.taskId]);
+    expect(afterTasks.find(row => row.taskId === waitingTask.taskId)?.status).toBe('completed');
+    expect(afterTasks.find(row => row.taskId === waitingRoot.taskId)?.status).toBe('completed');
+    expect((await facade.send(reply)).msg?.id).toBe(continued.msg?.id);
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it('keeps separate queued personal submissions under their own durable roots', async () => {
+    const { cid, state, facade, store, input } = await financeFixture();
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    for (let index = 0; index < 2; index++) {
+      _setScript(state.buildGconvSessionId(cid), [
+        ...(index === 0 ? [{ type: '__wait_for_fixture__', wait: barrier }] : []),
+        { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Policy', message: '检查合成规则', kstar: 'skip' } },
+        { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Codex', message: '检查合成金额', kstar: 'skip' } },
+        { type: '__call_tool__', name: 'hand_off_to', input: { to: AGENT_NAME, message: '各自交付当前任务结果', kstar: 'skip' } },
+      ]);
+      _setScript(state.buildGmemberSessionId(cid, 'finance-policy'), [{ type: 'final', text: `合成规则${index}已检查。` }]);
+      _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [{ type: 'final', text: `合成任务${index}交付。` }]);
+      localRunnerScripts.push([{ type: '__return__', status: 'completed', output: `合成核对${index}。` }]);
+    }
+    const first = await facade.send(input);
+    expect(await waitUntil(() => _recordedCalls.some(row => row.sid === state.buildGconvSessionId(cid)))).toBe(true);
+    const second = await facade.send({ ...input, text: '核对另一份独立合成材料', submit_request_id: 'finance-collaboration-two' });
+    release();
+    expect(second.ok).toBe(true);
+    await settleConversationRuns(cid);
+    const taskStore = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const tasks = (await taskStore.listCogSeedTasks(TEST_UID)).filter(row => row.conversationId === cid);
+    const roots = tasks.filter(row => !row.parentTaskId);
+    expect(roots).toHaveLength(2);
+    for (const sent of [first, second]) {
+      expect((await store.readRun(TEST_UID, cid, sent.msg!.run_id!))?.status).toBe('completed');
+      const root = roots.find(row => row.groupChatRunId === sent.msg!.run_id)!;
+      expect(root?.status).toBe('completed');
+      expect(tasks.filter(row => row.parentTaskId === root.taskId).map(row => row.agentId)).toEqual(expect.arrayContaining(['finance-policy', 'finance-codex', AGENT_ID]));
+      expect(tasks.filter(row => row.parentTaskId === root.taskId).every(row => row.groupChatRunId === root.groupChatRunId)).toBe(true);
+    }
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it('stops outstanding collaboration without launching later collaborators or faking delivery', async () => {
+    const { cid, state, facade, store, input } = await financeFixture();
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Policy', message: '等待核对合成规则', kstar: 'skip' } },
+    ]);
+    _setScript(state.buildGmemberSessionId(cid, 'finance-policy'), [{ type: '__wait_for_abort__' }]);
+    const sent = await facade.send(input);
+    expect(await waitUntil(() => _recordedCalls.some(row => row.sid === state.buildGmemberSessionId(cid, 'finance-policy')))).toBe(true);
+    await facade.abort(TEST_UID, cid);
+    await settleConversationRuns(cid);
+    const run = await store.readRun(TEST_UID, cid, sent.msg!.run_id!);
+    expect(run?.status).toBe('stopped');
+    expect(run?.owner_final_delivery_step_id).toBeUndefined();
+    expect(p3394GatewayCalls).toHaveLength(0);
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Policy', message: '用户明确重试合成规则检查', kstar: 'skip' } },
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: 'Codex', message: '用户明确重试合成核对', kstar: 'skip' } },
+      { type: '__call_tool__', name: 'hand_off_to', input: { to: AGENT_NAME, message: '重试结果由原助手交付', kstar: 'skip' } },
+    ]);
+    _setScript(state.buildGmemberSessionId(cid, 'finance-policy'), [{ type: 'final', text: '合成规则检查完成。' }]);
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [{ type: 'final', text: '用户明确重试后的结果。' }]);
+    localRunnerScripts.push([{ type: '__return__', status: 'completed', output: '合成金额200元。' }]);
+    const retried = await facade.retryRun({ userId: TEST_UID, cid, runId: run!.run_id,
+      agentIds: run!.actors.map(row => row.agent_id), requestId: 'finance-explicit-retry-after-stop' });
+    expect(retried.ok).toBe(true);
+    await settleConversationRuns(cid);
+    expect((await store.readRun(TEST_UID, cid, run!.run_id))?.status).toBe('completed');
+    const taskStore = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const roots = (await taskStore.listCogSeedTasks(TEST_UID)).filter(row => row.conversationId === cid && !row.parentTaskId);
+    expect(roots).toHaveLength(2);
+    const stopped = roots.find(row => row.status === 'cancelled')!;
+    expect(roots.find(row => row.status === 'completed')?.retryOfTaskId).toBe(stopped.taskId);
+  }, BUS_TEST_TIMEOUT_MS);
+});
 
 describe("group_chat visibility › recipient-specific external projection", () => {
   it("persists only the external actor's task and own execution configuration", async () => {
@@ -3218,6 +3897,50 @@ describe("group_chat bus integration › in-process dispatch (run_worker / dispa
       expect(toolResult!.content).not.toContain("stopped by the user");
     },
   );
+
+  it.each([
+    ['uncertain', 'failed', 'agent_idle'],
+    ['uncertain', 'delivered', 'tool_idle'],
+    ['pre_send', undefined, 'agent_idle'],
+  ] as const)('F3a SPEC P1 coordinator abort preserves %s / %s / %s', async (deliveryPhase, cancelDelivery, reason) => {
+    const cid = newCid();
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const collaboration = await import('../../../../src/main/features/group_chat/collaboration');
+    await makeSeedAgentCli();
+    installLeaseDecisionHarness(bus, event => event?.kind === (reason === 'tool_idle' ? 'tool_start' : 'tool_result'));
+    bus._setNestedDispatchOutcomeObserverForTest((outcome: any) => _recordedNestedOutcomes.push(outcome));
+    localRunnerScripts.push([
+      { type: 'tool-event', tool: 'exec_command', callId: 'original-wire-task', phase: 'use' },
+      ...(reason === 'agent_idle' ? [{ type: 'tool-event', tool: 'exec_command', callId: 'original-wire-task', phase: 'result' }] : []),
+      { type: '__return__', status: 'cancelled', aborted: true, deliveryPhase, cancelDelivery },
+    ]);
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: '__call_tool__', name: 'dispatch_to', input: { to: AGENT_NAME, message: 'bounded external original attempt' } },
+      { type: 'final', text: 'original external outcome requires reconciliation' },
+    ]);
+    bus.subscribe(TEST_UID, cid, () => {});
+    await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user', text: 'exercise external coordinator stop' });
+    await waitForQuiescent(TEST_UID, cid);
+    const expectedAttempts = deliveryPhase === 'pre_send' ? 2 : 1;
+    expect(p3394GatewayCalls).toHaveLength(expectedAttempts);
+    const original = p3394GatewayCalls[0];
+    expect(original.signal.aborted).toBe(true);
+    expect(original.executionId).toBe(`turn-${original.turnId}`);
+    expect(original).toMatchObject({ uid: TEST_UID, cid, nested: true, outputDelivery: 'process' });
+    expect(original.sourceMessageId).toBeTruthy();
+    expect(localRunnerCalls).toHaveLength(0);
+    expect(_recordedCalls.filter(call => call.sid !== state.buildGconvSessionId(cid))).toHaveLength(0);
+    const workflow = await collaboration.readActiveWorkflowRun(TEST_UID, cid);
+    expect(workflow?.steps[0]?.attempts).toHaveLength(expectedAttempts);
+    const code = deliveryPhase === 'pre_send' ? `coordinator_${reason}` : 'p3394_execution_uncertain';
+    expect(_recordedNestedOutcomes[0]).toMatchObject({ ok: false, failureCode: code, retryable: deliveryPhase === 'pre_send' });
+    // The existing workflow schema normalizes transport failures to runtime_failed;
+    // the original turn/tool receipt retains the precise non-retryable cause.
+    expect(workflow?.steps[0]?.attempts?.[0]).toMatchObject({ status: 'failed',
+      failure_code: deliveryPhase === 'pre_send' ? code : 'runtime_failed' });
+    expect((await readConversationMessages(cid)).some(message => message.from === AGENT_ID && message.turn_id === original.turnId && message.failure_code === code)).toBe(true);
+  }, BUS_TEST_TIMEOUT_MS);
 
   it("CLI completed tool becomes coordinator_agent_idle and coordinator events never expose PID", async () => {
     const cid = newCid();
@@ -11664,3 +12387,95 @@ describe("group_chat › current conversation space changes", () => {
 });
 
 
+
+
+describe('A1 exact parent invocation propagation', () => {
+  it.each(['dispatch_to', 'hand_off_to'])('captures %s invocation + actual UI/observed parent before await and actual latest attempt after start', async toolName => {
+    const cid = newCid();
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const collaboration = await import('../../../../src/main/features/group_chat/collaboration');
+    const paths = await import('../../../../src/main/paths');
+    const agentFile = path.join(paths.agentDir(TEST_UID, AGENT_ID), 'agent.json');
+    const agent = JSON.parse(fs.readFileSync(agentFile, 'utf8')); agent.runtime = { kind: 'p3394-gateway', cli: 'hermes' }; fs.writeFileSync(agentFile, JSON.stringify(agent));
+    const invocation = { toolUseId: 'parent-real-sdk-provider-call', toolName, sessionId: state.buildGconvSessionId(cid), turnId: 19 };
+    let parentObserved: any;
+    bus._setGroupChatTaskBridgeForTest({
+      startRun: async () => ({ taskId: 'actual-root-task' }),
+      startTurn: async (input: any) => { if (input.actorKind === 'commander') parentObserved = input; return { taskId: input.actorKind === 'commander' ? 'actual-parent-observed' : 'actual-child-observed' }; },
+      finishTask: async () => {},
+    } as any);
+    // Mutate the caller-owned object at the first async access admission seam.
+    // The immutable SDK normally prevents this; here it detects host late reads.
+    bus._setBeforeVisibleDispatchForTest(async () => { invocation.toolUseId = 'changed-too-late'; });
+    _setScript(invocation.sessionId, [{ type: '__call_tool__', name: toolName, invocation, input: { to: AGENT_NAME, message: 'exact A1 child task' } }, { type: 'final', text: 'done' }]);
+    localRunnerScripts.push([{ type: '__return__', status: 'completed', output: 'child result' }]);
+    bus.subscribe(TEST_UID, cid, () => {});
+    const source = await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user', text: 'actual parent UI source' });
+    await waitForQuiescent(TEST_UID, cid);
+    expect(_recordedToolErrors).toEqual([]); expect(p3394GatewayCalls).toHaveLength(1);
+    const child = p3394GatewayCalls[0];
+    expect(child.parentInvocation).toMatchObject({ toolUseId: 'parent-real-sdk-provider-call', toolName, sessionId: state.buildGconvSessionId(cid), turnId: 19,
+      uiTurnId: parentObserved.turnId, sourceMessageId: source.id, actorId: 'commander', rootTaskId: 'actual-root-task', observedTaskId: 'actual-parent-observed' });
+    expect(child.parentInvocation.uiTurnId).not.toBe(child.turnId); expect(child.sourceMessageId).not.toBe(source.id);
+    expect(child.observedTaskId).toBe('actual-child-observed'); expect(child.executionId).toBe('turn-' + child.turnId);
+    const workflow = await collaboration.readActiveWorkflowRun(TEST_UID, cid);
+    const step = workflow!.steps.find(s => s.id === child.workflowStepId)!;
+    expect(child.workflowRunId).toBe(step.run_id); expect(child.workflowAttempt).toBe(step.attempts!.at(-1)!.attempt);
+    expect(child.parentInvocation.runId).toBe(child.runId);
+  });
+});
+
+
+describe('A1 optional identity legacy compatibility', () => {
+  it('keeps a legacy direct turn after retry preparation without treating an old terminal attempt as the new attempt', async () => {
+    const cid = newCid();
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const collaboration = await import('../../../../src/main/features/group_chat/collaboration');
+    const prepared = await collaboration.prepareNestedDispatchStep(TEST_UID, cid, { objective: 'legacy retry', task: 'legacy native task', actor_id: AGENT_ID, actor_kind: 'agent', source_tool: 'dispatch_to' });
+    await collaboration.beginWorkflowStepAttempt(TEST_UID, cid, prepared.step.id, { actor_id: AGENT_ID, actor_kind: 'agent' });
+    await collaboration.startPreparedNestedDispatchStep(TEST_UID, cid, prepared.step.id);
+    await collaboration.finishWorkflowStepAttempt(TEST_UID, cid, prepared.step.id, { status: 'failed', failure_code: 'runtime_failed' });
+    await collaboration.finishNestedDispatchStep(TEST_UID, cid, prepared.step.id, { error: 'old failed attempt' });
+    await collaboration.prepareWorkflowStepForRetry(TEST_UID, cid, prepared.step.id);
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [{ type: 'final', text: 'legacy direct turn still runs' }]);
+    bus.subscribe(TEST_UID, cid, () => {});
+    await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'commander', forceTo: [AGENT_ID], text: 'legacy direct continuation', workflow_step_id: prepared.step.id });
+    await waitForQuiescent(TEST_UID, cid);
+    expect(_recordedCalls.some(call => call.sid === state.buildGmemberSessionId(cid, AGENT_ID))).toBe(true);
+    const workflow = await collaboration.readActiveWorkflowRun(TEST_UID, cid);
+    expect(workflow!.steps.find(step => step.id === prepared.step.id)?.attempts).toHaveLength(1);
+  });
+});
+
+
+describe('A2 native foreground normal settlement', () => {
+  it('retains an actual native receipt and exact parent result on the existing real bus path', async () => {
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const personal = await import('../../../../src/main/features/personal_bot');
+    const store = await import('../../../../src/main/features/group_chat/run_store');
+    const sessions = await import('../../../../src/main/model/core-agent/session-store');
+    const cid = (await personal.openPersonalBotConversation(TEST_UID,{agentId:AGENT_ID})).conversation_id; cidsToDrop.add(cid);
+    const run = await store.createRun({uid:TEST_UID,cid,personalBotOwnerId:AGENT_ID,submittedText:'native receipt original',memberAgentIds:[AGENT_ID],mentionAgentIds:[AGENT_ID]});
+    const sid = state.buildGconvSessionId(cid);
+    _setScript(sid,[{type:'__a2_host_fixture__',run:async (opts:any) => {
+      const file = sessions.resolveSessionPath(TEST_UID,sid); fs.mkdirSync(path.dirname(file),{recursive:true});
+      fs.writeFileSync(file,JSON.stringify({role:'assistant',turnId:1,content:[{type:'tool_use',id:'native-owned-call',name:'dispatch_to',input:{}}]})+'\n');
+      const tool = opts.extraTools.find((t:any) => t.name === 'dispatch_to');
+      const result = await tool.execute({to:AGENT_NAME,message:'native child work',kstar:'skip'}, {signal:opts.abortSignal,state:{},invocation:{toolUseId:'native-owned-call',toolName:'dispatch_to',sessionId:sid,turnId:1}});
+      await opts.onCanonicalToolResult({invocation:{toolUseId:'native-owned-call',toolName:'dispatch_to',sessionId:sid,turnId:1},result:{content:result.content}});
+    }},{type:'final',text:'parent processed native result'}]);
+    _setScript(state.buildGmemberSessionId(cid,AGENT_ID),[{type:'final',text:'native durable child reply'}]);
+    bus.subscribe(TEST_UID,cid,() => {});
+    await bus.enqueue({uid:TEST_UID,cid,fromActorId:'user',text:'native receipt original',runId:run!.run_id,forceTo:['commander'],member_snapshot:{personal_bot_owner_id:AGENT_ID,member_agent_ids:[AGENT_ID],mention_agent_ids:[AGENT_ID]}});
+    await waitForQuiescent(TEST_UID,cid);
+    const actual = await store.readRun(TEST_UID,cid,run!.run_id);
+    expect(actual?.execution_ledger?.executions).toHaveLength(1);
+    expect(actual?.execution_ledger?.executions[0].settlement).toMatchObject({terminal:'done',taskStatus:'completed',workflowStatus:'completed'});
+    expect(actual?.execution_ledger?.parentResults).toHaveLength(1);
+    expect(actual?.actors.find(a => a.agent_id === AGENT_ID)?.produced?.messages).toBe(1);
+    expect(_recordedCalls.filter(c => c.sid === state.buildGmemberSessionId(cid,AGENT_ID))).toHaveLength(1);
+  });
+});

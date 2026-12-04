@@ -1,0 +1,66 @@
+
+> cogseed@1.5.0 test:js
+> node scripts/run-tests.mjs run test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts -t derives the root
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.11 /Users/sudai/cogseed-bot
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts
+01:33:37.349 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > derives the root from persisted parents, never from traceId
+01:33:38.613 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-d7eeb000051e', from: 'peer' }
+
+ ❯ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts (18 tests | 1 failed | 17 skipped) 15ms
+     ↓ binds two persisted conversations independently and ignores model cid/actor/root claims
+     ↓ rejects missing-claim before any wire side effect
+     ↓ rejects wrong-owner before any wire side effect
+     ↓ rejects wrong-session-cid before any wire side effect
+     ↓ rejects inactive-task before any wire side effect
+     ↓ rejects missing-execution before any wire side effect
+     ↓ rejects old-request before any wire side effect
+     ↓ rejects missing-parent before any wire side effect
+     × derives the root from persisted parents, never from traceId 15ms
+     ↓ refuses direct adapter calls lacking persisted request/call identity
+     ↓ reuses retained exact-call foreground after reload without sending twice
+     ↓ rejects the same call rebound to different content
+     ↓ serializes simultaneous duplicate calls with one durable wire envelope
+     ↓ retries only a known pre-send failure with the original envelope
+     ↓ propagates signal, parks an ambiguous send and consumes late original without claiming completion
+     ↓ rechecks persisted ownership after negotiation and before wire
+     ↓ does not return successful foreground if account generation changes while awaiting the peer
+     ↓ parks background acceptance and retains native binding that cannot authorize gateway recovery
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > derives the root from persisted parents, never from traceId
+AssertionError: expected undefined to match object { …(2) }
+
+- Expected:
+{
+  "observedTaskId": "cogseed-task-one",
+  "rootTaskId": "cogseed-task-root",
+}
+
++ Received:
+undefined
+
+ ❯ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts:151:55
+    149|     change(child.taskFile, { parentTaskId: parent.taskId, traceId: 'co…
+    150|     await run(child);
+    151|     expect(outbox.outboxListRecords()[0].hostBinding).toMatchObject({ …
+       |                                                       ^
+    152|   });
+    153|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 17 skipped (18)
+   Start at  01:33:34
+   Duration  4.03s (transform 3.10s, setup 24ms, import 3.89s, tests 15ms, environment 0ms)
+

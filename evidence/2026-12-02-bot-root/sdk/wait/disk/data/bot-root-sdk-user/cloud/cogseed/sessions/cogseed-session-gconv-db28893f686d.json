@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "sessionId": "cogseed-session-gconv-db28893f686d",
+  "runtimeSessionId": "mruntime-4aeafb2a5305",
+  "ownerId": "bot-root-sdk-user",
+  "createdAt": "2026-12-02T01:37:30",
+  "updatedAt": "2026-12-02T01:37:30",
+  "sessionKind": "commander",
+  "actorRole": "commander",
+  "actorId": "commander",
+  "conversationId": "db28893f686d",
+  "compatibilitySessionId": "gconv-db28893f686d",
+  "lifecycleState": "active",
+  "roster": [
+    {
+      "actorId": "commander",
+      "actorRole": "commander",
+      "displayName": "Commander",
+      "sessionId": "cogseed-session-gconv-db28893f686d",
+      "lifecycleState": "active",
+      "joinedAt": "2026-12-02T01:37:30"
+    }
+  ],
+  "activeTaskId": "cogseed-task-1689db1d954f",
+  "displayName": "Conversation task"
+}

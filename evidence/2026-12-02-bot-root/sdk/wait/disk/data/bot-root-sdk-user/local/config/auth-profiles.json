@@ -1,0 +1,1 @@
+{"version":4,"profiles":{"openai-compatible:root":{"type":"api_key","provider":"openai-compatible","key":"synthetic","baseUrl":"http://127.0.0.1:57649/v1","createdAt":1}},"entries":[{"entryId":"root-entry","profileId":"openai-compatible:root","provider":"openai-compatible","model":"root-script","createdAt":1}]}

@@ -11,13 +11,17 @@ import { canonicalizePath, isPathAllowed } from '../../util/path-sandbox';
 import { getWorkspacePath } from '../../features/user_workspace';
 import { chatAttachmentDirForConversation } from '../../util/project-layout';
 import { captureSkillTree } from '../../features/skills/snapshot-service';
-import { proposeSkillTreeUpdate } from '../../features/skill_evolution/service';
+import { proposeSkillTreeUpdateFromTask } from '../../features/skill_evolution/service';
 import { createLogger } from '../../logger';
 
 const log = createLogger('core-agent.skill-proposal-tools');
 
 export interface CognitionSkillProposalToolsOptions {
   userId: string;
+  turnId?:string;
+  sourceMessageId?:string;
+  sourceMessageFromUser?:boolean;
+  taskText?:string;
   cid?: string;
   projectId?: string;
   extraRoots?: readonly string[];
@@ -66,7 +70,7 @@ export function createCognitionSkillProposalTools(opts: CognitionSkillProposalTo
         const evidenceRefs = Array.isArray(input.evidenceRefs)
           ? input.evidenceRefs.map((row) => String(row)).filter(Boolean).slice(0, 32)
           : [];
-        const result = await proposeSkillTreeUpdate(opts.userId, {
+        const result = await proposeSkillTreeUpdateFromTask(opts.userId,opts, {
           skillId,
           rationale,
           ...(evidenceRefs.length ? { evidenceRefs } : {}),

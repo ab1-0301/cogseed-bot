@@ -22,6 +22,14 @@ export const cogseedWakeDispatcher: WakeDispatcher = {
   async dispatch(userId, request) {
     const runtime = (await import('./runtime-controller')).cogseedRuntimeController;
 
+    const routing = await import('../group_chat/recipient-intent');
+    const sourceBound = routing.isSourceBoundUserWake(request);
+    const sourceGuard = sourceBound ? await routing.captureWakeRecipientAuthority(userId, request) : undefined;
+    if (sourceBound && await routing.readAdmittedWakeTask(userId, request)) {
+      await routing.synchronizeAdmittedWakeRecipient(userId, request);
+      return; // Durable admission is a receipt, even after the actor completed.
+    }
+
     // A Wake decision can arrive long after the original dispatch was staged.
     // Re-read the durable collaboration ledger before resolving execution
     // context, prewarming a gateway, or starting any task. Stop/removal must
@@ -142,6 +150,12 @@ export const cogseedWakeDispatcher: WakeDispatcher = {
         ? conversation.space_id
         : undefined;
       const task = await runtime.startCogSeedTask(userId, {
+        ...(sourceGuard ? { groupChatSourceMessageId: request.source_message_id } : {}),
+        isCurrent: () => {
+          if (sourceGuard && !sourceGuard()) return false;
+          executionContext.assertSkillInstructionsCurrent?.();
+          return true;
+        },
         requestId: `req-wake-${request.id}`,
         task: taskText(request),
         sessionId: `gconv-${request.conversation_id}`,
@@ -177,6 +191,7 @@ export const cogseedWakeDispatcher: WakeDispatcher = {
       if (task.status === 'failed' || task.status === 'cancelled') {
         throw new Error(`CogSeed wake task ${task.status}`);
       }
+      if (sourceBound) await routing.synchronizeAdmittedWakeRecipient(userId, request);
     };
 
     // Legacy Group Chat handoffs may carry a workflow_step_id while their

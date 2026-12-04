@@ -26,11 +26,12 @@ function trackController<T extends { shutdown(): Promise<void> }>(controller: T)
   return controller;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-runtime-controller-'));
   previousWorkspaceRoot = process.env.COGSEED_WORKSPACE_ROOT;
   process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
   vi.resetModules();
+  (await import('../../../../src/main/features/users')).activateUser(USER);
   controllers = [];
 });
 
@@ -139,6 +140,33 @@ function runtimeFrom(events: RuntimeEventEnvelope[]): CogSeedAgentRuntimeFacade 
 }
 
 describe('CogSeed Runtime controller', () => {
+  it.each(['failed', 'recoverable'] as const)('revalidates personal space before %s task execution without creating a replacement', async (status) => {
+    const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const personalBot = await import('../../../../src/main/features/personal_bot');
+    const binding = vi.spyOn(personalBot, 'getPersonalBotBinding').mockResolvedValue({
+      agentId: 'assistant-a', bot: null, spaceId: 'sp_locked', spaceName: null,
+      availability: { canSend: false, reason: 'space_unavailable' },
+    });
+    try {
+      const run = vi.fn(async function* () {});
+      const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
+      const controller = trackController(createCogSeedRuntimeController({ runtime: { run, shutdown: vi.fn() } as never }));
+      const created = (await tasks.createCogSeedTask(USER, {
+        requestId: 'req-space-guard', task: 'Keep the original authority.', conversationId: 'conv-permission', agentId: 'assistant-a',
+      })).task;
+      await tasks.updateCogSeedTask(USER, created.taskId, current => ({ ...current, status }));
+      const operation = status === 'failed'
+        ? controller.retryCogSeedTask(USER, created.taskId, 'req-space-retry')
+        : controller.resumeCogSeedTask(USER, created.taskId, { requestId: 'req-space-resume', continuation: 'Continue.' });
+      await expect(operation).rejects.toThrow('space_unavailable');
+      expect(run).not.toHaveBeenCalled();
+      expect(await tasks.listCogSeedTasks(USER)).toHaveLength(1);
+      expect(await tasks.readCogSeedTask(USER, created.taskId)).toMatchObject({ status });
+    } finally {
+      binding.mockRestore();
+    }
+  });
+
   it('defers idle background admission while a standalone task is preparing to launch', async () => {
     const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
     const { configureBootAdmission, scheduleBootBackground } = await import('../../../../src/main/util/boot_init');
@@ -1783,6 +1811,7 @@ describe('CogSeed Runtime controller', () => {
     })).rejects.toThrow(/payload conflict/i);
     expect(runtime.inputs).toHaveLength(2);
     const persisted = await tasks.readCogSeedTask(USER, original.taskId);
+    expect(persisted?.resumeRequestIds).toEqual(['req-resume']);
     expect(persisted?.lastResumeRequestFingerprint).toMatch(/^[a-f0-9]{64}$/);
     expect(JSON.stringify(persisted)).not.toContain('Continue from the persisted runtime state.');
   });
@@ -3082,6 +3111,131 @@ describe('milestone replay and failure recovery', () => {
       await expect(tasks.readCogSeedTask(USER, task.taskId)).resolves.toMatchObject({ status: 'waiting_user' });
       expect(save).not.toHaveBeenCalled();
       expect(projectTaskEvent.mock.calls.some(args => (args as any)[0].event.type === 'task.failed')).toBe(false);
+    },
+  );
+});
+
+
+describe('DS04 execution lifecycle deferred runtime start', () => {
+  it.each(['pending', 'account-switch-back'] as const)('rechecks %s after queued acceptance before the deferred runtime consumer starts', async reason => {
+    const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
+    const store = await import('../../../../src/main/features/assistant_lifecycle/store');
+    const admission = await import('../../../../src/main/features/assistant_lifecycle/admission');
+    const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const users = await import('../../../../src/main/features/users');
+    users.activateUser(USER);
+    const requestId = 'req-execution-deferred-pending';
+    const agentId = 'execution-deferred-agent';
+    const runtime = runtimeFrom([{ type: 'result', request_id: requestId, runtime_session_id: 'mruntime-deferred',
+      status: 'completed', text: 'must never execute' }]);
+    const controller = trackController(createCogSeedRuntimeController({ runtime, runtimeHealthWatchdog: false,
+      projectTaskEvent: async () => undefined }));
+    let deferred!: () => void;
+    const immediate = vi.spyOn(globalThis, 'setImmediate').mockImplementation(((callback: () => void) => {
+      deferred = callback;
+      return {} as NodeJS.Immediate;
+    }) as typeof setImmediate);
+    try {
+      const task = await controller.startCogSeedTask(USER, { requestId, agentId,
+        task: 'synthetic deferred execution', workingDir: tmpDir });
+      immediate.mockRestore();
+      expect(task.status).toBe('running');
+      expect(deferred).toBeTypeOf('function');
+      if (reason === 'pending') await admission.withAssistantLifecycleGateLock(USER, agentId, () => store.writeAssistantLifecycleGate(USER, {
+        schemaVersion: 1, ownerId: USER, agentId, state: 'deletion_pending', revision: 'e'.repeat(64),
+        operationId: 'op-execution-deferred', updatedAt: new Date().toISOString(),
+      }));
+      if (reason === 'account-switch-back') { users.activateUser('execution-other-user'); users.activateUser(USER); }
+      deferred();
+      await controller.waitForTaskTurn(USER, task.taskId);
+      expect(runtime.inputs).toEqual([]);
+      expect((await tasks.readCogSeedTask(USER, task.taskId))?.status).not.toBe('running');
+      expect(controller.hasActiveWork()).toBe(false);
+    } finally {
+      immediate.mockRestore();
+      await store.clearAssistantLifecycleGate(USER, agentId);
+    }
+  });
+});
+
+
+describe('DS04 controller final task-read race', () => {
+  it.each(['account-switch-back', 'source-revoked'] as const)(
+    'rejects %s during the last task read before transport factory and iterator kickoff', async reason => {
+      const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
+      const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+      const users = await import('../../../../src/main/features/users');
+      const { fileEditLock } = await import('../../../../src/main/util/locks');
+      const factoryInputs: unknown[] = [], iteratorInputs: unknown[] = [];
+      const runtime: CogSeedAgentRuntimeFacade = {
+        run(_uid, input) {
+          factoryInputs.push(input);
+          return (async function* (): AsyncGenerator<RuntimeEventEnvelope, void, unknown> {
+            iteratorInputs.push(input);
+            yield { type: 'result' as const, request_id: input.request_id,
+              runtime_session_id: input.runtime_session_id, status: 'completed', text: 'forbidden stale execution' };
+          })();
+        },
+        async shutdown() {},
+      };
+      const controller = trackController(createCogSeedRuntimeController({ runtime, runtimeHealthWatchdog: false,
+        projectTaskEvent: async () => undefined }));
+      let sourceCurrent = true, deferred!: () => void;
+      let releaseRead!: () => void, enteredRead!: () => void;
+      const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+      const readEntered = new Promise<void>(resolve => { enteredRead = resolve; });
+      const immediate = vi.spyOn(globalThis, 'setImmediate').mockImplementation(((callback: () => void) => {
+        deferred = callback; return {} as NodeJS.Immediate;
+      }) as typeof setImmediate);
+      let restoreRead = () => {}, restoreOperation = () => {};
+      try {
+        const task = await controller.startCogSeedTask(USER, {
+          requestId: 'req-final-task-read-race', task: 'synthetic final task-read race',
+          agentId: 'final-task-read-agent', workingDir: tmpDir, isCurrent: () => sourceCurrent,
+        });
+        immediate.mockRestore();
+        expect(task.status).toBe('running');
+        expect(deferred).toBeTypeOf('function');
+        expect(factoryInputs).toEqual([]);
+        // Intercept the existing owning task-operation seam after acceptance.
+        // Initial consumer preparation has no such operation; the first read
+        // here is the final persisted-task proof immediately before kickoff.
+        // Read through the real task store first, then suspend its return.
+        const operation = fileEditLock(`cogseed-runtime-operation:${USER}:${task.taskId}`);
+        const exclusive = operation.runExclusive.bind(operation);
+        let insideOperation = false, armed = true, heldReads = 0;
+        const operationSpy = vi.spyOn(operation, 'runExclusive').mockImplementation((worker, priority?: number) =>
+          exclusive(async () => {
+            insideOperation = true;
+            try { return await worker(); } finally { insideOperation = false; }
+          }, priority),
+        );
+        restoreOperation = () => operationSpy.mockRestore();
+        const actualRead = tasks.readCogSeedTask;
+        const readSpy = vi.spyOn(tasks, 'readCogSeedTask').mockImplementation(async (uid, id) => {
+          const stored = await actualRead(uid, id);
+          if (armed && insideOperation && uid === USER && id === task.taskId) {
+            armed = false; heldReads += 1; enteredRead(); await readGate;
+          }
+          return stored;
+        });
+        restoreRead = () => readSpy.mockRestore();
+        deferred();
+        await vi.waitFor(() => expect(heldReads).toBe(1));
+        await readEntered;
+        expect(factoryInputs).toEqual([]); expect(iteratorInputs).toEqual([]);
+        if (reason === 'account-switch-back') {
+          users.activateUser('final-task-read-other-user'); users.activateUser(USER);
+        } else sourceCurrent = false;
+        releaseRead();
+        await controller.waitForTaskTurn(USER, task.taskId);
+        expect(factoryInputs).toEqual([]);
+        expect(iteratorInputs).toEqual([]);
+        expect((await actualRead(USER, task.taskId))?.status).toBe('recoverable');
+        expect(controller.hasActiveWork()).toBe(false);
+      } finally {
+        releaseRead(); immediate.mockRestore(); restoreRead(); restoreOperation();
+      }
     },
   );
 });

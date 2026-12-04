@@ -334,6 +334,15 @@ async function currentRecords(
   return { task, requirement };
 }
 
+/** Only the original host task/requirement scope can authorize continuing
+ * work or a projection. Absence is exact; current-space fallback is not proof. */
+function assertControlWorkspace(
+  context: KstarControlHostContext, task: KstarTaskRecord, requirement?: KstarRequirementRecord | null,
+): void {
+  if (task.workspaceId !== context.workspaceId || (requirement && requirement.workspaceId !== task.workspaceId))
+    throw new ControlInputError('original Task/Requirement workspace does not match host scope');
+}
+
 function assertOwnedId(submitted: string | undefined, current: string, field: string): void {
   if (submitted !== undefined && submitted !== current) throw new ControlInputError(`${field} does not match current state`);
 }
@@ -376,6 +385,7 @@ async function upsertState(
     });
     requirement = createKstarRequirementRecord(context.userId, {
       taskId: task.id,
+      ...(task.workspaceId !== undefined ? { workspaceId: task.workspaceId } : {}),
       conversationId: context.conversationId,
       userMessageIds: context.sourceMessageId ? [context.sourceMessageId] : [],
       title: goalText.slice(0, 200),
@@ -400,6 +410,8 @@ async function upsertState(
       state,
     };
   }
+
+  assertControlWorkspace(context, task, requirement);
 
   if (taskMutation.operation === 'create') {
     // B2: new-task switch while a task is open. Automatically close the old
@@ -459,6 +471,7 @@ async function upsertState(
     });
     const nextRequirement = createKstarRequirementRecord(context.userId, {
       taskId: nextTask.id,
+      ...(nextTask.workspaceId !== undefined ? { workspaceId: nextTask.workspaceId } : {}),
       conversationId: context.conversationId,
       userMessageIds: context.sourceMessageId ? [context.sourceMessageId] : [],
       title: goalText.slice(0, 200),
@@ -491,6 +504,7 @@ async function upsertState(
     if (!goalText) throw new ControlInputError('Requirement goal is required');
     requirement = createKstarRequirementRecord(context.userId, {
       taskId: task.id,
+      ...(task.workspaceId !== undefined ? { workspaceId: task.workspaceId } : {}),
       conversationId: context.conversationId,
       userMessageIds: context.sourceMessageId ? [context.sourceMessageId] : [],
       title: goalText.slice(0, 200),
@@ -567,7 +581,8 @@ async function requestProjection(
   if (proposal.requirementId && proposal.requirementId !== requirement.id) {
     assertOwnedId(proposal.requirementId, requirement.id, 'projection.requirementId');
   }
-  const workspaceId = context.workspaceId || task.workspaceId;
+  assertControlWorkspace(context, task, requirement);
+  const workspaceId = requirement.workspaceId;
   // Projection creation and requirement binding are separate durable writes.
   // If the process dies after the first write, retry the same logical request
   // by binding the already-confirmed workspace-policy projection instead of
@@ -578,6 +593,7 @@ async function requestProjection(
     status: 'confirmed',
   })).find((projection) => (
     projection.authorization === 'workspace_policy'
+    && projection.workspaceId === workspaceId
     && projection.purpose === proposal.purpose
   ));
   const projection = existing || await previewContextProjection(context.userId, {
@@ -591,6 +607,7 @@ async function requestProjection(
     authorization: 'workspace_policy',
     confirm: true,
   });
+  if (projection.workspaceId !== workspaceId) throw new ControlInputError('projection workspace does not match original Requirement');
   assertKstarTransition('requirement', requirement.status, 'waiting_review');
   assertKstarTransition('task', task.status, 'closing');
   await replaceKstarRequirement(context.userId, {

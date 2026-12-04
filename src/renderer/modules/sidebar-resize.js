@@ -117,14 +117,26 @@
   // （每个页面一份，无 id），统一按 `data-shell-action` 委托处理。按钮都是
   // header 行的真实子元素，不会被 macOS 原生拖拽区吞掉。
   const COLLAPSE_KEY = 'cogseed:sidebar-collapsed';
+  const compactTaskViewport = window.matchMedia('(max-width: 640px)');
+  let preferredCollapsed = false;
+  const isTaskSidebar = () => document.body.classList.contains('assistant-shell-enabled')
+    && document.body.dataset.shellModule === 'task';
 
-  // `shell-sidebar-hidden`: the user collapsed a sidebar this module has, so
+  // `shell-sidebar-hidden`: this module's sidebar is collapsed, so
   // page headers show their shell slot with the expand entry. Modules without
   // a sidebar (`shell-no-sidebar`) show the slot too, minus the expand entry.
   // The collapse preference itself stays one global value.
   function syncCollapseButton(collapsed) {
     const noSidebar = document.body.classList.contains('shell-no-sidebar');
     document.body.classList.toggle('shell-sidebar-hidden', collapsed && !noSidebar);
+    const task = document.getElementById('task-nav-btn');
+    if (task && isTaskSidebar()) {
+      task.setAttribute('aria-controls', 'conversation-list');
+      task.setAttribute('aria-expanded', String(!collapsed));
+    } else if (task) {
+      task.removeAttribute('aria-controls');
+      task.removeAttribute('aria-expanded');
+    }
   }
 
   // Hover flyout: while collapsed, hovering the active rail entry shows the
@@ -140,7 +152,8 @@
   function initPeek() {
     document.addEventListener('mouseover', (event) => {
       const body = document.body;
-      if (!body.classList.contains('sidebar-collapsed') || body.classList.contains('shell-no-sidebar')) return;
+      if (isTaskSidebar()) return;
+      if (!body.classList.contains('sidebar-collapsed') || body.matches('.shell-no-sidebar, .sidebar-compact')) return;
       const t = event.target;
       if (!t || typeof t.closest !== 'function') return;
       const overTrigger = !!t.closest('.app-rail-btn.is-active[data-rail-module]');
@@ -155,36 +168,65 @@
     document.documentElement.addEventListener('mouseleave', () => setPeek(false));
   }
 
-  function applyCollapsed(collapsed) {
-    setPeek(false);
+  function showCollapsed(collapsed) {
     document.body.classList.toggle('sidebar-collapsed', collapsed);
     syncCollapseButton(collapsed);
-    try { localStorage.setItem(COLLAPSE_KEY, collapsed ? '1' : '0'); } catch (_) {}
   }
 
-  window.syncSidebarShellState = () => {
-    syncCollapseButton(document.body.classList.contains('sidebar-collapsed'));
-  };
+  function syncSidebarShellState() {
+    const body = document.body;
+    const compact = compactTaskViewport.matches && body.dataset.shellModule === 'task';
+    const focusWasInSidebar = compact && document.activeElement?.closest('.sidebar');
+    body.classList.toggle('sidebar-compact', compact);
+    if (compact || isTaskSidebar()) setPeek(false);
+    showCollapsed(compact || preferredCollapsed);
+    if (focusWasInSidebar) focusVisibleExpand();
+  }
+
+  window.syncSidebarShellState = syncSidebarShellState;
 
   // Keyboard users keep their place: focus follows the toggle to the control
   // that undoes it.
   function focusVisibleExpand() {
+    if (isTaskSidebar()) {
+      document.getElementById('task-nav-btn')?.focus();
+      return;
+    }
     const expand = Array.from(document.querySelectorAll('.panel.active [data-shell-action="expand-sidebar"]'))
       .find((el) => el.getClientRects().length > 0);
     expand?.focus();
   }
 
+  // Personal tasks use the existing rail button and the same sidebar node.
+  // Compact opening is transient; it must not overwrite desktop preference.
+  window.setTaskSidebarOpen = (open) => {
+    if (!isTaskSidebar()) return;
+    const collapse = !open;
+    if (!document.body.classList.contains('sidebar-compact')) {
+      preferredCollapsed = collapse;
+      try { localStorage.setItem(COLLAPSE_KEY, collapse ? '1' : '0'); } catch (_) {}
+    }
+    setPeek(false);
+    showCollapsed(collapse);
+    if (collapse) focusVisibleExpand();
+  };
+
   function initCollapse() {
-    let collapsed = false;
-    try { collapsed = localStorage.getItem(COLLAPSE_KEY) === '1'; } catch (_) {}
-    applyCollapsed(collapsed);
+    try { preferredCollapsed = localStorage.getItem(COLLAPSE_KEY) === '1'; } catch (_) {}
+    syncSidebarShellState();
+    compactTaskViewport.addEventListener('change', syncSidebarShellState);
     document.addEventListener('click', (event) => {
       const control = event.target && typeof event.target.closest === 'function'
         ? event.target.closest('[data-shell-action="collapse-sidebar"], [data-shell-action="expand-sidebar"]')
         : null;
       if (!control) return;
       const collapse = control.dataset.shellAction === 'collapse-sidebar';
-      applyCollapsed(collapse);
+      if (!document.body.classList.contains('sidebar-compact')) {
+        preferredCollapsed = collapse;
+        try { localStorage.setItem(COLLAPSE_KEY, collapse ? '1' : '0'); } catch (_) {}
+      }
+      setPeek(false);
+      showCollapsed(collapse);
       if (collapse) focusVisibleExpand();
       else document.getElementById('sidebar-collapse-btn')?.focus();
     });
@@ -199,7 +241,8 @@
     const collapsed = document.body.classList.contains('sidebar-collapsed');
     const w = sidebar.getBoundingClientRect().width;
     if ((collapsed && w > 1) || (!collapsed && w < 100)) {
-      applyCollapsed(collapsed);
+      setPeek(false);
+      showCollapsed(collapsed);
     }
   });
 

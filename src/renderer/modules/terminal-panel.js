@@ -115,6 +115,7 @@ function _termSetOpen(open) {
   const panel = _termPanelEl();
   if (!panel) return;
   panel.hidden = !open;
+  window.personalBotNavigation?.terminalVisibility(open);
   const btn = _termToggleBtn();
   if (btn) {
     btn.classList.toggle('is-active', open);
@@ -210,6 +211,8 @@ function _termActivate(id) {
 }
 
 function _termFocusActive() {
+  // A deferred PTY fit must not steal focus from same-object view navigation.
+  if (window.personalBotNavigation?.preserveTerminalFocus()) return;
   const tab = _termActiveId && _termTabs.get(_termActiveId);
   if (tab && tab.term) {
     try { tab.term.focus(); } catch (_) { /* ignore */ }

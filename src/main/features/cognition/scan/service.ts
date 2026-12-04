@@ -15,6 +15,8 @@ import {
   writeCognitionScanState,
 } from './store';
 import { readCognitionAssetSnapshot, readCognitionConversationSnapshot } from './snapshot';
+import { readOntologyDocument } from '../ontology/service';
+import { validateOntologyPatch } from './patch-guard';
 import { advanceSkillForkedFromVersionForUser } from '../../skills';
 import { judgeCognitionAsset, extractKnowledgeFromConversation, selectSemanticCreateOrders, selectSemanticOrders } from './semantic';
 import type {
@@ -226,6 +228,20 @@ export async function runCognitionScan(
         continue;
       }
       if (proposal.status === 'pending_review') {
+        if (proposal.action === 'modify' && proposal.target.kind === 'ontology' && proposal.patch) {
+          const record = readOntologyDocument(userId).records[proposal.target.id];
+          if (record && validateOntologyPatch(record, proposal.patch).ok === false) {
+            const superseded: CognitionProposal = {
+              ...proposal,
+              status: 'superseded',
+              resolvedAt: new Date().toISOString(),
+            };
+            await writeCognitionScanProposal(userId, superseded);
+            known.set(proposal.id, superseded);
+            if (order.conclusion === 'no_change') order.reason = 'proposal_superseded';
+            continue;
+          }
+        }
         // A still-open proposal is durable work, not a reason to spend model again.
         if (order.conclusion === 'no_change') {
           order.conclusion = proposal.action;

@@ -70,6 +70,8 @@ export const DEFAULT_LOCAL_TOOL_RESULTS_MAX_BYTES = 1024 * 1024 * 1024;
 export interface WrapOpts {
   /** Estimated-token budget allowed inline for this tool. */
   maxInlineTokens: number;
+  /** Opt-in completion proof: never report success after lost spill bytes. */
+  persistence?: 'required' | 'verify-existing';
   /** Spill directory (local for CLI/local-agent; cloud-adjacent for resumable core-agent sessions).
    *  The decorator does not care about uid / sessionId; the caller assembles
    *  the path and passes it in. The directory is mkdir'd on demand, not
@@ -193,6 +195,7 @@ export function capToolResult(
         },
       });
     } catch (err) {
+      if (opts.persistence) throw err;
       log.warn('streamed tool result adoption failed; returning bounded preview', {
         tool: toolName,
         session_id: maskId(sid),
@@ -220,7 +223,7 @@ export function capToolResult(
 
   const sid = path.basename(opts.toolResultsDir);
   try {
-    const absPath = persistToolResult(opts.toolResultsDir, toolName, content);
+    const absPath = persistToolResult(opts.toolResultsDir, toolName, content, opts.persistence);
     log.info('tool result persisted', {
       tool: toolName,
       session_id: maskId(sid),
@@ -244,6 +247,7 @@ export function capToolResult(
       },
     });
   } catch (err) {
+    if (opts.persistence) throw err;
     log.warn('tool result persist failed; falling back to bounded preview', {
       tool: toolName,
       session_id: maskId(sid),
@@ -323,8 +327,9 @@ export function persistToolResult(
   toolResultsDir: string,
   toolName: string,
   content: string,
+  persistence?: WrapOpts['persistence'],
 ): string {
-  fs.mkdirSync(toolResultsDir, { recursive: true });
+  if (persistence !== 'verify-existing') fs.mkdirSync(toolResultsDir, { recursive: true });
   const safeTool = toolName.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48) || 'tool';
   const id = createHash('sha256')
     .update(toolName)
@@ -333,13 +338,19 @@ export function persistToolResult(
     .digest('hex')
     .slice(0, TOOL_RESULT_REF_HASH_HEX);
   const abs = path.join(toolResultsDir, `${safeTool}.${id}.txt`);
+  if (persistence && (fs.existsSync(abs) || persistence === 'verify-existing')) {
+    if (!fs.lstatSync(abs).isFile() || fs.lstatSync(abs).isSymbolicLink()
+      || fs.realpathSync(path.dirname(abs)) !== fs.realpathSync(toolResultsDir)
+      || !fs.readFileSync(abs).equals(Buffer.from(content, 'utf8'))) throw new Error('tool result spill bytes conflict');
+    return abs;
+  }
   if (fs.existsSync(abs)) return abs;
   const tmp = `${abs}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmp, abs);
   } catch (err) {
-    if (fs.existsSync(abs)) {
+    if (fs.existsSync(abs) && (!persistence || fs.readFileSync(abs).equals(Buffer.from(content, 'utf8')))) {
       try { fs.unlinkSync(tmp); } catch { /* another writer won */ }
       return abs;
     }

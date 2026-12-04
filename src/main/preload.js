@@ -334,7 +334,7 @@ function importLocalFiles(scope, files, opts) {
  * main snapshots it into the conversation's attachment pool so the model can
  * read files from it on demand.
  */
-function importDroppedAttachments(cid, files) {
+function importDroppedAttachments(cid, files, binding) {
   const list = Array.isArray(files) ? files : Array.from(files || []);
   const entries = [];
   for (const file of list.slice(0, 50)) {
@@ -347,6 +347,10 @@ function importDroppedAttachments(cid, files) {
     } catch (_) { /* synthetic/non-local File — nothing to import */ }
   }
   if (!entries.length) return Promise.resolve({ ok: false, error: 'no local paths' });
+  if (binding) return invoke('personal_bot.thread_draft_import', {
+    ...binding,
+    entries: entries.map(({ path, name }) => ({ sourcePath: path, name })),
+  });
   return invoke('conversations.attachments.importDropped', { cid, entries });
 }
 

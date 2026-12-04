@@ -166,6 +166,8 @@ export const userCreatorAgentBindingFile = (uid: string, presetId: string) =>
 // ── Cloud-synced per-user ────────────────────────────────────────────────
 /** 个人 Bot 的用户私有状态：确认过的规则引用（资产 ID + 确认版本 + 用途）。 */
 export const userPersonalBotCloudDir  = (uid: string) => path.join(userCloudRoot(uid), 'personal_bot');
+export const userPersonalBotShelfFile = (uid: string) => path.join(userPersonalBotCloudDir(uid), 'assistant-shelf.json');
+export const userPersonalBotShelfVisibilityFile = (uid: string) => path.join(userPersonalBotCloudDir(uid), 'assistant-shelf-visibility.json');
 export const userPersonalBotRulesFile = (uid: string, agentId: string) =>
   path.join(userPersonalBotCloudDir(uid), 'rules', `${agentId}.json`);
 
@@ -174,6 +176,20 @@ export const userPersonalBotDelegationsDir = (uid: string) =>
   path.join(userPersonalBotCloudDir(uid), 'delegations');
 export const userPersonalBotDelegationFile = (uid: string, parentTaskId: string) =>
   path.join(userPersonalBotDelegationsDir(uid), `${parentTaskId}.json`);
+
+/** DS-T03 route pin: account-scoped request -> original cid + canonical intent.
+ *  This is routing metadata, never execution authority or a second task ledger. */
+export const userPersonalBotThreadSubmissionsDir = (uid: string) =>
+  path.join(userPersonalBotCloudDir(uid), 'thread-submissions');
+export const userPersonalBotThreadSubmissionFile = (uid: string, requestId: string) =>
+  path.join(userPersonalBotThreadSubmissionsDir(uid), `${requestId}.json`);
+
+/** Assistant lifecycle gate/tombstone. Cloud-scoped so a deletion follows the
+ *  user across devices; the gate is keyed by the stable Agent id. */
+export const userAssistantLifecycleDir = (uid: string) =>
+  path.join(userPersonalBotCloudDir(uid), 'assistant_lifecycle');
+export const userAssistantLifecycleGateFile = (uid: string, agentId: string) =>
+  path.join(userAssistantLifecycleDir(uid), `${agentId}.json`);
 
 /** 个人 Bot 例程的派发记录：机器本地（换机不继承"这个触发点已经派过"）。 */
 export const userPersonalBotLocalDir = (uid: string) => path.join(userLocalRoot(uid), 'personal_bot');
@@ -300,6 +316,7 @@ export const cogseedRuntimeSessionFile      = (uid: string, sessionId: string) =
 export const cogseedRuntimeSessionToolResultsDir = (uid: string, sessionId: string) =>
   path.join(cogseedRuntimeSessionsDir(uid), `${sessionId}.tool-results`);
 export const cogseedRuntimeConversationsDir = (uid: string) => path.join(cogseedRuntimeRoot(uid), 'conversations');
+export const cogseedPublishedOutputsDir     = (uid: string) => path.join(cogseedRuntimeRoot(uid), 'published-outputs');
 export const cogseedRuntimeMemoryDir        = (uid: string) => path.join(cogseedRuntimeRoot(uid), 'memory');
 export const cogseedRuntimeContextsDir      = (uid: string) => path.join(cogseedRuntimeRoot(uid), 'contexts');
 export const cogseedRuntimeRunsDir          = (uid: string) => path.join(cogseedRuntimeRoot(uid), 'runs');

@@ -1,0 +1,18 @@
+{
+  "conversation_id": "f96ef604a284",
+  "title": "Synthetic root contract",
+  "kind": "normal",
+  "agent_id": "owner",
+  "skill_id": "",
+  "session_id": "gconv-f96ef604a284",
+  "created_at": "2026-12-02T01:37:29",
+  "updated_at": "2026-12-02T01:37:29",
+  "personal_bot_agent_id": "owner",
+  "title_manually_set": true,
+  "agent_ids": [
+    "owner"
+  ],
+  "commander_in_chat": true,
+  "participant_summary_updated_at": "2026-12-02T01:37:29",
+  "_cogseed_result_generation": "cogseed-generation-dbf4d668e8f6"
+}

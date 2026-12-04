@@ -26,6 +26,10 @@ export interface P3394ToolsOpts {
   turnId?: string;
 }
 
+function conversationScope(opts: P3394ToolsOpts): string {
+  return JSON.stringify(['sdk', opts.userId, opts.cid]);
+}
+
 function errResult(code: string, msg: string): ToolResult {
   return { content: `${code}: ${msg}`, isError: true };
 }
@@ -161,15 +165,21 @@ function createSendTool(opts: P3394ToolsOpts): AgentTool {
       const envelope = buildP3394OutboundEnvelope(resolved.agent_id, message, sourceKeyFor(opts.cid, opts.turnId, resolved.agent_id, message), {
         // 同一会话与同一对端的多轮协作保持同一个 P3394 session；
         // 提供 goal 时按 goal 隔离（同 goal 复用、异 goal 新会话）。
-        scopeKey: opts.cid,
+        scopeKey: conversationScope(opts),
         ...(parts.length ? { parts } : {}),
         ...(goal ? { goal } : {}),
         ...(ctx.workingDir ? { workingDir: ctx.workingDir } : {}),
       });
       // 出站会话绑定到当前对话：对端回复路由回本对话（不新建独立对话）。
       try {
-        getP3394BridgeHandle()?.bindSessionCid?.(envelope.session_id, opts.cid);
-      } catch { /* binding is best-effort */ }
+        const bridge = getP3394BridgeHandle();
+        if (!bridge?.bindSessionCid || bridge.ownerUserId && bridge.ownerUserId !== opts.userId)
+          return errResult('E_P3394_BINDING_UNAVAILABLE', 'Original conversation association is unavailable.');
+        bridge.assertCurrentAccount?.();
+        await bridge.bindSessionCid(envelope.session_id, opts.cid);
+        bridge.assertCurrentAccount?.();
+        if (ctx.signal?.aborted) return errResult('E_P3394_ABORTED', 'Request stopped before sending.');
+      } catch { return errResult('E_P3394_BINDING_UNAVAILABLE', 'Original conversation association could not be saved.'); }
       // 第三期「渠道即节点」：channel_bridge 节点是进程内虚拟节点（无网络
       // 端点），不走 HTTP dial，直接经 messaging 主动投递并回执。
       const peerRecord = getP3394BridgeHandle()?.registry.list()
@@ -231,7 +241,7 @@ function createSendTool(opts: P3394ToolsOpts): AgentTool {
         }
       }
       try {
-        const reply = await hub.sendAndWait(resolved.agent_id, envelope);
+        const reply = await hub.sendAndWait(resolved.agent_id, envelope, undefined, ctx.signal ? { signal: ctx.signal } : {});
         return { content: JSON.stringify({ status: 'ok', peer: resolved.agent_id, reply: reply.text.slice(0, 24_000) }) };
       } catch (err) {
         return errResult('E_P3394_SEND_FAILED', p3394ErrorGuidance(err));
@@ -265,7 +275,7 @@ function createSessionsTool(opts: P3394ToolsOpts): AgentTool {
       'the same peer reuses one session, different goals stay isolated.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     async execute(): Promise<ToolResult> {
-      const sessions = listSessions(opts.cid);
+      const sessions = listSessions(conversationScope(opts));
       return { content: JSON.stringify({ status: 'ok', sessions }) };
     },
   };

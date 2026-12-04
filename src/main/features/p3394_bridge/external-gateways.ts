@@ -19,7 +19,7 @@ import { createLogger } from '../../logger';
 import { p3394StateFile, variantRoot } from './runtime-paths';
 import { DEFAULT_USER_WORKSPACE } from '../../paths';
 import { P3394PeerRegistry } from './registry';
-import { getP3394BridgeInfo } from './app-wiring';
+import { getP3394BridgeInfo, getP3394BridgeHandle, capturePublishedManagedBackgroundBootstrap } from './app-wiring';
 import { detectOne } from '../local_agents/registry';
 import { killProcessTree } from '../local_agents/backends/base';
 // GUI-launched apps inherit a minimal PATH; the managed gateway's children
@@ -34,7 +34,7 @@ const log = createLogger('p3394-bridge:external-gateways');
 // 主动停止（stopExternalGateway / stopAllExternalGateways / 应用退出）会
 // 解除守护：exit 时若已 detach 则不再自动恢复。
 const watched = new Map<string, ChildProcess>();
-const watchedStartInput = new Map<string, { binPath?: string; alias?: string; bridgeInfo?: { endpoint: string; token: string } | null; workspaceRoot?: string }>();
+const watchedStartInput = new Map<string, { binPath?: string; alias?: string; bridgeInfo?: { endpoint: string; token: string } | null; workspaceRoot?: string;captureBackgroundBootstrap?:(peer:string)=>Promise<import('./app-wiring').ManagedBackgroundBootstrap> }>();
 const restartCounts = new Map<string, number>();
 const WATCHDOG_RESTART_DELAY_MS = Number(process.env.COGSEED_P3394_WATCHDOG_DELAY_MS || 5_000);
 const WATCHDOG_MAX_CONSECUTIVE_FAILURES = 3;
@@ -60,7 +60,7 @@ export function detachWatch(cli: string): void {
   }
 }
 
-function scheduleRestart(cli: string, input: { binPath?: string; alias?: string; bridgeInfo?: { endpoint: string; token: string } | null; workspaceRoot?: string }): void {
+function scheduleRestart(cli: string, input: { binPath?: string; alias?: string; bridgeInfo?: { endpoint: string; token: string } | null; workspaceRoot?: string;captureBackgroundBootstrap?:(peer:string)=>Promise<import('./app-wiring').ManagedBackgroundBootstrap> }): void {
   const failures = restartCounts.get(cli) ?? 0;
   if (failures >= WATCHDOG_MAX_CONSECUTIVE_FAILURES) {
     log.warn('P3394 external gateway auto-restart giving up', { cli, attempts: failures });
@@ -83,6 +83,7 @@ function scheduleRestart(cli: string, input: { binPath?: string; alias?: string;
       ...(input.alias ? { alias: input.alias } : {}),
       ...(input.bridgeInfo !== undefined ? { bridgeInfo: input.bridgeInfo } : {}),
       ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),
+      ...(input.captureBackgroundBootstrap?{captureBackgroundBootstrap:input.captureBackgroundBootstrap}:{}),
     }).then((result) => {
       if (result.ok) {
         restartCounts.delete(cli);
@@ -96,9 +97,9 @@ function scheduleRestart(cli: string, input: { binPath?: string; alias?: string;
   if (typeof timer.unref === 'function') timer.unref();
 }
 
-function watchGateway(cli: string, child: ChildProcess, input: { binPath?: string; alias?: string; bridgeInfo?: { endpoint: string; token: string } | null; workspaceRoot?: string }): void {
+function watchGateway(cli: string, child: ChildProcess, input: { binPath?: string; alias?: string; bridgeInfo?: { endpoint: string; token: string } | null; workspaceRoot?: string;captureBackgroundBootstrap?:(peer:string)=>Promise<import('./app-wiring').ManagedBackgroundBootstrap> }): void {
   watched.set(cli, child);
-  watchedStartInput.set(cli, { binPath: input.binPath, alias: input.alias, bridgeInfo: input.bridgeInfo, workspaceRoot: input.workspaceRoot });
+  watchedStartInput.set(cli, { binPath: input.binPath, alias: input.alias, bridgeInfo: input.bridgeInfo, workspaceRoot: input.workspaceRoot,captureBackgroundBootstrap:input.captureBackgroundBootstrap });
   child.once('exit', (code) => {
     // 已被主动停止 / 被新实例替换 → 不自动恢复。
     if (watched.get(cli) !== child) return;
@@ -310,6 +311,7 @@ export function startExternalGateway(input: {
   workspaceRoot?: string;
   /** Test seam: bridge endpoint/token override (defaults to the live bridge). */
   bridgeInfo?: { endpoint: string; token: string } | null;
+  captureBackgroundBootstrap?: (peer:string)=>Promise<import('./app-wiring').ManagedBackgroundBootstrap>;
 }): Promise<P3394ExternalGatewayResult<P3394ExternalGatewayState>> {
   const cli = String(input.cli || '').trim();
   const inflight = startingGateways.get(cli);
@@ -326,12 +328,15 @@ async function doStartExternalGateway(input: {
   workspaceRoot?: string;
   /** Test seam: bridge endpoint/token override (defaults to the live bridge). */
   bridgeInfo?: { endpoint: string; token: string } | null;
+  captureBackgroundBootstrap?: (peer:string)=>Promise<import('./app-wiring').ManagedBackgroundBootstrap>;
 }): Promise<P3394ExternalGatewayResult<P3394ExternalGatewayState>> {
   const cli = String(input.cli || '').trim();
   const mapping = CLI_TO_PRESET[cli];
   if (!mapping) return { ok: false, error: 'p3394_unsupported_cli: ' + cli };
   const bridgeInfo = input.bridgeInfo === undefined ? getP3394BridgeInfo() : input.bridgeInfo;
   if (!bridgeInfo) return { ok: false, error: 'p3394_bridge_unavailable' };
+  const publishedOwner=getP3394BridgeHandle()?.ownerUserId;
+  const captureBackgroundBootstrap=input.captureBackgroundBootstrap??(publishedOwner?capturePublishedManagedBackgroundBootstrap(publishedOwner,bridgeInfo):undefined);
 
   // Reuse a live gateway of the same CLI type only when its workspace root
   // matches. A long-lived gateway carries its allowlist from spawn time, so a
@@ -445,6 +450,9 @@ async function doStartExternalGateway(input: {
     } : {}),
     COGSEED_ENDPOINT: bridgeInfo.endpoint,
     COGSEED_TOKEN: bridgeInfo.token,
+    // Managed recovery is opt-in per exact LOCAL original tuple. Never inherit
+    // an ambient allowlist or replay another account's variant-wide rows.
+    P3394_GATEWAY_MANAGED_BACKGROUND: '[]',
     P3394_AGENT: mapping.preset,
     P3394_AGENT_ID: mapping.id,
     P3394_AGENT_ALIAS: alias,
@@ -478,6 +486,11 @@ async function doStartExternalGateway(input: {
     // ELECTRON_RUN_AS_NODE，传 scriptPath 会按「用户 CLI」剥离——子进程以 GUI
     // 形态启动，每个托管网关在 Dock 多一个默认 Electron 图标。
     const childEnv = buildCliSpawnEnv(process.execPath, env);
+    const bootstrap = captureBackgroundBootstrap ? await captureBackgroundBootstrap(mapping.id) : null;
+    if (bootstrap) {
+      childEnv.P3394_GATEWAY_MANAGED_BACKGROUND = JSON.stringify(bootstrap.associations);
+      bootstrap.isCurrent(); // synchronous account/owner fence immediately before spawn
+    }
     child = spawn(process.execPath, [scriptPath], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     let errLog = '';
     let outLog = '';
@@ -526,7 +539,7 @@ async function doStartExternalGateway(input: {
     writeStateFile(state);
     log.info('P3394 external gateway started', { cli, agent_id: mapping.id, port, pid: child.pid });
     // Auto-restart must inherit the resolved absolute path, not re-derive it.
-    watchGateway(cli, child, { binPath: cliPath, alias, bridgeInfo: input.bridgeInfo, ...(desiredWorkspaceRoot ? { workspaceRoot: desiredWorkspaceRoot } : {}) });
+    watchGateway(cli, child, { binPath: cliPath, alias, bridgeInfo: input.bridgeInfo,captureBackgroundBootstrap, ...(desiredWorkspaceRoot ? { workspaceRoot: desiredWorkspaceRoot } : {}) });
     return { ok: true, value: { ...record, running: true } };
   } catch (error) {
     if (child && child.exitCode === null) await killProcessTree(child, 'SIGTERM');
@@ -738,7 +751,7 @@ export async function stopAllExternalGateways(): Promise<void> {
  * gateway), so a concurrent boot is safe.
  */
 export async function respawnManagedGateways(
-  opts: { bridgeInfo?: { endpoint: string; token: string } | null } = {},
+  opts: { bridgeInfo?: { endpoint: string; token: string } | null; captureBackgroundBootstrap?: (peer:string)=>Promise<import('./app-wiring').ManagedBackgroundBootstrap> } = {},
 ): Promise<{ restarted: string[]; failed: Array<{ cli: string; error: string }> }> {
   const state = readStateFile();
   const out: { restarted: string[]; failed: Array<{ cli: string; error: string }> } = { restarted: [], failed: [] };
@@ -769,6 +782,7 @@ export async function respawnManagedGateways(
       ...(record.workspace_root ? { workspaceRoot: record.workspace_root } : {}),
       // Test seam: defaults to the live bridge.
       ...(opts.bridgeInfo !== undefined ? { bridgeInfo: opts.bridgeInfo } : {}),
+      ...(opts.captureBackgroundBootstrap ? { captureBackgroundBootstrap:opts.captureBackgroundBootstrap } : {}),
     });
     if (started.ok) out.restarted.push(record.cli);
     else out.failed.push({ cli: record.cli, error: started.error });

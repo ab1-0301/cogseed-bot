@@ -1022,12 +1022,15 @@ export async function precipitatePublishedOutputs(
   uid: string,
   conversationId: string | undefined,
   absPaths: readonly string[],
+  sourceVersions?: ReadonlyMap<string, string>,
 ): Promise<PublishedPrecipitationResult[]> {
   const results: PublishedPrecipitationResult[] = [];
   for (const absPath of absPaths) {
     const basename = path.basename(absPath);
     const { meetingKey, kind } = deriveArtifactIdentity(absPath);
     const event = publishedPathToStageEvent(uid, conversationId, absPath);
+    const sourceVersion = sourceVersions?.get(absPath);
+    if (event && sourceVersion) event.sourceAbsPath = sourceVersion;
     if (!event) {
       results.push({ absPath, basename, artifactKind: kind, meetingKey, notIndexable: true, added: [], skipped: [], failed: [] });
       continue;

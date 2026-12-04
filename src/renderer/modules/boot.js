@@ -446,6 +446,7 @@ function _restoreLastView() {
 }
 
 async function initUser() {
+  if (typeof _resetSlowSwitchLifecycle === 'function') _resetSlowSwitchLifecycle();
   try {
     const res = await apiFetch('/api/user/init');
     const data = await res.json();
@@ -498,7 +499,10 @@ function setView(view, cid, opts = {}) {
   currentView = view;
   // 视图变化广播（任何视图）：页面级跨方消息卡据此重算哪些消息已在当前会话里。
   try {
-    window.dispatchEvent(new CustomEvent('cogseed:view-changed', { detail: { view, cid } }));
+    window.dispatchEvent(new CustomEvent('cogseed:view-changed', { detail: {
+      view, cid, preserveTaskContext: opts.preserveTaskContext === true,
+      personalBotThread: opts.personalBotThread === true,
+    } }));
   } catch (_) { /* 无 DOM 环境忽略 */ }
   if (view !== 'agents' && typeof closeExpenseWorkbench === 'function') {
     closeExpenseWorkbench();
@@ -526,6 +530,7 @@ function setView(view, cid, opts = {}) {
   if (typeof window.catalogResetJustInstalled === 'function') window.catalogResetJustInstalled();
   document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
   const panelId = view === 'new-chat' ? 'panel-new-chat'
+                : view === 'personal-bots' ? 'panel-personal-bots'
                 : view === 'auto' ? 'panel-auto'
                 : view === 'run-center' ? 'panel-run-center'
                 : view === 'agents' || view === 'contexts' ? 'panel-connections'
@@ -627,6 +632,10 @@ function setView(view, cid, opts = {}) {
     }
     _updateConvSendUI(cid);
     setTimeout(() => document.getElementById('chat-input')?.focus(), 50);
+  } else if (view === 'personal-bots') {
+    currentCid = null;
+    renderMessageQueue(null);
+    void window.loadPersonalBotDirectory?.();
   } else if (view === 'new-chat') {
     // Leaving conversation view: hide any queue panel remnants.
     renderMessageQueue(null);
@@ -634,14 +643,20 @@ function setView(view, cid, opts = {}) {
     // Reset the new-chat ephemeral recipient back to commander every time
     // the landing page is entered — the user explicitly asked for a clean
     // slate here, so prior in-session picks don't leak forward.
-    if (typeof onEnterNewChatView === 'function') onEnterNewChatView();
+    if (typeof onEnterNewChatView === 'function') onEnterNewChatView({ preserveTaskContext: opts.preserveTaskContext === true });
     // Draft attachment chips (commander tab's local `main_chat/` pool): re-paint
     // from the in-memory Map immediately, and re-sync with disk in case a prior
     // session left files on disk without a dataUrl.
     if (typeof _chatAttachRenderChips === 'function') _chatAttachRenderChips(DRAFT_CID);
-    if (typeof _chatAttachRefreshFromServer === 'function') _chatAttachRefreshFromServer(DRAFT_CID);
+    const thread = window.personalBotThread?.capture();
+    if (!thread && typeof _chatAttachRefreshFromServer === 'function') _chatAttachRefreshFromServer(DRAFT_CID);
     if (typeof _renderQuotePreview === 'function') _renderQuotePreview(DRAFT_CID);
-    setTimeout(() => document.getElementById('new-chat-input')?.focus(), 50);
+    setTimeout(() => {
+      if (currentView === 'new-chat' && (thread ? thread.isCurrent() : !window.personalBotThread?.active())) {
+        const input = document.getElementById('new-chat-input');
+        if (typeof focusChatRichComposer !== 'function' || !focusChatRichComposer(input)) input?.focus();
+      }
+    }, 50);
   } else if (view === 'skills') {
     currentCid = null;
     _deferSidebarNavWork('skills-tab-refresh', () => {

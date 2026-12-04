@@ -47,6 +47,7 @@ import type { ExecutionKind, ExecutionLifecycleSink } from '../execution-records
 import type { PreparedExecutionContext } from '../p3394/execution-context.js';
 import { isPathAllowed } from '../../util/path-sandbox.js';
 import { assertAgentChatDispatchable } from '../agent-dispatch-policy.js';
+import { captureSessionAccountGuard } from '../../model/core-agent/session-store.js';
 
 const log = createLogger('local-agents:runner');
 export {
@@ -625,6 +626,8 @@ export interface RunCliAgentOpts {
    *  context out of its own memory. The backend ignores the field
    *  when it doesn't support resume. */
   resumeSessionId?: string;
+  /** Host-only source fence; propagated to the original backend transport. */
+  beforeDispatch?: () => void;
   prompt: string;
   cwd: string;
   signal: AbortSignal;
@@ -672,6 +675,14 @@ export interface RunCliAgentResult {
   };
 }
 
+const PERSONAL_WORKSPACE_UNSUPPORTED = 'E_LOCAL_AGENT_PERSONAL_SCOPE_UNSUPPORTED: local CLI cannot enforce the original personal workspace';
+
+function isScopedPersonalConversation(conversation: {
+  personal_bot_agent_id?: string; space_id?: string; project_id?: string;
+} | null | undefined): boolean {
+  return Boolean(conversation?.personal_bot_agent_id && (conversation.space_id || conversation.project_id));
+}
+
 /** Backend terminal statuses map onto the background-run vocabulary one to one;
  *  an unknown status must not masquerade as success. */
 function backgroundStatusFor(status: RunCliAgentResult['status']): BackgroundRunStatus {
@@ -699,6 +710,34 @@ export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
   if (!opts.skipDispatchCheck) {
     await assertAgentChatDispatchable(opts.uid, opts.agentId);
   }
+  const block = (error: string): RunCliAgentResult => {
+    opts.onEvent({ type: 'done', status: 'failed', error, blocked: true });
+    return { runId: '', status: 'failed', error };
+  };
+  let guardSource: (() => void) | undefined;
+  if (toolPolicy === 'default' && opts.cid) {
+    try {
+      const account = captureSessionAccountGuard(opts.uid);
+      const { getConversationSourceSnapshot, captureConversationSourceScopeGuard } = await import('../chats');
+      const source = await getConversationSourceSnapshot(opts.uid, opts.cid);
+      account();
+      // A cwd or a read-only flag cannot bound the CLI's actual reads. The
+      // existing supported zero-tool analysis path has no filesystem surface.
+      if (isScopedPersonalConversation(source?.conversation)) return block(PERSONAL_WORKSPACE_UNSUPPORTED);
+      if (source) {
+        const current = captureConversationSourceScopeGuard(opts.uid, source.conversation);
+        guardSource = () => { account(); current(); };
+        guardSource();
+      }
+    } catch {
+      return block('E_LOCAL_AGENT_CONVERSATION_SCOPE_UNAVAILABLE: original conversation authority is unavailable');
+    }
+  }
+  const beforeDispatch = guardSource || opts.beforeDispatch ? () => {
+    guardSource?.();
+    opts.beforeDispatch?.();
+  } : undefined;
+
   if (opts.preparedContext) {
     const roots = opts.preparedContext.permissionMode === 'read-only' ? opts.preparedContext.readOnlyRoots : [...opts.preparedContext.writableRoots, ...opts.preparedContext.readOnlyRoots];
     if (opts.prompt !== opts.preparedContext.prompt || !isPathAllowed(opts.cwd, roots)) {
@@ -985,6 +1024,9 @@ export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
     // 精度降低），不再整单硬拒——否则恢复旧任务、续跑已删会话的运行全部失败。
     const { getConversation } = await import('../chats');
     const conversation = opts.cid ? await getConversation(opts.uid, opts.cid) : undefined;
+    if (toolPolicy === 'default' && isScopedPersonalConversation(conversation)) {
+      throw new Error(PERSONAL_WORKSPACE_UNSUPPORTED);
+    }
     if (opts.cid && !conversation) {
       log.warn('local agent host conversation missing — ontology preflight runs unscoped', runLogContext);
     }
@@ -1011,7 +1053,9 @@ export async function run(opts: RunCliAgentOpts): Promise<RunCliAgentResult> {
         + '(no sandbox or tool-surface scoping); run this task with a CLI that supports it or switch the session out of read-only',
       );
     }
+    beforeDispatch?.();
     const backendRun = backend.run({
+      ...(beforeDispatch ? { beforeDispatch } : {}),
       binPath: entry.path,
       prompt: opts.prompt,
       cwd: opts.cwd,

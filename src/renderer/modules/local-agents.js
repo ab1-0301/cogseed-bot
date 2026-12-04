@@ -228,6 +228,7 @@ let _extCliOnChange = null;
 let _extCliCards = [];
 
 function _extCliStatusText(card) {
+  if (card.boundNames.length) return t('agent_modal.ext_card_connected');
   if (!card.available) return t('agent_modal.ext_card_missing');
   const bits = [];
   if (card.version) bits.push(`v${String(card.version).replace(/^v/i, '')}`);
@@ -235,6 +236,10 @@ function _extCliStatusText(card) {
   else if (card.boundNames.length) bits.push(t('agent_modal.ext_card_bound', { n: card.boundNames.length }));
   else bits.push(t('agent_modal.ext_card_installed'));
   return bits.join(' · ');
+}
+
+function _externalCliCanSelect(card) {
+  return card.available && !card.boundNames.length;
 }
 
 function _resetExternalPickHint() {
@@ -247,19 +252,23 @@ function _resetExternalPickHint() {
 
 function _renderExternalCliCards(mount) {
   if (!mount) return;
-  // 统一的字母图标（品牌绿底；未检测到的灰底），不用按名字随机配色。
-  const avatar = (card) => `<span class="agent-ext-card__letter">${escapeHtml(Array.from(card.name).slice(0, 2).join(''))}</span>`;
+  // Same official product identity as registered agents; initials are fallback only.
+  const avatar = (card) => renderAvatarHtml(externalAvatarIcon(card.type), '', {
+    size: 36, seed: card.type, letter: card.name,
+  });
   // ARIA radio 组使用 roving tabindex：已选项是唯一 Tab 落点；还没选时用第一个可用项。
-  const focusableType = (_extCliCards.find((card) => card.available && card.type === _extCliValue)
-    || _extCliCards.find((card) => card.available) || {}).type || '';
+  const focusableType = (_extCliCards.find((card) => _externalCliCanSelect(card) && card.type === _extCliValue)
+    || _extCliCards.find(_externalCliCanSelect) || {}).type || '';
   mount.innerHTML = _extCliCards.map((card) => {
-    const selected = card.available && card.type === _extCliValue;
-    const unavailableReason = card.available ? '' : getLocalCliUnavailableHint(card.entry);
+    const selectable = _externalCliCanSelect(card);
+    const selected = selectable && card.type === _extCliValue;
+    const unavailableReason = card.boundNames.length ? t('agents.cli_taken')
+      : card.available ? '' : getLocalCliUnavailableHint(card.entry);
     const titleText = unavailableReason || (card.boundNames.length ? card.boundNames.join(' / ') : '');
     const title = titleText ? ` title="${escapeHtml(titleText)}"` : '';
     const ariaLabel = [card.name, _extCliStatusText(card), unavailableReason].filter(Boolean).join('. ');
-    return `<div class="agent-ext-card${selected ? ' is-selected' : ''}${card.available ? '' : ' is-unavailable'}" role="radio"
-        aria-label="${escapeHtml(ariaLabel)}" aria-checked="${selected ? 'true' : 'false'}"${card.available ? '' : ' aria-disabled="true"'} tabindex="${card.available && card.type === focusableType ? '0' : '-1'}" data-ext-cli="${escapeHtml(card.type)}"${title}>
+    return `<div class="agent-ext-card${selected ? ' is-selected' : ''}${selectable ? '' : ' is-unavailable'}" role="radio"
+        aria-label="${escapeHtml(ariaLabel)}" aria-checked="${selected ? 'true' : 'false'}"${selectable ? '' : ' aria-disabled="true"'} tabindex="${selectable && card.type === focusableType ? '0' : '-1'}" data-ext-cli="${escapeHtml(card.type)}"${title}>
         <span class="agent-ext-card__avatar">${avatar(card)}</span>
         <span class="agent-ext-card__text"><strong>${escapeHtml(card.name)}</strong><span>${escapeHtml(_extCliStatusText(card))}</span></span>
         <span class="agent-ext-card__check" aria-hidden="true">${selected && typeof uiIconHtml === 'function' ? uiIconHtml('check', 'ui-icon') : ''}</span>
@@ -281,6 +290,14 @@ function _renderExternalCliCards(mount) {
     const card = _extCliCards.find((c) => c.type === el.dataset.extCli);
     const hint = document.getElementById('agent-ext-missing-hint');
     if (!card) return;
+    if (card.boundNames.length) {
+      if (hint) {
+        hint.textContent = t('agents.cli_taken');
+        hint.title = hint.textContent;
+        hint.classList.add('is-warning');
+      }
+      return;
+    }
     if (!card.available) {
       // 不静默：告诉用户为什么不能选、该怎么处理（WorkBuddy 无需注册 PATH，见 getLocalCliUnavailableHint）。
       // 原因写进标题行的提示里，不新增一行，弹窗高度不变。
@@ -303,7 +320,7 @@ function _renderExternalCliCards(mount) {
       return;
     }
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
-    const available = _extCliCards.filter((card) => card.available);
+    const available = _extCliCards.filter(_externalCliCanSelect);
     if (!available.length) return;
     e.preventDefault();
     const currentIndex = Math.max(0, available.findIndex((card) => card.type === current.dataset.extCli));
@@ -345,7 +362,7 @@ async function mountExternalCliSelect(onChange) {
     .filter(Boolean)
     .map((entry) => {
       const gw = gateways.find((g) => g && g.cli === entry.type);
-      // 同 CLI 允许多个外接 agent；已绑定只标注不禁用（名字放在 title 里，方便识别）。
+      // One CLI can be connected once; current bindings remain visible, read-only.
       const boundNames = (bound && Array.isArray(bound[entry.type])) ? bound[entry.type] : [];
       return {
         type: entry.type,
@@ -370,6 +387,8 @@ async function mountExternalCliSelect(onChange) {
 function getExternalCliValue() {
   const v = _extCliValue;
   if (!v || v === EXT_CLI_NONE) return null;
+  const card = _extCliCards.find(row => row.type === v);
+  if (!card || !_externalCliCanSelect(card)) return null;
   return v;
 }
 

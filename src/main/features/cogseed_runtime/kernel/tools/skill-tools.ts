@@ -26,6 +26,7 @@ import { observeProcess, type ProcessSettlement } from '../../../../util/process
 import { randomUUID } from 'node:crypto';
 import { beginExecutionCleanup } from '../execution-isolation';
 import { formatProcessOutput } from '../../../../util/process-output';
+import { createReadInputProof } from '../../../../util/read-input-proof';
 
 function formatError(code: string, message: string): RuntimeToolResult {
   return { content: `[${code}] ${message}`, isError: true };
@@ -51,6 +52,7 @@ async function runProcess(
   wrapped: { file: string; args: string[] } | null,
   signal: AbortSignal | null | undefined,
   ctx: RuntimeToolCallContext,
+  beforeSpawn: () => Promise<RuntimeToolResult | (() => void) | undefined>,
 ): Promise<ProcessSettlement> {
   const id = randomUUID();
   const lease = beginExecutionCleanup(ctx.userId, {
@@ -64,6 +66,12 @@ async function runProcess(
   }
   let child: ReturnType<typeof spawn>;
   try {
+    // The cleanup lease may await durable I/O. Re-derive original host scope
+    // after it is ready, immediately before the one physical spawn path.
+    const denied = await beforeSpawn();
+    if (denied && typeof denied !== 'function') throw Object.assign(new Error(denied.content), { code: 'E_RUNTIME_SKILL_SOURCE_UNAVAILABLE' });
+    if (typeof denied === 'function') denied();
+    if (signal?.aborted) throw Object.assign(new Error('action cancelled before spawn'), { code: 'E_RUNTIME_ABORTED' });
     child = spawn(wrapped?.file ?? process.execPath, wrapped?.args ?? args, {
       cwd,
       env,
@@ -256,9 +264,6 @@ export async function runRuntimeSkillTool(
         if (!pin && isContentDisabled(ctx.userId, skillId)) {
           return formatError('E_RUNTIME_SKILL_DISABLED', `Hub skill "${skillId}" is disabled for new use`);
         }
-        const denied = ctx.beforeAction ? await ctx.beforeAction('run_skill', input as Record<string, unknown>, opts.signal)
-          : formatError('E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE', 'current host conditions unavailable');
-        if (denied) return denied;
         if (opts.signal?.aborted) return formatError('E_RUNTIME_ABORTED', 'action cancelled');
         const skillArgs = [runSkillPath, skillId, script, '--', ...args];
         const sandboxed = skillSandboxAvailable()
@@ -270,7 +275,26 @@ export async function runRuntimeSkillTool(
             allowAllWrites: ctx.toolPolicy.fileWrite === 'all',
           })
           : null;
-        const result = await runProcess(skillArgs, cwd, env, undefined, sandboxed, opts.signal, ctx);
+        const result = await runProcess(skillArgs, cwd, env, undefined, sandboxed, opts.signal, ctx,
+          async () => {
+            const denied = ctx.beforeAction ? await ctx.beforeAction('run_skill', input as Record<string, unknown>, opts.signal)
+              : formatError('E_ONTOLOGY_OPERATION_PRECONDITION_UNAVAILABLE', 'current host conditions unavailable');
+            if (denied) return denied;
+            if (pin && !isHubManagedContent(ctx.userId, skillId)) {
+              // Approval and cleanup I/O may have waited since the first tree
+              // check. Observe the actual frozen tree before rereading it and
+              // retain its input proof across the final async capture.
+              const proof = createReadInputProof();
+              const tree = await captureSkillTree(pinnedSkillDir || path.join(userSkillsDir(ctx.userId), skillId), proof);
+              if (tree.manifestHash !== pin.manifestHash)
+                return formatError('E_RUNTIME_SKILL_VERSION_CHANGED', 'skill snapshot changed before execution');
+              proof.assertCurrent();
+              return () => proof.assertCurrent();
+            } else if (pin && resolveHubPinnedTree(ctx.userId, skillId, pin.version, pin.manifestHash) !== pinnedSkillDir) {
+              return formatError('E_RUNTIME_SKILL_VERSION_UNAVAILABLE', 'skill exact version unavailable before execution');
+            }
+            return undefined;
+          });
         // ── `hub_content_used` 的采集边界（specs/010 FR-061～FR-066）──────────
         // 这里是**真实使用尝试**真正产生结果的地方：脚本已经跑过了。
         // **不是** UI 点击、不是查看详情、不是安装动作——那些都不产生事件。

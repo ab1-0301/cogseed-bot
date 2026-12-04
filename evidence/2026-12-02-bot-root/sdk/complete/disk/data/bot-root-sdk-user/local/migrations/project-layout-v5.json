@@ -1,0 +1,13 @@
+{
+  "version": 5,
+  "migrated_at": "2026-12-01T17:37:27.835Z",
+  "stats": {
+    "projects_migrated": 0,
+    "conversations_moved": 0,
+    "sessions_moved": 0,
+    "attachments_moved": 0,
+    "artifacts_moved": 0,
+    "warnings": []
+  },
+  "failed_project_ids": []
+}

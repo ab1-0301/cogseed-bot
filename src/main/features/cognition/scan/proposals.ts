@@ -11,6 +11,7 @@ import {
 } from '../../skill_evolution/service';
 import type { SkillEvalRunModel } from '../../skill_evolution/eval-runner';
 import { readOntologyDocument } from '../ontology/service';
+import { normalizeOntologyPatch, validateOntologyPatch } from './patch-guard';
 import { cognitionScanProposalPath } from './paths';
 import { listCognitionScanProposals, readCognitionScanProposal, writeCognitionScanProposal } from './store';
 import type { CognitionProposal } from './types';
@@ -347,6 +348,12 @@ export async function resolveCognitionScanProposal(
       if (!keys.length || keys.some((key) => !allowed.has(key))) {
         throw proposalError('unsupported_patch', 'patch fields are not allowed for this asset');
       }
+      const patch = normalizeOntologyPatch(proposal.patch);
+      const merged = validateOntologyPatch(record, patch);
+      if (merged.ok === false) {
+        const detail = merged.issues.map((issue) => (issue.path ? `${issue.path}: ${issue.message}` : issue.message)).join('; ');
+        throw proposalError('invalid_patch', `proposal patch does not fit the target record${detail ? ` (${detail})` : ''}`);
+      }
       const commandId = `scan-${proposal.id}`;
       const receipt = await commitOntologyCommand(userId, {
         commandId,
@@ -355,13 +362,14 @@ export async function resolveCognitionScanProposal(
           intent: 'update',
           recordId: proposal.target.id,
           expectedVersion: record.version,
-          patch: proposal.patch,
+          patch,
           sourceLabel: `Cognition scan approval ${proposal.id}`,
         }],
       });
       const ontologyRevision = receipt.receipt?.revision ?? readOntologyDocument(userId).revision;
       const applied: CognitionProposal = {
         ...proposal,
+        patch,
         status: 'applied',
         resolvedAt: at,
         resolution: { decision, actor: options.actor || 'user', at, commandId, ontologyRevision },

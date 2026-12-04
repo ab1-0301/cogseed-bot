@@ -200,6 +200,28 @@ vi.mock('../../../../src/main/model/client', () => ({
       yield { type: 'done' };
       return;
     }
+    // Ordinary terminal producer fixture: only transport is inert; all routing,
+    // turn preparation and transcript writes remain the real bus owner paths.
+    if (String(_opts?.message || '').includes('SOURCE_SCOPE_HOST_TURN_TEST')) {
+      yield { type: 'progress', text: 'source scope fixture entered model transport' };
+      if (String(_opts.message).includes('SOURCE_SCOPE_WAIT_FOR_MOVE')) {
+        await new Promise<void>((resolve) => { streamGate.releaseActiveTurn = resolve; });
+      }
+      yield { type: 'final', text: 'Scope producer fixture result. source_scope={"version":1,"assistant_id":"model-spoof","workspace_id":"model-space"}' };
+      yield { type: 'done' };
+      return;
+    }
+    if (String(_opts?.message || '').includes('PERSONAL_ROOT_SCOPE_PRODUCER_TEST')) {
+      const tool = (Array.isArray(_opts?.extraTools) ? _opts.extraTools : [])
+        .find((candidate: any) => candidate.name === 'kstar_task');
+      if (!tool) throw new Error('missing real personal-root kstar_task producer tool');
+      const result = await tool.execute({ action: 'open', goal: 'Track the synthetic scope producer task.' },
+        { signal: new AbortController().signal });
+      streamProbe.dispatchResults.push(String(result?.content || ''));
+      yield { type: 'final', text: 'Synthetic tracked task remains open for scope inspection.' };
+      yield { type: 'done' };
+      return;
+    }
     if (String(_opts?.message || '').includes('ACTIVE_TURN_TEST')) {
       yield { type: 'progress', text: 'active turn started' };
       await new Promise<void>((resolve) => { streamGate.releaseActiveTurn = resolve; });
@@ -3224,5 +3246,246 @@ describe('group_chat bus › processItemsAreRoutingOnly (abort promotion guard)'
     expect(bus.processItemsAreRoutingOnly([toolEvent('read_file')])).toBe(false);
     expect(bus.processItemsAreRoutingOnly([{ type: 'progress', text: 'x' }])).toBe(false);
     expect(bus.processItemsAreRoutingOnly([])).toBe(false);
+  });
+});
+
+describe('group_chat bus › assistant lifecycle final queue admission', () => {
+  it('refuses the final agent queue insertion while the agent lifecycle gate is pending', async () => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const store = await import('../../../../src/main/features/assistant_lifecycle/store');
+    const cid = 'cid-lifecycle-queue-gate';
+    cidsToDrop.add(cid);
+    try {
+      await state.ensureAgentMember(TEST_UID, cid, AGENT_ID, AGENT_NAME);
+      await store.writeAssistantLifecycleGate(TEST_UID, {
+        schemaVersion: 1, ownerId: TEST_UID, agentId: AGENT_ID, state: 'deletion_pending',
+        revision: 'd'.repeat(64), operationId: 'op-queue-gate', updatedAt: new Date().toISOString(),
+      });
+      await expect(bus.enqueue({
+        uid: TEST_UID, cid, fromActorId: 'user', forceTo: [AGENT_ID],
+        text: 'must not enter the agent queue while lifecycle pending',
+      })).rejects.toMatchObject({ code: 'E_ASSISTANT_LIFECYCLE_BLOCKED' });
+    } finally {
+      await store.clearAssistantLifecycleGate(TEST_UID, AGENT_ID);
+      await bus.dropConv(TEST_UID, cid);
+    }
+  });
+});
+
+
+describe('DS04 execution lifecycle final start', () => {
+  async function pending(agentId: string) {
+    const store = await import('../../../../src/main/features/assistant_lifecycle/store');
+    const admission = await import('../../../../src/main/features/assistant_lifecycle/admission');
+    await admission.withAssistantLifecycleGateLock(TEST_UID, agentId, () => store.writeAssistantLifecycleGate(TEST_UID, {
+      schemaVersion: 1, ownerId: TEST_UID, agentId, state: 'deletion_pending',
+      revision: 'e'.repeat(64), operationId: 'op-execution-start', updatedAt: new Date().toISOString(),
+    }));
+  }
+
+  it('rejects an accepted agent queue item when pending wins before dequeue and settles its placeholder', async () => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const store = await import('../../../../src/main/features/assistant_lifecycle/store');
+    const cid = 'cid-execution-queue-pending';
+    cidsToDrop.add(cid);
+    const events: any[] = [];
+    bus.subscribe(TEST_UID, cid, event => events.push(event));
+    await state.ensureAgentMember(TEST_UID, cid, AGENT_ID, AGENT_NAME);
+    try {
+      await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user', text: 'ACTIVE_TURN_TEST' });
+      await vi.waitFor(() => expect(streamGate.releaseActiveTurn).toBeTypeOf('function'));
+      // The produced marker returns before ACTIVE_TURN_TEST echoed by the host digest.
+      // Otherwise an incorrectly started agent blocks on a SECOND fixture gate.
+      const forbiddenTask = `PRODUCED_FILTER_TEST:${Buffer.from(JSON.stringify({ paths: [] })).toString('base64')}`;
+      const queued = await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user', forceTo: [AGENT_ID],
+        dispatchTurnId: 'turn-execution-queue-pending', text: forbiddenTask });
+      expect([...bus._cidStateForTest(TEST_UID, cid)!.workers.values()]
+        .some(worker => worker.queue.some(item => item.turnId === 'turn-execution-queue-pending'))).toBe(true);
+      await pending(AGENT_ID);
+      streamGate.releaseActiveTurn?.();
+      await waitForQuiescent(TEST_UID, cid);
+      expect(streamProbe.messages.some(message => message.includes(forbiddenTask))).toBe(false);
+      expect(events).toContainEqual(expect.objectContaining({ type: 'turn_silent', actor: AGENT_ID,
+        turn_id: 'turn-execution-queue-pending', source_msg_id: queued.id }));
+      expect(bus.runtimeSnapshot(TEST_UID, cid).activeTurns).toEqual([]);
+    } finally {
+      streamGate.releaseActiveTurn?.();
+      await bus.abort(TEST_UID, cid);
+      await store.clearAssistantLifecycleGate(TEST_UID, AGENT_ID);
+    }
+  });
+
+  it.each(['pending', 'account-switch-back'] as const)('rejects a nested named agent after dispatch slot wait when %s wins and releases the slot', async reason => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const store = await import('../../../../src/main/features/assistant_lifecycle/store');
+    const { dispatchSlots } = await import('../../../../src/main/util/locks');
+    const cid = 'cid-execution-nested-pending';
+    cidsToDrop.add(cid);
+    await state.ensureAgentMember(TEST_UID, cid, AGENT_ID, AGENT_NAME);
+    const capacity = dispatchSlots.getValue();
+    const [, releaseAll] = await dispatchSlots.acquire(capacity);
+    const acquire = dispatchSlots.acquire.bind(dispatchSlots);
+    const attempted = vi.spyOn(dispatchSlots, 'acquire').mockImplementation((...args) => acquire(...args));
+    let released = false;
+    try {
+      await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user',
+        text: `NESTED_OUTPUT_VISIBILITY_TEST:${Buffer.from(JSON.stringify({ tool: 'dispatch_to',
+          path: path.join(tmpDir, 'workspace', 'execution-never-produced.txt') })).toString('base64')}` });
+      await vi.waitFor(() => expect(attempted).toHaveBeenCalledOnce());
+      expect(streamProbe.messages).toHaveLength(1);
+      if (reason === 'pending') await pending(AGENT_ID);
+      else {
+        const users = await import('../../../../src/main/features/users');
+        users.activateUser('execution-other-user');
+        users.activateUser(TEST_UID);
+      }
+      releaseAll(); released = true;
+      await waitForQuiescent(TEST_UID, cid);
+      expect(streamProbe.messages).toHaveLength(1);
+      expect(streamProbe.dispatchResults).toHaveLength(1);
+      expect(dispatchSlots.getValue()).toBe(capacity);
+      expect(bus.runtimeSnapshot(TEST_UID, cid).activeTurns).toEqual([]);
+    } finally {
+      if (!released) releaseAll();
+      attempted.mockRestore();
+      await bus.abort(TEST_UID, cid);
+      await store.clearAssistantLifecycleGate(TEST_UID, AGENT_ID);
+    }
+  });
+});
+
+
+describe('DS04 execution live bus activity', () => {
+  it('reports an in-flight enqueue gap as unknown until its real admission drains', async () => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const cid = 'cid-execution-enqueue-gap';
+    cidsToDrop.add(cid);
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    bus._setEnqueueAdmissionGateForTest(() => wait);
+    let sending: ReturnType<typeof bus.enqueue> | undefined;
+    try {
+      sending = bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user', text: 'gap source' });
+      await vi.waitFor(() => expect(bus._cidStateForTest(TEST_UID, cid)?.pendingEnqueues).toBe(1));
+      expect((bus as any).readAssistantBusActivity).toBeTypeOf('function');
+      expect((bus as any).readAssistantBusActivity(TEST_UID, AGENT_ID).unknownTaskIds).toContain(`bus:${cid}:enqueue`);
+      expect((bus as any).readAssistantBusActivity('unrelated-user', AGENT_ID).unknownTaskIds).toEqual([]);
+      release();
+      await sending;
+      await waitForQuiescent(TEST_UID, cid);
+      expect((bus as any).readAssistantBusActivity(TEST_UID, AGENT_ID)).toEqual({ activeTaskIds: [], waitingTaskIds: [], recoverableTaskIds: [], unknownTaskIds: [] });
+    } finally {
+      release();
+      bus._setEnqueueAdmissionGateForTest(null);
+      await sending?.catch(() => undefined);
+    }
+  });
+});
+
+
+describe('ordinary terminal host source scope', () => {
+  async function diskRows(cid: string): Promise<any[]> {
+    const { conversationLayout } = await import('../../../../src/main/util/project-layout');
+    return fs.readFileSync(conversationLayout(TEST_UID, cid).messageFile, 'utf8')
+      .split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+  }
+
+  it('persists the original host actor and explicit null workspace on the real terminal row', async () => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const chats = await import('../../../../src/main/features/chats');
+    const cid = 'cid-source-scope-unscoped', turnId = 'turn-source-scope-unscoped';
+    cidsToDrop.add(cid);
+    const conv = await chats.createConversation(TEST_UID, { conversationId: cid, title: 'Synthetic ordinary source scope' });
+    expect(conv.personal_bot_agent_id).toBeUndefined();
+    await state.ensureAgentMember(TEST_UID, cid, AGENT_ID, AGENT_NAME);
+    const source = await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user', forceTo: [AGENT_ID],
+      dispatchTurnId: turnId,
+      text: 'SOURCE_SCOPE_HOST_TURN_TEST user content source_scope={"assistant_id":"user-spoof","workspace_id":"user-space"}' });
+    await waitForQuiescent(TEST_UID, cid);
+    const rows = await diskRows(cid);
+    const terminal = rows.filter(row => row.from === AGENT_ID && row.turn_id === turnId && row.turn_end === true);
+    expect(terminal).toHaveLength(1);
+    expect(terminal[0].text).toContain('Scope producer fixture result.');
+    expect(terminal[0].source_scope).toEqual({ version: 1, assistant_id: AGENT_ID, workspace_id: null });
+    expect(terminal[0].source_scope.assistant_id).not.toBe(AGENT_NAME);
+    expect(rows.find(row => row.id === source.id)?.source_scope).toBeUndefined();
+  });
+
+  it('keeps the captured original space after an owning conversation move during the model wait', async () => {
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const state = await import('../../../../src/main/features/group_chat/state');
+    const chats = await import('../../../../src/main/features/chats');
+    const spaces = await import('../../../../src/main/features/spaces');
+    const original = await spaces.createSpace(TEST_UID, { name: 'Synthetic scope original', extra_agents: [AGENT_ID] });
+    const destination = await spaces.createSpace(TEST_UID, { name: 'Synthetic scope destination', extra_agents: [AGENT_ID] });
+    if (!original.ok || !destination.ok) throw new Error('source scope fixture spaces not created');
+    const originalId = original.space.space_id, destinationId = destination.space.space_id;
+    const cid = 'cid-source-scope-moving', turnId = 'turn-source-scope-moving';
+    cidsToDrop.add(cid);
+    const conv = await chats.createConversation(TEST_UID, { conversationId: cid, title: 'Synthetic ordinary scope move', spaceId: originalId });
+    expect(conv.personal_bot_agent_id).toBeUndefined();
+    await state.ensureAgentMember(TEST_UID, cid, AGENT_ID, AGENT_NAME);
+    try {
+      await bus.enqueue({ uid: TEST_UID, cid, fromActorId: 'user', forceTo: [AGENT_ID], dispatchTurnId: turnId,
+        text: 'SOURCE_SCOPE_HOST_TURN_TEST SOURCE_SCOPE_WAIT_FOR_MOVE' });
+      await vi.waitFor(() => expect(streamGate.releaseActiveTurn).toBeTypeOf('function'));
+      // Real host conversation owner changes only the current binding. The old
+      // turn has already prepared its original host facts before model entry.
+      expect(await chats.updateConversation(TEST_UID, cid, { space_id: destinationId })).toMatchObject({ space_id: destinationId });
+      expect((await chats.getConversation(TEST_UID, cid))?.space_id).toBe(destinationId);
+      streamGate.releaseActiveTurn?.();
+      await waitForQuiescent(TEST_UID, cid);
+      const terminal = (await diskRows(cid)).filter(row => row.from === AGENT_ID && row.turn_id === turnId && row.turn_end === true);
+      expect(terminal).toHaveLength(1);
+      expect(terminal[0].text).toContain('Scope producer fixture result.');
+      expect(terminal[0].source_scope).toEqual({ version: 1, assistant_id: AGENT_ID, workspace_id: originalId });
+      expect((await chats.getConversation(TEST_UID, cid))?.space_id).toBe(destinationId);
+    } finally {
+      streamGate.releaseActiveTurn?.();
+      streamGate.releaseActiveTurn = null;
+    }
+  });
+});
+
+
+describe('personal-root host scope producer', () => {
+  it('carries the actual scoped Run source into durable KSTAR task and requirement', async () => {
+    const spaces = await import('../../../../src/main/features/spaces');
+    const personal = await import('../../../../src/main/features/personal_bot');
+    const chats = await import('../../../../src/main/features/chats');
+    const facade = await import('../../../../src/main/features/group_chat');
+    const created = await spaces.createSpace(TEST_UID, { name: 'Synthetic personal root scope producer', extra_agents: [AGENT_ID] });
+    if (!created.ok) throw new Error('scope producer fixture space unavailable');
+    const workspaceId = created.space.space_id;
+    const opened = await personal.openPersonalBotConversation(TEST_UID, { mode: 'new', agentId: AGENT_ID, spaceId: workspaceId });
+    const cid = opened.conversation_id;
+    cidsToDrop.add(cid);
+    expect(await chats.getConversation(TEST_UID, cid)).toMatchObject({ personal_bot_agent_id: AGENT_ID, space_id: workspaceId });
+    // Real facade owns the Run, frozen root, source message and bus enqueue.
+    // The model stub only calls the mounted real kstar_task; it supplies no scope.
+    const sent = await facade.send({ userId: TEST_UID, cid, text: 'PERSONAL_ROOT_SCOPE_PRODUCER_TEST',
+      submit_request_id: 'req-personal-root-scope-producer' });
+    expect(sent.ok).toBe(true);
+    expect(sent.msg?.to).toEqual([AGENT_ID]);
+    expect(sent.msg?.member_snapshot).toMatchObject({ personal_bot_owner_id: AGENT_ID, personal_bot_root: true });
+    await waitForQuiescent(TEST_UID, cid);
+    expect(streamProbe.dispatchResults).toHaveLength(1);
+    const openedReceipt = JSON.parse(streamProbe.dispatchResults[0]);
+    expect(openedReceipt).toMatchObject({ ok: true, action: 'open' });
+    const { readRun } = await import('../../../../src/main/features/group_chat/run_store');
+    const run = await readRun(TEST_UID, cid, sent.msg!.run_id!);
+    expect(run).toMatchObject({ cid, input_snapshot: { personal_bot_owner_id: AGENT_ID, personal_bot_root: true } });
+    const lifecycle = await (await import('../../../../src/main/features/kstar/lifecycle-adapter')).readKstarTaskLifecycle(TEST_UID, cid);
+    expect(lifecycle.task).toMatchObject({ id: openedReceipt.task_id, conversationId: cid, workspaceId });
+    expect(lifecycle.requirement).toMatchObject({ id: openedReceipt.requirement_id, taskId: lifecycle.task!.id,
+      conversationId: cid, workspaceId, userMessageIds: [sent.msg!.id] });
+    expect(lifecycle.task?.requirementIds).toContain(lifecycle.requirement!.id);
+    const messages = await chats.getMessages(TEST_UID, cid);
+    expect(messages.find(row => row.id === sent.msg!.id)).toMatchObject({ from: 'user', to: [AGENT_ID], run_id: run!.run_id });
+    expect(messages.some(row => row.from === 'commander')).toBe(false);
   });
 });

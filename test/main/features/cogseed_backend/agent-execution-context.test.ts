@@ -38,6 +38,7 @@ describe('CogSeed formal Agent execution context', () => {
     });
     const context = buildCogSeedAgentRuntimeContext(resolved);
     expect(context).toEqual([
+      expect.objectContaining({ type: 'text', label: 'Native input form protocol', content: expect.stringContaining('<agent-input-form>') }),
       expect.objectContaining({
         type: 'text',
         label: 'Formal Agent execution context',
@@ -92,7 +93,9 @@ describe('CogSeed formal Agent execution context', () => {
         expect.objectContaining({ label: 'Workspace instructions: AGENTS.md', content: 'Always cite the source document.' }),
       ]);
       expect(buildCogSeedAgentRuntimeContext(resolved)).toEqual([
+        expect.objectContaining({ type: 'text', label: 'Native input form protocol', content: expect.stringContaining('<agent-input-form>') }),
         expect.objectContaining({
+          label: 'Formal Agent execution context',
           content: expect.stringContaining('Always cite the source document.'),
         }),
       ]);

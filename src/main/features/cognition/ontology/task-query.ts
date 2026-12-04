@@ -211,6 +211,15 @@ export async function runOntologyTaskQuery(
   }
   if (moduleId) coverageModuleIds.add(moduleId);
   const doc = ontologyWithAdmittedSources(sourceDoc, sourceStatuses);
+  // An ID in the existing query text is a relevance signal, never a grant.
+  // Only the source-admitted view supplies candidates; all existing task/module
+  // visibility and rule applicability filters still run before bounded output.
+  const exactQueryIds = new Set(queries.filter(query => Object.hasOwn(doc.records, query)));
+  const exactPriority = (id: string) => exactQueryIds.has(id) ? 1 : 0;
+  const exactModuleIds = new Set([...exactQueryIds].map(id => {
+    const record = doc.records[id];
+    return record.kind === 'module' ? record.id : record.moduleId;
+  }));
   const searchTruncated = coverageSearchResults.some(result => result.truncated);
   const candidateRows = coverageSearchResults.flatMap(result => result.rows)
     .filter(row => Boolean(doc.records[row.id]));
@@ -228,6 +237,8 @@ export async function runOntologyTaskQuery(
       .filter((value): value is string => Boolean(value))));
     targetModules = modules.filter(module => moduleIds.has(module.id));
   }
+  targetModules.sort((left, right) => Number(exactModuleIds.has(right.id)) - Number(exactModuleIds.has(left.id))
+    || compareText(left.id, right.id));
   for (const module of targetModules) coverageModuleIds.add(module.id);
   const queryModules = targetModules.slice(0, limits.maxModules);
   const visibleModuleIds = new Set(modules.map(module => module.id));
@@ -328,11 +339,13 @@ export async function runOntologyTaskQuery(
   }
 
   const factOrder = (left: OntologyQueryFactRow, right: OntologyQueryFactRow) =>
-    (factPriority.get(right.source.recordId) || 0) - (factPriority.get(left.source.recordId) || 0)
+    exactPriority(right.source.recordId) - exactPriority(left.source.recordId)
+    || (factPriority.get(right.source.recordId) || 0) - (factPriority.get(left.source.recordId) || 0)
     || byCitation(left, right);
   facts.sort(factOrder);
   uncertain.sort(factOrder);
-  rules.sort(byRuleOrder);
+  rules.sort((left, right) => exactPriority(right.source.recordId) - exactPriority(left.source.recordId)
+    || byRuleOrder(left, right));
   const visibleFacts = facts.slice(0, limits.maxFacts);
   const visibleUncertainFacts = uncertain.slice(0, limits.maxUncertainFacts);
   const visibleRules = rules.slice(0, limits.maxRules);
@@ -372,7 +385,8 @@ export async function runOntologyTaskQuery(
     && record.status === 'active'
     && (record.kind !== 'assertion' || [...visibleFacts, ...visibleUncertainFacts]
       .some(fact => String(fact.source.recordId) === record.id))
-  )).sort((left, right) => compareText(left.id, right.id));
+  )).sort((left, right) => exactPriority(right.id) - exactPriority(left.id)
+    || compareText(left.id, right.id));
   const readRefs = [
     ...uniqueReadRefs(visibleFacts as unknown as Array<Record<string, unknown>>, 'assertion'),
     ...uniqueReadRefs(visibleUncertainFacts as unknown as Array<Record<string, unknown>>, 'assertion'),

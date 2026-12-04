@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
+import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 
 function escapeHtml(s: unknown) {
   return String(s ?? '').replace(/[&<>"]/g, (c) => ({
@@ -71,6 +72,13 @@ function loadConversationRenderer() {
       'agents.use_label': `Agent: ${params?.agent || ''}`,
       'skills.use_label': `Skill: ${params?.skill || ''}`,
       'chat.stream.compaction_tokens': `Context compressed: ${params?.before} -> ${params?.after} tokens`,
+      'chat.stream.native_started': 'Task started',
+      'chat.stream.native_completed': 'Task completed',
+      'chat.stream.native_failed': 'Task failed',
+      'chat.stream.native_cancelled': 'Task cancelled',
+      'chat.stream.native_waiting_user': 'Waiting for confirmation',
+      'chat.stream.native_recoverable': 'Task can be resumed',
+      'chat.stream.native_updated': 'Task status updated',
       'chat.stream.runtime_total': `Total time ${params?.duration}`,
       'chat.stream.runtime_model': `model ${params?.duration}`,
       'chat.stream.runtime_tools': `tools ${params?.duration}`,
@@ -699,7 +707,7 @@ describe('conversation sidebar task row actions', () => {
     // pending 才代表渲染层又为这个会话读了一次 runtime。
     vm.runInContext('pendingConvs.set("cleared-1", { aborted: false })', context);
     vm.runInContext(
-      '_readConversationRuntime = async () => ({ ok: true, processing: false, in_flight: [], active_turns: [] })',
+      '_readConversationRuntime = async () => ({ ok: true, processing: false, in_flight: [], active_turns: [], waiting_approval: false })',
       context,
     );
     expect(await context._syncPendingActorsFromRuntime('cleared-1')).toBe(true);
@@ -1611,6 +1619,37 @@ describe('conversation process read_file resource labels', () => {
   });
 });
 
+describe('native process lifecycle formatting', () => {
+  it.each(['failed', 'waiting_user', 'cancelled', 'recoverable', 'completed'])('admits a distinct native %s event after start and still rejects its duplicate', status => {
+    const c = loadConversationRenderer();
+    const event = (kind: string) => ({ type: 'process', actor: 'native-assistant', turn_id: 'native-turn',
+      data: { type: 'event', event: { stream: 'runtime', data: { kind } } } });
+    const started = event('task.started');
+    const terminal = event(`task.${status}`);
+    const before = JSON.stringify([started, terminal]);
+    expect(c._rememberGroupEventIfDuplicate('native-cid', started)).toBe(false);
+    expect(c._rememberGroupEventIfDuplicate('native-cid', terminal)).toBe(false);
+    expect(c._rememberGroupEventIfDuplicate('native-cid', terminal)).toBe(true);
+    expect(JSON.stringify([started, terminal])).toBe(before);
+  });
+  it.each(['started', 'completed', 'failed', 'cancelled', 'waiting_user', 'recoverable'])('localizes canonical and legacy native lifecycle: %s', (status) => {
+    const c = loadConversationRenderer();
+    const canonical = c._formatEventLine({ stream: 'runtime', data: { kind: `task.${status}`, error: 'real failure' } });
+    const legacy = c._formatEventLine({ stream: `task.${status}`, data: { kind: 'task.completed', error: 'real failure' } });
+    expect(canonical).toBe(legacy);
+    expect(canonical).toContain(status === 'waiting_user' ? 'Waiting for confirmation' : status === 'recoverable' ? 'Task can be resumed' : `Task ${status}`);
+    expect(canonical).not.toMatch(/task\.|[{}]/);
+    if (status === 'failed') expect(canonical).toContain('real failure');
+  });
+  it('uses neutral native unknown labels while preserving ordinary unknown events and CLI details', () => {
+    const c = loadConversationRenderer();
+    expect(c._formatEventLine({ stream: 'runtime', data: { kind: 'task.future', secret: 'hidden' } })).toBe('Task status updated');
+    expect(c._formatEventLine({ stream: 'task.future', data: { secret: 'hidden' } })).toBe('Task status updated');
+    expect(c._formatEventLine({ stream: 'ordinary', data: { text: 'keep progress' } })).toContain('keep progress');
+    expect(c._formatEventLine({ stream: 'cli', data: { type: 'status', status: 'running', cli: 'codex' } })).toBeTruthy();
+  });
+});
+
 describe('conversation process metadata formatting', () => {
   it('formats compaction and total runtime events for the process pane', () => {
     const context = loadConversationRenderer();
@@ -1647,7 +1686,7 @@ describe('conversation process metadata formatting', () => {
     });
 
     expect(compaction).toBe('Context compressed: 20000 -> 3000 tokens');
-    expect(runtimeStarted).toBeNull();
+    expect(runtimeStarted).toBe('Task started');
     expect(runtimeRetrying).toBeNull();
     expect(runtime).toBe('Total time 1m 5s');
     expect(runtimeWithBreakdown)
@@ -2738,5 +2777,606 @@ describe('space group task pagination (COGSEED-551)', () => {
     expect(rowCount(container.innerHTML)).toBe(5);
     expect(container.innerHTML).toContain('data-conv-space-more-tasks="sp-aaa"');
     expect(container.innerHTML).toContain('<span class="conv-list-section-count">14</span>');
+  });
+});
+
+
+// Real XML DOM nodes, with only the browser selector/HTML conveniences adapted.
+// The production renderer owns indicator insertion/removal; no status helper is stubbed.
+function sidebarClosureHarness() {
+  const context = loadConversationRenderer();
+  const parser = new DOMParser({ errorHandler: { warning() {}, error(message) { throw new Error(message); }, fatalError(message) { throw new Error(message); } } });
+  const doc: any = parser.parseFromString('<main><section id="conversation-list"/><section id="chat-history"/></main>', 'text/xml');
+  const serializer = new XMLSerializer();
+  function decorate(node: any): any {
+    node.querySelectorAll = (selector: string) => {
+      const parts = selector.split(',').map(p => p.trim());
+      return Array.from(node.getElementsByTagName('*')).filter((el: any) => parts.some(part => {
+        const id = part.match(/^#([\w-]+)$/);
+        if (id) return el.getAttribute('id') === id[1];
+        const cls = part.match(/^\.([\w-]+)/);
+        const cid = part.match(/\[data-cid="([^"]+)"\]/);
+        return !!cls && el.getAttribute('class').split(/\s+/).includes(cls[1])
+          && (!cid || el.getAttribute('data-cid') === cid[1]);
+      })).map(decorate);
+    };
+    node.querySelector = (selector: string) => node.querySelectorAll(selector)[0] || null;
+    node.remove = () => node.parentNode?.removeChild(node);
+    node.classList = { remove() {}, add() {}, contains: () => false };
+    node.dataset = {};
+    Object.defineProperty(node, 'parentElement', { configurable: true, get: () => node.parentNode });
+    Object.defineProperty(node, 'innerHTML', {
+      configurable: true,
+      get: () => Array.from(node.childNodes).map((n: any) => serializer.serializeToString(n)).join(''),
+      set: (html: string) => {
+        while (node.firstChild) node.removeChild(node.firstChild);
+        const fragment = parser.parseFromString(`<root>${html}</root>`, 'text/xml');
+        while (fragment.documentElement.firstChild) node.appendChild(fragment.documentElement.firstChild);
+      },
+    });
+    node.insertAdjacentHTML = (where: string, html: string) => {
+      if (where !== 'beforebegin') throw new Error('unexpected insertion');
+      const fragment = parser.parseFromString(`<root>${html}</root>`, 'text/xml');
+      while (fragment.documentElement.firstChild) node.parentNode.insertBefore(fragment.documentElement.firstChild, node);
+    };
+    return node;
+  }
+  decorate(doc);
+  const list = doc.querySelector('#conversation-list');
+  const history = doc.querySelector('#chat-history');
+  context.document = doc;
+  context.document.getElementById = (id: string) => doc.querySelector(`#${id}`);
+  context.currentCid = 'c1';
+  context.currentUserId = 'account-1';
+  context.performance = performance;
+  context.messageQueues = new Map();
+  context.pollMsgCounts = new Map();
+  context.convAgentEnabledByCid = new Map();
+  context._refreshGroupMembers = async () => [];
+  context._ensureCreateAgentInlineObserver = () => {};
+  context._refreshSessionStats = () => {};
+  context._renderConvDisabledBanner = () => {};
+  context._renderPermissionModeSelect = () => {};
+  context._setLoadEarlierHistory = () => {};
+  context._ensureConvCreateAgentInline = () => {};
+  context._scrollToBottomNoAnim = () => {};
+  context._hydratePendingWakeRequests = async () => {};
+  context._mountConversationResultCard = () => {};
+  context._scheduleHistoryReconcileAfterStream = () => {};
+  context._observeConversationRunFromPlanAction = () => {};
+  context._startRuntimeActorRecovery = () => {};
+  context._ensureActorPlaceholder = () => { throw new Error('unexpected content in another conversation'); };
+  context._createStreamingAssistantMessage = () => {
+    if (context.currentCid !== 'c1') throw new Error('unexpected recovered content in another chat');
+    return decorate(doc.createElement('article'));
+  };
+  const idle = { processing: false, backend_active: false, in_flight: [], active_turns: [] };
+  context._readConversationRuntime = async () => ({ ...idle, waiting_approval: false });
+  const emit = (state: any, extra: any = {}) => context._handleGroupBusEvent('c1', null, {
+    type: 'state_changed', state, ...extra,
+  });
+  const mount = () => {
+    list.innerHTML = context._renderConversationSidebarItem({ conversation_id: 'c1', title: 'Task one' });
+    return list.querySelector('.conv-item');
+  };
+  const readHistory = async (snapshot: any) => {
+    context.apiFetch = async () => ({ json: async () => ({ ok: true, conversation: snapshot, history: [] }) });
+    await context.loadConversationHistory('c1');
+    expect(history.innerHTML).not.toContain('chat.load_failed');
+  };
+  return { context, list, history, idle, emit, mount, readHistory };
+}
+
+describe('sidebar terminal closure on mounted row nodes', () => {
+  it('pairs a cleared live cache with local row refresh, preserving the row and sidebar tree', () => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = 'other';
+    vm.runInContext('_latestInFlight.set("c1", ["a1"])', h.context);
+    const row = h.mount();
+    const title = row.querySelector('.conv-item-title');
+    const sibling = h.context.document.createElement('aside');
+    h.list.appendChild(sibling);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    vm.runInContext('_latestInFlight.set("c1", [])', h.context);
+    h.context._updateConvSidebarBadge('c1');
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(false);
+    expect(h.list.querySelector('.conv-item')).toBe(row);
+    expect(row.querySelector('.conv-item-title')).toBe(title);
+    expect(sibling.parentNode).toBe(h.list);
+  });
+
+  it.each([
+    { backend_active: true, in_flight: [], active_turns: [] },
+    { processing: true, in_flight: [], active_turns: [] },
+    { in_flight: [], active_turns: [{ actor: 'a1', turn_id: 't1' }] },
+  ])('keeps native aggregate activity visible with empty in_flight: %j', async state => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = 'other';
+    const row = h.mount();
+    h.emit(state);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    expect(h.context.groupBusyConvs.has('c1')).toBe(true);
+    expect(h.history.childNodes.length).toBe(0);
+    await h.emit(h.idle);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(false);
+    expect(h.context.groupBusyConvs.has('c1')).toBe(false);
+  });
+
+  it('updates background actors before the cross-cid guard and keeps the other chat empty', async () => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = 'other';
+    const row = h.mount();
+    h.emit({ status: 'running', in_flight: ['a1', 'a2'] });
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    h.emit({ status: 'running', in_flight: ['a2'] });
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    expect(vm.runInContext('_latestInFlight.get("c1")', h.context)).toEqual(['a2']);
+    await h.emit({ status: 'idle', in_flight: [] });
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(false);
+    expect(h.history.childNodes.length).toBe(0);
+  });
+
+  it.each(['failed', 'cancelled', 'waiting_user'])('settles explicit %s conversation snapshots', async status => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = 'other';
+    vm.runInContext('_latestInFlight.set("c1", ["a1"])', h.context);
+    const row = h.mount();
+    await h.emit({ status, in_flight: [] });
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(false);
+    expect(h.context.groupBusyConvs.has('c1')).toBe(false);
+  });
+
+  it('shows approval only without live work and clears it on background abort', async () => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = 'other';
+    const row = h.mount();
+    h.context._readConversationRuntime = async () => ({ ...h.idle, waiting_approval: true });
+    await h.emit({ ...h.idle, waiting_approval: true });
+    expect(!!row.querySelector('.conv-task-pill')).toBe(true);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(false);
+    h.emit({ ...h.idle, backend_active: true, waiting_approval: true });
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    expect(!!row.querySelector('.conv-task-pill')).toBe(false);
+    h.context._readConversationRuntime = async () => ({ ...h.idle, waiting_approval: false });
+    await h.context._handleGroupBusEvent('c1', null, { type: 'aborted' });
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(false);
+    expect(!!row.querySelector('.conv-task-pill')).toBe(false);
+  });
+
+  it('reconciles stale cache and recovered pending state from explicit idle history', async () => {
+    const h = sidebarClosureHarness();
+    vm.runInContext('_latestInFlight.set("c1", ["a1"]); pendingConvs.set("c1", { aborted: false })', h.context);
+    h.context.groupBusyConvs.set('c1', true);
+    const row = h.mount();
+    await h.readHistory(h.idle);
+    expect(vm.runInContext('_latestInFlight.get("c1")', h.context)).toEqual([]);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(false);
+    expect(h.context.pendingConvs.has('c1')).toBe(false);
+    expect(h.context.groupBusyConvs.has('c1')).toBe(false);
+  });
+
+  it('does not interpret absent history runtime fields as idle', async () => {
+    const h = sidebarClosureHarness();
+    vm.runInContext('_latestInFlight.set("c1", ["a1"])', h.context);
+    const row = h.mount();
+    await h.readHistory({ title: 'Legacy history without runtime' });
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    expect(vm.runInContext('_latestInFlight.get("c1")', h.context)).toEqual(['a1']);
+  });
+
+  it('does not let history terminate an already live controller', async () => {
+    const h = sidebarClosureHarness();
+    vm.runInContext('_latestInFlight.set("c1", ["a1"]); _convChatCtrls.set("c1", {}); pendingConvs.set("c1", { controller: {}, aborted: false })', h.context);
+    const pending = h.context.pendingConvs.get('c1');
+    const row = h.mount();
+    await h.readHistory(h.idle);
+    expect(h.context.pendingConvs.get('c1')).toBe(pending);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+  });
+
+  it('discards a runtime query when a newer controller replaces the recovered run', async () => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = 'other';
+    h.context.pendingConvs.set('c1', { aborted: false });
+    let resolve: any;
+    h.context._readConversationRuntime = () => new Promise(r => { resolve = r; });
+    const row = h.mount();
+    const query = h.context._syncPendingActorsFromRuntime('c1');
+    vm.runInContext('_convChatCtrls.set("c1", {}); pendingConvs.set("c1", { controller: {}, aborted: false }); _latestInFlight.set("c1", ["new-actor"])', h.context);
+    h.context._refreshConvTaskLine('c1');
+    const pending = h.context.pendingConvs.get('c1');
+    resolve(h.idle);
+    expect(await query).toBe(false);
+    expect(h.context.pendingConvs.get('c1')).toBe(pending);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+  });
+
+  it('ignores a delayed runtime result after newer live state (continuous runs)', async () => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = 'other';
+    h.context.pendingConvs.set('c1', { aborted: false });
+    let resolve: any;
+    h.context._readConversationRuntime = () => new Promise(r => { resolve = r; });
+    const row = h.mount();
+    const query = h.context._syncPendingActorsFromRuntime('c1');
+    h.emit({ status: 'running', in_flight: ['new-actor'] }, {
+      active_turns: [{ actor: 'new-actor', turn_id: 'new-turn' }],
+    });
+    resolve(h.idle);
+    expect(await query).toBe(false);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    expect(h.context.pendingConvs.has('c1')).toBe(true);
+  });
+
+  it('ignores an earlier runtime query even when it resolves after the newer query', async () => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = 'other';
+    h.context.pendingConvs.set('c1', { aborted: false });
+    const resolves: any[] = [];
+    h.context._readConversationRuntime = () => new Promise(r => resolves.push(r));
+    const row = h.mount();
+    const older = h.context._syncPendingActorsFromRuntime('c1');
+    const newer = h.context._syncPendingActorsFromRuntime('c1');
+    resolves[1]({ processing: true, backend_active: true, in_flight: [] });
+    await newer;
+    resolves[0](h.idle);
+    expect(await older).toBe(false);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+  });
+
+  it('clears the mounted current row on idle without rebuilding the conversation list', async () => {
+    const h = sidebarClosureHarness();
+    vm.runInContext('_latestInFlight.set("c1", ["a1"])', h.context);
+    const row = h.mount();
+    await h.emit({ status: 'idle', in_flight: [] });
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(false);
+    expect(h.list.querySelector('.conv-item') === row).toBe(true);
+  });
+
+  it('keeps a pending run when the runtime response has no state fields', async () => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = 'other';
+    h.context.pendingConvs.set('c1', { aborted: false });
+    vm.runInContext('_latestInFlight.set("c1", ["a1"])', h.context);
+    h.context._readConversationRuntime = async () => ({ ok: true });
+    const row = h.mount();
+    expect(await h.context._syncPendingActorsFromRuntime('c1')).toBe(false);
+    expect(h.context.pendingConvs.has('c1')).toBe(true);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+  });
+
+  it('paints native backend runtime activity and its eventual idle on the same row', async () => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = 'other';
+    h.context.pendingConvs.set('c1', { aborted: false });
+    const row = h.mount();
+    h.context._readConversationRuntime = async () => ({ backend_active: true, in_flight: [], active_turns: [] });
+    await h.context._syncPendingActorsFromRuntime('c1');
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    h.context._readConversationRuntime = async () => h.idle;
+    expect(await h.context._syncPendingActorsFromRuntime('c1')).toBe(true);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(false);
+    expect(h.context.pendingConvs.has('c1')).toBe(false);
+  });
+
+  it('finishes history rendering without letting late idle metadata terminate newer live state', async () => {
+    const h = sidebarClosureHarness();
+    let resolve: any;
+    h.context.apiFetch = () => new Promise(r => { resolve = r; });
+    h.context._ensureActorPlaceholder = () => null;
+    const row = h.mount();
+    const historyRead = h.context.loadConversationHistory('c1');
+    h.context.pendingConvs.set('c1', { controller: {}, aborted: false });
+    vm.runInContext('_convChatCtrls.set("c1", {})', h.context);
+    h.emit({ status: 'running', in_flight: ['new-actor'] }, {
+      active_turns: [{ actor: 'new-actor', turn_id: 'new-turn' }],
+    });
+    const pending = h.context.pendingConvs.get('c1');
+    resolve({ json: async () => ({ ok: true, conversation: h.idle, history: [] }) });
+    await historyRead;
+    expect(h.history.innerHTML).toContain('chat.empty');
+    expect(h.history.innerHTML).not.toContain('chat.load_failed');
+    expect(h.context.pendingConvs.get('c1') === pending).toBe(true);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+  });
+
+  it('drops a late runtime response across an account switch', async () => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = 'other';
+    h.context.pendingConvs.set('c1', { aborted: false });
+    vm.runInContext('_latestInFlight.set("c1", ["a1"])', h.context);
+    const row = h.mount();
+    let resolve: any;
+    h.context._readConversationRuntime = () => new Promise(r => { resolve = r; });
+    const read = h.context._syncPendingActorsFromRuntime('c1');
+    h.context.currentUserId = 'account-2';
+    resolve(h.idle);
+    expect(await read).toBe(false);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+  });
+
+
+  it('keeps authoritative native work alive across a bus-only idle and coalesces terminal reads', async () => {
+    const h = sidebarClosureHarness();
+    await h.readHistory({ backend_active: true, in_flight: [], active_turns: [] });
+    h.context.currentCid = 'other';
+    const row = h.mount();
+    let resolve: any;
+    let reads = 0;
+    h.context._readConversationRuntime = () => {
+      reads++;
+      return reads === 1 ? new Promise(r => { resolve = r; })
+        : Promise.resolve({ backend_active: true, in_flight: [], active_turns: [] });
+    };
+    const first = h.emit({ status: 'idle', in_flight: [] });
+    const second = h.emit({ status: 'idle', in_flight: [] });
+    const third = h.context._handleGroupBusEvent('c1', null, { type: 'aborted' });
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    expect(reads).toBe(1);
+    resolve({ backend_active: true, in_flight: [], active_turns: [] });
+    await Promise.all([first, second, third]);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    expect(h.history.querySelector('.chat-message')).toBeNull();
+    expect(reads).toBe(2); // one fresh read consumes the coalesced latest terminal batch
+  });
+
+  it.each(['idle', 'aborted'])('reconciles unsequenced old %s against the newer running turn', async kind => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = 'other';
+    const row = h.mount();
+    h.context.pendingConvs.set('c1', { controller: {}, aborted: false, startedAtMs: 20 });
+    vm.runInContext('_convChatCtrls.set("c1", {})', h.context);
+    h.emit({ status: 'running', in_flight: ['new-actor'] }, {
+      active_turns: [{ actor: 'new-actor', turn_id: 'new-turn' }],
+    });
+    const pending = h.context.pendingConvs.get('c1');
+    let reads = 0;
+    h.context._readConversationRuntime = async () => {
+      reads++;
+      return { processing: true, in_flight: ['new-actor'], active_turns: [{ actor: 'new-actor', turn_id: 'new-turn' }] };
+    };
+    await (kind === 'idle' ? h.emit({ status: 'idle', in_flight: [] })
+      : h.context._handleGroupBusEvent('c1', null, { type: 'aborted' }));
+    expect(reads).toBe(1);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    expect(h.context.pendingConvs.get('c1') === pending).toBe(true);
+    expect(vm.runInContext('_latestInFlight.get("c1")', h.context)).toEqual(['new-actor']);
+  });
+
+  it('preserves known approval when metadata is absent, until explicitly reconciled false', async () => {
+    const h = sidebarClosureHarness();
+    await h.readHistory({ ...h.idle, waiting_approval: true });
+    const row = h.mount();
+    await h.readHistory(h.idle); // An omitted field is unknown, even in history.
+    expect(!!row.querySelector('.conv-task-pill')).toBe(true);
+    h.context.currentCid = 'other';
+    let resolve: any;
+    h.context._readConversationRuntime = () => new Promise(r => { resolve = r; });
+    const query = h.emit({ status: 'idle', in_flight: [] });
+    expect(!!row.querySelector('.conv-task-pill')).toBe(true);
+    resolve({ ...h.idle, waiting_approval: false });
+    await query;
+    expect(!!row.querySelector('.conv-task-pill')).toBe(false);
+  });
+
+  it('settles terminal cache after the owning send-stream performs normal cleanup', async () => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = 'other';
+    h.context.pendingConvs.set('c1', { controller: {}, aborted: false });
+    vm.runInContext('_convChatCtrls.set("c1", {})', h.context);
+    const row = h.mount();
+    h.emit({ status: 'running', in_flight: ['a1'] });
+    const resolves: any[] = [];
+    let markFollowupStarted: () => void = () => {};
+    const followupStarted = new Promise<void>(resolve => { markFollowupStarted = resolve; });
+    h.context._readConversationRuntime = () => new Promise(r => {
+      resolves.push(r);
+      if (resolves.length === 2) markFollowupStarted();
+    });
+    const terminal = h.emit({ status: 'idle', in_flight: [] });
+    expect(resolves.length).toBe(1);
+    // Same lifecycle as onDone: release request controller, then finish pending.
+    // Disable unrelated existing delayed recovery timers, not the new query path.
+    h.context._scheduleBackendRunRediscovery = () => {};
+    h.context.setTimeout = () => 0;
+    vm.runInContext('_convChatCtrls.delete("c1"); _finishStreamingMsg("c1")', h.context);
+    resolves[0]({ ...h.idle, waiting_approval: false });
+    await followupStarted;
+    expect(resolves.length).toBe(2);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    resolves[1]({ ...h.idle, waiting_approval: false });
+    await terminal;
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(false);
+    expect(h.context.pendingConvs.has('c1')).toBe(false);
+    expect(resolves.length).toBe(2);
+  });
+
+  it('rejects the old owner receipt and bounds followup when a genuinely newer controller starts', async () => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = 'other';
+    h.context.pendingConvs.set('c1', { controller: {}, aborted: false, startedAtMs: 10 });
+    vm.runInContext('_convChatCtrls.set("c1", {})', h.context);
+    const row = h.mount();
+    h.emit({ status: 'running', in_flight: ['a1'] });
+    const resolves: any[] = [];
+    let markFollowupStarted: () => void = () => {};
+    const followupStarted = new Promise<void>(resolve => { markFollowupStarted = resolve; });
+    h.context._readConversationRuntime = () => new Promise(r => {
+      resolves.push(r);
+      if (resolves.length === 2) markFollowupStarted();
+    });
+    const terminal = h.context._handleGroupBusEvent('c1', null, { type: 'aborted' });
+    expect(resolves.length).toBe(1);
+    h.context.pendingConvs.set('c1', { controller: {}, aborted: false, startedAtMs: 20 });
+    vm.runInContext('_convChatCtrls.set("c1", {})', h.context);
+    h.emit({ status: 'running', in_flight: ['new-actor'] });
+    const pending = h.context.pendingConvs.get('c1');
+    resolves[0](h.idle);
+    await followupStarted;
+    expect(resolves.length).toBe(2);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    resolves[1]({ backend_active: true, in_flight: ['new-actor'] });
+    await terminal;
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    expect(h.context.pendingConvs.get('c1') === pending).toBe(true);
+    expect(resolves.length).toBe(2);
+  });
+
+
+  it.each([true, false])('reconciles same-owner idle → running → idle during a read (visible=%s)', async visible => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = visible ? 'c1' : 'other';
+    h.context._ensureActorPlaceholder = () => null;
+    h.context.pendingConvs.set('c1', { controller: {}, aborted: false });
+    vm.runInContext('_convChatCtrls.set("c1", {})', h.context);
+    const pending = h.context.pendingConvs.get('c1');
+    const row = h.mount();
+    const resolves: any[] = [];
+    let startedSecond: () => void = () => {};
+    const secondStarted = new Promise<void>(r => { startedSecond = r; });
+    h.context._readConversationRuntime = () => new Promise(r => {
+      resolves.push(r);
+      if (resolves.length === 2) startedSecond();
+    });
+    const first = h.emit({ status: 'idle', in_flight: [] });
+    h.emit({ status: 'running', in_flight: ['a1'] });
+    const final = h.emit({ status: 'idle', in_flight: [] });
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    resolves[0](h.idle);
+    await Promise.race([secondStarted, Promise.resolve(first).then(() => {
+      throw new Error('coalesced final idle was lost without a fresh runtime read');
+    })]);
+    expect(resolves.length).toBe(2);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    resolves[1](h.idle);
+    await Promise.all([first, final]);
+    expect(vm.runInContext('_latestInFlight.get("c1")', h.context)).toEqual([]);
+    expect(vm.runInContext('_latestRuntimeActive.get("c1")', h.context)).toBe(false);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(false);
+    expect(h.context.pendingConvs.get('c1') === pending).toBe(true);
+    if (!visible) expect(h.history.childNodes.length).toBe(0);
+  });
+
+  it.each([true, false])('consumes a new terminal batch during the followup and keeps the latest abort callback (visible=%s)', async visible => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = visible ? 'c1' : 'other';
+    h.context._ensureActorPlaceholder = () => null;
+    h.context.pendingConvs.set('c1', { controller: {}, aborted: false });
+    vm.runInContext('_convChatCtrls.set("c1", {})', h.context);
+    const row = h.mount();
+    let abortRefreshes = 0;
+    h.context._refreshTaskSurfacesAfterAbort = () => { abortRefreshes++; };
+    const resolves: any[] = [];
+    const starts: any[] = [];
+    const started = [0, 1, 2].map(i => new Promise<void>(r => { starts[i] = r; }));
+    h.context._readConversationRuntime = () => new Promise(r => {
+      resolves.push(r);
+      starts[resolves.length - 1]?.();
+    });
+    const first = h.emit({ status: 'idle', in_flight: [] });
+    h.emit({ status: 'running', in_flight: ['a1'] });
+    h.emit({ status: 'idle', in_flight: [] });
+    resolves[0](h.idle);
+    const requireRead = (i: number) => Promise.race([started[i], Promise.resolve(first).then(() => {
+      throw new Error('new terminal batch was dropped before its current runtime read');
+    })]);
+    await requireRead(1);
+    h.emit({ status: 'running', in_flight: ['a2'] });
+    const final = h.context._handleGroupBusEvent('c1', null, { type: 'aborted' });
+    resolves[1](h.idle);
+    await requireRead(2);
+    expect(resolves.length).toBe(3);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    resolves[2](h.idle);
+    await Promise.all([first, final]);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(false);
+    expect(vm.runInContext('_latestInFlight.get("c1")', h.context)).toEqual([]);
+    expect(vm.runInContext('_latestRuntimeActive.get("c1")', h.context)).toBe(false);
+    expect(abortRefreshes).toBe(visible ? 1 : 0);
+    expect(resolves.length).toBe(3);
+    if (!visible) expect(h.history.childNodes.length).toBe(0);
+  });
+
+  it('does not retry a failed read or revision change without a new terminal/owner trigger', async () => {
+    const h = sidebarClosureHarness();
+    h.context.currentCid = 'other';
+    const row = h.mount();
+    h.emit({ status: 'running', in_flight: ['a1'] });
+    let reads = 0;
+    h.context._readConversationRuntime = async () => { reads++; return null; };
+    expect(await h.emit({ status: 'idle', in_flight: [] })).toBe(false);
+    expect(reads).toBe(1);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    let resolve: any;
+    h.context._readConversationRuntime = () => { reads++; return new Promise(r => { resolve = r; }); };
+    const query = h.emit({ status: 'idle', in_flight: [] });
+    h.emit({ status: 'running', in_flight: ['a2'] }); // no final terminal event
+    resolve(h.idle);
+    expect(await query).toBe(false);
+    expect(reads).toBe(2);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(true);
+    h.context._readConversationRuntime = async () => { reads++; return h.idle; };
+    await h.emit({ status: 'idle', in_flight: [] }); // real new trigger permits the read
+    expect(reads).toBe(3);
+    expect(!!row.querySelector('.conv-task-indicator')).toBe(false);
+  });
+
+});
+
+
+describe('F2 original form continuation mount', () => {
+  it.each(['matching', 'matching-aborted', 'wrong-cid', 'wrong-key', 'no-acceptance', 'queued-no-acceptance'])('F2 only an exact accepted receipt closes pending after stream failure: %s', async mode => {
+    const context = loadConversationRenderer();
+    let options: any;
+    const message = { form: { form_id: 'form-one', submitted: true, values: { period: '2026-11' }, continuation_pending: true } };
+    context.window.renderChatInputForm = (_host: unknown, _message: unknown, opts: any) => { options = opts; };
+    context.apiFetch = async () => ({ json: async () => ({ ok: true, submission: {
+      text: 'exact saved encoded text', agent_id: 'policy', submit_request_id: 'form-stable-key', continuation_pending: true,
+    } }) });
+    context.sendInConversation = async () => ({ errored: mode !== 'queued-no-acceptance', aborted: mode === 'matching-aborted',
+      accepted: !mode.endsWith('no-acceptance'), cid: mode === 'wrong-cid' ? 'foreign' : 'c1',
+      submit_request_id: mode === 'wrong-key' ? 'foreign' : 'form-stable-key' });
+    context._mountChatInputForm({}, { dataset: { msgId: 'original-msg' } }, message, { cid: 'c1' });
+    const send = options.onSubmit('', message.form.values, []);
+    if (mode.startsWith('matching')) { await expect(send).resolves.toBeUndefined(); expect(message.form.continuation_pending).toBe(false); }
+    else if (mode === 'queued-no-acceptance') { await expect(send).resolves.toBeUndefined(); expect(message.form.continuation_pending).toBe(true); }
+    else { await expect(send).rejects.toThrow(); expect(message.form.continuation_pending).toBe(true); }
+  });
+
+  it('F2 invalidates mounted Continue when accepted/stopped history clears pending, including legacy missing flags', () => {
+    const context = loadConversationRenderer();
+    const mounted = { dataset: { formContinuationPending: '1' } };
+    const element = { querySelector: (selector: string) => selector === '.chat-input-form' || selector === '.chat-input-form.is-submitted' ? mounted : null };
+    expect(context._messageRecordHasMountedSidecars({ form: { submitted: true, continuation_pending: true } }, element)).toBe(true);
+    for (const form of [{ submitted: true, continuation_pending: false }, { submitted: true }]) {
+      expect(context._messageRecordHasMountedSidecars({ form }, element)).toBe(false);
+    }
+  });
+
+  it('rejects a failed mark without invoking send, so the awaiting widget can unlock', async () => {
+    const context = loadConversationRenderer();
+    let options: any;
+    context.window.renderChatInputForm = (_host: unknown, _message: unknown, opts: any) => { options = opts; };
+    context.apiFetch = async () => ({ json: async () => ({ ok: false, error: 'synthetic mark failure' }) });
+    let sendCalls = 0;
+    context.sendInConversation = async () => { sendCalls++; };
+    context._mountChatInputForm({}, { dataset: { msgId: 'original-msg' } }, { form: { form_id: 'form-one' } }, { cid: 'c1' });
+    await expect(options.onSubmit('', { period: '2026-11' }, [])).rejects.toThrow();
+    expect(sendCalls).toBe(0);
+  });
+
+  it('forwards host stable identity/text through the existing send seam and reports failures', async () => {
+    const context = loadConversationRenderer();
+    let options: any;
+    context.window.renderChatInputForm = (_host: unknown, _message: unknown, opts: any) => { options = opts; };
+    const posts: any[] = [], sends: any[] = [];
+    context.apiFetch = async (_url: string, request: any) => { posts.push(JSON.parse(request.body)); return { json: async () => ({ ok: true,
+      submission: { text: 'exact saved encoded text', agent_id: 'policy', submit_request_id: 'form-stable-key' } }) }; };
+    context.sendInConversation = async (...args: any[]) => { sends.push(args); return { errored: true, queued: false }; };
+    context._mountChatInputForm({}, { dataset: { msgId: 'original-msg' } }, { form: { form_id: 'form-one', submitted: true, values: { period: '2026-11' }, continuation_pending: true } }, { cid: 'c1' });
+    expect(posts).toHaveLength(0); expect(sends).toHaveLength(0);
+    await expect(options.onSubmit('', { period: '2026-11' }, [])).rejects.toThrow();
+    expect(posts).toEqual([{ msgId: 'original-msg', formId: 'form-one', values: { period: '2026-11' } }]);
+    expect(sends[0]).toEqual(['c1', 'exact saved encoded text', { recipient_agent_id: 'policy', recipient_origin: 'user_selection', submit_request_id: 'form-stable-key' }]);
   });
 });

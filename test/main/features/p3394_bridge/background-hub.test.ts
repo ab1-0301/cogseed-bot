@@ -183,6 +183,10 @@ describe('P3394OutboundHub › two-phase background relay', () => {
     expect(reply.kind).toBe('background');
     expect(reply.background).toMatchObject({ phase: 'accepted', job_id: 'bg-hermes-tsk-bg-out-1' });
     expect(reply.text).toBe('accepted note');
+    expect(hub.isSessionBusy('ses-bg-out-1')).toBe(false);
+    expect(hub.isPeerBusy('hermes')).toBe(true);
+    expect(hub.tryReservePeerWorkspaceChange('hermes')).toBeNull();
+    expect(hub.isPeerBusy('codex')).toBe(false);
 
     const jobs = loadBackgroundJobs(uid);
     expect(jobs).toHaveLength(1);

@@ -1,0 +1,84 @@
+--- a/src/main/features/contacts/service-authorizations.ts
++++ b/src/main/features/contacts/service-authorizations.ts
+@@ -18,6 +18,22 @@
+ interface LocalKey { accountId: string; botId: string; publicKey: string; privateKeyEnc: string }
+ interface StoredGrant { pinId: string; receipt: ServiceGrantReceipt; revoked: boolean }
+ interface ServiceFile { version: 1; pins: ServicePeerPin[]; keys: LocalKey[]; inbound: StoredGrant[]; outbound: StoredGrant[] }
++function bounded(value: unknown, max = 256): value is string {
++  return typeof value === 'string' && value.length > 0 && value.length <= max && value === value.trim();
++}
++/** One schema at both ingress and strict read: a valid signature never makes
++ * an otherwise malformed grant safe to persist. */
++function validServiceReceipt(value: unknown): value is ServiceGrantReceipt {
++  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
++  const receipt = value as Partial<ServiceGrantReceipt>;
++  const g = receipt.grant;
++  return !!g && typeof g === 'object' && !Array.isArray(g) && bounded(receipt.signature)
++    && bounded(g.id) && safeId(g.issuerAccountId) && safeId(g.callerAccountId)
++    && isValidP3394AgentId(g.targetBotId) && isValidP3394AgentId(g.callerBotId)
++    && typeof g.callerKeyFingerprint === 'string' && /^[a-f0-9]{64}$/.test(g.callerKeyFingerprint)
++    && typeof g.capability === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(g.capability)
++    && bounded(g.expiresAt) && Number.isFinite(Date.parse(g.expiresAt));
++}
+ export function serviceAuthorizationFile(userId: string): string {
+   if (!safeId(userId)) throw new Error('service_invalid_user');
+   return path.join(userLocalRoot(userId), 'p3394-service-authorizations.json');
+@@ -38,15 +54,8 @@
+   const value = await readJson<Partial<ServiceFile>>(file, { strict: true });
+   const invalid = () => { throw new Error('service_state_invalid'); };
+   if (!value || typeof value !== 'object' || value.version !== 1 || !Array.isArray(value.pins) || !Array.isArray(value.keys) || !Array.isArray(value.inbound) || !Array.isArray(value.outbound)) return invalid();
+-  const bounded = (v: unknown, max = 256): v is string => typeof v === 'string' && v.length > 0 && v.length <= max && v === v.trim();
+   const unique = (rows: string[]) => new Set(rows).size === rows.length;
+-  const validGrant = (e: StoredGrant) => {
+-    const g = e?.receipt?.grant;
+-    return !!g && bounded(e.pinId) && typeof e.revoked === 'boolean' && bounded(e.receipt.signature, 256)
+-      && bounded(g.id) && safeId(g.issuerAccountId) && safeId(g.callerAccountId) && isValidP3394AgentId(g.targetBotId) && isValidP3394AgentId(g.callerBotId)
+-      && /^[a-f0-9]{64}$/.test(g.callerKeyFingerprint) && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(g.capability)
+-      && bounded(g.expiresAt) && Number.isFinite(Date.parse(g.expiresAt));
+-  };
++  const validGrant = (e: StoredGrant) => validServiceReceipt(e?.receipt) && bounded(e.pinId) && typeof e.revoked === 'boolean';
+   try {
+     for (const p of value.pins) {
+       if (!p || !/^[a-f0-9]{64}$/.test(p.id) || !safeId(p.ownerAccountId) || !safeId(p.accountId)
+@@ -231,14 +240,15 @@
+ /** Caller imports the receiving owner's signed receipt. Never creates an inbound grant. */
+ export async function importServiceGrantReceipt(userId: string, pinId: string, receipt: ServiceGrantReceipt): Promise<void> {
+   await mutate(userId, async (data, owner) => {
+-    const g = receipt?.grant;
++    if (!validServiceReceipt(receipt)) throw new Error('service_grant_receipt_invalid');
++    const g = receipt.grant;
+     const existing = data.outbound.find(entry => entry.receipt.grant.id === g?.id);
+     // Retain original records as monotonic local tombstones. Re-import cannot
+     // clear invalidation, rebind the id to another pin, or replace its contents.
+     if (existing?.revoked) throw new Error('service_grant_revoked');
+     const pin = await getServicePeerPin(userId, pinId);
+     if (!pin || !g || g.issuerAccountId !== pin.accountId || g.targetBotId !== pin.botId || g.callerAccountId !== owner.accountId
+-      || !isValidP3394AgentId(g.callerBotId) || !Number.isFinite(Date.parse(g.expiresAt)) || Date.parse(g.expiresAt) <= Date.now()
++      || Date.parse(g.expiresAt) <= Date.now()
+       || !verifyServiceValue('p3394-service-grant-v1', g, receipt.signature, pin.publicKey)) throw new Error('service_grant_receipt_invalid');
+     const key = data.keys.find(k => k.accountId === owner.accountId && k.botId === g.callerBotId);
+     if (!key || serviceKeyFingerprint(key.publicKey) !== g.callerKeyFingerprint) throw new Error('service_caller_key_mismatch');
+--- a/test/main/features/p3394_bridge/service-mustfix124.test.ts
++++ b/test/main/features/p3394_bridge/service-mustfix124.test.ts
+@@ -164,3 +164,21 @@
+   await expect(s.confirmServicePeer('owner', input, guard)).rejects.toThrow('original_host_generation_changed');
+   expect(fs.existsSync(file)).toBe(false);
+ });
++
++it.each([
++  { label: 'empty new id', patch: { id: '' } },
++  { label: 'wildcard capability', patch: { capability: '*' } },
++])('quality: validly signed but schema-invalid receipt ($label) is rejected before write and leaves existing grants usable', async ({ patch }) => {
++  const { s, pin, receipt, sign } = await imported();
++  const malformed = sign({ ...receipt.grant, id: 'new-schema-invalid-grant', ...patch });
++  const { verifyServiceValue } = await import('../../../../src/main/features/p3394_bridge/service-identity');
++  expect(verifyServiceValue('p3394-service-grant-v1', malformed.grant, malformed.signature, pin.publicKey)).toBe(true);
++  const file = s.serviceAuthorizationFile('owner');
++  const before = fs.readFileSync(file, 'utf8');
++  await expect(s.importServiceGrantReceipt('owner', pin.id, malformed)).rejects.toThrow('service_grant_receipt_invalid');
++  expect(fs.readFileSync(file, 'utf8')).toBe(before);
++  expect(await s.hasOutboundServiceGrant('owner', pin.id, 'bot-a', 'summarize')).toBe(true);
++  // Exercise strict read + an ordinary idempotent mutation after rejection.
++  await s.importServiceGrantReceipt('owner', pin.id, receipt);
++  expect(fs.readFileSync(file, 'utf8')).toBe(before);
++});

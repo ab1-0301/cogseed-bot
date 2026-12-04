@@ -274,15 +274,26 @@ export async function projectP3394NodeToTeam(input: {
   // 纠正——否则该节点的回答会一直挂在错误成员名下（见 conversation-runtime 的
   // teamAgentIdForPeer）。
   const agents = await import('../agents');
+  const { getActiveUserId } = await import('../users');
+  const userId = getActiveUserId();
+  const publishProjection = (agentId: string): boolean => {
+    // Projection state is variant-wide. A late completion for a previous user
+    // must never publish its Agent id into the current user's routing map.
+    if (getActiveUserId() !== userId) return false;
+    writeProjection(nodeId, agentId);
+    return true;
+  };
   const identity = gatewayCliIdentityForNode(nodeId);
+  const existingAgents = await agents.listAgentsForUser(userId);
   const already = readProjections().get(nodeId);
   if (already) {
-    const existingProjected = await agents.getAgent(already);
-    if (existingProjected && agentMatchesNode(existingProjected, nodeId)) {
+    const existingProjected = await agents.getAgentForUser(userId, already);
+    if (existingProjected && agentMatchesNode(existingProjected, nodeId)
+        && existingAgents.some(agent => agent.agent_id === already)) {
       return { projected: false, agent_id: already, reason: 'already_projected' };
     }
     if (existingProjected) {
-      log.warn('P3394 projection pointed at an unrelated agent — reprojecting', {
+      log.warn('P3394 projection requires canonical identity repair', {
         nodeId,
         mapped_agent_id: already,
         expected_cli: identity,
@@ -294,7 +305,6 @@ export async function projectP3394NodeToTeam(input: {
   // 已存在**同 CLI** 的 p3394-gateway agent（用户外接流程创建的 / 带后缀的自报
   // 节点如 workbuddy-final）→ 记录映射，不重复创建。跨 CLI 一律不匹配：宁可多
   // 一张自己的卡片，也不能让两个不同智能体共用一张（回答归属会串）。
-  const existingAgents = await agents.listAgents();
   const cli = Object.prototype.hasOwnProperty.call(KNOWN_CLIS, identity) ? identity : null;
   // 精确优先：节点 id 与外接身份完全一致时绝不退而求其次。否则 `codex-proxy`
   // 这类"看起来像 codex 变体"的自建节点会被绑到真 Codex 卡片上（同一种串号）。
@@ -304,7 +314,7 @@ export async function projectP3394NodeToTeam(input: {
   });
   const match = exact || existingAgents.find((agent) => agentMatchesNode(agent, nodeId));
   if (match) {
-    writeProjection(nodeId, match.agent_id);
+    if (!publishProjection(match.agent_id)) return { projected: false, reason: 'user_changed' };
     return { projected: false, agent_id: match.agent_id, reason: 'existing_agent' };
   }
 
@@ -331,7 +341,7 @@ export async function projectP3394NodeToTeam(input: {
   if (nameTaken(name)) return { projected: false, reason: 'name_conflict' };
 
   try {
-    const created = await agents.createCustomAgent({
+    const created = await agents.createCustomAgentForUser(userId, {
       name,
       description_zh: descriptionZh,
       description_en: descriptionEn,
@@ -343,10 +353,19 @@ export async function projectP3394NodeToTeam(input: {
       category: 'general',
     });
     if (!created) return { projected: false, reason: 'create_failed' };
-    writeProjection(nodeId, created.agent_id);
+    if (!publishProjection(created.agent_id)) return { projected: false, reason: 'user_changed' };
     log.info('P3394 node projected into AI team', { nodeId, agent_id: created.agent_id, name, cli: identity });
     return { projected: true, agent_id: created.agent_id };
   } catch (error) {
+    // Explicit creation / another node hello can win between our lookup and
+    // create. The Agent feature serializes the write; reuse its canonical row.
+    if ((error as { code?: string }).code === 'E_AGENT_CLI_TAKEN') {
+      const winner = (await agents.listAgentsForUser(userId)).find(agent => agentMatchesNode(agent, nodeId));
+      if (winner) {
+        if (!publishProjection(winner.agent_id)) return { projected: false, reason: 'user_changed' };
+        return { projected: false, agent_id: winner.agent_id, reason: 'existing_agent' };
+      }
+    }
     log.warn('P3394 team projection failed', { nodeId, error: error instanceof Error ? error.message : String(error) });
     return { projected: false, reason: 'create_failed' };
   }

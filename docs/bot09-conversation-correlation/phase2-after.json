@@ -1,0 +1,52 @@
+[
+  {
+    "path": "src/main/features/p3394_bridge/executor.ts",
+    "bytes": 30782,
+    "sha256": "16431e27725303d382b9f70e620efddede95b4b3a845338849141b137b635cd9"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/p3394-gateway-turn.ts",
+    "bytes": 28666,
+    "sha256": "3502bb71cf8535de60e46b82175de41b04068ae182c1a8d4fca85fa0203d2c1f"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/conversation-native-recovery.ts",
+    "bytes": 4925,
+    "sha256": "c7ef31ed00005f22d654a6c5b4423947f9d1aceeed98ea43a0f7ca29b0a54e23"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/conversation-runtime.ts",
+    "bytes": 33084,
+    "sha256": "c33ca636b006b58475af378680c6af30e2ae2f607774e030f38163d022fd4386"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/conversation-association-store.ts",
+    "bytes": 9798,
+    "sha256": "43174fce8782284ffdcd20445a4288bf4b911523ae9fa50ec2c490aae17f77be"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/executor-native-resume.test.ts",
+    "bytes": 3174,
+    "sha256": "ab1d43907dc3e84baef02b490734068d9516bf485914c5f7528cb0a725fd4594"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/conversation-native-recovery.test.ts",
+    "bytes": 8415,
+    "sha256": "cf30656f8ac8d076701e4b01f165090af267dc1de7a03c81201702206507cd06"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/p3394-gateway-turn.test.ts",
+    "bytes": 34688,
+    "sha256": "66977309cc0cf096c1de9c57ce9b510a1e4d0433352f3718b28bc4eff8f4fa95"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/conversation-runtime.test.ts",
+    "bytes": 29491,
+    "sha256": "03ccb872ec35bda3df92688cbead4a33b1bb6944a7dd79adf6912a699521abd8"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/conversation-association-store.test.ts",
+    "bytes": 6708,
+    "sha256": "8690f956620cc4847dc04b589689a218ef82994f9f74bc477214195b874a91d8"
+  }
+]

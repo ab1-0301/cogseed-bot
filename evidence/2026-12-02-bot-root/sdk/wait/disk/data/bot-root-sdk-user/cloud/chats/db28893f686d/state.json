@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "status": "idle",
+  "last_active_at": "2026-12-02T01:37:30",
+  "in_flight": [],
+  "workspace_dir": "chat-faaef4c9c4b834a8",
+  "active_recipient": "owner",
+  "latest_user_recipient_intent": {
+    "messageId": "msg_d7930f08d4c906da615bf060",
+    "targetId": "owner"
+  }
+}

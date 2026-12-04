@@ -1,0 +1,108 @@
+
+> cogseed@1.5.0 test:js
+> node scripts/run-tests.mjs run test/main/features/group_chat/bot-root.test.ts
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.11 /Users/sudai/cogseed-bot
+
+stdout | test/main/features/group_chat/bot-root.test.ts > routes the real root to the bound BOT and persists root mode without Commander delivery
+01:31:49.047 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+ ❯ test/main/features/group_chat/bot-root.test.ts (4 tests | 4 failed) 5387ms
+   × resolves bound root without mentions and separates available members from required actors 4318ms
+   × routes the real root to the bound BOT and persists root mode without Commander delivery 905ms
+   × grants coordination only to the live host-bound top-level root, preserving historical mode 76ms
+   × final delivery checks actually dispatched optional collaborators as well as mentions 88ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/main/features/group_chat/bot-root.test.ts > resolves bound root without mentions and separates available members from required actors
+AssertionError: expected null to deeply equal { ownerId: 'owner', …(2) }
+
+- Expected:
+{
+  "memberIds": [
+    "owner",
+    "policy",
+  ],
+  "ownerId": "owner",
+  "requiredIds": [
+    "owner",
+  ],
+}
+
++ Received:
+null
+
+ ❯ test/main/features/group_chat/bot-root.test.ts:32:91
+     30| it('resolves bound root without mentions and separates available membe…
+     31|   const policy = await import('../../../../src/main/features/personal_…
+     32|   expect(await policy.resolvePersonalBotCollaboration(uid, cid, 'owner…
+       |                                                                                           ^
+     33|   await expect(policy.resolvePersonalBotCollaboration(uid, cid, 'uninv…
+     34| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+ FAIL  test/main/features/group_chat/bot-root.test.ts > routes the real root to the bound BOT and persists root mode without Commander delivery
+AssertionError: expected { member_agent_ids: [ 'policy' ] } to match object { Object (personal_bot_owner_id, personal_bot_root) }
+(1 matching property omitted from actual)
+
+- Expected
++ Received
+
+  {
+-   "personal_bot_owner_id": "owner",
+-   "personal_bot_root": true,
++   "member_agent_ids": [
++     "policy",
++   ],
+  }
+
+ ❯ test/main/features/group_chat/bot-root.test.ts:39:37
+     37|   const sent = await facade.send({ userId: uid, cid, text: 'Synthetic …
+     38|   expect(sent.ok).toBe(true); expect(sent.msg?.to).toEqual(['owner']);
+     39|   expect(sent.msg?.member_snapshot).toMatchObject({ personal_bot_owner…
+       |                                     ^
+     40|   const store = await import('../../../../src/main/features/group_chat…
+     41|   const run = await store.readRun(uid, cid, (await store.listRunIds(ui…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  test/main/features/group_chat/bot-root.test.ts > grants coordination only to the live host-bound top-level root, preserving historical mode
+TypeError: policy.resolvePersonalBotRootRole is not a function
+ ❯ test/main/features/group_chat/bot-root.test.ts:50:23
+
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+ FAIL  test/main/features/group_chat/bot-root.test.ts > final delivery checks actually dispatched optional collaborators as well as mentions
+AssertionError: promise resolved "undefined" instead of rejecting
+
+- Expected:
+Error {
+  "message": "rejected promise",
+}
+
++ Received:
+undefined
+
+ ❯ test/main/features/group_chat/bot-root.test.ts:62:59
+     60|   await store.recordRunDispatch(uid, cid, run.run_id, 'policy', 'optio…
+     61|   const { assertPersonalBotCollaborationDispatch: check } = await impo…
+     62|   await expect(check(uid, cid, run.run_id, 'owner', true)).rejects.toT…
+       |                                                           ^
+     63|   await store.recordRunActorTerminal(uid, cid, run.run_id, 'policy', {…
+     64|   await expect(check(uid, cid, run.run_id, 'owner', true)).rejects.toT…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  4 failed (4)
+   Start at  01:31:43
+   Duration  5.53s (transform 3.31s, setup 25ms, import 15ms, tests 5.39s, environment 0ms)
+

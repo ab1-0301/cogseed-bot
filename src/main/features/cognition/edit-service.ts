@@ -1,3 +1,4 @@
+import { readOwnedTaskInstruction, captureHostTaskAction, assertHostTaskAction } from '../recall/task-learning-boundary';
 /** Conversation edits of existing ontology records. Host intent and optional
  * complete preview precede the ontology commit rail; no candidate is made. */
 import { createHash } from 'node:crypto';
@@ -164,7 +165,7 @@ function patchText(current: string, patch: CognitionEditInput['replaceText']): s
  *  （mustConfirm）承担"授权由用户拍板"；免卡精确写入另有 exactValues 的
  *  严格白名单，不会因入口放宽而静默落盘。裸「别」后接「人」不算否定
  *  （「别人修改过的条目也能再改」是描述不是否决）。 */
-function editInstructionNegated(host: CognitionEditHost): boolean {
+export function editInstructionNegated(host: CognitionEditHost): boolean {
   // A scoped preservation clause is not a veto of the preceding body edit.
   // Strip only named condition/scope preservation, never "do not edit A".
   const text = normalize(host.taskText).replace(/(?:不要|不许|禁止|请勿)\s*(?:改变|改动|修改|更新|调整)(?:当前|现有|原有|其他)?的?(?:适用(?:和|与|及|、)禁用条件|适用条件|禁用条件|适用场景|禁用场景|作用范围|条件)(?=[，,。；;！？!?]|$)/g, '');
@@ -240,6 +241,7 @@ async function commitOrganizeCommand(host: CognitionEditHost, command: OntologyC
       await assertOntologyManagementSources(host.userId, target);
     }
     assertCognitionManagementActive(host);
+    await readOwnedTaskInstruction(host.userId,host);
     return commitOntologyCommand(host.userId, command, undefined, decision);
   }), host.onCommitStarted);
 }
@@ -342,6 +344,7 @@ async function undoCognitionOrganization(host: CognitionEditHost, input: Cogniti
  * preview or authorization flag can never mint a host permit. */
 export async function editCognition(userId: string, context: Omit<CognitionEditHost, 'userId'>, input: CognitionEditInput | CognitionOrganizeInput | CognitionUndoInput): Promise<CognitionEditResult> {
   const host: CognitionEditHost = { ...context, userId };
+  await readOwnedTaskInstruction(userId,host);
   if ('operation' in input) {
     if (input.operation === 'organize') return organizeCognition(host, input);
     if (input.operation === 'undo') return undoCognitionOrganization(host, input);
@@ -361,6 +364,7 @@ export async function editCognition(userId: string, context: Omit<CognitionEditH
   const record = doc.records[validateOntologyId(input.target.ontologyRecordId)];
   if (!record) throw new OntologyError('not_found', '已有本体条目不存在或属于只读旧投影');
   assertCognitionManagementTarget(host, record, doc);
+  const taskAction=await captureHostTaskAction(userId,host,{id:record.id,name:'name' in record?record.name:undefined,home:'ontology'});
   if (record.kind === 'rule' && record.source.refs?.some(ref => ref.kind === 'asset')) {
     throw new OntologyError('legacy_read_only', '该规则仍绑定旧资产壳，正文只读；请先完成本体归位。');
   }
@@ -399,6 +403,13 @@ export async function editCognition(userId: string, context: Omit<CognitionEditH
       await assertOntologyManagementSources(host.userId, target);
     }
     assertCognitionManagementActive(host);
+    // Recheck the same owned source/hash, target identity/home and original
+    // scoped veto at the commit rail; the shared proof alone is not the decision.
+    await assertHostTaskAction(userId,taskAction);
+    const currentDoc=readOntologyDocument(userId),currentTarget=currentDoc.records[record.id];
+    if(!currentTarget)throw new OntologyError('baseline_changed','本体目标已变化');
+    assertCognitionManagementTarget(host,currentTarget,currentDoc);
+    if(editInstructionNegated(host))throw new OntologyError('not_authorized','当前用户没有要求修改已有认知');
     return commitOntologyCommand(host.userId, command, undefined, decision);
   }), host.onCommitStarted);
   return { status: 'applied', decisionId: decision.id, ontologyRevision: saved.receipt.revision, changedIds: saved.receipt.changedIds, duplicate: saved.duplicate };

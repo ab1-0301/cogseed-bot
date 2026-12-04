@@ -1,5 +1,5 @@
 import { FileReadProgress } from "./file-read-progress.js";
-import { isToolExecutionUnconfirmed, TOOL_EXECUTION_UNCONFIRMED_CODE, TOOL_EXECUTION_UNCONFIRMED_MESSAGE } from "../shared/tool-execution.js";
+import { normalizeToolExecutionUnconfirmed, isToolExecutionUnconfirmed, TOOL_EXECUTION_UNCONFIRMED_CODE, TOOL_EXECUTION_UNCONFIRMED_MESSAGE } from "../shared/tool-execution.js";
 import { createHash } from "node:crypto";
 import type { Message, MessageContent, Usage } from "../shared/types.js";
 import { isValidTokenCount } from "../shared/types.js";
@@ -759,6 +759,10 @@ export class AgentRunner {
     /** Final runtime allowlist. When present it filters builtins, execution
      * plan, caller tools, and evolution tools before registration. */
     toolAllowlist?: readonly string[];
+    /** Instrument the resolved, allowlisted tool implementations, including
+     * tools added by this constructor. The wrapper must preserve identities;
+     * it cannot add, remove, rename or duplicate exposed capabilities. */
+    instrumentTools?: (tools: readonly AgentTool[]) => readonly AgentTool[];
     /** Restrict learned-skill index to this subset (undefined = all). */
     skillAllowlist?: string[];
     /** Fires after skill_manage(create) with the new skill id — CogSeed
@@ -823,6 +827,17 @@ export class AgentRunner {
     const allowedTools = opts.toolAllowlist ? new Set(opts.toolAllowlist) : null;
     for (const tool of allTools) {
       if (!allowedTools || allowedTools.has(tool.name)) this.tools.set(tool.name, tool);
+    }
+    if (opts.instrumentTools) {
+      const identities = new Set(this.tools.keys());
+      const instrumented = opts.instrumentTools([...this.tools.values()]);
+      if (!Array.isArray(instrumented) || instrumented.length !== identities.size
+        || new Set(instrumented.map(tool => tool?.name)).size !== identities.size
+        || instrumented.some(tool => !identities.has(tool?.name) || typeof tool.execute !== 'function')) {
+        throw new Error("Tool instrumentation must preserve the final tool identities");
+      }
+      this.tools.clear();
+      for (const tool of instrumented) this.tools.set(tool.name, tool);
     }
   }
 
@@ -1375,6 +1390,9 @@ export class AgentRunner {
           yield* flushWithheldText();
         }
 
+        // A terminal steer can start a new SDK turn inside this same run.
+        // Capture the turn that actually owns this persisted provider message.
+        const invocationTurnId = this.session.getSerializedContextState()?.activeTurn?.id;
         // Only the approved terminal response is persisted to the session.
         this.session.addAssistantMessage(result.content);
 
@@ -1809,6 +1827,8 @@ export class AgentRunner {
               workingDir: params.workingDir,
               signal: params.signal,
               state: toolState,
+              sessionId: this.session.getSessionId(),
+              turnId: invocationTurnId,
               toolIdleTimeoutMs: this.config.agent.toolIdleTimeoutMs,
               transformResult: this.transformToolResult,
               beforeExecute: this.beforeToolExecute,
@@ -1922,6 +1942,8 @@ export class AgentRunner {
               workingDir: params.workingDir,
               signal: params.signal,
               state: toolState,
+              sessionId: this.session.getSessionId(),
+              turnId: invocationTurnId,
               toolIdleTimeoutMs: this.config.agent.toolIdleTimeoutMs,
               transformResult: this.transformToolResult,
               beforeExecute: this.beforeToolExecute,
@@ -3090,7 +3112,7 @@ export class AgentRunner {
             log.info(`Reflection tool: ${call.name}(${JSON.stringify(call.input).slice(0, 200)})`);
             const toolResult = await executeReflectionTool(
               tool,
-              call.input,
+              call,
               toolState,
               signal,
               this.config.agent.toolIdleTimeoutMs,
@@ -3169,6 +3191,8 @@ async function runToolWithWatchdog(opts: {
   workingDir?: string;
   signal?: AbortSignal;
   state: ToolContext["state"];
+  sessionId?: string;
+  turnId?: number;
   toolIdleTimeoutMs: number;
   transformResult?: ToolResultTransformer | null;
   beforeExecute?: ToolExecutionPreflight | null;
@@ -3281,6 +3305,17 @@ async function runToolWithWatchdog(opts: {
       });
     },
   };
+  // The field itself is non-writable as well as its frozen value: a host hook
+  // cannot replace another hook's canonical identity through the shared context.
+  Object.defineProperty(toolCtx, "invocation", {
+    value: Object.freeze({
+      toolUseId: call.id,
+      toolName: call.name,
+      ...(opts.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
+      ...(opts.turnId !== undefined ? { turnId: opts.turnId } : {}),
+    }),
+    enumerable: true,
+  });
   type ToolCompletion =
     | { ok: true; result: ToolResult }
     | { ok: false; err: unknown };
@@ -3367,11 +3402,7 @@ async function runToolWithWatchdog(opts: {
     // Preserve machine-owned uncertainty before any ordinary failure breaker or
     // result transformer can replace it, infer success, or request finalization.
     if (isToolExecutionUnconfirmed(raced.result.execution)) {
-      const result: ToolResult = {
-        content: `[${TOOL_EXECUTION_UNCONFIRMED_CODE}] ${TOOL_EXECUTION_UNCONFIRMED_MESSAGE}`,
-        isError: true,
-        execution: { ...raced.result.execution },
-      };
+      const result: ToolResult = normalizeToolExecutionUnconfirmed(raced.result.execution);
       emitToolEnd(result, { errorCode: TOOL_EXECUTION_UNCONFIRMED_CODE, errorSeverity: "error" });
       return { result };
     }
@@ -3463,7 +3494,7 @@ function findCompactedToolInputMarker(value: unknown): string | null {
 
 async function executeReflectionTool(
   tool: AgentTool,
-  input: Record<string, unknown>,
+  call: ToolUseCall,
   state: ToolContext["state"],
   signal: AbortSignal | undefined,
   toolIdleTimeoutMs: number,
@@ -3471,7 +3502,7 @@ async function executeReflectionTool(
   afterExecute?: ToolExecutionCompletion | null,
 ): Promise<ToolResult> {
   const outcome = await runToolWithWatchdog({
-    call: { type: "tool_use", id: "reflection", name: tool.name, input },
+    call,
     tool,
     beforeExecute,
     afterExecute,

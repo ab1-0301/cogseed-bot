@@ -1093,7 +1093,7 @@
     const options = S.assetScopeOptions || {};
     const names = (items, idField) => new Map((Array.isArray(items) ? items : []).filter(item => item && item[idField]).map(item => [String(item[idField]), String(item.name || item.displayName || item[idField])]));
     const agentNames = names(options.agents, 'agent_id'), spaceNames = names(options.spaces, 'space_id');
-    if (!agentNames.has('commander')) agentNames.set('commander', T('cognition.asset_scope_main_agent', '主助手'));
+    if (!agentNames.has('commander')) agentNames.set('commander', T('cognition.asset_scope_main_agent', '普通聊天执行者（Commander，兼容）'));
     const dimensions = [
       ['agentIds', T('cognition.asset_scope_visible_agents', '可使用的智能体'), agentNames],
       ['workspaceIds', T('cognition.asset_scope_visible_spaces', '可使用的工作空间'), spaceNames],

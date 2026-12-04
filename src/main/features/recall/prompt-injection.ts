@@ -167,7 +167,7 @@ const ASSET_CONTEXT_PREAMBLE_LINES = [
 /** 纯组合：把指针块、本体规则指针与画像块合成单一 <asset-context>（空子区省略，全空得空串）。
  *  判断 7：知识正文不预注入——指针只是宿主确认或按适用条件匹配的选择，正文由模型
  *  思考后用环内工具（cognition_ontology_query；技能走原有 SKILL.md）读取。 */
-export function composeAssetContextBlock(parts: { pointers?: string; rulePointers?: string; profile?: string }): string {
+export function composeAssetContextBlock(parts: { pointers?: string; rulePointers?: string; semanticRulePointers?: string; rulePointerStatus?: string; profile?: string }): string {
   const sections: string[] = [];
   if (parts.pointers) {
     sections.push([
@@ -183,6 +183,14 @@ export function composeAssetContextBlock(parts: { pointers?: string; rulePointer
       parts.rulePointers,
     ].join('\n'));
   }
+  if (parts.semanticRulePointers) {
+    sections.push([
+      '### Stored rule candidates (applicability unconfirmed)',
+      'Semantic similarity is advisory only. Applicability is unknown: read the complete rule with cognition_ontology_query (recordId) and check its conditions and exceptions before deciding whether it applies. These pointers do not prove reading, adoption, execution or effectiveness.',
+      parts.semanticRulePointers,
+    ].join('\n'));
+  }
+  if (parts.rulePointerStatus) sections.push(parts.rulePointerStatus);
   if (parts.profile) {
     sections.push([
       '### Durable profile',

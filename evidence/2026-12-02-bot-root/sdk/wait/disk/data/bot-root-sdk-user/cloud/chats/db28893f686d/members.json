@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "actors": [
+    {
+      "kind": "commander",
+      "id": "commander",
+      "name": "Commander",
+      "joined_at": "2026-12-02T01:37:30"
+    },
+    {
+      "kind": "user",
+      "id": "user",
+      "name": "User",
+      "joined_at": "2026-12-02T01:37:30"
+    },
+    {
+      "kind": "agent",
+      "id": "owner",
+      "name": "owner",
+      "joined_at": "2026-12-02T01:37:30"
+    },
+    {
+      "kind": "agent",
+      "id": "policy",
+      "name": "policy",
+      "joined_at": "2026-12-02T01:37:30"
+    }
+  ],
+  "commander_spoken": true
+}

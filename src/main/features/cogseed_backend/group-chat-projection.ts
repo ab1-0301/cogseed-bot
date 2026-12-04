@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import {taskLearningMetadata,type TaskLearningMetadata} from './types';
 
 import { createLogger } from '../../logger';
 import { nowIso, safeId, writeJson } from '../../storage';
@@ -31,7 +32,7 @@ export interface CogSeedProjectionEvent {
   payload: Record<string, unknown>;
 }
 
-export interface CogSeedGroupChatProjectionInput {
+export interface CogSeedGroupChatProjectionInput extends TaskLearningMetadata {
   userId: string;
   conversationId: string;
   agentId: string;
@@ -54,7 +55,7 @@ export interface CogSeedGroupChatProjectionDeps {
     kind: CogSeedTaskEventType;
     data: Record<string, unknown>;
   }): Promise<void>;
-  appendTerminalMessage(input: {
+  appendTerminalMessage(input: TaskLearningMetadata & {
     userId: string;
     conversationId: string;
     agentId: string;
@@ -67,6 +68,8 @@ export interface CogSeedGroupChatProjectionDeps {
     failureKind?: 'runtime';
     failureCode?: string;
     terminalStatus?: 'completed' | 'failed' | 'waiting_input';
+    nativeFormWait?: import('./native-form-record').DirectNativeFormWait;
+    authorize?:()=>Promise<()=>boolean>;
   }): Promise<void | boolean>;
 }
 
@@ -80,6 +83,9 @@ interface ProjectionState {
   taskId: string;
   processedEventIds: string[];
   process: ProjectionProcessItem[];
+  /** Reply buffer is separate from operations; exceptional terminals retain
+   * undelivered partial content as one segment, never individual tokens. */
+  replyText?: string;
   terminalProjected: boolean;
   executionId?: string;
   continuationRequestId?: string;
@@ -109,6 +115,7 @@ function validateState(userId: string, taskId: string, value: unknown): Projecti
   const row = value as Record<string, unknown>;
   if (row.schemaVersion !== COGSEED_AGENT_BACKEND_SCHEMA_VERSION || row.ownerId !== userId || row.taskId !== taskId
     || !Array.isArray(row.processedEventIds) || !Array.isArray(row.process)
+    || (row.replyText !== undefined && typeof row.replyText !== 'string')
     || typeof row.terminalProjected !== 'boolean' || typeof row.stopped !== 'boolean'
     || typeof row.updatedAt !== 'string') {
     throw new Error('malformed CogSeed projection state');
@@ -127,17 +134,12 @@ async function readState(userId: string, taskId: string): Promise<ProjectionStat
 }
 
 function processItem(event: CogSeedProjectionEvent): ProjectionProcessItem | null {
-  if (event.type === 'model.delta') {
-    const text = typeof event.payload.text === 'string' ? event.payload.text : '';
-    return text ? { type: 'progress', text } : null;
-  }
-  if (event.type === 'tool.started' || event.type === 'tool.finished') {
+  // Reply fragments are delivered live, never stored as operations.
+  if (event.type === 'model.delta') return null;
+  if (event.type === 'tool.started' || event.type === 'tool.finished'
+    || event.type === 'task.started' || event.type === 'task.waiting_user' || event.type === 'task.failed'
+    || event.type === 'task.cancelled' || event.type === 'task.recoverable' || event.type === 'artifact') {
     return groupChatProcessDataForProjection(event.type, event.payload) as ProjectionProcessItem;
-  }
-  if (event.type === 'task.started' || event.type === 'task.waiting_user' || event.type === 'task.failed'
-    || event.type === 'task.cancelled' || event.type === 'task.recoverable'
-    || event.type === 'artifact') {
-    return { type: 'event', event: { stream: event.type, ...(Object.keys(event.payload).length ? { data: event.payload } : {}) } };
   }
   return null;
 }
@@ -289,12 +291,15 @@ const defaultDeps: CogSeedGroupChatProjectionDeps = {
       input.text,
     );
     const appended = await appendProjectedAgentMessage({
+      ...taskLearningMetadata(input),
       uid: input.userId,
       cid: input.conversationId,
       agentId: input.agentId,
       turnId: input.turnId,
       ...(input.runId ? { runId: input.runId } : {}),
       text: handback.text,
+      ...(input.nativeFormWait ? { nativeFormWait: input.nativeFormWait } : {}),
+      ...(input.authorize ? {authorize:input.authorize} : {}),
       process: input.process,
       ...(input.metrics ? { metrics: input.metrics } : {}),
       ...(input.failureKind ? { failureKind: input.failureKind } : {}),
@@ -334,6 +339,18 @@ export function createCogSeedGroupChatProjection(
           || state.continuationRequestId !== continuationRequestId)) {
           state = { ...freshState(input.userId, input.taskId), executionId: input.executionId, continuationRequestId };
         }
+        let nativeFormWait: import('./native-form-record').DirectNativeFormWait | undefined;
+        if (input.event.type === 'task.waiting_user' && input.event.payload.nativeFormMessageId) {
+          const task = await (await import('./task-store')).readCogSeedTask(input.userId, input.taskId);
+          nativeFormWait = task?.nativeFormWait;
+          if (!nativeFormWait || task?.status !== 'waiting_user' || nativeFormWait.closedByRequestId
+            || nativeFormWait.messageId !== input.event.payload.nativeFormMessageId || nativeFormWait.executionId !== input.executionId
+            || nativeFormWait.conversationId !== input.conversationId || nativeFormWait.agentId !== input.agentId
+            || nativeFormWait.runId !== input.groupChatRunId) throw new Error('native form projection owner mismatch');
+          state = state.executionId!==input.executionId || state.continuationRequestId!==continuationRequestId
+            ? {...freshState(input.userId,input.taskId),executionId:input.executionId,continuationRequestId}
+            : state;
+        }
         const turnId = (input.executionId || input.taskId) + (state.continuationRequestId ? '-' + state.continuationRequestId : '');
         if (state.processedEventIds.includes(input.event.eventId)) return 'duplicate';
         if ((state.terminalProjected || state.stopped) && input.event.type !== 'task.cancelled') return 'dropped';
@@ -345,7 +362,7 @@ export function createCogSeedGroupChatProjection(
         };
         try {
           const item = processItem(input.event);
-          if (item) {
+          if (item || input.event.type === 'model.delta') {
             const processProjection = await withProjectionConversationEffect(
               input,
               deps,
@@ -359,10 +376,18 @@ export function createCogSeedGroupChatProjection(
               }),
             );
             if (!processProjection.available) return 'dropped';
-            nextState.process.push(item);
+            if (item) nextState.process.push(item);
+            if (input.event.type === 'model.delta' && typeof input.event.payload.text === 'string') {
+              nextState.replyText = (nextState.replyText || '') + input.event.payload.text;
+            }
           }
           if (isTerminal(input.event.type)) {
-            const terminal = terminalText(input.event);
+            const terminal: ReturnType<typeof terminalText> = nativeFormWait ? { text: nativeFormWait.cleanText } : terminalText(input.event);
+            if ((input.event.type === 'task.failed' || input.event.type === 'task.waiting_user')
+              && nextState.replyText && !terminal?.text.includes(nextState.replyText)) {
+              nextState.process.splice(nextState.process.length - (item ? 1 : 0), 0,
+                { type: 'progress', text: nextState.replyText });
+            }
             if (terminal || input.event.type === 'task.completed') {
               // adapter → runtime-controller 透传来的用量/模型自报
               //（payload.metrics：{usage:{...}, model?}）随终态消息落库。
@@ -373,12 +398,14 @@ export function createCogSeedGroupChatProjection(
                 input,
                 deps,
                 async () => deps.appendTerminalMessage({
+                  ...taskLearningMetadata(input),
                   userId: input.userId,
                   conversationId: input.conversationId,
                   agentId: input.agentId,
                   turnId,
                   ...(input.groupChatRunId ? { runId: input.groupChatRunId } : {}),
                   text: terminal?.text || '',
+                  ...(nativeFormWait ? { nativeFormWait, authorize:()=>import('./direct-native-form').then(m=>m.captureDirectWaitProjection(input.userId,input.taskId,nativeFormWait!.messageId)) } : {}),
                   process: nextState.process,
                   ...(metricsMeta ? { metrics: metricsMeta } : {}),
                   ...(terminal?.failureKind ? { failureKind: terminal.failureKind } : {}),
@@ -389,6 +416,7 @@ export function createCogSeedGroupChatProjection(
               if (!terminalProjection.available) return 'dropped';
               if (terminalProjection.value === false) throw new Error('CogSeed projection destination disappeared');
               nextState.terminalProjected = true;
+              delete nextState.replyText;
             }
             if (input.event.type === 'task.failed' || input.event.type === 'task.cancelled') nextState.stopped = true;
           }

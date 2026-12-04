@@ -1,0 +1,116 @@
+
+> cogseed@1.5.0 test:js
+> node scripts/run-tests.mjs run test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts test/main/features/cogseed_backend/p3394-host-adapter-references.test.ts
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.11 /Users/sudai/cogseed-bot
+
+ ✓ test/main/features/cogseed_backend/p3394-host-adapter-references.test.ts (3 tests) 4ms
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts
+01:42:24.344 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > binds two persisted conversations independently and ignores model cid/actor/root claims
+01:42:25.526 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-e52faceb0944', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > binds two persisted conversations independently and ignores model cid/actor/root claims
+01:42:25.532 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-dee7584f9988', from: 'peer' }
+
+stderr | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects missing-claim before any wire side effect
+01:42:25.536 (p3394-host-adapter)                         › P3394 Runtime host interop refused { peer: 'peer' }
+
+stderr | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects wrong-session-cid before any wire side effect
+01:42:25.539 (p3394-host-adapter)                         › P3394 Runtime host interop refused { peer: 'peer' }
+
+stderr | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects missing-execution before any wire side effect
+01:42:25.542 (p3394-host-adapter)                         › P3394 Runtime host interop refused { peer: 'peer' }
+
+stderr | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects old-request before any wire side effect
+01:42:25.543 (p3394-host-adapter)                         › P3394 Runtime host interop refused { peer: 'peer' }
+
+stderr | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects missing-parent before any wire side effect
+01:42:25.545 (p3394-host-adapter)                         › P3394 Runtime host interop refused { peer: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > derives the root from persisted parents, never from traceId
+01:42:25.549 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-52fb1eba55ce', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > isolates identical cids for different users in the variant-wide session store
+01:42:25.554 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-2e3429793c32', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > isolates identical cids for different users in the variant-wide session store
+01:42:25.558 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-b30212974ecd', from: 'peer' }
+
+stderr | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > refuses direct adapter calls lacking persisted request/call identity
+01:42:25.560 (p3394-host-adapter)                         › P3394 Runtime host interop refused { peer: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > reuses retained exact-call foreground after reload without sending twice
+01:42:25.565 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-7bc54e15b6af', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects the same call rebound to different content
+01:42:25.573 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-0fc9d3176f65', from: 'peer' }
+
+stderr | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects the same call rebound to different content
+01:42:25.576 (p3394-host-adapter)                         › P3394 Runtime host interop refused { peer: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > refuses the same request/call rebound to a replacement native execution
+01:42:25.580 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-9708b301f7cf', from: 'peer' }
+
+stderr | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > refuses the same request/call rebound to a replacement native execution
+01:42:25.583 (p3394-host-adapter)                         › P3394 Runtime host interop refused { peer: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > refuses the same request/call rebound to another Runtime session with the same execution id
+01:42:25.587 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-e38058d367ee', from: 'peer' }
+
+stderr | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > refuses the same request/call rebound to another Runtime session with the same execution id
+01:42:25.590 (p3394-host-adapter)                         › P3394 Runtime host interop refused { peer: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > serializes simultaneous duplicate calls with one durable wire envelope
+01:42:25.595 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-1e7734f28a7d', from: 'peer' }
+
+stderr | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > retries only a known pre-send failure with the original envelope
+01:42:25.600 (p3394-host-adapter)                         › P3394 Runtime host interop refused { peer: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > retries only a known pre-send failure with the original envelope
+01:42:25.603 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-cbe409844461', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > propagates signal, parks an ambiguous send and consumes late original without claiming completion
+01:42:25.611 (p3394-bridge:outbound-hub)                  › P3394 outbound sendOnce (delivery receipt) {
+  peer: 'peer',
+  session_id: 'ses-167eee032821',
+  message_id: 'msg-374047f496d4:cancel'
+}
+
+stderr | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rechecks persisted ownership after negotiation and before wire
+01:42:25.622 (p3394-host-adapter)                         › P3394 Runtime host interop refused { peer: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > parks background acceptance and retains native binding that cannot authorize gateway recovery
+01:42:25.633 (p3394-bridge:outbound-hub)                  › P3394 background job accepted {
+  job_id: 'bg-peer-tsk-msg-22df8b0902a2',
+  peer: 'peer',
+  deadline: '2026-12-01T18:42:25.633Z'
+}
+01:42:25.634 (p3394-bridge:outbound-hub)                  › P3394 outbound background accepted {
+  session_id: 'ses-6b9a16bb0840',
+  from: 'peer',
+  job_id: 'bg-peer-tsk-msg-22df8b0902a2'
+}
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > a new call in the same task cannot consume the cancelled original reply
+01:42:25.680 (p3394-bridge:outbound-hub)                  › P3394 outbound sendOnce (delivery receipt) {
+  peer: 'peer',
+  session_id: 'ses-e1035cebcfa4',
+  message_id: 'msg-6269b5a15f49:cancel'
+}
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > a new call in the same task cannot consume the cancelled original reply
+01:42:25.687 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-e1035cebcfa4', from: 'peer' }
+
+ ✓ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts (22 tests) 178ms
+
+ Test Files  2 passed (2)
+      Tests  25 passed (25)
+   Start at  01:42:21
+   Duration  3.96s (transform 3.07s, setup 46ms, import 3.79s, tests 182ms, environment 0ms)
+

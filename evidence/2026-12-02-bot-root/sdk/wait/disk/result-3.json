@@ -1,0 +1,142 @@
+{
+  "ok": true,
+  "value": {
+    "cid": "db28893f686d",
+    "quiescent": false,
+    "runs": [
+      {
+        "version": 1,
+        "run_id": "run_bbcf01e8c8f1920a4136dad6",
+        "cid": "db28893f686d",
+        "created_at": "2026-12-02T01:37:30",
+        "updated_at": "2026-12-02T01:37:30",
+        "input_snapshot": {
+          "submitted_text": "Review the synthetic expense policy and deliver the result.",
+          "personal_bot_owner_id": "owner",
+          "personal_bot_root": true,
+          "member_agent_ids": [
+            "owner",
+            "policy"
+          ],
+          "mention_agent_ids": [
+            "owner"
+          ],
+          "mention_order": [
+            "owner"
+          ],
+          "external_agent_ids": [],
+          "attachment_ids": [],
+          "attachments": [],
+          "references": [],
+          "requires_sequential": false
+        },
+        "submitted_text": "Review the synthetic expense policy and deliver the result.",
+        "member_agent_ids": [
+          "owner",
+          "policy"
+        ],
+        "mention_agent_ids": [
+          "owner"
+        ],
+        "mention_order": [
+          "owner"
+        ],
+        "external_agent_ids": [],
+        "requires_sequential": false,
+        "corrections": 0,
+        "actors": [
+          {
+            "agent_id": "owner",
+            "dispatched": [
+              "turn-submit-815f9683b9318ad01a66f494"
+            ],
+            "attempts": 1,
+            "terminal": "pending"
+          }
+        ],
+        "status": "running"
+      }
+    ],
+    "messages": [
+      {
+        "id": "msg_d7930f08d4c906da615bf060",
+        "ts": "2026-12-02T01:37:30",
+        "from": "user",
+        "to": [
+          "owner"
+        ],
+        "p3394": {
+          "recipient_epochs": {
+            "owner": 1
+          }
+        },
+        "text": "Review the synthetic expense policy and deliver the result.",
+        "action_request_id": "root-sdk-once",
+        "member_snapshot": {
+          "member_agent_ids": [
+            "owner",
+            "policy"
+          ],
+          "personal_bot_owner_id": "owner",
+          "personal_bot_root": true,
+          "mention_agent_ids": [
+            "owner"
+          ],
+          "mention_order": [
+            "owner"
+          ]
+        },
+        "run_id": "run_bbcf01e8c8f1920a4136dad6"
+      }
+    ],
+    "tasks": [
+      {
+        "schemaVersion": 1,
+        "taskId": "cogseed-task-1689db1d954f",
+        "traceId": "cogseed-task-96a6c2c4a090",
+        "sessionId": "cogseed-session-gconv-db28893f686d",
+        "runtimeSessionId": "mruntime-4aeafb2a5305",
+        "executionId": "cogseed-exec-986f58f289c6",
+        "requestId": "req-groupchat-turn-turn-submit-815f9683b9318ad01a66f494",
+        "requestFingerprint": "88e6da67b4be5894c77a5bb3e942954f8be27e55c1544c0e846956aeb3ccb77a",
+        "ownerId": "bot-root-sdk-user",
+        "status": "running",
+        "task": "Agent turn",
+        "conversationId": "db28893f686d",
+        "deviceId": "6f666caa-cfd1-43bc-b886-317821dfe9a0",
+        "executionKind": "group-chat",
+        "groupChatRunId": "run_bbcf01e8c8f1920a4136dad6",
+        "groupChatTurnId": "turn-submit-815f9683b9318ad01a66f494",
+        "groupChatSourceMessageId": "msg_d7930f08d4c906da615bf060",
+        "groupChatActorKind": "agent",
+        "parentTaskId": "cogseed-task-96a6c2c4a090",
+        "coordinationDepth": 1,
+        "createdAt": "2026-12-02T01:37:30",
+        "updatedAt": "2026-12-02T01:37:30",
+        "agentId": "owner",
+        "executionStartedAt": "2026-12-02T01:37:30"
+      },
+      {
+        "schemaVersion": 1,
+        "taskId": "cogseed-task-96a6c2c4a090",
+        "traceId": "cogseed-task-96a6c2c4a090",
+        "sessionId": "cogseed-session-gconv-db28893f686d",
+        "runtimeSessionId": "mruntime-4aeafb2a5305",
+        "executionId": "cogseed-exec-23abaf6bd9a5",
+        "requestId": "req-groupchat-run-run_bbcf01e8c8f1920a4136dad6",
+        "requestFingerprint": "b8587b1b747c5a8d84240d0b2ac9d7fdc917c4d118b16cb303861dc3531e2af1",
+        "ownerId": "bot-root-sdk-user",
+        "status": "running",
+        "task": "Conversation task",
+        "conversationId": "db28893f686d",
+        "deviceId": "6f666caa-cfd1-43bc-b886-317821dfe9a0",
+        "executionKind": "group-chat",
+        "groupChatRunId": "run_bbcf01e8c8f1920a4136dad6",
+        "groupChatSourceMessageId": "msg_d7930f08d4c906da615bf060",
+        "createdAt": "2026-12-02T01:37:30",
+        "updatedAt": "2026-12-02T01:37:30",
+        "executionStartedAt": "2026-12-02T01:37:30"
+      }
+    ]
+  }
+}

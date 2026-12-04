@@ -1,5 +1,6 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { createLogger } from '../../logger';
 import { safeId, writeJson } from '../../storage';
@@ -130,11 +131,14 @@ export async function replaceKstarJsonRecord<T extends KstarJsonRecord>(
   userId: string,
   collection: string,
   record: T,
+  options?: { expectedRecord?: KstarJsonRecord | null; isCurrent?: () => boolean },
 ): Promise<T> {
   const validated = validateBaseRecord(userId, record.id, record, `kstar ${collection} record`) as T;
   const recordPath = kstarRecordPath(userId, collection, record.id);
   return fileEditLock(recordPath).runExclusive(async () => {
-    await writeJson(recordPath, validated);
+    if (options?.expectedRecord !== undefined && !isDeepStrictEqual(await readKstarJsonRecord(userId, collection, record.id), options.expectedRecord))
+      throw new Error(`kstar ${collection} record changed before replacement`);
+    await writeJson(recordPath, validated, options?.isCurrent);
     return validated;
   });
 }
@@ -142,6 +146,7 @@ export async function replaceKstarJsonRecord<T extends KstarJsonRecord>(
 export async function listKstarJsonRecords(
   userId: string,
   collection: string,
+  options: { strict?: boolean } = {},
 ): Promise<KstarJsonRecord[]> {
   const dir = path.dirname(kstarRecordPath(userId, collection, 'placeholder'));
   let names: string[];
@@ -155,11 +160,16 @@ export async function listKstarJsonRecords(
   for (const name of names) {
     if (!name.endsWith('.json')) continue;
     const id = name.slice(0, -5);
-    if (!safeId(id)) continue;
+    if (!safeId(id)) {
+      if (options.strict) throw new Error('invalid kstar collection record id');
+      continue;
+    }
     try {
       const record = await readKstarJsonRecord(userId, collection, id);
       if (record) records.push(record);
+      else if (options.strict) throw new Error('kstar collection changed during strict read');
     } catch (error) {
+      if (options.strict) throw error;
       log.warn('skipping degraded kstar record', {
         collection,
         recordId: id,
@@ -209,13 +219,16 @@ export async function compareAndPatchKstarEpisodeAssociation(
   });
 }
 
-export async function listKstarEpisodes(userId: string): Promise<KstarEpisodeRecord[]> {
-  const records = await listKstarJsonRecords(userId, 'episodes');
+/** Galleries retain tolerant listing by default. Maintenance that certifies
+ * completeness opts into strict parse/read/schema failure propagation. */
+export async function listKstarEpisodes(userId: string, options: { strict?: boolean } = {}): Promise<KstarEpisodeRecord[]> {
+  const records = await listKstarJsonRecords(userId, 'episodes', options);
   const episodes: KstarEpisodeRecord[] = [];
   for (const record of records) {
     try {
       episodes.push(validateEpisode(userId, record.id, record));
     } catch (error) {
+      if (options.strict) throw error;
       log.warn('skipping degraded kstar episode', {
         episodeId: record.id,
         error: (error as Error).message,

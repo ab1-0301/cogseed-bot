@@ -1,11 +1,13 @@
-/** 普通回合的规则指针：只选「本轮明确适用」的本体规则，交给模型自行读正文。
+/** 普通回合的规则指针：词面命中只选「本轮明确适用」的本体规则。
  *  不读正文、不写回执；读取回执只能由 cognition_ontology_query 真实读取时产生。 */
 import { createLogger } from '../../../logger';
 import { logErrorRef, maskId } from '../../../util/log-redact';
-import type { OntologyRule } from './model';
+import type { OntologyDocument, OntologyModule, OntologyRule } from './model';
 import { ontologyModuleVisibleToTask } from './query';
 import { normalizeOntologySearchText, ontologySearchScore } from './search-text';
 import { readOntologyDocument } from './service';
+import { assessOntologySources, ontologyWithAdmittedSources, type OntologySourceContext } from './source-admission';
+import type { OntologySemanticRankDeps } from './semantic-candidates';
 
 const log = createLogger('cognition.rule-pointers');
 
@@ -17,6 +19,7 @@ const MAX_SCAN_RULES = 500;
 const MAX_CONDITION_CHARS = 60;
 const MAX_CONDITIONS_SHOWN = 2;
 const MIN_TEXT_CHARS = 2;
+const SEMANTIC_POINTER_LIMIT = 2;
 
 const STRENGTH_ORDER: Record<OntologyRule['strength'], number> = {
   required: 0, default: 1, suggestion: 2, logic: 3,
@@ -32,10 +35,12 @@ export interface RulePointer {
   moduleId: string;
   title: string;
   strength: OntologyRule['strength'];
-  match: 'condition' | 'content';
+  match: 'condition' | 'content' | 'semantic';
   score: number;
   applicableWhen: string[];
   forbiddenWhen: string[];
+  /** Number of additional active task-visible rules in the same module not shown in this pointer slice. */
+  moduleMoreCount?: number;
 }
 
 export interface RulePointerSelection {
@@ -45,6 +50,12 @@ export interface RulePointerSelection {
   scanned: number;
   /** true = 达到扫描上限，可能还有未检查的规则；不能当作完整覆盖 */
   truncated: boolean;
+}
+
+export interface RulePointerSelectionWithSemantic extends RulePointerSelection {
+  /** Advisory candidates only; these have not been confirmed applicable. */
+  semanticPointers: RulePointer[];
+  semanticDegraded?: boolean;
 }
 
 interface RankedPointer extends RulePointer {
@@ -66,8 +77,44 @@ function usableConditions(values: unknown): string[] {
     .filter((value) => normalizeOntologySearchText(value).length >= MIN_TEXT_CHARS);
 }
 
+const COMMON_FILE_EXT_RE = /\.(?:md|markdown|txt|csv|tsv|xlsx?|docx?|pptx?|pdf|json|jsonl|ya?ml|xml|html?|log|py|ts|tsx|js|jsx|mjs|cjs|sh|sql)$/i;
+
+/** 剥离本地文件路径的目录前缀（保留文件名词干），避免长路径目录词稀释词面覆盖率
+ *  或让父目录名（如 `/Users/.../工作量统计/...`）误触发无关领域的规则指针。 */
+function stripFilesystemDirectoryPrefixes(raw: string): string {
+  return String(raw || '').replace(
+    /(^|[\s:："'([{（【])((?:[A-Za-z]:[\\/]|(?:~|\.\.?)[\\/]|[\\/])(?:[^\s"'`<>|\\/，。！？；：）】》]+[\\/])+([^\s"'`<>|\\/，。！？；：）】》]+)[\\/]?)/g,
+    (full, prefix: string, pathToken: string, leaf: string) => {
+      if (pathToken.startsWith('//')) return full;
+      const stem = leaf.replace(COMMON_FILE_EXT_RE, '');
+      return `${prefix}${stem || leaf}`;
+    },
+  );
+}
+
+function normalizePointerTurnText(raw: string | undefined): string {
+  return normalizeOntologySearchText(stripFilesystemDirectoryPrefixes(String(raw || '')));
+}
+
+function pointerRuleEligibility(
+  rule: OntologyRule,
+  doc: OntologyDocument,
+  scope: RulePointerScope,
+  text: string,
+): { module: OntologyModule; applicableWhen: string[]; forbiddenWhen: string[] } | undefined {
+  if (rule.status !== 'active' || rule.access !== 'task' || rule.condition !== null) return undefined;
+  const module = doc.records[rule.moduleId];
+  if (!module || module.kind !== 'module' || module.status !== 'active'
+    || !ontologyModuleVisibleToTask(module, scope)) return undefined;
+  const applicableWhen = usableConditions(rule.applicableWhen);
+  const forbiddenWhen = usableConditions(rule.forbiddenWhen);
+  if (forbiddenWhen.some((condition) => text.includes(normalizeOntologySearchText(condition)))) return undefined;
+  return { module, applicableWhen, forbiddenWhen };
+}
+
 function matchRule(
   rule: OntologyRule,
+  module: OntologyModule,
   applicableWhen: string[],
   turnText: string,
 ): Pick<RulePointer, 'match' | 'score'> | undefined {
@@ -79,40 +126,54 @@ function matchRule(
     }
     return best > 0 ? { match: 'condition', score: best } : undefined;
   }
-  // 真实创建链路可能只把适用范围写进正文，没有单独的条件字段；此时用
-  // 名称+正文做同口径匹配，避免规则在普通回合永远拿不到指针。
-  const content = cleanText(`${rule.name}\n${rule.conversationGuidance?.trim() || rule.requirement || ''}`, 4_000);
-  if (normalizeOntologySearchText(content).length < MIN_TEXT_CHARS) return undefined;
-  const score = ontologySearchScore([content], turnText);
+  // 真实创建链路（create_cognition target=ontology）不会单独填 applicableWhen，
+  // 适用范围落在规则标题、正文与模块 scopeNote 中。按 query.ts 同口径拆槽传入
+  // [rule.id, rule.name, body, scopeNote]，使标题槽（index 0..1）始终可走实体
+  // 兜底，避免长正文（>100 字）被 search-text 的单值 100 字符门槛过滤归零。
+  const name = cleanText(rule.name, 200);
+  const body = cleanText(rule.conversationGuidance?.trim() || rule.requirement || '', 4_000);
+  const scopeNote = cleanText(module.scopeNote || '', 400);
+  if (normalizeOntologySearchText(`${name} ${body}`).length < MIN_TEXT_CHARS) return undefined;
+  const fields: string[] = [cleanText(rule.id, 120), name, body];
+  if (scopeNote) fields.push(scopeNote);
+  const score = ontologySearchScore(fields, turnText);
   return score > 0 ? { match: 'content', score } : undefined;
 }
 
-/** 纯同步选择：同步缓存读 + O(规则数) 字符串运算，不阻塞模型首派发。 */
+/** Legacy synchronous lexical selection. Host projections must use the async
+ * source-admitted helper below; a lexical pointer is never an access grant. */
 export function selectApplicableRulePointers(
   userId: string,
   turnText: string | undefined,
   scope: RulePointerScope = {},
 ): RulePointerSelection {
-  const text = normalizeOntologySearchText(String(turnText || ''));
+  try { return selectRulePointersFromDocument(readOntologyDocument(userId), turnText, scope); }
+  catch (error) {
+    log.warn('rule pointer selection failed', { userId: maskId(userId), error: logErrorRef(error as Error) });
+    return { pointers: [], complete: false, scanned: 0, truncated: false };
+  }
+}
+
+function selectRulePointersFromDocument(
+  doc: OntologyDocument,
+  turnText: string | undefined,
+  scope: RulePointerScope,
+): RulePointerSelection {
+  const text = normalizePointerTurnText(turnText);
   if (text.length < MIN_TEXT_CHARS) return { pointers: [], complete: true, scanned: 0, truncated: false };
-  try {
-    const doc = readOntologyDocument(userId);
     const rules = Object.values(doc.records)
       .filter((record): record is OntologyRule => record.kind === 'rule');
     const ranked: RankedPointer[] = [];
+    const eligibleCountByModule = new Map<string, number>();
     let scanned = 0;
     let truncated = false;
     for (const rule of rules) {
       if (scanned >= MAX_SCAN_RULES) { truncated = true; break; }
       scanned += 1;
-      if (rule.status !== 'active' || rule.access !== 'task' || rule.condition !== null) continue;
-      const module = doc.records[rule.moduleId];
-      if (!module || module.kind !== 'module' || module.status !== 'active'
-        || !ontologyModuleVisibleToTask(module, scope)) continue;
-      const applicableWhen = usableConditions(rule.applicableWhen);
-      const forbiddenWhen = usableConditions(rule.forbiddenWhen);
-      if (forbiddenWhen.some((condition) => text.includes(normalizeOntologySearchText(condition)))) continue;
-      const decision = matchRule(rule, applicableWhen, text);
+      const eligibility = pointerRuleEligibility(rule, doc, scope, text);
+      if (!eligibility) continue;
+      eligibleCountByModule.set(rule.moduleId, (eligibleCountByModule.get(rule.moduleId) ?? 0) + 1);
+      const decision = matchRule(rule, eligibility.module, eligibility.applicableWhen, text);
       if (!decision) continue;
       ranked.push({
         recordId: rule.id,
@@ -121,8 +182,8 @@ export function selectApplicableRulePointers(
         strength: rule.strength,
         match: decision.match,
         score: decision.score,
-        applicableWhen,
-        forbiddenWhen,
+        applicableWhen: eligibility.applicableWhen,
+        forbiddenWhen: eligibility.forbiddenWhen,
         updatedAt: rule.updatedAt || '',
       });
     }
@@ -130,24 +191,80 @@ export function selectApplicableRulePointers(
       || STRENGTH_ORDER[left.strength] - STRENGTH_ORDER[right.strength]
       || right.updatedAt.localeCompare(left.updatedAt)
       || left.recordId.localeCompare(right.recordId));
+    const selected = ranked.slice(0, DEFAULT_MAX_POINTERS);
+    const shownByModule = new Map<string, number>();
+    for (const pointer of selected) {
+      shownByModule.set(pointer.moduleId, (shownByModule.get(pointer.moduleId) ?? 0) + 1);
+    }
     return {
-      pointers: ranked.slice(0, DEFAULT_MAX_POINTERS).map((pointer) => ({
-        recordId: pointer.recordId,
-        moduleId: pointer.moduleId,
-        title: pointer.title,
-        strength: pointer.strength,
-        match: pointer.match,
-        score: pointer.score,
-        applicableWhen: pointer.applicableWhen,
-        forbiddenWhen: pointer.forbiddenWhen,
-      })),
+      pointers: selected.map((pointer) => {
+        const more = (eligibleCountByModule.get(pointer.moduleId) ?? 0) - (shownByModule.get(pointer.moduleId) ?? 0);
+        return {
+          recordId: pointer.recordId,
+          moduleId: pointer.moduleId,
+          title: pointer.title,
+          strength: pointer.strength,
+          match: pointer.match,
+          score: pointer.score,
+          applicableWhen: pointer.applicableWhen,
+          forbiddenWhen: pointer.forbiddenWhen,
+          ...(more > 0 ? { moduleMoreCount: more } : {}),
+        };
+      }),
       complete: true,
       scanned,
       truncated,
     };
+}
+
+/** One host-only projection over the current source-admitted document. It does
+ * not write read/use receipts. Semantic results remain unconfirmed candidates.
+ * complete=false means source/store coverage was unavailable or changed;
+ * truncated=true means the 500-rule scan did not cover all admitted rules.
+ * semanticDegraded=true means advisory embedding ranking was unavailable. */
+export async function selectSourceAdmittedRulePointers(
+  userId: string,
+  turnText: string | undefined,
+  context: OntologySourceContext = {},
+  deps: OntologySemanticRankDeps = {},
+): Promise<RulePointerSelectionWithSemantic> {
+  const empty: RulePointerSelectionWithSemantic = { pointers: [], semanticPointers: [], complete: true, scanned: 0, truncated: false };
+  const text = normalizePointerTurnText(turnText);
+  if (text.length < MIN_TEXT_CHARS) return empty;
+  try {
+    const doc = readOntologyDocument(userId);
+    const revision = doc.revision;
+    const statuses = await assessOntologySources(userId, doc, context);
+    const view = ontologyWithAdmittedSources(doc, statuses);
+    const lexical = selectRulePointersFromDocument(view, turnText, context);
+    const complete = ![...statuses.values()].includes('unavailable');
+    if (lexical.pointers.length || !complete) return { ...lexical, complete, semanticPointers: [] };
+    const rules = Object.values(view.records).filter((row): row is OntologyRule => row.kind === 'rule')
+      .slice(0, MAX_SCAN_RULES).filter(rule => Boolean(pointerRuleEligibility(rule, view, context, text)));
+    const { rankOntologyRuleCandidates } = await import('./semantic-candidates');
+    const { candidates, degraded } = await rankOntologyRuleCandidates(userId, text, rules, { limit: SEMANTIC_POINTER_LIMIT }, deps);
+    // Ranking is async; admission at the start cannot authorize a late result.
+    const current = readOntologyDocument(userId);
+    if (current.revision !== revision) return { ...lexical, complete: false, semanticPointers: [] };
+    const refreshed = await assessOntologySources(userId, current, context);
+    const allowed = (rule: OntologyRule) => refreshed.get(rule.id) === 'allowed' && refreshed.get(rule.moduleId) === 'allowed';
+    const eligibleCounts = new Map<string, number>();
+    for (const rule of rules) if (allowed(rule)) eligibleCounts.set(rule.moduleId, (eligibleCounts.get(rule.moduleId) ?? 0) + 1);
+    const admitted = candidates.filter(candidate => allowed(candidate.rule));
+    const shown = new Map<string, number>();
+    for (const candidate of admitted) shown.set(candidate.rule.moduleId, (shown.get(candidate.rule.moduleId) ?? 0) + 1);
+    const semanticPointers = admitted.map(({ rule, score }): RulePointer => {
+      const eligibility = pointerRuleEligibility(rule, current, context, text)!;
+      const more = (eligibleCounts.get(rule.moduleId) ?? 0) - (shown.get(rule.moduleId) ?? 0);
+      return { recordId: rule.id, moduleId: rule.moduleId, title: cleanText(rule.name, 120) || rule.id,
+        strength: rule.strength, match: 'semantic', score, applicableWhen: eligibility.applicableWhen,
+        forbiddenWhen: eligibility.forbiddenWhen, ...(more > 0 ? { moduleMoreCount: more } : {}) };
+    });
+    return { ...lexical, complete: ![...refreshed.values()].includes('unavailable'), semanticPointers,
+      ...(degraded ? { semanticDegraded: true } : {}) };
   } catch (error) {
-    log.warn('rule pointer selection failed', { userId: maskId(userId), error: logErrorRef(error as Error) });
-    return { pointers: [], complete: false, scanned: 0, truncated: false };
+    log.warn('source-admitted rule pointer selection failed', { userId: maskId(userId), error: logErrorRef(error as Error) });
+    return { ...empty, complete: false };
   }
 }
 
@@ -158,13 +275,18 @@ export function renderRulePointerLines(
   const maxPointers = Math.max(1, Math.min(options.maxPointers ?? DEFAULT_MAX_POINTERS, MAX_POINTERS_LIMIT));
   const maxChars = options.maxChars ?? MAX_BLOCK_CHARS;
   const lines: string[] = [];
+  const annotatedModules = new Set<string>();
   let used = 0;
   for (const pointer of selection.pointers.slice(0, maxPointers)) {
     const conditions = pointer.applicableWhen
       .slice(0, MAX_CONDITIONS_SHOWN)
       .map((condition) => cleanText(condition, MAX_CONDITION_CHARS))
       .join('; ');
-    let line = `- ${pointer.title} (recordId: ${pointer.recordId}; module: ${pointer.moduleId}`
+    const moreHint = pointer.moduleMoreCount && pointer.moduleMoreCount > 0 && !annotatedModules.has(pointer.moduleId)
+      ? `; +${pointer.moduleMoreCount} more in module`
+      : '';
+    if (moreHint) annotatedModules.add(pointer.moduleId);
+    let line = `- ${pointer.title} (recordId: ${pointer.recordId}; module: ${pointer.moduleId}${moreHint}`
       + `${conditions ? `; applies_when: ${conditions}` : ''})`;
     if (line.length > MAX_LINE_CHARS) line = `${line.slice(0, MAX_LINE_CHARS - 1)}…`;
     const nextLength = used + (lines.length ? 1 : 0) + line.length;

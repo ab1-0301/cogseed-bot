@@ -1,0 +1,65 @@
+[
+  {
+    "path": "src/main/features/p3394_bridge/app-wiring.ts",
+    "bytes": 79234,
+    "sha256": "47b3d8c45ec9c2dca776a8460c0fb85661042da32ca787216b52376773dc31e8",
+    "snapshot": "after/app-wiring.ts.txt",
+    "before": "before/app-wiring.ts.txt"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/service-admission.ts",
+    "bytes": 11178,
+    "sha256": "e50e1f94587698a38b8b535e62789b9c5acf8bb03ef76e3f709570c3df643487",
+    "snapshot": "after/service-admission.ts.txt",
+    "before": "before/service-admission.ts.txt"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/service-authorization.test.ts",
+    "bytes": 15704,
+    "sha256": "8376240a1c57a346119a524028968039df7701a31efd21d7f42f0b8f759065da",
+    "snapshot": "after/service-authorization.test.ts.txt",
+    "before": "before/service-authorization.test.ts.txt"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/service-execution-associations.ts",
+    "bytes": 8381,
+    "sha256": "7386c4bbcedd67df1c5d317b1044f49a726628f30f62c03ef560c15e67f11cb0",
+    "snapshot": "after/service-execution-associations.ts.txt",
+    "before": "absent"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/service-receiver.ts",
+    "bytes": 18142,
+    "sha256": "73d34f1adbaf361a0f10dc66d892e0f2df2c55a395ea0b22dd9c028a667f4d0d",
+    "snapshot": "after/service-receiver.ts.txt",
+    "before": "absent"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/service-receiver.test.ts",
+    "bytes": 12487,
+    "sha256": "7c5e65a7f09011bb32ec93bf755c42f9ac988f44f053fdb52ae6bbedd6918141",
+    "snapshot": "after/service-receiver.test.ts.txt",
+    "before": "absent"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/service-receiver-ingress.test.ts",
+    "bytes": 3339,
+    "sha256": "2c5f052b8286e453f8da3f3285ee37be923d4da088e8b43e234076a870b03a21",
+    "snapshot": "after/service-receiver-ingress.test.ts.txt",
+    "before": "absent"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/service-inbound-scope.test.ts",
+    "bytes": 5306,
+    "sha256": "c0d9b2421d434d738fa978ca3499cc2eb9eb63fff6a71a8fb8ef3b1d48320e07",
+    "snapshot": "after/service-inbound-scope.test.ts.txt",
+    "before": "absent"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/service-receiver-native-chain.test.ts",
+    "bytes": 9248,
+    "sha256": "5c220a86bebc15df8ae80102fc16b3aa9e742e6e053e99f4c0a64f61f596d906",
+    "snapshot": "after/service-receiver-native-chain.test.ts.txt",
+    "before": "absent"
+  }
+]

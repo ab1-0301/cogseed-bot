@@ -23,6 +23,8 @@ export interface RuntimeToolPolicy {
 }
 
 export interface RuntimeKernelRequest {
+  /** Narrowing-only marker; host independently validates every action. */
+  serviceExecution?: true;
   userId: string;
   requestId: string;
   runtimeSessionId: string;

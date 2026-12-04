@@ -47,6 +47,27 @@ function installRecallLiveBudget(root, fetchImpl = globalThis.fetch, limits = {}
       ]);
       if (!allowed.has(endpoint))
         throw new Error('Coding Plan validation requires a verified subscription endpoint');
+      // Explicit scenario limits also cover retries and separate proxy
+      // processes. Keep subscription counts separate from the historical cash
+      // ledger: subscription quota is not a per-token cash estimate.
+      if (maxRequests !== undefined || limits.maxInputBytes !== undefined) {
+        const inputBytes = Buffer.byteLength(String(raw));
+        if (limits.maxInputBytes !== undefined && inputBytes > limits.maxInputBytes)
+          throw new Error('live request exceeds its declared input byte ceiling');
+        const subscriptionFile = path.join(realRoot, 'live-subscription-limits.json');
+        const subscriptionLock = subscriptionFile + '.lock';
+        const descriptor = fs.openSync(subscriptionLock, 'wx');
+        try {
+          const usage = fs.existsSync(subscriptionFile)
+            ? JSON.parse(fs.readFileSync(subscriptionFile, 'utf8')) : { billingMode: 'coding-plan', requests: [] };
+          if (usage.billingMode !== 'coding-plan' || !Array.isArray(usage.requests)) throw new Error('live subscription ledger invalid');
+          if (maxRequests !== undefined && usage.requests.length >= maxRequests)
+            throw new Error('live request-count budget exhausted before dispatch');
+          usage.requests.push({ inputBytes });
+          fs.writeFileSync(subscriptionFile + '.pending', JSON.stringify(usage, null, 2));
+          fs.renameSync(subscriptionFile + '.pending', subscriptionFile);
+        } finally { fs.closeSync(descriptor); fs.unlinkSync(subscriptionLock); }
+      }
       return fetchImpl(input, init);
     }
     if (url.hostname !== 'api.z.ai' || payload.model !== 'glm-5.2') throw new Error('live acceptance model route changed; pricing must be reviewed');

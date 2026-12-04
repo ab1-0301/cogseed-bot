@@ -180,6 +180,7 @@ export function createCogSeedCoordinator(deps: CogSeedCoordinatorDeps = {}): Cog
       ...(input.profileId ? { profileId: input.profileId } : {}),
       ...(input.coordinationId ? { coordinationId: input.coordinationId } : {}),
       ...(input.parentTaskId ? { parentTaskId: input.parentTaskId } : {}),
+      ...(input.conversationId ? { conversationId: input.conversationId } : {}),
       ...(input.coordinationDepth !== undefined ? { coordinationDepth: input.coordinationDepth } : {}),
     });
     return task.task;

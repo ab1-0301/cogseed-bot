@@ -1,0 +1,371 @@
+
+> cogseed@1.5.0 test:js
+> node scripts/run-tests.mjs run test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.11 /Users/sudai/cogseed-bot
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts
+01:32:46.664 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > binds two persisted conversations independently and ignores model cid/actor/root claims
+01:32:48.031 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-2bb40d5b3b51', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > binds two persisted conversations independently and ignores model cid/actor/root claims
+01:32:48.033 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-2bb40d5b3b51', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects missing-claim before any wire side effect
+01:32:48.040 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-ce7d08fe5e3a', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects wrong-session-cid before any wire side effect
+01:32:48.044 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-c6664d347808', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects missing-execution before any wire side effect
+01:32:48.048 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-a20bebae36f5', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects old-request before any wire side effect
+01:32:48.050 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-875d41adc9b7', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects missing-parent before any wire side effect
+01:32:48.052 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-429ce74c2630', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > refuses direct adapter calls lacking persisted request/call identity
+01:32:48.055 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-6f5b2d140462', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > reuses retained exact-call foreground after reload without sending twice
+01:32:48.058 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-c0a0e84bd116', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > reuses retained exact-call foreground after reload without sending twice
+01:32:48.059 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-c0a0e84bd116', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects the same call rebound to different content
+01:32:48.061 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-a82046878b86', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects the same call rebound to different content
+01:32:48.061 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-a82046878b86', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > serializes simultaneous duplicate calls with one durable wire envelope
+01:32:48.063 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-6c918928dae2', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > serializes simultaneous duplicate calls with one durable wire envelope
+01:32:48.064 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-6c918928dae2', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > retries only a known pre-send failure with the original envelope
+01:32:48.066 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-aeb783d7ad03', from: 'peer' }
+
+stderr | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > propagates signal, parks an ambiguous send and consumes late original without claiming completion
+01:32:49.068 (p3394-host-adapter)                         › P3394 outbound send failed { peer: 'peer', error: 'p3394_reply_timeout' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rechecks persisted ownership after negotiation and before wire
+01:32:49.077 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-2045d1261345', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > does not return successful foreground if account generation changes while awaiting the peer
+01:32:49.080 (p3394-bridge:outbound-hub)                  › P3394 outbound reply matched { session_id: 'ses-e5409a9bcb04', from: 'peer' }
+
+stdout | test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > parks background acceptance and retains native binding that cannot authorize gateway recovery
+01:32:49.088 (p3394-bridge:outbound-hub)                  › P3394 background job accepted {
+  job_id: 'bg-native-host',
+  peer: 'peer',
+  deadline: '2026-12-01T18:32:49.088Z'
+}
+01:32:49.089 (p3394-bridge:outbound-hub)                  › P3394 outbound background accepted {
+  session_id: 'ses-e6e0defdb432',
+  from: 'peer',
+  job_id: 'bg-native-host'
+}
+
+ ❯ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts (18 tests | 16 failed) 1070ms
+     × binds two persisted conversations independently and ignores model cid/actor/root claims 17ms
+     × rejects missing-claim before any wire side effect 4ms
+     ✓ rejects wrong-owner before any wire side effect 1ms
+     × rejects wrong-session-cid before any wire side effect 2ms
+     ✓ rejects inactive-task before any wire side effect 1ms
+     × rejects missing-execution before any wire side effect 2ms
+     × rejects old-request before any wire side effect 2ms
+     × rejects missing-parent before any wire side effect 3ms
+     × derives the root from persisted parents, never from traceId 1ms
+     × refuses direct adapter calls lacking persisted request/call identity 1ms
+     × reuses retained exact-call foreground after reload without sending twice 3ms
+     × rejects the same call rebound to different content 3ms
+     × serializes simultaneous duplicate calls with one durable wire envelope 3ms
+     × retries only a known pre-send failure with the original envelope 2ms
+     × propagates signal, parks an ambiguous send and consumes late original without claiming completion 1003ms
+     × rechecks persisted ownership after negotiation and before wire 8ms
+     × does not return successful foreground if account generation changes while awaiting the peer 2ms
+     × parks background acceptance and retains native binding that cannot authorize gateway recovery 9ms
+
+⎯⎯⎯⎯⎯⎯ Failed Tests 16 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > binds two persisted conversations independently and ignores model cid/actor/root claims
+AssertionError: expected [ undefined, undefined ] to deeply equal [ ObjectContaining{…}, …(1) ]
+
+- Expected
++ Received
+
+  [
+-   ObjectContaining {
+-     "actorId": "commander",
+-     "cid": "conv-one",
+-     "executionId": "cogseed-exec-one",
+-     "nested": true,
+-     "observedTaskId": "cogseed-task-one",
+-     "outputDelivery": "process",
+-     "rootTaskId": "cogseed-task-one",
+-     "uid": "interop-user",
+-   },
+-   ObjectContaining {
+-     "cid": "conv-two",
+-   },
++   undefined,
++   undefined,
+  ]
+
+ ❯ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts:123:45
+    121|     expect(result(await run(b))).toMatchObject({ status: 'ok' });
+    122|     const records = outbox.outboxListRecords();
+    123|     expect(records.map(r => r.hostBinding)).toEqual([
+       |                                             ^
+    124|       expect.objectContaining({ uid, cid: a.cid, actorId: 'commander',…
+    125|       expect.objectContaining({ cid: b.cid }),
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/16]⎯
+
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects missing-claim before any wire side effect
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects wrong-session-cid before any wire side effect
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects missing-execution before any wire side effect
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects old-request before any wire side effect
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects missing-parent before any wire side effect
+AssertionError: expected { Object (content) } to match object { isError: true }
+(1 matching property omitted from actual)
+
+- Expected
++ Received
+
+  {
+-   "isError": true,
++   "content": "{\"status\":\"ok\",\"peer\":\"peer\",\"reply\":\"verified reply\"}",
+  }
+
+ ❯ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts:143:28
+    141|       if (kind === 'old-request') change(f.taskFile, { lastResumeReque…
+    142|       if (kind === 'missing-parent') change(f.taskFile, { parentTaskId…
+    143|       expect(await run(f)).toMatchObject({ isError: true }); expect(st…
+       |                            ^
+    144|     });
+    145|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/16]⎯
+
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > derives the root from persisted parents, never from traceId
+TypeError: Cannot read properties of undefined (reading 'hostBinding')
+ ❯ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts:151:41
+    149|     change(child.taskFile, { parentTaskId: parent.taskId, traceId: 'fo…
+    150|     await run(child);
+    151|     expect(outbox.outboxListRecords()[0].hostBinding).toMatchObject({ …
+       |                                         ^
+    152|   });
+    153|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/16]⎯
+
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > refuses direct adapter calls lacking persisted request/call identity
+AssertionError: expected { Object (content) } to match object { isError: true }
+(1 matching property omitted from actual)
+
+- Expected
++ Received
+
+  {
+-   "isError": true,
++   "content": "{\"status\":\"ok\",\"peer\":\"peer\",\"reply\":\"verified reply\"}",
+  }
+
+ ❯ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts:156:90
+    154|   it('refuses direct adapter calls lacking persisted request/call iden…
+    155|     const f = fixture();
+    156|     expect(await runP3394HostTool(f.call.input, { userId: uid, sourceK…
+       |                                                                                          ^
+    157|     expect(state.frames).toHaveLength(0);
+    158|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/16]⎯
+
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > reuses retained exact-call foreground after reload without sending twice
+AssertionError: expected [ { …(12) }, { …(12) } ] to have a length of 1 but got 2
+
+- Expected
++ Received
+
+- 1
++ 2
+
+ ❯ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts:163:63
+    161|     const f = fixture();
+    162|     const first = await run(f); await state.hub.close(); state.hub = h…
+    163|     expect(await run(f)).toEqual(first); expect(state.frames).toHaveLe…
+       |                                                               ^
+    164|     expect(await state.hub.replayOutbox()).toMatchObject({ replayed: 0…
+    165|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/16]⎯
+
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rejects the same call rebound to different content
+AssertionError: expected { Object (content) } to match object { isError: true }
+(1 matching property omitted from actual)
+
+- Expected
++ Received
+
+  {
+-   "isError": true,
++   "content": "{\"status\":\"ok\",\"peer\":\"peer\",\"reply\":\"verified reply\"}",
+  }
+
+ ❯ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts:169:26
+    167|   it('rejects the same call rebound to different content', async () =>…
+    168|     const f = fixture(); await run(f); f.call.input.message = 'differe…
+    169|     expect(await run(f)).toMatchObject({ isError: true }); expect(stat…
+       |                          ^
+    170|   });
+    171|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/16]⎯
+
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > serializes simultaneous duplicate calls with one durable wire envelope
+AssertionError: expected [ { …(12) }, { …(12) } ] to have a length of 1 but got 2
+
+- Expected
++ Received
+
+- 1
++ 2
+
+ ❯ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts:175:78
+    173|     const f = fixture();
+    174|     const outcomes = await Promise.all([run(f), run(f)]);
+    175|     expect(outcomes.every(r => !r.isError)).toBe(true); expect(state.f…
+       |                                                                              ^
+    176|   });
+    177|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/16]⎯
+
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > retries only a known pre-send failure with the original envelope
+AssertionError: expected { Object (content) } to match object { isError: true }
+(1 matching property omitted from actual)
+
+- Expected
++ Received
+
+  {
+-   "isError": true,
++   "content": "{\"status\":\"ok\",\"peer\":\"peer\",\"reply\":\"verified reply\"}",
+  }
+
+ ❯ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts:180:26
+    178|   it('retries only a known pre-send failure with the original envelope…
+    179|     const f = fixture(); state.dialError = true;
+    180|     expect(await run(f)).toMatchObject({ isError: true });
+       |                          ^
+    181|     const saved = outbox.outboxListRecords()[0]; state.dialError = fal…
+    182|     expect(result(await run(f))).toMatchObject({ status: 'ok' });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/16]⎯
+
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > propagates signal, parks an ambiguous send and consumes late original without claiming completion
+AssertionError: expected { status: 'error', …(2) } to match object { status: 'awaiting_reconciliation' }
+(2 matching properties omitted from actual)
+
+- Expected
++ Received
+
+  {
+-   "status": "awaiting_reconciliation",
++   "status": "error",
+  }
+
+ ❯ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts:189:35
+    187|     const f = fixture(), ac = new AbortController(); f.context.signal …
+    188|     const pending = run(f); await waitFrames(1); const original = stat…
+    189|     expect(result(await pending)).toMatchObject({ status: 'awaiting_re…
+       |                                   ^
+    190|     expect(result(await run(f))).toMatchObject({ status: 'awaiting_rec…
+    191|     expect(state.hub.tryResolveReply(reply(original))).toBe(true);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[9/16]⎯
+
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > rechecks persisted ownership after negotiation and before wire
+AssertionError: expected { Object (content) } to match object { isError: true }
+(1 matching property omitted from actual)
+
+- Expected
++ Received
+
+  {
+-   "isError": true,
++   "content": "{\"status\":\"ok\",\"peer\":\"peer\",\"reply\":\"verified reply\"}",
+  }
+
+ ❯ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts:202:27
+    200|     await vi.waitFor(() => expect(outbox.outboxListRecords()).toHaveLe…
+    201|     change(f.sessionFile, { activeTaskId: 'cogseed-task-replacement' }…
+    202|     expect(await pending).toMatchObject({ isError: true }); expect(sta…
+       |                           ^
+    203|   });
+    204|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[10/16]⎯
+
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > does not return successful foreground if account generation changes while awaiting the peer
+AssertionError: expected { Object (content) } to match object { isError: true }
+(1 matching property omitted from actual)
+
+- Expected
++ Received
+
+  {
+-   "isError": true,
++   "content": "{\"status\":\"ok\",\"peer\":\"peer\",\"reply\":\"verified reply\"}",
+  }
+
+ ❯ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts:207:26
+    205|   it('does not return successful foreground if account generation chan…
+    206|     const f = fixture(); state.beforeSend = () => { state.generation++…
+    207|     expect(await run(f)).toMatchObject({ isError: true });
+       |                          ^
+    208|   });
+    209|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[11/16]⎯
+
+ FAIL  test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts > Runtime host p3394_send trusted local binding > parks background acceptance and retains native binding that cannot authorize gateway recovery
+AssertionError: expected { status: 'ok', peer: 'peer', …(1) } to match object { status: 'awaiting_reconciliation' }
+(2 matching properties omitted from actual)
+
+- Expected
++ Received
+
+  {
+-   "status": "awaiting_reconciliation",
++   "status": "ok",
+  }
+
+ ❯ test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts:215:35
+    213|     const background = { phase: 'accepted', job_id: 'bg-native-host', …
+    214|     state.hub.tryResolveReply(reply(original, { extensions: { backgrou…
+    215|     expect(result(await pending)).toMatchObject({ status: 'awaiting_re…
+       |                                   ^
+    216|     expect(result(await run(f))).toMatchObject({ status: 'awaiting_rec…
+    217|     const job = getBackgroundJob(uid, background.job_id)!;
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[12/16]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  16 failed | 2 passed (18)
+   Start at  01:32:43
+   Duration  5.24s (transform 3.23s, setup 27ms, import 4.03s, tests 1.07s, environment 0ms)
+

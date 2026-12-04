@@ -27,6 +27,7 @@ import {
 import type { CogSeedHostToolResult } from './office-adapter';
 import { listCogSeedTasks, readCogSeedTaskByRequestId } from './task-store';
 import { collectRuntimeWrittenPaths } from './runtime-written-paths';
+import { publishedOutputSnapshotPath, snapshotPublishedOutput } from './published-output-snapshots';
 
 const log = createLogger('cogseed-backend:publish-outputs');
 
@@ -47,6 +48,7 @@ export interface PublishEntryResult {
   path: string;
   status: PublishEntryStatus;
   reason?: string;
+  snapshotVersion?: string;
   artifactKind?: string;
   meetingKey?: string;
   target?: PublishedPrecipitationResult['target'];
@@ -91,7 +93,7 @@ async function readWrittenPaths(
   workingDir: string | undefined,
 ): Promise<Set<string>> {
   const session = await readNativeRuntimeSession(userId, runtimeSessionId);
-  return collectRuntimeWrittenPaths(session.records, workingDir);
+  return collectRuntimeWrittenPaths(session.records, workingDir, { includeBrowserScreenshots: true });
 }
 
 /**
@@ -191,13 +193,36 @@ export async function runPublishRuntimeOutputs(
     return { content: JSON.stringify({ published: 0, inLibrary: 0, requested: 0, results: [] }) };
   }
 
+  const versions = new Map<string, string>();
+  const sourceVersions = new Map<string, string>();
+  if (task.conversationId) {
+    for (const file of accepted) {
+      try {
+        const version = await snapshotPublishedOutput(params.userId, task.conversationId, file, params.writableRoots);
+        if (!version) continue;
+        const snapshotPath = publishedOutputSnapshotPath(params.userId, task.conversationId, version, path.basename(file));
+        if (!snapshotPath) continue;
+        versions.set(file, version);
+        sourceVersions.set(file, snapshotPath);
+      } catch (error) {
+        log.warn('could not preserve the published file version', { error: logErrorRef(error) });
+      }
+    }
+  }
+
   const settled = await withDeadline(
-    precipitatePublishedOutputs(params.userId, task.conversationId, accepted),
+    sourceVersions.size
+      ? precipitatePublishedOutputs(params.userId, task.conversationId, accepted, sourceVersions)
+      : precipitatePublishedOutputs(params.userId, task.conversationId, accepted),
     PRECIPITATE_TIMEOUT_MS,
   );
   if (!settled.ok) {
     for (const absPath of accepted) {
-      results.push({ path: absPath, status: 'timeout', reason: 'precipitation still running; retry or check the ledger' });
+      const snapshotVersion = versions.get(absPath);
+      results.push({
+        path: absPath, status: 'timeout', reason: 'precipitation still running; retry or check the ledger',
+        ...(snapshotVersion ? { snapshotVersion } : {}),
+      });
     }
     return { content: JSON.stringify({ published: 0, requested: requested.length, results }) };
   }
@@ -210,9 +235,11 @@ export async function runPublishRuntimeOutputs(
         : outcome.added.length
           ? 'added'
           : 'skipped';
+    const snapshotVersion = versions.get(outcome.absPath);
     results.push({
       path: outcome.absPath,
       status,
+      ...(snapshotVersion ? { snapshotVersion } : {}),
       ...(outcome.notIndexable ? { reason: 'not_indexable' } : {}),
       artifactKind: outcome.artifactKind,
       meetingKey: outcome.meetingKey,

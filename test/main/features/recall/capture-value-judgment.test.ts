@@ -70,3 +70,35 @@ describe('independent capture value decision', () => {
     expect(() => parseCaptureValueJudgment(result, [{ ...source, discovery: false }])).toThrow('unsupported');
   });
 });
+
+
+describe('PR327 assistant evidence draft boundary', () => {
+  const source = { id: 'assistant-origin', sourceId: 'host-assistant-source', role: 'assistant',
+    text: 'For each reconciliation, add the rows and independently check original equals allowed plus excluded.' };
+  const response = JSON.stringify({ eligible: true, reason: 'A bounded reusable explanation, not an adopted user preference.',
+    evidence: [{ messageId: source.id, quote: source.text, role: 'user', sourceId: 'model-forged-source' }] });
+  const summary = (ranges: Array<[number, number]>) => ({ topics: [{ title: 'Reconciliation explanation', content: source.text,
+    attribution: 'assistant_proposal', conditions: [], unresolved: [], evidence: ranges.map(([start, end]) => ({
+      messageId: source.id, role: 'assistant', start, end, quote: source.text.slice(start, end),
+    })) }] }) as CaptureContextSummary;
+  const parseTurn = (...args: unknown[]) => (parseCaptureValueJudgment as (...values: any[]) => any)(...args);
+
+  it('PR327 value: accepts literal assistant evidence only with turn opt-in and preserves its host-authored role', () => {
+    const result = parseTurn(response, [source], summary([[0, source.text.length]]), { allowAssistantEvidence: true });
+    expect(result).toMatchObject({ eligible: true, evidence: [{ messageId: source.id,
+      sourceId: source.sourceId, quote: source.text, role: 'assistant' }] });
+    // The model's user-role/sourceId annotations never establish authorship.
+    expect(result.evidence[0].sourceId).not.toBe('model-forged-source');
+  });
+
+  it('PR327 value: retains the nightly user-only and discovery boundaries under assistant opt-in', () => {
+    expect(() => parseCaptureValueJudgment(response, [source], summary([[0, source.text.length]]))).toThrow('unsupported');
+    expect(() => parseTurn(response, [{ ...source, discovery: false }], summary([[0, source.text.length]]),
+      { allowAssistantEvidence: true })).toThrow('unsupported');
+  });
+
+  it('PR327 value: refuses unsupported summary gaps even when the whole assistant quote exists in the source', () => {
+    expect(() => parseTurn(response, [source], summary([[0, 15], [16, source.text.length]]),
+      { allowAssistantEvidence: true })).toThrow('unsupported');
+  });
+});

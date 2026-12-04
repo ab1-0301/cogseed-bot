@@ -48,7 +48,7 @@ export async function readTaskRuleDigest(userId: string, input: {
       const rule = record;
       const module = doc.records[rule.moduleId];
       if (!module || module.kind !== 'module' || module.status !== 'active' || !ontologyModuleVisibleToTask(module, input.context)) return [];
-      if (statuses.get(rule.id) && statuses.get(rule.id) !== 'allowed') return [];
+      if (statuses.get(rule.id) !== 'allowed' || statuses.get(module.id) !== 'allowed') return [];
       const values = [rule.name, rule.requirement, ...(rule.applicableWhen || [])]
         .map((value) => String(value).normalize('NFKC').toLowerCase());
       const joined = values.join('\u0000');

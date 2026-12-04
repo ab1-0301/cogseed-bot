@@ -10,12 +10,14 @@ vi.mock('../../../src/main/logger', () => ({
 
 const { PARENT_TASK_ID } = vi.hoisted(() => ({ PARENT_TASK_ID: 'cogseed-task-parent' }));
 const parentTasks = new Set<string>([PARENT_TASK_ID]);
+const customParentTasks = new Map<string, any>();
 vi.mock('../../../src/main/features/cogseed_backend/task-store', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
     async readCogSeedTask(_uid: string, taskId: string) {
-      return parentTasks.has(taskId) ? { taskId, conversationId: 'conv-a' } : null;
+      if (customParentTasks.has(taskId)) return customParentTasks.get(taskId);
+      return parentTasks.has(taskId) ? { taskId, ownerId: _uid, conversationId: 'conv-a', agentId: 'reimbursement-bot', workingDir: '/trusted/work' } : null;
     },
     async listCogSeedTasks() { return []; },
   };
@@ -48,6 +50,7 @@ beforeEach(async () => {
   hubState.available = true;
   hubState.failWith = '';
   hubState.sent = [];
+  customParentTasks.clear();
   vi.resetModules();
   const users = await import('../../../src/main/features/users');
   users.activateUser(TEST_UID);
@@ -245,9 +248,7 @@ describe('delegation send', () => {
 describe('delegation inbound receipts', () => {
   it('finds the parent task from a peer protocol task id and applies once', async () => {
     const delegation = await load();
-    const sent = await delegation.sendDelegation(TEST_UID, {
-      parentTaskId: PARENT, peerId: 'peer-abc', message: '请核对这条公开提交',
-    });
+    const sent = await delegation.bindDelegation(TEST_UID, { parentTaskId: PARENT, peerId: 'peer-abc', protocolTaskId: 'legacy-task' });
     expect(sent.ok).toBe(true);
     if (!sent.ok) return;
     const protocolTaskId = sent.delegation.protocolTaskId;
@@ -281,4 +282,120 @@ describe('delegation inbound receipts', () => {
       peerId: 'peer-other', protocolTaskId, eventId: 'e2', outcome: 'delivered',
     })).toEqual({ ok: false, reason: 'not_found' });
   });
+});
+
+
+describe('BOT09 durable exact delegation ownership', () => {
+  async function sentWire() {
+    const api = await load();
+    const sent = await api.sendDelegation(TEST_UID, { parentTaskId: PARENT, peerId: 'peer-abc', message: '审核合成材料', workingDir: '/untrusted/input' });
+    expect(sent.ok).toBe(true);
+    const wire = hubState.sent[0].envelope;
+    const reply = { spec_version: 'p3394/1.0', message_id: 'receipt-1', session_id: wire.session_id,
+      task_id: wire.task_id, kind: 'message', performative: 'response', sender: { agent_id: 'peer-abc' },
+      recipients: [{ agent_id: wire.sender.agent_id }], payload: { parts: [{ type: 'text', text: '合成检查完成' }] },
+      reply_to: wire.message_id, idempotency_key: 'receipt-1' };
+    return { api, wire, reply };
+  }
+  it('persists original conversation/BOT/wire identity before send and ignores advisory cwd', async () => {
+    const { api, wire } = await sentWire();
+    expect(await api.readDelegationByParent(TEST_UID, PARENT)).toMatchObject({ conversationId: 'conv-a', ownerAgentId: 'reimbursement-bot',
+      protocolSessionId: wire.session_id, protocolMessageId: wire.message_id, protocolSenderId: wire.sender.agent_id });
+    expect(wire.extensions.working_dir).toBe('/trusted/work');
+  });
+  it('refuses self-reported terminal results for a wire-bound record', async () => {
+    const { api, wire } = await sentWire();
+    expect(await api.applyDelegationReceipt(TEST_UID, { ...receipt, protocolTaskId: wire.task_id })).toMatchObject({ok:false,reason:'mismatch'});
+    expect((await api.readDelegationByParent(TEST_UID, PARENT))?.state).toBe('pending');
+  });
+  it.each(['session', 'request', 'recipient', 'task', 'sender'])('rejects wrong %s and applies exact original receipt once after reload', async key => {
+    const { api, wire, reply } = await sentWire();
+    const bad:any = structuredClone(reply);
+    if(key==='session') bad.session_id='another-session';
+    if(key==='request') bad.reply_to='another-request';
+    if(key==='recipient') bad.recipients=[{agent_id:'another-bot'}];
+    if(key==='task') bad.task_id='another-task';
+    if(key==='sender') bad.sender.agent_id='another-peer';
+    expect(await (api as any).consumePersonalBotDelegationEnvelope(TEST_UID,bad)).toBe(false);
+    vi.resetModules(); (await import('../../../src/main/features/users')).activateUser(TEST_UID); const reloaded:any=await load();
+    expect(await reloaded.consumePersonalBotDelegationEnvelope(TEST_UID,reply)).toBe(true);
+    expect(await reloaded.consumePersonalBotDelegationEnvelope(TEST_UID,reply)).toBe(true);
+    expect(await reloaded.readDelegationByParent(TEST_UID,PARENT)).toMatchObject({state:'delivered',appliedEventIds:[reply.message_id],protocolTaskId:wire.task_id});
+    await reloaded.markDelegationAwaitingReconciliation(TEST_UID,PARENT,'late_timeout');
+    expect((await reloaded.readDelegationByParent(TEST_UID,PARENT)).state).toBe('delivered');
+  });
+  it.each(['accept','stream','background'])('does not complete from %s progress',async kind=>{
+    const {api,reply}=await sentWire(); const interim:any=structuredClone(reply);
+    if(kind==='accept')interim.performative='accept';
+    if(kind==='stream')interim.payload.metadata={stream_event:'text_delta'};
+    if(kind==='background')interim.extensions={background:{phase:'accepted',job_id:'bg-1'}};
+    expect(await (api as any).consumePersonalBotDelegationEnvelope(TEST_UID,interim)).toBe(true);
+    expect((await api.readDelegationByParent(TEST_UID,PARENT))?.state).toBe('pending');
+  });
+  it('retains a malformed declared mapping and refuses to bind/send over it', async()=>{
+    const {api}=await sentWire();
+    const {userPersonalBotDelegationFile}=await import('../../../src/main/paths');
+    const file=userPersonalBotDelegationFile(TEST_UID,PARENT);
+    const row=JSON.parse(fs.readFileSync(file,'utf8')); delete row.protocolSessionId;
+    const raw=JSON.stringify(row);fs.writeFileSync(file,raw);
+    await expect(api.sendDelegation(TEST_UID,{parentTaskId:PARENT,peerId:'peer-abc',message:'重试'})).rejects.toThrow(/invalid/);
+    expect(fs.readFileSync(file,'utf8')).toBe(raw);expect(hubState.sent).toHaveLength(1);
+  });
+  it('rejects rebinding another peer with the same protocol task id',async()=>{
+    const api=await load(); await api.bindDelegation(TEST_UID,{parentTaskId:PARENT,peerId:'peer-a',protocolTaskId:'legacy-task'});
+    expect(await api.bindDelegation(TEST_UID,{parentTaskId:PARENT,peerId:'peer-b',protocolTaskId:'legacy-task'})).toMatchObject({ok:false,reason:'conflict'});
+  });
+
+  it('isolates same conversation ids between accounts without putting account ids on the wire',async()=>{
+    const {wire,api}=await sentWire();
+    const users=await import('../../../src/main/features/users');users.activateUser('u2');
+    const second=await api.sendDelegation('u2',{parentTaskId:PARENT,peerId:'peer-abc',message:'账户二的合成材料'});
+    expect(second.ok).toBe(true);const secondWire=hubState.sent[1].envelope;
+    expect(secondWire.session_id).not.toBe(wire.session_id);
+    expect(secondWire.session_id).not.toContain('u2');
+  });
+
+  it('parks a matching explicit uncertain result and accepts a later real terminal',async()=>{
+    const {api,wire,reply}=await sentWire();
+    const {backgroundJobId}=await import('../../../src/main/features/p3394_bridge/background-jobs');
+    const timeout:any={...reply,extensions:{background:{phase:'finished',job_id:backgroundJobId('peer-abc',wire.task_id),outcome:'timeout'}}};
+    expect(await (api as any).consumePersonalBotDelegationEnvelope(TEST_UID,timeout)).toBe(true);
+    expect((await api.readDelegationByParent(TEST_UID,PARENT))?.state).toBe('awaiting_reconciliation');
+    expect(await (api as any).consumePersonalBotDelegationEnvelope(TEST_UID,{...reply,message_id:'actual-terminal',idempotency_key:'actual-terminal'})).toBe(true);
+    expect((await api.readDelegationByParent(TEST_UID,PARENT))?.state).toBe('delivered');
+  });
+
+  it('checks the original uncertainty write fence at commit',async()=>{
+    const {api}=await sentWire();
+    await expect((api as any).markDelegationAwaitingReconciliation(TEST_UID,PARENT,'late',()=>false)).rejects.toThrow();
+    expect((await api.readDelegationByParent(TEST_UID,PARENT))?.state).toBe('pending');
+  });
+
+  it('blocks personal-bot delegation when the original space revokes the assistant', async () => {
+    const agents = await import('../../../src/main/features/agents');
+    const spaces = await import('../../../src/main/features/spaces');
+    const chats = await import('../../../src/main/features/chats');
+    const bot = (await agents.createPersonalAssistantForUser(TEST_UID, {
+      name: 'Scoped Delegation Bot', description: 'Verify scope', instructions: 'Verify scope',
+    }))!;
+    expect(bot).toBeTruthy();
+    const space = await spaces.createSpace(TEST_UID, { name: 'Delegation Space', extra_agents: [bot.agent_id] });
+    const { conversation } = await chats.ensurePersonalBotConversation(TEST_UID, bot.agent_id, space.space.space_id);
+    const scopedParentId = 'cogseed-task-scoped-parent';
+    customParentTasks.set(scopedParentId, {
+      taskId: scopedParentId, ownerId: TEST_UID, conversationId: conversation.conversation_id,
+      agentId: bot.agent_id, spaceId: space.space.space_id, workingDir: '/trusted/work',
+    });
+    const api = await load();
+    // Revoke the assistant from the space before delegating.
+    const removed = await spaces.removeSpaceResource(TEST_UID, space.space.space_id, 'agent', bot.agent_id);
+    expect(removed.ok).toBe(true);
+    const denied = await api.sendDelegation(TEST_UID, {
+      parentTaskId: scopedParentId, peerId: 'peer-abc', message: '请核验公开条目',
+    });
+    expect(denied).toMatchObject({ ok: false, error: 'parent_task_scope_unavailable' });
+    expect(hubState.sent).toHaveLength(0);
+    expect(await api.readDelegationByParent(TEST_UID, scopedParentId)).toBeNull();
+  });
+
 });

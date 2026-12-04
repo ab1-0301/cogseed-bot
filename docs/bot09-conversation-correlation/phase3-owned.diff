@@ -1,0 +1,612 @@
+--- phase3-before/src/main/features/p3394_bridge/conversation-runtime.ts
++++ src/main/features/p3394_bridge/conversation-runtime.ts
+@@ -35,7 +35,7 @@
+   source_msg_id?: string;
+   actor?: string;
+   error?: string;
+-  msg?: { id?: string; from?: string; text?: string; turn_id?: string; terminal_status?: string; failure_kind?: string; failure_code?: string };
++  msg?: { id?: string; from?: string; text?: string; turn_id?: string; terminal_status?: string; form?: unknown; native_form_owner?: unknown; failure_kind?: string; failure_code?: string };
+ }
+ 
+ export interface P3394ConversationBus {
+@@ -307,8 +307,12 @@
+         request.state = 'unknown'; request.error = ev.error ? 'p3394_turn_failed_without_receipt' : 'p3394_turn_silent';
+       } else if (ev.msg?.terminal_status === 'cancelled') {
+         request.state = 'stopped'; request.error = 'p3394_task_cancelled';
++      } else if (ev.msg?.terminal_status === 'waiting_input' || ev.msg?.form != null || ev.msg?.native_form_owner != null) {
++        request.state = 'waiting'; delete request.error;
+       } else if (ev.msg?.failure_kind || ev.msg?.terminal_status === 'failed') {
+         request.state = 'failed'; request.error = ev.msg.failure_code || 'p3394_root_turn_failed';
++      } else if (ev.msg?.terminal_status !== undefined && ev.msg.terminal_status !== 'completed') {
++        request.state = 'unknown'; request.error = 'p3394_unrecognized_root_status';
+       } else {
+         const text = ev.msg?.text?.trim();
+         if (!text) return request;
+@@ -570,6 +574,14 @@
+     }
+   }
+ 
++  async eventSequenceFor(taskId: string): Promise<number> {
++    const uid = this.activeUser();
++    await this.eventWork.get(uid);
++    const row = (await this.store.read(uid)).requests.find(r => r.protocolTaskId === taskId);
++    this.assertActive(uid);
++    return row ? conversationRequestEvents(row).at(-1)?.sequence ?? 0 : 0;
++  }
++
+   async resume(sessionId: string): Promise<void> {
+     const uid = this.activeUser();
+     await this.bindingBarrier(uid, sessionId);
+--- phase3-before/src/main/features/p3394_bridge/conversation-native-recovery.ts
++++ src/main/features/p3394_bridge/conversation-native-recovery.ts
+@@ -49,12 +49,18 @@
+     if (task.status === 'cancelled') return { state: 'stopped' };
+     if (task.status === 'waiting_user') return { state: 'waiting' };
+     if (task.status !== 'completed' && task.status !== 'failed') return { state: 'unknown' };
+-    const replies = rows.filter(row => row.turn_id === task.groupChatTurnId && row.from === actorId && row.turn_end === true);
+-    if (replies.length !== 1) return { state: 'unknown' };
+-    const reply = replies[0];
+-    if (!reply.id || reply.deleted_at || reply.form || reply.dispatch
+-      || (task.groupChatMessageId && task.groupChatMessageId !== reply.id)
+-      || (task.groupChatRunId && reply.run_id !== task.groupChatRunId)) return { state: 'unknown' };
++    const waitingReceipt = (row: GroupMessage) => row.terminal_status === 'waiting_input' || row.form != null || row.native_form_owner != null;
++    const replies = rows.filter(row => row.turn_id === task.groupChatTurnId && row.from === actorId && row.turn_end === true
++      && row.id && !row.deleted_at && !row.dispatch && (!task.groupChatRunId || row.run_id === task.groupChatRunId));
++    // Waiting outputs may remain as real historical JSONL rows for this turn.
++    // They are not competing terminal receipts; a later unique true terminal
++    // still needs the native task's exact message/turn/source/actor evidence.
++    const terminals = replies.filter(row => !waitingReceipt(row) && (row.terminal_status === undefined
++      || ['completed', 'failed', 'cancelled'].includes(row.terminal_status)));
++    if (terminals.length === 0) return { state: replies.some(waitingReceipt) ? 'waiting' : 'unknown' };
++    if (terminals.length !== 1) return { state: 'unknown' };
++    const reply = terminals[0];
++    if (task.groupChatMessageId && task.groupChatMessageId !== reply.id) return { state: 'unknown' };
+     const failed = !!reply.failure_kind || reply.terminal_status === 'failed';
+     if (reply.terminal_status === 'cancelled' || (task.status === 'completed' && failed)
+       || (task.status === 'failed' && !failed) || (!failed && (typeof reply.text !== 'string' || !reply.text.trim()))) return { state: 'unknown' };
+--- phase3-before/src/main/features/p3394_bridge/runtime-adapter.ts
++++ src/main/features/p3394_bridge/runtime-adapter.ts
+@@ -9,6 +9,8 @@
+   deliver(envelope: P3394Envelope): Promise<{ task_id: string }>;
+   /** Streams from the first P3394 event sequence greater than afterSequence. */
+   stream(taskId: string, afterSequence?: number): AsyncIterable<P3394RuntimeEvent>;
++  /** Read-only durable event high-water mark; never resume, enqueue or synthesize output. */
++  eventSequenceFor?(taskId: string): Promise<number>;
+   resume(sessionId: string): Promise<void>;
+   cancel(taskId: string): Promise<void>;
+   snapshot(sessionId: string): Promise<P3394RuntimeSnapshot>;
+--- phase3-before/src/main/features/p3394_bridge/executor.ts
++++ src/main/features/p3394_bridge/executor.ts
+@@ -98,6 +98,9 @@
+   private readonly selfIdentity: P3394EnvelopeParticipant;
+   private readonly now: () => string;
+   private readonly forwards = new Map<string, Promise<void>>();
++  private readonly forwardedSequences = new Map<string, number>();
++  /** Retain only the actually admitted envelope for same-process late replies. */
++  private readonly replyContexts = new Map<string, { envelope: P3394Envelope; text: string }>();
+   /** §15 Human Approval：requires_approval 信封的挂起队列（accept/cancel
+    *  控制帧驱动恢复/终止，见 approval-gate.ts）。 */
+   private readonly approvals = new P3394ApprovalQueue();
+@@ -267,6 +270,7 @@
+ 
+     const p3394TaskId = envelope.task_id || `tsk-${envelope.message_id}`;
+     this.tasks.submit({ task_id: p3394TaskId, session_id: envelope.session_id, message_id: envelope.message_id });
++    this.replyContexts.set(p3394TaskId, { envelope, text: '' });
+     session.task_ids.push(p3394TaskId);
+ 
+     // Fire-and-forward: the runtime stream is drained in the background and
+@@ -285,11 +289,14 @@
+             this.bridge.audit.append({ event: 'stream.pause', actor_id: envelope.sender.agent_id, status: 'accepted', metadata: { task_id: p3394TaskId, error: error instanceof Error ? error.message : String(error) } });
+             return;
+           }
++          this.noteForwardedSequence(p3394TaskId, event.sequence);
+           if (event.kind === 'artifact') {
+             await this.postAutoArtifact(envelope, event.data ?? {});
+           }
+           if (event.kind === 'delta' && event.data && typeof event.data.text === 'string') {
+             lastDelta = event.data.text;
++            const context = this.replyContexts.get(p3394TaskId);
++            if (context) context.text = lastDelta;
+           }
+           // Task/session state advancement (SDK design §7.1): started → working,
+           // input_required → waiting, further events → back to working/active.
+@@ -328,6 +335,7 @@
+         }
+       } finally {
+         this.forwards.delete(p3394TaskId);
++        if (['completed', 'failed', 'cancelled'].includes(this.tasks.get(p3394TaskId)?.state)) this.replyContexts.delete(p3394TaskId);
+       }
+     })();
+     this.forwards.set(p3394TaskId, forward);
+@@ -477,8 +485,16 @@
+     return false;
+   }
+ 
++  /** Last event consumed by this executor after successful sink acknowledgement. */
++  forwardedSequenceFor(taskId: string): number { return this.forwardedSequences.get(taskId) ?? 0; }
++  private noteForwardedSequence(taskId: string, sequence: number): void {
++    if (Number.isSafeInteger(sequence) && sequence > this.forwardedSequenceFor(taskId)) this.forwardedSequences.set(taskId, sequence);
++  }
++
+   /** Resumes forwarding persisted runtime events without re-admitting the task. */
+   async resumeForward(taskId: string, sessionId: string, afterSequence = 0): Promise<void> {
++    const inFlight = this.forwards.get(taskId);
++    if (inFlight) return inFlight;
+     const resume = (async () => {
+       // Rehydrate exact native associations before consuming persisted events.
+       // A failed recovery leaves the original task parked; never re-admit it.
+@@ -493,6 +509,9 @@
+           this.sessions.toWaiting(sessionId);
+           throw error;
+         }
++        this.noteForwardedSequence(taskId, event.sequence);
++        const context = this.replyContexts.get(taskId);
++        if (context && event.kind === 'delta' && typeof event.data?.text === 'string') context.text = event.data.text;
+         if (event.kind === 'started') {
+           this.tasks.start(taskId);
+         } else if (event.kind === 'input_required') {
+@@ -505,6 +524,14 @@
+         }
+         if (event.kind === 'completed' || event.kind === 'failed' || event.kind === 'cancelled') {
+           this.tasks.settle(taskId, event.kind);
++          // Reuse the original admitted auto-reply contract. No reconstructed
++          // request/endpoints or fresh deliver operation is introduced.
++          if (context && event.kind === 'completed' && context.text.trim()) {
++            await this.postAutoReply(context.envelope, context.text.slice(0, 24_000), 'inform');
++          } else if (context && event.kind === 'failed') {
++            await this.postAutoReply(context.envelope, String(event.data?.error || 'task failed').slice(0, 4_000), 'error');
++          }
++          this.replyContexts.delete(taskId);
+         }
+       }
+     })();
+--- phase3-before/src/main/features/p3394_bridge/recovery-controller.ts
++++ src/main/features/p3394_bridge/recovery-controller.ts
+@@ -4,7 +4,7 @@
+  * 断线 → executor 把任务标记 recoverable → 本控制器按持久化游标调用
+  * resumeForward 续读事件流，任务不重新 deliver、不重复执行：
+  *
+- *   sweep() 扫描 executor.tasks.listRecoverable()，逐个 recoverTask()；
++ *   sweep() 扫描 recoverable 与有新持久游标的 input-required，逐个 recoverTask()；
+  *   每次尝试按 maxAttempts 封顶，失败的任务留在 pending 等待下一轮。
+  */
+ 
+@@ -26,6 +26,8 @@
+ 
+ export class P3394RecoveryController {
+   private readonly attempts = new Map<string, number>();
++  private readonly evidenceSequences = new Map<string, number>();
++  private readonly inFlight = new Map<string, Promise<boolean>>();
+ 
+   constructor(
+     private readonly executor: P3394BridgeExecutor,
+@@ -34,38 +36,68 @@
+ 
+   private cursorFor(taskId: string): number {
+     const cursor = this.options.cursorFor?.(taskId);
+-    return Math.max(0, Math.floor(Number(cursor) || 0));
++    return Math.max(this.executor.forwardedSequenceFor(taskId), Math.max(0, Math.floor(Number(cursor) || 0)));
+   }
+ 
+   private maxAttempts(): number {
+     return Math.max(1, Math.floor(Number(this.options.maxAttempts) || 3));
+   }
+ 
+-  /** 恢复单个任务：仅对 recoverable 状态生效，成功返回 true。 */
++  /** Read evidence without calling resume: unchanged waits are not attempts. */
++  private async waitingSequence(taskId: string): Promise<number | undefined> {
++    if (!this.executor.runtime.eventSequenceFor) return undefined;
++    try {
++      const sequence = await this.executor.runtime.eventSequenceFor(taskId);
++      return Number.isSafeInteger(sequence) && sequence > this.cursorFor(taskId) ? sequence : undefined;
++    } catch { return undefined; }
++  }
++
++  private async forward(taskId: string, sequence?: number): Promise<boolean> {
++    const active = this.inFlight.get(taskId);
++    if (active) return active;
++    const task = this.executor.tasks.get(taskId);
++    if (!task) return false;
++    // A new durable cursor starts a fresh bounded retry budget. Repeated
++    // sweeps of the same evidence cannot reset it, including sink failures.
++    if (sequence !== undefined && this.evidenceSequences.get(taskId) !== sequence) {
++      this.evidenceSequences.set(taskId, sequence); this.attempts.delete(taskId);
++    }
++    const tried = this.attempts.get(taskId) ?? 0;
++    if (tried >= this.maxAttempts()) return false;
++    this.attempts.set(taskId, tried + 1);
++    const work = (async () => {
++      try {
++        await this.executor.resumeForward(taskId, task.session_id, this.cursorFor(taskId));
++        this.options.onAttempt?.(taskId, true); return true;
++      } catch (error) {
++        this.options.onAttempt?.(taskId, false, error instanceof Error ? error.message : String(error)); return false;
++      }
++    })();
++    this.inFlight.set(taskId, work);
++    try { return await work; } finally { if (this.inFlight.get(taskId) === work) this.inFlight.delete(taskId); }
++  }
++
++  /** Transport failures retry within budget; input-required needs a new cursor. */
+   async recoverTask(taskId: string): Promise<boolean> {
+     const task = this.executor.tasks.get(taskId);
+     if (!task) return false;
+-    if (task.state !== 'recoverable') return true;
+-    const tried = this.attempts.get(taskId) ?? 0;
+-    if (tried >= this.maxAttempts()) return false;
+-    this.attempts.set(taskId, tried + 1);
+-    try {
+-      await this.executor.resumeForward(taskId, task.session_id, this.cursorFor(taskId));
+-      this.options.onAttempt?.(taskId, true);
+-      return true;
+-    } catch (error) {
+-      const message = error instanceof Error ? error.message : String(error);
+-      this.options.onAttempt?.(taskId, false, message);
+-      return false;
+-    }
++    if (task.state === 'recoverable') return this.forward(taskId, await this.waitingSequence(taskId));
++    if (task.state !== 'input-required') return true;
++    const sequence = await this.waitingSequence(taskId);
++    return sequence === undefined ? true : this.forward(taskId, sequence);
+   }
+ 
+-  /** 扫描并恢复所有 recoverable 任务；返回已恢复与仍待恢复的任务 id。 */
++  /** Reuses the existing sweep. No timers or execution admission are added. */
+   async sweep(): Promise<P3394RecoverySweepResult> {
+-    const recovered: string[] = [];
+-    const pending: string[] = [];
+-    for (const task of this.executor.tasks.listRecoverable()) {
+-      const ok = await this.recoverTask(task.task_id);
++    const recovered: string[] = [], pending: string[] = [];
++    for (const task of this.executor.tasks.list()) {
++      let sequence: number | undefined;
++      if (task.state === 'input-required') {
++        sequence = await this.waitingSequence(task.task_id);
++        if (sequence === undefined) continue;
++      } else if (task.state === 'recoverable') sequence = await this.waitingSequence(task.task_id);
++      else continue;
++      const ok = await this.forward(task.task_id, sequence);
+       (ok ? recovered : pending).push(task.task_id);
+     }
+     return { recovered, pending };
+--- phase3-before/src/main/features/p3394_bridge/p3394-gateway-turn.ts
++++ src/main/features/p3394_bridge/p3394-gateway-turn.ts
+@@ -134,6 +134,11 @@
+   onProcess?: (data: Record<string, unknown>) => void;
+ }
+ 
++/** Host-local foreground origin proof. Neither branch accepts wire authority. */
++type ForegroundOrigin =
++  | { kind: 'conversation'; assertCurrent: () => void; bind: (sessionId: string, cid: string) => Promise<void> }
++  | { kind: 'host-outbox'; assertCurrent: () => void; binding: P3394HostExecutionBinding };
++
+ /**
+  * Runs one conversation turn against the agent's P3394 gateway node.
+  * Auto-starts the managed gateway when the node is offline (self-heal).
+@@ -145,7 +150,7 @@
+     .some(field => field in input);
+   const hostBinding: P3394HostExecutionBinding | undefined = input.executionId ? {
+     uid: input.uid, cid: input.cid, actorId: input.agent.agent_id,
+-    turnId: input.turnId || input.executionId, executionId: input.executionId,
++    turnId: input.turnId, executionId: input.executionId,
+     ...(input.runId ? { runId: input.runId } : {}),
+     ...(input.rootTaskId ? { rootTaskId: input.rootTaskId } : {}),
+     ...(input.observedTaskId ? { observedTaskId: input.observedTaskId } : {}),
+@@ -237,6 +242,33 @@
+   const prompt = String(input.prompt || '').trim();
+   if (!prompt) {
+     return { text: '', error: 'p3394_empty_prompt' };
++  }
++
++  let origin: ForegroundOrigin;
++  try {
++    const handle = getP3394BridgeHandle();
++    if (!handle || handle.ownerUserId !== input.uid || typeof handle.assertCurrentAccount !== 'function') throw new Error('p3394_original_conversation_unproven');
++    const assertCurrent = () => { handle.assertCurrentAccount!(); };
++    assertCurrent();
++    if (process.env.COGSEED_P3394_CONVERSATION !== '0' || typeof handle.bindSessionCid === 'function') {
++      if (typeof handle.bindSessionCid !== 'function') throw new Error('p3394_session_binding_unavailable');
++      const bind = handle.bindSessionCid.bind(handle);
++      origin = { kind: 'conversation', assertCurrent, bind: async (sessionId, cid) => {
++        assertCurrent();
++        const pending = bind(sessionId, cid);
++        // A void/best-effort implementation is not a durability capability.
++        if (!pending || typeof (pending as Promise<void>).then !== 'function') throw new Error('p3394_session_binding_unavailable');
++        await pending; assertCurrent();
++      } };
++    } else {
++      // Native/task mode may use the existing outbox guarantee, but only with
++      // an actual supplied UI turn and execution. Never invent either id.
++      if (!hostBinding || !input.turnId || typeof hub.findHostExecution !== 'function') throw new Error('p3394_original_conversation_unproven');
++      origin = { kind: 'host-outbox', assertCurrent, binding: hostBinding };
++    }
++  } catch {
++    return { text: '', error: 'p3394_original_conversation_unproven', failureKind: 'config',
++      failureCode: 'p3394_original_conversation_unproven', deliveryPhase: 'pre_send' };
+   }
+ 
+   let workspaceReservation: ReturnType<typeof hub.tryReservePeerWorkspaceChange> = null;
+@@ -359,7 +391,7 @@
+         // The background phase-2 sink must land in this turn's conversation,
+         // not a second P3394-derived one. Bind before sending; the hub also
+         // persists the mapping with the job so replay survives a restart.
+-        try { await getP3394BridgeHandle()?.bindSessionCid?.(envelope.session_id, input.cid); }
++        try { origin.assertCurrent(); if (origin.kind === 'conversation') await origin.bind(envelope.session_id, input.cid); }
+         catch {
+           // Binding persistence is a pre-wire admission barrier. Neither a
+           // synchronous failure nor a rejected Promise authorizes a send/retry.
+@@ -387,7 +419,30 @@
+           input.onProcess?.({ type: 'delta', text: event.text });
+         };
+         verifyParent();
+-        const options = { signal: input.signal, ...(hostBinding ? { hostBinding } : {}), ...(terminalBackground?{terminalBackground,authorizeBeforeSend:async()=> (await import('../group_chat/execution-receipts')).assertOriginalExternalAdmission(input.uid,hostBinding!)}:{}) };
++        const verifyOrigin = () => {
++          try {
++            origin.assertCurrent();
++            if (origin.kind === 'host-outbox') {
++              // sendAndWait writes its submitted snapshot before invoking this
++              // existing pre-wire barrier. Verify those real durable bytes; an
++              // in-memory binding argument alone cannot authorize wire traffic.
++              const record = hub.findHostExecution(origin.binding);
++              if (!record || record.status !== 'submitted' || record.peer !== nodeId || record.message_id !== envelope.message_id
++                || !isDeepStrictEqual(record.hostBinding, origin.binding) || !isDeepStrictEqual(record.envelope, envelope)) {
++                throw Object.assign(new Error('p3394_original_conversation_unproven'), { deliveryPhase: 'pre_send' as const });
++              }
++            }
++          } catch {
++            throw Object.assign(new Error('p3394_original_conversation_unproven'), { deliveryPhase: 'pre_send' as const });
++          }
++        };
++        const options = { signal: input.signal, ...(hostBinding ? { hostBinding } : {}), ...(terminalBackground ? { terminalBackground } : {}),
++          authorizeBeforeSend: async () => {
++            verifyOrigin();
++            if (terminalBackground) await (await import('../group_chat/execution-receipts')).assertOriginalExternalAdmission(input.uid, hostBinding!);
++            verifyOrigin(); return verifyOrigin;
++          } };
++
+         const pending = reservation ? reservation.sendAndWait(envelope, onStream, options) : hub.sendAndWait(nodeId, envelope, onStream, options);
+         workspaceReservation = null;
+         const reply = await pending;
+@@ -488,7 +543,7 @@
+   } catch (error) {
+     const message = error instanceof Error ? error.message : String(error);
+     log.warn('P3394 gateway turn failed', { cli: input.cli, nodeId, error: message });
+-    if (message === 'p3394_parent_invocation_invalid' || message === 'p3394_session_binding_failed') return {
++    if (message === 'p3394_parent_invocation_invalid' || message === 'p3394_session_binding_failed' || message === 'p3394_original_conversation_unproven') return {
+       text: '', error: message, failureKind: 'config', failureCode: message, deliveryPhase: 'pre_send',
+     };
+     if (input.signal?.aborted) {
+--- phase3-before/test/main/features/p3394_bridge/conversation-native-recovery.test.ts
++++ test/main/features/p3394_bridge/conversation-native-recovery.test.ts
+@@ -121,4 +121,16 @@
+     expect(kinds).toContain('failed'); expect(kinds).not.toContain('completed');
+   });
+ 
++  it.each(['waiting_input', 'form', 'unrecognized'])('recovers past an original %s receipt only when a real later terminal exists', async kind => {
++    const f = await fixture();
++    const wait = kind === 'form' ? { ...f.reply, form: { form_id: 'input', agent_id: 'commander', fields: [] } }
++      : { ...f.reply, terminal_status: kind };
++    await f.writeRows([f.source, wait]);
++    expect(await f.recover(uid, association)).toEqual({ state: kind === 'unrecognized' ? 'unknown' : 'waiting' });
++    const final = { ...f.reply, id: 'actual-terminal', terminal_status: 'completed' };
++    await fs.writeFile(f.taskFile, JSON.stringify({ ...f.native, groupChatMessageId: final.id }));
++    await f.writeRows([f.source, wait, final]);
++    expect(await f.recover(uid, association)).toMatchObject({ state: 'completed', event: { msg: final, source_msg_id: sourceId } });
++  });
++
+ });
+--- phase3-before/test/main/features/p3394_bridge/p3394-gateway-turn.test.ts
++++ test/main/features/p3394_bridge/p3394-gateway-turn.test.ts
+@@ -6,7 +6,11 @@
+  * managed gateway when the node is offline, retries only explicit pre-send
+  * failures with the same exact envelope, and maps failures to explicit failure codes.
+  */
+-import { beforeEach, describe, expect, it, vi } from 'vitest';
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++import * as fs from 'node:fs';
++import * as os from 'node:os';
++import * as path from 'node:path';
++import { outboxRecordSubmitted, outboxFindHostExecution, outboxFilePath } from '../../../../src/main/features/p3394_bridge/outbound-outbox';
+ 
+ // vi.mock factories are hoisted above the imports, so the fns must live in
+ // vi.hoisted to avoid TDZ ("Cannot access 'x' before initialization").
+@@ -47,6 +51,7 @@
+ 
+ let workspaceReserved = false;
+ const hub = {
++  findHostExecution: vi.fn(),
+   sendAndWait: vi.fn(async () => ({ text: 'hermes reply' })),
+   waitForSessionFree: vi.fn(async () => true),
+   isPeerBusy: vi.fn(() => false),
+@@ -54,9 +59,10 @@
+ };
+ 
+ describe('P3394 gateway turn runner', () => {
++  afterEach(() => { vi.unstubAllEnvs(); });
+   beforeEach(() => {
+     mocks.bindSessionCid.mockReset().mockResolvedValue(undefined);
+-    mocks.getP3394BridgeHandle.mockReset().mockReturnValue({ bindSessionCid: mocks.bindSessionCid });
++    mocks.getP3394BridgeHandle.mockReset().mockReturnValue({ ownerUserId: 'user-1', assertCurrentAccount: () => {}, bindSessionCid: mocks.bindSessionCid });
+     mocks.detectOne.mockReset();
+     mocks.getP3394OutboundHub.mockReset();
+     mocks.listP3394Peers.mockReset();
+@@ -81,6 +87,7 @@
+         return hub.sendAndWait(...args);
+       } };
+     });
++    hub.findHostExecution.mockReset();
+     hub.sendAndWait.mockReset();
+     hub.waitForSessionFree.mockReset();
+     mocks.detectOne.mockResolvedValue({ type: 'hermes', path: '/usr/local/bin/hermes', version: '1.0.0', available: true });
+@@ -135,6 +142,62 @@
+     await started; controller.abort(); release();
+     expect(await turn).toMatchObject({ aborted: true, deliveryPhase: 'pre_send' });
+     expect(hub.sendAndWait).not.toHaveBeenCalled();
++  });
++
++  it.each(['handle', 'capability', 'void'])('refuses a foreground conversation send without durable %s proof', async missing => {
++    vi.stubEnv('COGSEED_P3394_CONVERSATION', '1');
++    mocks.listP3394Peers.mockResolvedValue([{ agent_id: 'hermes', endpoints: ['http://unused'] }]);
++    if (missing === 'handle') mocks.getP3394BridgeHandle.mockReturnValue(null);
++    if (missing === 'capability') mocks.getP3394BridgeHandle.mockReturnValue({ ownerUserId: 'user-1', assertCurrentAccount: () => {} });
++    if (missing === 'void') mocks.bindSessionCid.mockReturnValue(undefined);
++    const result = await runP3394GatewayTurn(baseInput);
++    expect(result).toMatchObject({ text: '', failureKind: 'config', deliveryPhase: 'pre_send' });
++    expect(hub.sendAndWait).not.toHaveBeenCalled();
++  });
++  it('refuses a non-conversation foreground route without an actual host execution binding', async () => {
++    vi.stubEnv('COGSEED_P3394_CONVERSATION', '0');
++    mocks.listP3394Peers.mockResolvedValue([{ agent_id: 'hermes', endpoints: ['http://unused'] }]);
++    mocks.getP3394BridgeHandle.mockReturnValue({ ownerUserId: 'user-1', assertCurrentAccount: () => {} });
++    const result = await runP3394GatewayTurn(baseInput);
++    expect(result).toMatchObject({ failureKind: 'config', deliveryPhase: 'pre_send' });
++    expect(hub.sendAndWait).not.toHaveBeenCalled();
++  });
++
++  it.each(['valid', 'missing', 'wrong-cid', 'unreadable'])('requires the actual pre-wire outbox original cid in host mode: %s', async proof => {
++    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'bot09-origin-'));
++    vi.stubEnv('COGSEED_VARIANT_BASE_DIR', scratch); vi.stubEnv('COGSEED_P3394_CONVERSATION', '0');
++    mocks.listP3394Peers.mockResolvedValue([{ agent_id: 'hermes', endpoints: ['http://unused'] }]);
++    mocks.getP3394BridgeHandle.mockReturnValue({ ownerUserId: 'user-1', assertCurrentAccount: () => {} });
++    hub.findHostExecution.mockImplementation(binding => outboxFindHostExecution(binding));
++    let wireAttempts = 0;
++    hub.sendAndWait.mockImplementation(async (peer, envelope, _stream, options) => {
++      // The production hub's existing boundary: write submitted before running
++      // authorizeBeforeSend. These are real outbox bytes, with no network IO.
++      if (proof !== 'missing') outboxRecordSubmitted(envelope, peer,
++        proof === 'wrong-cid' ? { ...options.hostBinding, cid: 'another-conversation' } : options.hostBinding);
++      if (proof === 'unreadable') fs.appendFileSync(outboxFilePath(), '{torn');
++      await options.authorizeBeforeSend();
++      wireAttempts += 1;
++      return { text: 'proved host reply' };
++    });
++    try {
++      const result = await runP3394GatewayTurn({ ...baseInput, executionId: 'actual-execution', turnId: 'actual-ui-turn' });
++      if (proof === 'valid') { expect(result.text).toBe('proved host reply'); expect(wireAttempts).toBe(1); }
++      else { expect(result).toMatchObject({ text: '', failureKind: 'config', deliveryPhase: 'pre_send' }); expect(wireAttempts).toBe(0); }
++    } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
++  });
++  it('never substitutes an execution id for an absent actual UI turn in the host guarantee', async () => {
++    vi.stubEnv('COGSEED_P3394_CONVERSATION', '0');
++    mocks.getP3394BridgeHandle.mockReturnValue({ ownerUserId: 'user-1', assertCurrentAccount: () => {} });
++    const result = await runP3394GatewayTurn({ ...baseInput, executionId: 'actual-execution' });
++    expect(result).toMatchObject({ failureKind: 'config', deliveryPhase: 'pre_send' }); expect(hub.sendAndWait).not.toHaveBeenCalled();
++  });
++
++  it('never fabricates a UI turn for declared host execution even with durable conversation binding', async () => {
++    vi.stubEnv('COGSEED_P3394_CONVERSATION', '1');
++    mocks.listP3394Peers.mockResolvedValue([{ agent_id: 'hermes', endpoints: ['http://unused'] }]);
++    const result = await runP3394GatewayTurn({ ...baseInput, executionId: 'actual-execution' });
++    expect(result).toMatchObject({ failureKind: 'config', deliveryPhase: 'pre_send' }); expect(hub.sendAndWait).not.toHaveBeenCalled();
+   });
+ 
+   describe('W3a WorkBuddy fatal auth', () => {
+--- /dev/null
++++ test/main/features/p3394_bridge/conversation-recovery-pipeline.test.ts
+@@ -0,0 +1,106 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++import * as fs from 'node:fs/promises';
++import * as os from 'node:os';
++import * as path from 'node:path';
++import { P3394ConversationRuntimeAdapter, type P3394ConversationBus, type P3394ConversationMessageEvent } from '../../../../src/main/features/p3394_bridge/conversation-runtime';
++import { P3394ConversationAssociationStore } from '../../../../src/main/features/p3394_bridge/conversation-association-store';
++import { P3394BridgeExecutor } from '../../../../src/main/features/p3394_bridge/executor';
++import { P3394RecoveryController } from '../../../../src/main/features/p3394_bridge/recovery-controller';
++import { P3394BridgeKernel } from '../../../../src/main/features/p3394_bridge/bridge';
++import { buildP3394BridgeManifest } from '../../../../src/main/features/p3394_bridge/manifest';
++import type { P3394Envelope } from '../../../../src/main/features/p3394_bridge/envelope';
++import type { P3394RuntimeEvent } from '../../../../src/main/features/p3394_bridge/runtime-adapter';
++let scratch: string;
++beforeEach(async () => { scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'bot09-pipeline-')); });
++afterEach(async () => { await fs.rm(scratch, { recursive: true, force: true }); });
++const uid = 'pipeline-owner';
++const envelope: P3394Envelope = { spec_version: 'p3394/1.0', session_id: 'session', task_id: 'task', message_id: 'message',
++  kind: 'task', performative: 'request', sender: { agent_id: 'peer' }, recipients: [{ agent_id: 'local' }],
++  payload: { parts: [{ type: 'text', text: 'question' }] }, idempotency_key: 'once' };
++async function fixture(options: { cursor?: boolean; rejectTerminal?: boolean; autoReply?: boolean } = {}) {
++  const store = new P3394ConversationAssociationStore({ fileFor: id => path.join(scratch, id, 'ledger.json') });
++  let listener!: (event: P3394ConversationMessageEvent) => void, admitted!: () => void;
++  const enqueued = new Promise<void>(r => { admitted = r; });
++  const calls: Parameters<P3394ConversationBus['enqueue']>[0][] = [];
++  const bus: P3394ConversationBus = { enqueue: async params => { calls.push(params); admitted(); },
++    subscribe: (_uid, _cid, callback) => { listener = callback; return () => {}; } };
++  const runtime = new P3394ConversationRuntimeAdapter({ userId: () => uid, associationStore: store, bus,
++    ensureConversation: async () => {}, ensurePeerActor: async () => {}, replyTimeoutMs: 15 });
++  const bridge = new P3394BridgeKernel();
++  for (const id of ['peer', 'local']) {
++    const manifest = buildP3394BridgeManifest({ agent_id: id, name: id, description_zh: '', description_en: '', workflow: '', category: 'general' } as never);
++    if (!manifest.ok) throw new Error('manifest');
++    bridge.registry.register({ identity: { agent_id: id, display_name: id }, manifest: manifest.manifest });
++  }
++  const delivered: P3394RuntimeEvent[] = [];
++  const posts: P3394Envelope[] = [];
++  let cursor = 0;
++  const executor = new P3394BridgeExecutor({ bridge, runtime, autoReply: { enabled: !!options.autoReply, post: async (_endpoint, _token, reply) => { posts.push(reply); } }, onEvent: async (_session, event) => {
++    if (options.rejectTerminal && event.kind === 'delta') throw new Error('sink unavailable');
++    delivered.push(event); cursor = event.sequence;
++  } });
++  const recovery = new P3394RecoveryController(executor, options.cursor === false ? {} : { cursorFor: () => cursor });
++  const result = executor.execute(options.autoReply ? { ...envelope, extensions: { reply_endpoint: 'http://127.0.0.1:9999', reply_token: 'test-only' } } : envelope);
++  if (!result.ok) throw new Error('admission');
++  await enqueued;
++  const emit = (msg: Record<string, unknown> = {}, event: Record<string, unknown> = {}) => listener({ type: 'message', cid: calls[0].cid,
++    turn_id: calls[0].dispatchTurnId, source_msg_id: calls[0].messageId, turn_end: true,
++    msg: { id: 'reply', from: 'commander', turn_id: calls[0].dispatchTurnId, text: 'actual root result', ...msg }, ...event });
++  return { runtime, executor, recovery, store, calls, delivered, posts, emit };
++}
++
++describe('production executor and recovery sweep for parked conversation requests', () => {
++  it.each([true, false])('forwards a late exact terminal once without redeliver (persistent cursor %s)', async cursor => {
++    const f = await fixture({ cursor });
++    await f.executor.awaitForward('task');
++    expect(f.executor.tasks.require('task').state).toBe('input-required');
++    const resume = vi.spyOn(f.runtime, 'resume');
++    for (let i = 0; i < 3; i++) expect(await f.recovery.sweep()).toEqual({ recovered: [], pending: [] });
++    expect(resume).not.toHaveBeenCalled();
++    f.emit(); await f.runtime.snapshot('session');
++    expect(await f.recovery.sweep()).toEqual({ recovered: ['task'], pending: [] });
++    expect(f.executor.tasks.require('task').state).toBe('completed');
++    expect(f.delivered.filter(e => e.kind === 'delta').map(e => e.data?.text)).toEqual(['actual root result']);
++    expect(resume).toHaveBeenCalledTimes(1); expect(f.calls).toHaveLength(1);
++    await f.recovery.sweep(); expect(resume).toHaveBeenCalledTimes(1);
++  });
++  it.each(['waiting_input', 'form', 'unrecognized'])('parks an actual %s receipt and later forwards the real terminal', async kind => {
++    const f = await fixture();
++    f.emit(kind === 'form' ? { form: { form_id: 'form', agent_id: 'commander', submitted: false, fields: [] } }
++      : { terminal_status: kind });
++    await f.executor.awaitForward('task');
++    const row = (await f.store.read(uid)).requests[0];
++    expect(row.state).toBe(kind === 'unrecognized' ? 'unknown' : 'waiting');
++    expect(f.executor.tasks.require('task').state).toBe('input-required');
++    expect(f.delivered.some(e => e.kind === 'completed')).toBe(false);
++    f.emit({ id: 'true-terminal', terminal_status: 'completed' }); await f.runtime.snapshot('session');
++    await f.recovery.sweep();
++    expect(f.executor.tasks.require('task').state).toBe('completed');
++    expect(f.delivered.filter(e => e.kind === 'completed')).toHaveLength(1);
++    expect(f.calls).toHaveLength(1);
++  });
++  it('does not treat an uncorrelated producer event as new completion evidence', async () => {
++    const f = await fixture(); await f.executor.awaitForward('task');
++    f.emit({}, { source_msg_id: undefined }); await f.runtime.snapshot('session');
++    await f.recovery.sweep(); expect(f.delivered.some(e => e.kind === 'completed')).toBe(false);
++    expect(f.executor.tasks.require('task').state).toBe('input-required');
++  });
++  it('bounds a failing sink on the same late cursor without endlessly resuming or reexecuting', async () => {
++    const f = await fixture({ rejectTerminal: true }); await f.executor.awaitForward('task');
++    f.emit(); await f.runtime.snapshot('session');
++    const resume = vi.spyOn(f.runtime, 'resume');
++    for (let i = 0; i < 6; i++) await f.recovery.sweep();
++    expect(resume).toHaveBeenCalledTimes(3); expect(f.calls).toHaveLength(1);
++    expect(f.executor.tasks.require('task').state).toBe('recoverable');
++  });
++  it('forwards the late terminal through the original auto-reply pipeline as well as onEvent', async () => {
++    const f = await fixture({ autoReply: true }); await f.executor.awaitForward('task');
++    expect(f.posts).toHaveLength(0);
++    f.emit(); await f.runtime.snapshot('session'); await f.recovery.sweep();
++    expect(f.posts).toHaveLength(1);
++    expect(f.posts[0]).toMatchObject({ session_id: 'session', reply_to: 'message', performative: 'inform',
++      payload: { parts: [{ type: 'text', text: 'actual root result' }] } });
++    await f.recovery.sweep(); expect(f.posts).toHaveLength(1); expect(f.calls).toHaveLength(1);
++  });
++
++});

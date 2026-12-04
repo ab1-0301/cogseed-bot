@@ -129,7 +129,30 @@ export interface ChatExecutionLifecycle {
   }): void | Promise<unknown>;
 }
 
+/** Raw SDK post-policy projection, before its generator can commit results. */
+export interface CanonicalToolResultReceipt {
+  invocation: Readonly<Required<import('#core-agent').ToolInvocationIdentity>>;
+  result: import('#core-agent').RetainedToolResult['result'];
+}
+
 export interface ChatOptions {
+  /** Host-only retained source fence at each actual model dispatch. */
+  beforeModelDispatch?: () => void;
+  /** Generic HOST-authorized live operation deadline; never inferred from raw tool/model data. */
+  toolProgressLease?: (callId:string,data:unknown)=>number|null;
+  /** Optional generic whole-cluster policy proof; feature host owns durable storage. */
+  completionPolicy?: import('./core-agent/completion-policy').CompletionPolicyCallbacks;
+  /** Feature-host prevalidation, uncached INITIAL load under the existing sessionLock. */
+  requiredActiveTurnId?: number;
+  /** Revalidate feature-owned evidence under the existing sessionLock, before any default load. */
+  validateRetainedToolResults?: () => Promise<void>;
+  /** Strict initial-load HOST proof, awaited after constructor initialization.
+   * Return a synchronous fence; it runs immediately before persistent construction. */
+  authorizeInitialLoad?: () => Promise<() => void>;
+  retainedToolResults?: readonly import('#core-agent').RetainedToolResult[];
+  /** Awaited durability barrier. Failure terminates this stream before SDK commitment. */
+  onCanonicalToolResult?: (receipt: CanonicalToolResultReceipt) => Promise<void>;
+
   userId: string;
   message: string;
   sessionId?: string;
@@ -228,6 +251,8 @@ export interface ChatOptions {
    * Currently used by group_chat commander to surface `plan_set` and
    * agent-management tools alongside the builtin set. */
   extraTools?: AgentTool[];
+  /** Host hint; SDK runner must revalidate the actual bound gmember root. */
+  rootCognition?: { runId: string; turnId: string };
   /** Agent id bound to the conversation. Used to scope metacognition
    * (COMPETENCE.md / LEARNING_STRATEGIES.md) to the specific agent.
    * Empty/undefined = default scope ("_default"). */

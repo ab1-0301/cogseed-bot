@@ -84,10 +84,10 @@ function serviceFor(taskRecord: CogSeedTaskRecord | null) {
   });
 }
 
-function toolTurn(name: string, input: Record<string, unknown>, resultContent = '{}') {
+function toolTurn(name: string, input: Record<string, unknown>, resultContent = '{}', requestId = 'req-a') {
   return {
     type: 'turn',
-    request_id: 'req-a',
+    request_id: requestId,
     role: 'tool',
     content: '',
     created_at: '2026-11-23T00:00:30.000Z',
@@ -119,8 +119,8 @@ describe('task evidence projection', () => {
     try {
       sessionRecords = [
         toolTurn('browser_snapshot', { maxChars: 2000 }),
-        toolTurn('browser_screenshot', { path: present }),
-        toolTurn('browser_screenshot', { path: path.join(dir, 'gone.png') }),
+        toolTurn('browser_screenshot', { path: 'shot.png' }, JSON.stringify({ path: present })),
+        toolTurn('browser_screenshot', { path: 'gone.png' }, JSON.stringify({ path: path.join(dir, 'gone.png') })),
       ];
       const evidence = await serviceFor(task()).evidence(TEST_UID, { taskId: 'cogseed-task-a' });
       expect(evidence.snapshots).toHaveLength(3);
@@ -148,6 +148,26 @@ describe('task evidence projection', () => {
       { path: '/work/out/release-audit.md', status: 'added' },
       { path: '/work/out/release-audit.json', status: 'failed', reason: 'outside_roots' },
     ]);
+  });
+
+  it('isolates tasks sharing a session and includes all recorded continuations', async () => {
+    const publish = (requestId: string, file: string) => toolTurn('publish_outputs', {}, JSON.stringify({
+      requested: 1, results: [{ path: file, status: 'added' }],
+    }), requestId);
+    sessionRecords = [
+      publish('req-previous-task', '/work/other-task.md'),
+      toolTurn('browser_open', { url: 'https://example.com/other-task' }, '{}', 'req-previous-task'),
+      publish('req-first-resume', '/work/first-resume.md'),
+      publish('req-last-resume', '/work/final.md'),
+    ];
+    const waiting = await serviceFor(task({ status: 'waiting_user' })).evidence(TEST_UID, { taskId: 'cogseed-task-a' });
+    expect(waiting.publishes).toEqual([]);
+    expect(waiting.pages).toEqual([]);
+    const completed = await serviceFor(task({
+      resumeRequestIds: ['req-first-resume', 'req-last-resume'],
+      lastResumeRequestId: 'req-last-resume',
+    })).evidence(TEST_UID, { taskId: 'cogseed-task-a' });
+    expect(completed.publishes.map(file => file.path)).toEqual(['/work/first-resume.md', '/work/final.md']);
   });
 
   it('reports an unreadable session as unavailable rather than as no evidence', async () => {

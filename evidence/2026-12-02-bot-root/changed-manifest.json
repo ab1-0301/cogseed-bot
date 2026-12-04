@@ -1,0 +1,27 @@
+[
+  {
+    "path": "src/main/features/personal_bot_collaboration.ts",
+    "before_sha256": "bf761d39b50539c0070f929228442ba9eff8d1e5e790b0cdc0d38eadbfd5f382",
+    "after_sha256": "9f865116a23cad21fb663c1943a21e6737c34a800bd9c51ece3aa5f96e53f94e"
+  },
+  {
+    "path": "src/main/features/group_chat/index.ts",
+    "before_sha256": "ec60782ea95c656c22c87f0a97b3b874361fc0d0754c27db090a74e5b76b1c07",
+    "after_sha256": "b07adb4d96a02f26d73e244916397defc2772f9272b7853873691baaf02f9e8c"
+  },
+  {
+    "path": "src/main/features/group_chat/bus.ts",
+    "before_sha256": "0814a32ddf80b4f030e0ef4ae20e0b44cbab3868b0cb4ad9144b60d29a6b61b8",
+    "after_sha256": "429e91ac135e958d3a188ccfa6b883b2cc084a8952150cdd690c28f2915fb842"
+  },
+  {
+    "path": "src/main/features/group_chat/run_store.ts",
+    "before_sha256": "029c0ffc5a4a3c41c3eb9c0952099cea0c39e225b9856d8438647bced2ff13f8",
+    "after_sha256": "8494a7415b82510012858e3444fa2f515669f195e3ba0cc0af45a1065789556c"
+  },
+  {
+    "path": "src/main/features/group_chat/visibility.ts",
+    "before_sha256": "1598ac49c15e738af333f23b5edf2ca74a501a3b02adef6e36163a279ee08bef",
+    "after_sha256": "78ec3b295f448dd9ded9dc1aeaead04794d245712f0d6b8089275d407e9f0ba1"
+  }
+]

@@ -233,6 +233,7 @@ function loadSendHarness(
     'let _a2aRecipientConfirmation = null;',
     ...['_confirmA2ARecipient'].filter((name) => conversationSource.includes(`function ${name}`)).map(extractFunction),
     extractFunction('_tryA2AContactSend'),
+    options.realSubmitIntent ? extractFunction('_createNewTaskConversation') : '',
     options.realSubmitIntent ? extractFunction('_submitNewChatIntent') : '',
     'let _newChatSubmitInFlight = false;',
     extractFunction('_hasTaskIntent'),

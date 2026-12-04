@@ -1,0 +1,32 @@
+{
+  "version": 2,
+  "baseline": {
+    "attempts": 0,
+    "successes": 0,
+    "deliveries": 0,
+    "failures": 0,
+    "errors": 0,
+    "total_duration_ms": 0,
+    "successful_duration_ms": 0
+  },
+  "devices": {
+    "e2:e3:01:c6:3a:27": {
+      "attempts": 1,
+      "successes": 0,
+      "deliveries": 0,
+      "failures": 0,
+      "errors": 1,
+      "total_duration_ms": 48,
+      "successful_duration_ms": 0,
+      "updated_at": "2026-12-02T01:37:29"
+    }
+  },
+  "attempts": 1,
+  "successes": 0,
+  "deliveries": 0,
+  "failures": 0,
+  "errors": 1,
+  "total_duration_ms": 48,
+  "successful_duration_ms": 0,
+  "updated_at": "2026-12-02T01:37:29"
+}

@@ -1,3 +1,4 @@
+import type { TaskLearningMetadata } from '../cogseed_backend/types';
 /**
  * Group-chat visibility — per-actor message slices.
  *
@@ -146,7 +147,18 @@ export interface GroupMessageMetrics {
   model?: string;
 }
 
-export interface GroupMessage {
+export interface GroupMessage extends TaskLearningMetadata {
+  /** Host-only source facts captured during the original ordinary turn's
+   * preparation. Missing legacy/unknown scope is never reconstructed from the
+   * current conversation or model text. Native task sources use task ownership. */
+  source_scope?: {
+    version: 1;
+    assistant_id: string;
+    workspace_id: string | null;
+    project_id?: string;
+  };
+  /** Host projection identity for direct Runtime forms; never model authority. */
+  native_form_owner?: import('../cogseed_backend/native-form-record').DirectNativeFormOwner;
   terminal_status?: 'completed' | 'failed' | 'cancelled' | 'waiting_input';
   /** Stable per-message id (not jsonl line index). Used by visibility +
    * dedupe. */
@@ -190,6 +202,9 @@ export interface GroupMessage {
    *  模型配置。冻结在用户消息上，后续修改成员/配置不改变已提交运行的记录。 */
   member_snapshot?: {
     member_agent_ids: string[];
+    /** Host-derived primary owner for this personal-assistant collaboration. */
+    personal_bot_owner_id?: string;
+    personal_bot_root?: true;
     mention_agent_ids?: string[];
     /** 点名在正文出现的顺序：顺序依赖的方向依据（设计 §4.4）。 */
     mention_order?: string[];

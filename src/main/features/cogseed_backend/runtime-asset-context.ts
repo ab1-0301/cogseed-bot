@@ -15,7 +15,9 @@
  * injection site so terminal transfer proofs refer to the exact loaded assets.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { createLogger } from '../../logger';
+import type { OntologySourceContext } from '../cognition/ontology/source-admission';
 import type { RuntimeContextItem } from '../cogseed_runtime/protocol';
 import {
   buildConfirmedProjectionPromptContext,
@@ -286,4 +288,47 @@ export async function buildRuntimeOntologyContext(
     log.warn('runtime ontology context assembly failed', { error: (error as Error).message });
     return [];
   }
+}
+
+
+/** Pointer-only joint-v1 context. No body/read/use receipt is produced here.
+ * A refresh rechecks the original admitted records without ranking a second
+ * time; the controller separately re-derives live task/conversation scope. */
+export async function buildRuntimeRulePointerContext(
+  userId: string,
+  taskText: string,
+  scope: OntologySourceContext,
+): Promise<{ refresh: () => Promise<RuntimeContextItem[]> }> {
+  const pointers = await import('../cognition/ontology/rule-pointers');
+  const sources = await import('../cognition/ontology/source-admission');
+  const { readOntologyDocument } = await import('../cognition/ontology/service');
+  const doc = readOntologyDocument(userId);
+  const selection = await pointers.selectSourceAdmittedRulePointers(userId, taskText, scope);
+  const render = (value: typeof selection): RuntimeContextItem[] => {
+    const lines: string[] = [];
+    if (value.pointers.length) lines.push('### Applicable stored rules (not read yet)',
+      pointers.renderRulePointerLines({ pointers: value.pointers }));
+    if (value.semanticPointers.length) lines.push('### Stored rule candidates (applicability unconfirmed)',
+      'Semantic similarity is advisory only. Applicability is unknown: read and check the full rule before deciding whether it applies.',
+      pointers.renderRulePointerLines({ pointers: value.semanticPointers }));
+    if (!value.complete) lines.push('Rule pointer coverage is incomplete. Do not infer that no stored rules exist.');
+    if (value.truncated) lines.push('The bounded rule scan was truncated; these pointers are not a complete check.');
+    if (value.semanticDegraded) lines.push('Semantic ranking was unavailable; missing candidates do not establish absence or inapplicability.');
+    if (!lines.length) return [];
+    lines.push('Full text is not included. Read with ontology_task_query using query=recordId and module_id=module before relying on a rule. A pointer does not prove reading, adoption, execution or effectiveness.');
+    return [{ type: 'text', label: 'Stored rule pointers', content: lines.join('\n') }];
+  };
+  return { refresh: async () => {
+    const current = readOntologyDocument(userId);
+    // A changed ontology must be ranked in a later task, not silently mixed
+    // with this selection or replaced with the old synchronous selector.
+    if (current.revision !== doc.revision) return render({ ...selection, pointers: [], semanticPointers: [], complete: false });
+    const statuses = await sources.assessOntologySources(userId, current, scope);
+    const admitted = (pointer: typeof selection.pointers[number]) => statuses.get(pointer.recordId) === 'allowed'
+      && statuses.get(pointer.moduleId) === 'allowed'
+      && isDeepStrictEqual(current.records[pointer.recordId], doc.records[pointer.recordId]);
+    return render({ ...selection, pointers: selection.pointers.filter(admitted),
+      semanticPointers: selection.semanticPointers.filter(admitted),
+      complete: selection.complete && ![...statuses.values()].includes('unavailable') });
+  } };
 }

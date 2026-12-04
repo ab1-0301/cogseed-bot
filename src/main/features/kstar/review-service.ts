@@ -164,6 +164,7 @@ export async function saveKstarReviewRecord(
   userId: string,
   record: KstarReviewRecord,
   episodeEvidenceRefs?: unknown[],
+  options?: { expectedReview: KstarReviewRecord | null },
 ): Promise<KstarReviewRecord> {
   const boundEvidenceRefs = record.attributionDetails === undefined
     ? undefined
@@ -172,13 +173,14 @@ export async function saveKstarReviewRecord(
     throw new Error('kstar episode not found for attribution evidence');
   }
   validateStoredReview(userId, record.episodeId, record, boundEvidenceRefs);
-  return replaceKstarJsonRecord(userId, 'reviews', record);
+  return replaceKstarJsonRecord(userId, 'reviews', record, options ? { expectedRecord: options.expectedReview } : undefined);
 }
 
 export async function saveKstarReview(
   userId: string,
   episode: KstarEpisodeRecord,
   input: SaveKstarReviewInput,
+  options?: { expectedReview: KstarReviewRecord | null },
 ): Promise<KstarReviewRecord> {
   if (episode.ownerId !== userId) throw new Error('kstar episode owner mismatch');
   const now = nowIso();
@@ -229,7 +231,7 @@ export async function saveKstarReview(
     updatedAt: now,
   };
   if (!record.evidenceRefs.length) throw new Error('kstar review evidence is required');
-  return saveKstarReviewRecord(userId, record, episode.evidenceRefs);
+  return saveKstarReviewRecord(userId, record, episode.evidenceRefs, options);
 }
 
 function validateSnapshotAudits(value: unknown): import('./snapshot-knowledge').KstarSnapshotKnowledgeAudit[] {
@@ -314,11 +316,6 @@ function skippedReviewFields(): NonNullable<KstarReviewSettlement['fields']> {
     reviewStatus: 'skipped',
     needsConfirmation: false,
     inferenceMethod: 'auto',
-    deltaR: 'unknown',
-    deltaA: 'unknown',
-    outcome: 'unclear',
-    attribution: 'unclear',
-    confidence: 0,
   };
 }
 

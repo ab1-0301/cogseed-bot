@@ -1,3 +1,4 @@
+import { isOperationalReviewReason, reusableReviewLesson } from './review-lesson';
 import { nowIso, safeId } from '../../storage';
 import { createLogger } from '../../logger';
 import { normalizeCognitionSourceRefs } from '../recall/source-service';
@@ -21,6 +22,8 @@ export interface CloseKstarRequirementInput {
   /** 系统已结案的复盘：直接作为完成证据构造 PRM，避免二次推理，
    *  也不会被记成 user_feedback。 */
   settledReview?: KstarReviewRecord;
+  /** This continuation owns draft-only evaluation; never launch legacy auto evolution. */
+  taskOwnedDraft?: true;
 }
 
 const log = createLogger('kstar.requirement-closure');
@@ -39,6 +42,7 @@ export function computeKstarPrmWeightedScore(scores: KstarPrmScores): number {
 }
 
 export function hasRequirementLearningSignal(review: KstarRequirementPrmReview): boolean {
+  if (isOperationalReviewReason(review.reason)) return false;
   return review.deltaR !== 'unknown'
     || review.deltaA !== 'unknown'
     || review.outcome === 'better_than_expected'
@@ -205,13 +209,14 @@ function prmFromFeedback(requirement: KstarRequirementRecord, input: CloseKstarR
   };
 }
 
-function aarFromReview(review: KstarRequirementPrmReview): KstarAfterActionReview {
-  if (hasRequirementLearningSignal(review)) {
+function aarFromReview(review: KstarRequirementPrmReview, lesson?: string): KstarAfterActionReview {
+  const reusable = reusableReviewLesson({ ...review, lesson });
+  if (reusable) {
     return {
       keep: review.outcome === 'met_expected' ? [review.reason] : [],
       change: review.outcome === 'worse_than_expected' ? [review.reason] : [],
-      lesson: review.reason,
-      candidateSeed: review.reason,
+      lesson: reusable,
+      candidateSeed: reusable,
       evidenceRefs: review.evidenceRefs,
     };
   }
@@ -230,6 +235,7 @@ export async function closeKstarRequirement(
   if (!safeId(input.requirementId)) throw new Error('invalid kstar requirement id');
   const requirement = await readKstarRequirement(userId, input.requirementId);
   if (!requirement) throw new Error('kstar requirement not found');
+  if (!input.userFeedback && requirement.prmReview?.source === 'user_feedback') return requirement;
   if (
     requirement.status === 'closed'
     && requirement.prmReview
@@ -241,11 +247,13 @@ export async function closeKstarRequirement(
   const prmReview = input.userFeedback
     ? prmFromFeedback(requirement, input)
     : (await prmFromCompletionEvidence(userId, requirement, input.settledReview)) || prmFromFeedback(requirement, input);
+  const sourceEpisode = input.settledReview ? undefined : await latestRequirementEpisode(userId, requirement);
+  const lessonReview = input.settledReview || (sourceEpisode ? await (await import('./review-service')).readKstarReview(userId, sourceEpisode.id) : null);
   const closed: KstarRequirementRecord = {
     ...requirement,
     status: 'closed',
     prmReview,
-    aar: aarFromReview(prmReview),
+    aar: aarFromReview(prmReview, lessonReview?.lesson),
     closedAt: requirement.closedAt || nowIso(),
     updatedAt: nowIso(),
   };
@@ -254,8 +262,10 @@ export async function closeKstarRequirement(
   try {
     const { notifyRequirementSettled } = await import('./evolution-card');
     await notifyRequirementSettled(userId, saved.id, 'requirement_closed');
-    const { scheduleKstarEvolution } = await import('./evolution-evaluate');
-    scheduleKstarEvolution(userId, saved.id, 'requirement_closed');
+    if (!input.taskOwnedDraft) {
+      const { scheduleKstarEvolution } = await import('./evolution-evaluate');
+      scheduleKstarEvolution(userId, saved.id, 'requirement_closed');
+    }
   } catch (error) {
     log.warn('kstar evolution card settle degraded', {
       userId,

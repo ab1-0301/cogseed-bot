@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "run_id": "run_bbcf01e8c8f1920a4136dad6",
+  "cid": "db28893f686d",
+  "created_at": "2026-12-02T01:37:30",
+  "updated_at": "2026-12-02T01:37:30",
+  "input_snapshot": {
+    "submitted_text": "Review the synthetic expense policy and deliver the result.",
+    "personal_bot_owner_id": "owner",
+    "personal_bot_root": true,
+    "member_agent_ids": [
+      "owner",
+      "policy"
+    ],
+    "mention_agent_ids": [
+      "owner"
+    ],
+    "mention_order": [
+      "owner"
+    ],
+    "external_agent_ids": [],
+    "attachment_ids": [],
+    "attachments": [],
+    "references": [],
+    "requires_sequential": false
+  },
+  "submitted_text": "Review the synthetic expense policy and deliver the result.",
+  "member_agent_ids": [
+    "owner",
+    "policy"
+  ],
+  "mention_agent_ids": [
+    "owner"
+  ],
+  "mention_order": [
+    "owner"
+  ],
+  "external_agent_ids": [],
+  "requires_sequential": false,
+  "corrections": 0,
+  "actors": [
+    {
+      "agent_id": "owner",
+      "dispatched": [
+        "turn-submit-815f9683b9318ad01a66f494"
+      ],
+      "attempts": 1,
+      "terminal": "failed",
+      "reason": "model_stream_exception",
+      "produced": {
+        "messages": 1,
+        "artifacts": []
+      }
+    }
+  ],
+  "status": "failed",
+  "summary": {
+    "contributed": [],
+    "missing": [
+      {
+        "agent_id": "owner",
+        "reason": "model_stream_exception"
+      }
+    ]
+  },
+  "summary_publication": {
+    "status": "published",
+    "message_id": "run-summary-run_bbcf01e8c8f1920a4136dad6",
+    "publication_id": "312e046b5a85"
+  }
+}

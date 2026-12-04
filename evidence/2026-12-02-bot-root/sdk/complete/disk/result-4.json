@@ -1,0 +1,199 @@
+{
+  "ok": true,
+  "value": {
+    "cid": "f96ef604a284",
+    "quiescent": true,
+    "runs": [
+      {
+        "version": 1,
+        "run_id": "run_1d3654814e993bdb13136a2f",
+        "cid": "f96ef604a284",
+        "created_at": "2026-12-02T01:37:29",
+        "updated_at": "2026-12-02T01:37:29",
+        "input_snapshot": {
+          "submitted_text": "Review the synthetic expense policy and deliver the result.",
+          "personal_bot_owner_id": "owner",
+          "personal_bot_root": true,
+          "member_agent_ids": [
+            "owner",
+            "policy"
+          ],
+          "mention_agent_ids": [
+            "owner"
+          ],
+          "mention_order": [
+            "owner"
+          ],
+          "external_agent_ids": [],
+          "attachment_ids": [],
+          "attachments": [],
+          "references": [],
+          "requires_sequential": false
+        },
+        "submitted_text": "Review the synthetic expense policy and deliver the result.",
+        "member_agent_ids": [
+          "owner",
+          "policy"
+        ],
+        "mention_agent_ids": [
+          "owner"
+        ],
+        "mention_order": [
+          "owner"
+        ],
+        "external_agent_ids": [],
+        "requires_sequential": false,
+        "corrections": 0,
+        "actors": [
+          {
+            "agent_id": "owner",
+            "dispatched": [
+              "turn-submit-2041916974e8da246b4db86c"
+            ],
+            "attempts": 1,
+            "terminal": "failed",
+            "reason": "model_stream_exception",
+            "produced": {
+              "messages": 1,
+              "artifacts": []
+            }
+          }
+        ],
+        "status": "running"
+      }
+    ],
+    "messages": [
+      {
+        "id": "msg_5a6f59694436193ccc19afa7",
+        "ts": "2026-12-02T01:37:29",
+        "from": "user",
+        "to": [
+          "owner"
+        ],
+        "p3394": {
+          "recipient_epochs": {
+            "owner": 1
+          }
+        },
+        "text": "Review the synthetic expense policy and deliver the result.",
+        "action_request_id": "root-sdk-once",
+        "member_snapshot": {
+          "member_agent_ids": [
+            "owner",
+            "policy"
+          ],
+          "personal_bot_owner_id": "owner",
+          "personal_bot_root": true,
+          "mention_agent_ids": [
+            "owner"
+          ],
+          "mention_order": [
+            "owner"
+          ]
+        },
+        "run_id": "run_1d3654814e993bdb13136a2f"
+      },
+      {
+        "id": "2f3d0056bb60",
+        "ts": "2026-12-02T01:37:29",
+        "from": "owner",
+        "to": [
+          "user"
+        ],
+        "text": "<span style=\"color:var(--danger)\">⚠️ 模型调用失败：Model stream failed unexpectedly.</span>",
+        "failure_kind": "model",
+        "failure_code": "model_stream_exception",
+        "process": [
+          {
+            "type": "event",
+            "event": {
+              "stream": "p3394",
+              "data": {
+                "phase": "normalized",
+                "ok": true,
+                "agent_id": "owner",
+                "role": "cogseed_core",
+                "runtime_kind": "in_process",
+                "p3394_level": 2,
+                "relationship": "owner",
+                "speech_act": "request",
+                "message_type": "agent.handle_message.request",
+                "correlation_id": "f96ef604a284",
+                "canonical_session_id": "f96ef604a284",
+                "session_role": "owner_capable",
+                "uses_mate_skills": true
+              }
+            }
+          },
+          {
+            "type": "event",
+            "event": {
+              "stream": "runtime",
+              "data": {
+                "phase": "end",
+                "duration_ms": 42,
+                "status": "error",
+                "aborted": false,
+                "errored": true
+              }
+            }
+          }
+        ],
+        "run_id": "run_1d3654814e993bdb13136a2f",
+        "turn_id": "turn-submit-2041916974e8da246b4db86c",
+        "turn_end": true
+      }
+    ],
+    "tasks": [
+      {
+        "schemaVersion": 1,
+        "taskId": "cogseed-task-602ccf14de08",
+        "traceId": "cogseed-task-a9ae67afc23c",
+        "sessionId": "cogseed-session-gconv-f96ef604a284",
+        "runtimeSessionId": "mruntime-f75b257b8239",
+        "executionId": "cogseed-exec-d1c3362062f2",
+        "requestId": "req-groupchat-turn-turn-submit-2041916974e8da246b4db86c",
+        "requestFingerprint": "75a6dc316575b7053cf577bbf8e696b9d9bc3e8a2ae8258c924c562b3cd6bf52",
+        "ownerId": "bot-root-sdk-user",
+        "status": "failed",
+        "task": "Agent turn",
+        "conversationId": "f96ef604a284",
+        "deviceId": "de99447a-516e-4976-aa3d-7c3a3ff047a3",
+        "executionKind": "group-chat",
+        "groupChatRunId": "run_1d3654814e993bdb13136a2f",
+        "groupChatTurnId": "turn-submit-2041916974e8da246b4db86c",
+        "groupChatSourceMessageId": "msg_5a6f59694436193ccc19afa7",
+        "groupChatActorKind": "agent",
+        "parentTaskId": "cogseed-task-a9ae67afc23c",
+        "coordinationDepth": 1,
+        "createdAt": "2026-12-02T01:37:29",
+        "updatedAt": "2026-12-02T01:37:29",
+        "agentId": "owner",
+        "executionStartedAt": "2026-12-02T01:37:29",
+        "groupChatMessageId": "2f3d0056bb60",
+        "errorCode": "model_stream_exception"
+      },
+      {
+        "schemaVersion": 1,
+        "taskId": "cogseed-task-a9ae67afc23c",
+        "traceId": "cogseed-task-a9ae67afc23c",
+        "sessionId": "cogseed-session-gconv-f96ef604a284",
+        "runtimeSessionId": "mruntime-f75b257b8239",
+        "executionId": "cogseed-exec-bf149a93b76d",
+        "requestId": "req-groupchat-run-run_1d3654814e993bdb13136a2f",
+        "requestFingerprint": "2fa7a59932f522babd82ffd50a929d1fc47fc37b8e491571ae6fd5a716d64ce8",
+        "ownerId": "bot-root-sdk-user",
+        "status": "running",
+        "task": "Conversation task",
+        "conversationId": "f96ef604a284",
+        "deviceId": "de99447a-516e-4976-aa3d-7c3a3ff047a3",
+        "executionKind": "group-chat",
+        "groupChatRunId": "run_1d3654814e993bdb13136a2f",
+        "groupChatSourceMessageId": "msg_5a6f59694436193ccc19afa7",
+        "createdAt": "2026-12-02T01:37:29",
+        "updatedAt": "2026-12-02T01:37:29",
+        "executionStartedAt": "2026-12-02T01:37:29"
+      }
+    ]
+  }
+}

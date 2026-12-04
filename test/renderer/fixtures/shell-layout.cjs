@@ -156,12 +156,13 @@ app.whenReady().then(async () => {
       record(`${width}: new task button lives in the task sidebar`, await run(`!!document.getElementById('new-chat-btn').closest('.sidebar-module[data-sidebar-for="task"]')`));
       record(`${width}: sidebar starts after the rail`, Math.abs(g.sidebar.left - g.rail.right) <= 1, g);
       record(`${width}: no horizontal page overflow`, !g.overflowX);
-      record(`${width}: shell tools live in the sidebar title row`, g.toolsInSidebar && g.toolsVisible, g);
+      record(`${width}: task search lives in navigation, not the title row`, g.toolsInSidebar && !g.toolsVisible
+        && await run(`!!document.querySelector('#assistant-shell-context [data-task-sidebar-search]')`), g);
       record(`${width}: new task page has the shared header and no shell slot while expanded`, g.activeHeaders >= 1 && !g.headerSlot, g);
       if (width === 1280) await shot('task');
 
       // ── Modules without a sidebar ───────────────────────────────────
-      for (const view of ['workspace', 'auto']) {
+      for (const view of ['workspace']) {
         await run(`setView(${JSON.stringify(view)})`);
         // First visit lazy-loads the page bundle; its uiPageHeader (and the shell slot
         // inside it) only exists once that bundle has run.
@@ -176,6 +177,15 @@ app.whenReady().then(async () => {
         record(`${width}: ${view} rail entry is active`, g.activeRail.join() === view, g.activeRail);
         if (width === 1280 && view === 'workspace') await shot('workspace');
       }
+
+      // Automation already belongs to the assistant's task module; the old
+      // sidebar-less assertion predated that existing product contract.
+      await run(`setView('auto')`);
+      await settle();
+      g = await geometry();
+      record(`${width}: automation shares the task sidebar`, g.sidebarVisible && g.shownHosts.join() === 'task', g);
+      record(`${width}: automation uses the task rail entry`, g.activeRail.join() === 'task', g.activeRail);
+      record(`${width}: automation has no second titlebar collapse control`, g.collapse.width === 0, g.collapse);
 
       // ── KB: header navigation moved into the sidebar ─────────────────
       await run(`(async () => { await loadRendererFeature('kb'); setView('kb'); renderKbEco(); })()`);
@@ -249,11 +259,11 @@ app.whenReady().then(async () => {
       record(`${width}: rail task entry opens the task module`, await run(`currentView === 'new-chat' && document.body.dataset.shellModule === 'task'`));
 
       // ── Global collapse state ───────────────────────────────────────
-      await click('#sidebar-collapse-btn');
+      await click('#task-nav-btn');
       g = await geometry();
       record(`${width}: collapse hides the sidebar`, !g.sidebarVisible && !g.toolsVisible, g);
-      record(`${width}: collapsed page header shows expand + search`, !!g.headerSlot && g.headerSlot.expand && g.headerSlot.search, g.headerSlot);
-      record(`${width}: header shell slot starts right after the rail`, !!g.headerSlot && g.headerSlot.rect.left >= g.rail.right && g.headerSlot.rect.left - g.rail.right <= 32, g.headerSlot);
+      record(`${width}: collapsed task header has no duplicate search or expand entry`, !g.headerSlot, g.headerSlot);
+      record(`${width}: task main starts right after the rail`, Math.abs(g.main.left - g.rail.right) <= 1, g);
       if (width === 1280) await shot('task-collapsed');
       await run(`setView('connections')`);
       // Same deferred connections entry as above: the page header that owns the

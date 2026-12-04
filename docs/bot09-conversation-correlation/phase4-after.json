@@ -1,0 +1,27 @@
+[
+  {
+    "path": "src/main/features/p3394_bridge/executor.ts",
+    "bytes": 34542,
+    "sha256": "36670c517be794d7cf6cf671c48a6a157cf7c52f5cc7b28062615e507fc551da"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/runtime-adapter.ts",
+    "bytes": 3667,
+    "sha256": "afb4b90b44d6e11ae6c4028a9dfa6ef808028fc4a39295533bbe12efe6723930"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/conversation-runtime.ts",
+    "bytes": 34656,
+    "sha256": "2d060b1fc8476e618afe43a047cd77fb4b3436c0152b12c63263d7b4a609121f"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/conversation-recovery-pipeline.test.ts",
+    "bytes": 9629,
+    "sha256": "f00e7e3fa2c3ac56581dadabe04be9e995f60f4577f9c60dbe60098e00d37ff1"
+  },
+  {
+    "path": "docs/bot09-conversation-correlation/phase3-evidence.md",
+    "bytes": 9556,
+    "sha256": "2c48ec3607862ac642ecfb48eaf34a81951df63d36cf6df9c69323851215904c"
+  }
+]

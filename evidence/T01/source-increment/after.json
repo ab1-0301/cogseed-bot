@@ -1,0 +1,25 @@
+{
+  "capturedAt": "2026-12-03T15:52:38.480442+00:00",
+  "files": [
+    {
+      "path": "src/main/storage.ts",
+      "bytes": 33248,
+      "sha256": "e8b52f8caece9397285f484187a7f2f8d6fe062160b5dd417f9a26343d71838a"
+    },
+    {
+      "path": "src/main/features/chats.ts",
+      "bytes": 180265,
+      "sha256": "47658e82a49f22e97c11da92056595f7e9373ec331a05619c73e0c72ecc1c64f"
+    },
+    {
+      "path": "src/main/features/personal_bot_thread.ts",
+      "bytes": 11154,
+      "sha256": "fc818e5fea691d3f1417a09ff3b381e58e1f2cc8542c172dd78e0799ff6e9f3b"
+    },
+    {
+      "path": "test/main/features/personal_bot_thread.test.ts",
+      "bytes": 13094,
+      "sha256": "9bd34c39eec8cb29e9df5b31ca60a61302521d5b86e7efb443bc1531bd22366e"
+    }
+  ]
+}

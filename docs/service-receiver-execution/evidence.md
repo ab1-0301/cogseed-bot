@@ -1,0 +1,65 @@
+# Exact signed service receiver — frozen local review package
+
+Status: receiver source implemented and frozen for parent independent review. No broad test rerun, typecheck or app startup by this worker. The prior ordinary-conversation P1 package remains independently frozen in ../bot09-conversation-correlation/phase4-evidence.md. Parent Actor union edit was not touched. Hume's three separately discovered kernel P1s remain in his owning package; this receiver result does not close them or imply a complete production release.
+
+## Owned source and assembly
+
+New service-execution-associations.ts reserves immutable original signed wire/principal/exact-grant identities in userLocalRoot(uid)/p3394/service-execution-associations.json before native prepare/enqueue. Host sourceMessageId/dispatchTurnId are generated once and retained. uid never enters protocol/session identity. Reused task/message/idempotency under a different original call/digest/pin/target/grant is refused. JSON present-but-invalid bytes are never treated as a missing file. Shared fileEditLock and storage.writeJson provide locked guarded atomic writes; the captured bridge account guard is checked at locks and actual commit. No grant store, outbox implementation or native policy is duplicated.
+
+New service-receiver.ts uses the actual captureServiceInboundRequest -> Hume prepareServiceExecutionContext -> exact target roster -> existing bus.enqueue with the branded host admission. It never defaults target to Commander, a same-name BOT or a private conversation. The association records the opaque native reference and exact guest cid/source/turn/request before enqueue. The enqueue_unknown write-ahead state precedes native dispatch. New/duplicate/cold recovery cannot re-admit unknown work; recovery only reads the existing native receipt. Original reserve gaps without a reference remain parked. No new scheduler/process/port is introduced.
+
+Read-only scope authority is the existing owner-confirmed grant: wire service_grant_id and service_scope_digest are mandatory signed reference selectors, paired with the authenticated local pinId. captureServiceInboundRequest verifies exact pin, native target, issuer/caller direction and scope digest through Harvey's captureServiceExecutionGrant. Multiple workspace grants never permit first/latest/any selection. Legacy scope-less grants do not upgrade. This worker patched only the bottom inbound functions of service-admission.ts; the parent's concurrent createServiceSendAdmission function was preserved.
+
+Only actual native terminal proof can build a response. completed uses the real proof.text and terminal messageId. failed uses the real proof.errorCode and, without a message, its real durable task.failed terminalEventId as callId; authorize receives state:'failed', errorCode and terminalEventId explicitly. A bare failed enum or absent reliable native proof becomes unknown and signs nothing. Waiting, stopped, ACK and unknown do not complete a remote waiter. Failure proof is Hume's strict native task/source/turn + Runtime error terminal + actual task.failed event, not model prose.
+
+The signed terminal wire is kind message, performative response or error, exact original protocol session/task/reply_to and reversed publicServiceAgentId identities, plaintext parts, plus service_result {status:'completed'|'failed',grant_id:original service_grant_id,scope_digest:original service_scope_digest}. All fields are signed. Local mandatory P3394ServiceExecutionBinding uses the real proof nativeTaskId/requestId/source/turn/target/cid, direction response, grant id/digest and terminal message/event callId. It does not manufacture an executionId or use F3a hostBinding.
+
+Reply authorization re-reads the original association, exact inbound grant, current pin and Hume actual native receipt/root ownership. It rechecks the host-only captureServiceRemoteConnection token/route proof and exact local target BOT signing key. It never borrows outbound-grant authority. The parent hub consumes the serviceDelivery with its independent per-call channel, postdial/account/signer fences and no legacy/uncertain replay. Route unavailable before the attempt leaves real terminal evidence recoverable. Immediately before sendOnce the receiver durably marks response_unknown: after any attempted or ambiguous wire it will not automatically resend, even after a cold restart.
+
+app-wiring.ts now instantiates the service receiver with the original bridge generation guard and exact captured hub, invokes read-only recover in the existing recovery interval/startup path, and closes its subscriptions with the original channel lifecycle. The service request lane no longer permanently returns executor_unavailable; it runs the exact native guest dispatcher after authenticated principal/pin and real kernel admission. Replies enter kernel admission before the existing hub.tryResolveReply; only unmatched valid reply performatives may use original delegation ownership consumption. Unmatched replies never dispatch private/native work. The parent-owned hub now denies a service peer without per-call serviceDelivery, so app host listPeers no longer hides service peers from that guarded sender.
+
+## Test evidence and boundaries
+
+Necessity: source review alone cannot establish enqueue ordering, scope identity, no restart resend or actual native-to-signed-wire attribution. Minimum new fixture costs were seconds, using repository npm run test:js with exact file paths and explicit workdir /Users/sudai/cogseed-bot. No old 140-case matrix was repeated. Existing Vite native-loader/CommonJS advisory remains in runner output.
+
+RED: a fail-closed unavailable receiver stub failed the fresh reserve/dispatch/response contract. Additional actual assertions exposed missing signed failure handling and non-text requests reserving native identities before rejection. Source was fixed before GREEN. One initially failing account-change fixture expected a second recovery call to ignore a revoked host generation; its expectation was corrected to require rejection of that stale instance, keeping the production fence strict.
+
+Final focused receiver/ingress/real-scope command:
+
+```sh
+npm run test:js -- test/main/features/p3394_bridge/service-receiver.test.ts test/main/features/p3394_bridge/service-receiver-ingress.test.ts test/main/features/p3394_bridge/service-inbound-scope.test.ts --silent
+```
+
+Result: 18 passed (14 receiver synthetic, 3 real-kernel ingress seam, 1 real owner-scope integration), exit 0, 3.98 seconds. Covers reserve-before-enqueue, exact target, deterministic signed completed/failed result, scope/call conflicts, waiting/unknown/stopped, no fake failure, cold no-reenqueue, grant/route/account/native-proof revocation during send, no uncertain retry, corrupted bytes and plaintext-before-reservation. The scope test creates only temporary synthetic owner-confirmed grants through actual owner APIs, selects the exact second workspace among two grants, rejects cross-scope digest and same-name/different native BOT, legacy grant and revocation.
+
+Production-module composition command (not an arithmetic sum of upstream tests):
+
+```sh
+npm run test:js -- test/main/features/p3394_bridge/service-receiver-native-chain.test.ts --silent
+```
+
+Result: 2 passed, completed and failed, exit 0, 4.94 seconds. This test actually composes owner preview/confirm and local grant storage, production captureInbound, receiver association, Hume prepare/context, exact target roster, real bus, native controller/task/session stores and real Runtime result/error logs, read/authorizeServiceExecutionReceipt, response builder and real parent hub/outbox/P3394HttpChannel.sendOnce. It checks the actual signed service_result and source-bound serviceBinding, no replay set and no second native launch/send after duplicate/recovery.
+
+Controlled boundaries in that composition: synthetic current Hub/contact/secret fixtures; no real login/account/grant is introduced. The Runtime provider run generator supplies synthetic completed/error outputs but writes actual Runtime log/meta through the production store; it does not invoke a real model. HTTP channel's bottom requestFor socket is replaced with in-memory EventEmitter responses that perform the actual signed BOT challenge negotiation and capture/verify signed POST envelope proof; no actual socket or listening port is used by these new tests. All intervening owner/context/bus/controller/receipt/receiver/hub/outbox code is production code. This is local synthetic production-module composition, not actual cross-user/cross-device end-to-end acceptance or a full kernel worker/model run. Hume separately owns/fixes the actual kernel facade boundaries.
+
+One affected legacy inbound test was updated to the new explicit contract: a generic scope-less summarize grant cannot authorize native execution. Only that case was run:
+`npm run test:js -- test/main/features/p3394_bridge/service-authorization.test.ts -t 'scope-less grant never upgrades' --silent`
+Result: 1 passed, 7 intentionally skipped, exit 0, 182 ms. Sender-side old cases in that shared test file are not claimed by this worker; parent owns their exact-grant sender transition. Valid distinct receiver-package coverage is 21 cases (18 + 2 actual compositions + 1 affected inbound legacy case), not native7 + transport15 summed as e2e.
+
+The earlier phase3 broad no-listening-port claim was corrected in its own evidence and phase4 package: the historical executor-autoreply suite really did bind loopback servers and issue local HTTP. The new receiver tests above use no listening port. No real product model, new real grant, account change, remote request, product startup, commit/push/branch/worktree/dependency operation was performed here.
+
+## Byte ownership and review artifacts
+
+before.json and before/*.txt contain exact observed bytes of shared files before receiver edits. after.json and after/*.txt record exact current source/test bytes with length/SHA256. owned.patch includes new files from /dev/null and this worker's app-wiring and inbound test changes. service-admission.ts has concurrent parent sender edits: the owned patch deliberately excludes those by using service-admission-owned-baseline.reconstructed.txt, explicitly reconstructed from the current parent-owned prefix plus the historical exact old inbound suffix. It is an ownership baseline, not falsely claimed as a historical full-file snapshot. The historical full-file before and observed full after remain preserved for independent comparison. Prior phase1–4 source/hash chains are not overwritten.
+
+Remaining: parent independent spec/quality review and eventual parent typecheck/correct-source app acceptance, plus Hume's separately tracked kernel repairs. There is no new unresolved receiver type requirement; all grant/context/failure/serviceBinding/route APIs were consumed from actual landed exports. The package must not be represented as real two-party acceptance.
+
+## Independent final spec -> limited quality review
+
+Reviewer: Harvey (owner/store worker), reviewer thread 01a232a7-32ff-7480-9d96-6b941d97f60b. Result received after source freeze: receiver local-domain spec and limited quality PASSED, with no blocking must-fix found. Review was read-only and reused the recorded 21 distinct focused execution results; the reviewer did not run tests, typecheck, LLM or a listener, and made no source edits.
+
+Reviewer independently confirmed all 9 after-manifest entries/snapshots match live bytes, both original shared-file before SHA256 entries match, owned.patch passes git apply -p0 --reverse --check, and the parent-owned createServiceSendAdmission prefix is byte-identical to the explicitly reconstructed ownership baseline. The reconstruction is not represented as a historical full-file before image.
+
+Scope reviewed: exact signed grant/caller/target/scope selection, call reservation before source/turn/native attempt, call/store lock concurrency, conservative enqueue_unknown/cold no-redispatch, actual waiting/bare-failed versus native terminal proof, failed native event to signed error, original inbound/native source/root/terminal and live grant/route/exact-key reply authorization, mandatory real-proof serviceBinding into hub.sendOnce argument 5, response_unknown before wire with no automatic resend, route failures before attempt remaining recoverable, authenticated kernel-before-active-hub-reply path and no private conversation fallback, plus exception/closure generation fences. No new concurrency/exception/close blocker was found in this limited quality pass.
+
+The reviewer explicitly did not broaden this approval into Hume/Newton native-policy kernel P1 closure, whole BOT07–09 completion or real two-party/cross-user acceptance. Parent notified that the earlier phase4 conflict package is separately closed by independent parent spec/quality review at ../bot09-conversation-correlation/phase4-parent-review.md; no 18/140 rerun is needed. Source remains frozen after this review; only this review note was appended.

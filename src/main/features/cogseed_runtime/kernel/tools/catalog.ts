@@ -202,12 +202,12 @@ export const TOOL_CATALOG = Object.freeze<readonly RuntimeToolCatalogEntry[]>([
   },
   {
     name: 'search_ability_assets',
-    summary: 'Search the user-owned ability asset pool: catalog page, semantic query, or bounded body reads by asset ids. Read-only with asset admission and agent-read receipts.',
+    summary: 'Search task-visible knowledge by keyword, browse the catalog, or read bodies by asset id. Search results are leads; use assetIds to read the body and its conditions. Follow nextOffset to continue the page.',
     kind: 'host',
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', maxLength: 400, description: 'Semantic/lexical query; omit with assetIds for the catalog page.' },
+        query: { type: 'string', maxLength: 400, description: 'Keyword query. Omit both query and assetIds to browse the catalog.' },
         assetIds: { type: 'array', items: { type: 'string', maxLength: 160 }, maxItems: 6, description: 'Read bodies of these assets (max 6).' },
         k: { type: 'integer', minimum: 1, maximum: 50 },
         offset: { type: 'integer', minimum: 0, maximum: 10000, description: 'Catalog page offset.' },

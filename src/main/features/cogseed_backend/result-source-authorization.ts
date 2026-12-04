@@ -193,7 +193,9 @@ async function authorizeHistoryReceipt(userId: string, request: RuntimeKernelReq
       if (input.paths.length > 0 && requested.length === 0) return false;
       const { collectRuntimeWrittenPaths } = await import('./runtime-written-paths');
       // Only earlier successful writes in this raw session prove publication.
-      const written = collectRuntimeWrittenPaths(rows.slice(0, rows.indexOf(row)), request.workingDir);
+      const written = collectRuntimeWrittenPaths(rows.slice(0, rows.indexOf(row)), request.workingDir, {
+        includeBrowserScreenshots: true,
+      });
       return requested.every(file => allowedPath(file, 'write') && written.has(file));
     }
     case 'browser_open': {
@@ -210,14 +212,14 @@ async function authorizeHistoryReceipt(userId: string, request: RuntimeKernelReq
         && browserScreenshotPathAllowed(input.path as string | undefined, hostScope)
         && (input.path === undefined || path.extname(input.path as string).toLowerCase() === '.png');
     }
-    case 'ontology_task_query': {
+    case 'ontology_task_query': case 'search_ability_assets': {
       if (row.request_id !== request.requestId) return false;
       // Cognition's owning query adapter rejects child/reception reads. A
       // receipt cannot inherit a grant after its task loses that authority.
       const { isA2AReceptionRequest } = await import('./runtime-tool-policy');
       return !derived.childTask && !await isA2AReceptionRequest(userId, request.requestId, request.runtimeSessionId);
     }
-    case 'ontology_graph_read': case 'search_ability_assets':
+    case 'ontology_graph_read':
       return row.request_id === request.requestId;
     case 'read_mate_kb':
       return row.request_id === request.requestId && typeof input.source_id === 'string'

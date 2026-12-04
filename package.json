@@ -157,6 +157,7 @@
       "src/resources/brand.json",
       "src/resources/identity.json",
       "src/resources/icons/**/*",
+      "src/resources/avatars/**/*",
       "tsconfig.json",
       "node_modules/tsx/**/*",
       "node_modules/get-tsconfig/**/*",

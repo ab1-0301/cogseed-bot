@@ -85,18 +85,21 @@
   font-size: var(--font-size-2);
   padding: 2px 9px;
   border-radius: var(--radius-2);
-  flex: none;
+  flex: 0 1 auto;
   /* 失败结论可能很长：限宽 + 内部省略（悬停 title 看全文），不撑宽消息头 */
-  max-width: 42%;
+  max-width: min(100%, 42rem);
   min-width: 0;
   user-select: none;
 }
+.chat-msg-header:has(> .cs-badge) { flex-wrap: wrap; }
+.chat-msg-header:has(> .cs-badge) .chat-msg-from { flex-shrink: 0; white-space: nowrap; }
 .cs-badge:hover { background: var(--color-stream-hover-2); color: var(--color-stream-muted); }
 /* 归属段：折叠条必须写明这是谁的执行过程（2026-10-13 需求 B），
    否则派单链里会被误读成主 Agent 的任务执行过程。可截断不撑宽消息头。 */
 .cs-badge-owner {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
-  max-width: 15em;
+  max-width: 12em;
+  flex: 0 1 auto;
 }
 /* 折叠态也必须能看出「在跑」（真机 2026-10-14：worker 默认折叠后，唯一的动效
    随折叠区一起被隐藏，界面上没有任何运行迹象）。旋转指示常显在徽章上。 */
@@ -117,7 +120,7 @@
    与「已完成」文本在徽章内自然分组；无工具行时元素为空不占位。
    工具数是徽章里可让位的信息：空间不足时先截断它，而不是截断状态。 */
 .cs-badge-tools {
-  flex: 0 1 auto; min-width: 0;
+  flex: 0 0 auto; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   opacity: .72;
 }
@@ -132,6 +135,29 @@
 .cs-badge-stop:hover { color: var(--color-stream-fail-2); background: var(--color-stream-hover-3); }
 /* 兜底宿主（消息头不存在时，徽章落在流内首行） */
 .cs-badge-row { display: flex; align-items: center; gap: 6px; padding: 3px 6px; }
+
+/* Current work stays below the summary even when process details collapse.
+   This is message-owned content using the shared status dot, not another panel. */
+.cs-current-status {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  max-width: 100%;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  margin-block: var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--font-size-2);
+  line-height: 1.5;
+}
+.cs-current-status[hidden] { display: none; }
+.cs-current-status-dot { display: inline-flex; flex: none; padding-top: .35em; }
+.cs-current-status-text { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .cs-badge { flex-wrap: wrap; gap: var(--space-1); padding-inline: var(--space-1); }
+  .cs-badge-owner { max-width: 8em; }
+  .chat-msg-header > .cs-badge { flex-basis: 100%; max-width: 100%; }
+}
 
 /* ── 动作行：外层管 hover/点击（块级），内层 cs-row-line 一行内联摘要 ── */
 .cs-row {

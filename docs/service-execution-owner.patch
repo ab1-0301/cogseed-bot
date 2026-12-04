@@ -1,0 +1,560 @@
+--- a/src/main/features/contacts/service-authorizations.ts
++++ b/src/main/features/contacts/service-authorizations.ts
+@@ -6,7 +6,7 @@
+ import * as crypto from 'node:crypto';
+ import * as path from 'node:path';
+ import * as fs from 'node:fs/promises';
+-import { userLocalRoot, userContactDeletionFencesFile } from '../../paths';
++import { userLocalRoot, userContactDeletionFencesFile, userContactsFile } from '../../paths';
+ import { readJson, safeId, writeJson } from '../../storage';
+ import { fileEditLock } from '../../util/locks';
+ import { encryptLocalSecret, decryptLocalSecret } from '../../util/local-secret-store';
+@@ -16,7 +16,30 @@
+ import { serviceDigest, serviceKeyFingerprint, signServiceValue, verifyServiceValue, type ServicePeerPin, type ServiceGrantReceipt, type ServiceGrant } from '../p3394_bridge/service-identity';
+ 
+ interface LocalKey { accountId: string; botId: string; publicKey: string; privateKeyEnc: string }
+-interface StoredGrant { pinId: string; receipt: ServiceGrantReceipt; revoked: boolean }
++export const SERVICE_EXECUTION_CAPABILITY = 'workspace.summary.read.v1' as const;
++export const SERVICE_EXECUTION_TOOL_POLICY = Object.freeze({ fileRead: 'explicit_roots', fileWrite: 'none', shell: 'none', skillRun: 'none', network: 'none', connectors: 'none' } as const);
++export interface ServiceExecutionBinding {
++  version: 1; targetBotId: string; capability: typeof SERVICE_EXECUTION_CAPABILITY;
++  workspaceRoot: string; workspaceIdentity: { dev: string; ino: string };
++  toolPolicy: typeof SERVICE_EXECUTION_TOOL_POLICY;
++  pinSnapshot: string; targetSnapshot: string; scopeDigest: string;
++}
++export interface ServiceExecutionGrantReceipt extends ServiceGrantReceipt { grant: ServiceGrant & { scopeDigest: string } }
++export interface ServiceExecutionGrantReference { pinId: string; grantId: string; scopeDigest: string }
++export interface ServiceExecutionGrantView { pin: ServicePeerPin; receipt: ServiceExecutionGrantReceipt; execution: ServiceExecutionBinding }
++interface StoredGrant { pinId: string; receipt: ServiceGrantReceipt; revoked: boolean; execution?: ServiceExecutionBinding }
++export function serviceExecutionScopeDigest(ownerAccountId: string, expiresAt: string, execution: Omit<ServiceExecutionBinding, 'scopeDigest'>): string {
++  const { scopeDigest: _ignored, ...scope } = execution as ServiceExecutionBinding;
++  return serviceDigest([ownerAccountId, expiresAt, scope]);
++}
++function validExecution(value: ServiceExecutionBinding): boolean {
++  return !!value && value.version === 1 && isValidP3394AgentId(value.targetBotId) && value.capability === SERVICE_EXECUTION_CAPABILITY
++    && typeof value.workspaceRoot === 'string' && path.isAbsolute(value.workspaceRoot)
++    && !!value.workspaceIdentity && /^[0-9]+$/.test(value.workspaceIdentity.dev) && /^[0-9]+$/.test(value.workspaceIdentity.ino)
++    && typeof value.workspaceIdentity.dev === 'string' && typeof value.workspaceIdentity.ino === 'string'
++    && serviceDigest(value.toolPolicy) === serviceDigest(SERVICE_EXECUTION_TOOL_POLICY)
++    && [value.pinSnapshot, value.targetSnapshot, value.scopeDigest].every(v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v));
++}
+ interface ServiceFile { version: 1; pins: ServicePeerPin[]; keys: LocalKey[]; inbound: StoredGrant[]; outbound: StoredGrant[] }
+ function bounded(value: unknown, max = 256): value is string {
+   return typeof value === 'string' && value.length > 0 && value.length <= max && value === value.trim();
+@@ -32,7 +55,8 @@
+     && isValidP3394AgentId(g.targetBotId) && isValidP3394AgentId(g.callerBotId)
+     && typeof g.callerKeyFingerprint === 'string' && /^[a-f0-9]{64}$/.test(g.callerKeyFingerprint)
+     && typeof g.capability === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(g.capability)
+-    && bounded(g.expiresAt) && Number.isFinite(Date.parse(g.expiresAt));
++    && bounded(g.expiresAt) && Number.isFinite(Date.parse(g.expiresAt))
++    && ((g as ServiceExecutionGrantReceipt['grant']).scopeDigest === undefined || typeof (g as ServiceExecutionGrantReceipt['grant']).scopeDigest === 'string' && /^[a-f0-9]{64}$/.test((g as ServiceExecutionGrantReceipt['grant']).scopeDigest));
+ }
+ export function serviceAuthorizationFile(userId: string): string {
+   if (!safeId(userId)) throw new Error('service_invalid_user');
+@@ -55,7 +79,10 @@
+   const invalid = () => { throw new Error('service_state_invalid'); };
+   if (!value || typeof value !== 'object' || value.version !== 1 || !Array.isArray(value.pins) || !Array.isArray(value.keys) || !Array.isArray(value.inbound) || !Array.isArray(value.outbound)) return invalid();
+   const unique = (rows: string[]) => new Set(rows).size === rows.length;
+-  const validGrant = (e: StoredGrant) => validServiceReceipt(e?.receipt) && bounded(e.pinId) && typeof e.revoked === 'boolean';
++  const validGrant = (e: StoredGrant) => validServiceReceipt(e?.receipt) && bounded(e.pinId) && typeof e.revoked === 'boolean'
++    && (e.execution === undefined || validExecution(e.execution) && e.execution.targetBotId === e.receipt.grant.targetBotId
++      && e.execution.capability === e.receipt.grant.capability && (e.receipt as ServiceExecutionGrantReceipt).grant.scopeDigest === e.execution.scopeDigest
++      && serviceExecutionScopeDigest(e.receipt.grant.issuerAccountId, e.receipt.grant.expiresAt, e.execution) === e.execution.scopeDigest);
+   try {
+     for (const p of value.pins) {
+       if (!p || !/^[a-f0-9]{64}$/.test(p.id) || !safeId(p.ownerAccountId) || !safeId(p.accountId)
+@@ -95,7 +122,7 @@
+ /** Service-only strict read of the ORIGINAL relation fence. The ordinary
+  * contact reader intentionally normalizes legacy/corrupt rows; that fallback
+  * cannot establish a generation for service authorization. Never repair here. */
+-async function generation(userId: string, peerAccountId: string): Promise<number> {
++export async function serviceContactGeneration(userId: string, peerAccountId: string): Promise<number> {
+   let raw: unknown;
+   try { raw = JSON.parse(await fs.readFile(userContactDeletionFencesFile(userId), 'utf8')); }
+   catch (error) {
+@@ -143,7 +170,7 @@
+   serviceKeyFingerprint(input.publicKey);
+   return mutate(userId, async (data, owner) => {
+     if (input.peerAccountId === owner.accountId) throw new Error('service_cross_account_required');
+-    const contactGeneration = await generation(userId, input.peerAccountId);
++    const contactGeneration = await serviceContactGeneration(userId, input.peerAccountId);
+     const id = serviceDigest([owner.accountId, input.peerAccountId, input.peerBotId, endpoint]);
+     const pin: ServicePeerPin = { id, ownerAccountId: owner.accountId, accountId: input.peerAccountId, botId: input.peerBotId,
+       endpoint, applicationId: input.applicationId, publicKey: input.publicKey, contactGeneration, confirmedAt: new Date().toISOString() };
+@@ -160,7 +187,7 @@
+   try {
+     const owner = capture(userId);
+     const pin = (await read(userId)).pins.find(p => p.id === pinId && p.ownerAccountId === owner.accountId);
+-    if (!pin || await generation(userId, pin.accountId) !== pin.contactGeneration) return null;
++    if (!pin || await serviceContactGeneration(userId, pin.accountId) !== pin.contactGeneration) return null;
+     owner.assert(); return pin;
+   } catch { return null; }
+ }
+@@ -203,20 +230,23 @@
+ }
+ export async function approveServiceGrant(userId: string, input: {
+   pinId: string; targetBotId: string; capability: string; expiresAt: string; confirmation: 'owner-confirmed';
+-}): Promise<ServiceGrantReceipt> {
++}, hostAssertCurrent?: () => void, execution?: ServiceExecutionBinding): Promise<ServiceGrantReceipt> {
+   if (input.confirmation !== 'owner-confirmed') throw new Error('service_owner_confirmation_required');
+   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(input.capability) || !Number.isFinite(Date.parse(input.expiresAt)) || Date.parse(input.expiresAt) <= Date.now()) throw new Error('service_invalid_grant');
+   return mutate(userId, async (data, owner) => {
+     const pin = await getServicePeerPin(userId, input.pinId);
+     if (!pin) throw new Error('service_pin_unavailable');
++    if (execution && execution.pinSnapshot !== serviceDigest(pin)) throw new Error('service_execution_preview_changed');
+     const key = await keyIn(userId, data, owner.accountId, input.targetBotId);
+-    const grant: ServiceGrant = { id: crypto.randomUUID(), issuerAccountId: owner.accountId, targetBotId: input.targetBotId,
+-      callerAccountId: pin.accountId, callerBotId: pin.botId, callerKeyFingerprint: serviceKeyFingerprint(pin.publicKey), capability: input.capability, expiresAt: input.expiresAt };
++    const grant: ServiceGrant & { scopeDigest?: string } = { id: crypto.randomUUID(), issuerAccountId: owner.accountId, targetBotId: input.targetBotId,
++      callerAccountId: pin.accountId, callerBotId: pin.botId, callerKeyFingerprint: serviceKeyFingerprint(pin.publicKey), capability: input.capability, expiresAt: input.expiresAt, ...(execution ? { scopeDigest: execution.scopeDigest } : {}) };
++    if (execution && (!hostAssertCurrent || !validExecution(execution) || execution.targetBotId !== grant.targetBotId || execution.capability !== grant.capability
++      || serviceExecutionScopeDigest(owner.accountId, grant.expiresAt, execution) !== execution.scopeDigest)) throw new Error('service_execution_grant_invalid');
+     const privateKey = decryptLocalSecret(secretContext(userId, key.accountId, key.botId), key.privateKeyEnc);
+     const receipt = { grant, signature: signServiceValue('p3394-service-grant-v1', grant, privateKey) };
+-    data.inbound.push({ pinId: pin.id, receipt, revoked: false });
++    data.inbound.push({ pinId: pin.id, receipt, revoked: false, ...(execution ? { execution: JSON.parse(JSON.stringify(execution)) as ServiceExecutionBinding } : {}) });
+     return receipt;
+-  });
++  }, hostAssertCurrent);
+ }
+ export async function revokeServiceGrant(userId: string, grantId: string): Promise<void> {
+   await mutate(userId, async (data, owner) => {
+@@ -238,7 +268,7 @@
+   } catch { return false; }
+ }
+ /** Caller imports the receiving owner's signed receipt. Never creates an inbound grant. */
+-export async function importServiceGrantReceipt(userId: string, pinId: string, receipt: ServiceGrantReceipt): Promise<void> {
++export async function importServiceGrantReceipt(userId: string, pinId: string, receipt: ServiceGrantReceipt, hostAssertCurrent?: () => void): Promise<void> {
+   await mutate(userId, async (data, owner) => {
+     if (!validServiceReceipt(receipt)) throw new Error('service_grant_receipt_invalid');
+     const g = receipt.grant;
+@@ -254,7 +284,7 @@
+     if (!key || serviceKeyFingerprint(key.publicKey) !== g.callerKeyFingerprint) throw new Error('service_caller_key_mismatch');
+     if (existing && (existing.pinId !== pinId || serviceDigest(existing.receipt) !== serviceDigest(receipt))) throw new Error('service_grant_receipt_conflict');
+     if (!existing) data.outbound.push({ pinId, receipt, revoked: false });
+-  });
++  }, hostAssertCurrent);
+ }
+ export async function hasOutboundServiceGrant(userId: string, pinId: string, callerBotId: string, capability: string): Promise<boolean> {
+   try {
+@@ -272,3 +302,56 @@
+     owner.assert(); return yes;
+   } catch { return false; }
+ }
++
++/** Native consumers still revalidate BOT/root; this only resolves the exact
++ * live receiver-owned record. Missing local execution authority never upgrades. */
++export async function readServiceExecutionGrantRecord(userId: string, ref: ServiceExecutionGrantReference, hostAssertCurrent: () => void): Promise<ServiceExecutionGrantView | null> {
++  hostAssertCurrent(); const owner = capture(userId);
++  const data = await read(userId); hostAssertCurrent(); owner.assert();
++  const entry = data.inbound.find(e => e.pinId === ref.pinId && e.receipt.grant.id === ref.grantId);
++  if (!entry || entry.revoked || !entry.execution || entry.execution.scopeDigest !== ref.scopeDigest || Date.parse(entry.receipt.grant.expiresAt) <= Date.now()) return null;
++  const pin = await getServicePeerPin(userId, ref.pinId); hostAssertCurrent(); owner.assert();
++  const g = entry.receipt.grant;
++  const key = data.keys.find(k => k.accountId === owner.accountId && k.botId === g.targetBotId);
++  if (!pin || !key || g.issuerAccountId !== owner.accountId || g.callerAccountId !== pin.accountId || g.callerBotId !== pin.botId
++    || g.callerKeyFingerprint !== serviceKeyFingerprint(pin.publicKey) || !verifyServiceValue('p3394-service-grant-v1', g, entry.receipt.signature, key.publicKey)) return null;
++  return { pin, receipt: entry.receipt as ServiceExecutionGrantReceipt, execution: entry.execution };
++}
++export async function listServiceOwnerContacts(userId: string): Promise<Array<{ accountId: string; name: string }>> {
++  const owner = capture(userId); const file = await readJson<{ contacts?: Array<{ userId?: string; name?: string }> }>(userContactsFile(userId), { strict: true });
++  const rows: Array<{ accountId: string; name: string }> = [];
++  for (const contact of file.contacts ?? []) {
++    if (!safeId(contact.userId)) continue;
++    try { await serviceContactGeneration(userId, contact.userId!); rows.push({ accountId: contact.userId!, name: contact.name || contact.userId! }); }
++    catch (error) { if ((error as Error).message === 'service_contact_deleted' || (error as Error).message === 'service_contact_required') continue; throw error; }
++  }
++  owner.assert(); return rows;
++}
++
++/** Exact sender selection. A capability boolean is never a workspace selector. */
++export async function readOutboundServiceExecutionGrant(userId: string, ref: ServiceExecutionGrantReference, callerBotId: string, capability: string, hostAssertCurrent: () => void): Promise<ServiceExecutionGrantReceipt | null> {
++  if (typeof hostAssertCurrent !== 'function') throw new Error('service_host_guard_required');
++  hostAssertCurrent(); const owner = capture(userId);
++  return fileEditLock(serviceAuthorizationFile(userId)).runExclusive(async () => {
++    hostAssertCurrent(); owner.assert(); const data = await read(userId);
++    const entry = data.outbound.find(e => e.pinId === ref.pinId && e.receipt.grant.id === ref.grantId);
++    const g = entry?.receipt.grant as ServiceExecutionGrantReceipt['grant'] | undefined;
++    if (!entry || entry.revoked || !g || !/^[a-f0-9]{64}$/.test(ref.scopeDigest) || g.scopeDigest !== ref.scopeDigest
++      || g.callerBotId !== callerBotId || g.callerAccountId !== owner.accountId || g.capability !== capability || Date.parse(g.expiresAt) <= Date.now()) return null;
++    const pin = await getServicePeerPin(userId, ref.pinId); hostAssertCurrent(); owner.assert();
++    const key = data.keys.find(k => k.accountId === owner.accountId && k.botId === callerBotId);
++    if (!pin || !key || g.issuerAccountId !== pin.accountId || g.targetBotId !== pin.botId || serviceKeyFingerprint(key.publicKey) !== g.callerKeyFingerprint
++      || !verifyServiceValue('p3394-service-grant-v1', g, entry.receipt.signature, pin.publicKey)) return null;
++    hostAssertCurrent(); owner.assert(); return JSON.parse(JSON.stringify(entry.receipt)) as ServiceExecutionGrantReceipt;
++  });
++}
++export async function listOutboundServiceExecutionGrantReferences(userId: string, callerBotId: string, capability: string, hostAssertCurrent: () => void): Promise<ServiceExecutionGrantReference[]> {
++  hostAssertCurrent(); const data = await read(userId); const refs: ServiceExecutionGrantReference[] = [];
++  for (const entry of data.outbound) {
++    const g = entry.receipt.grant as ServiceExecutionGrantReceipt['grant'];
++    if (!g.scopeDigest) continue;
++    const ref = { pinId: entry.pinId, grantId: g.id, scopeDigest: g.scopeDigest };
++    if (await readOutboundServiceExecutionGrant(userId, ref, callerBotId, capability, hostAssertCurrent)) refs.push(ref);
++  }
++  hostAssertCurrent(); return refs;
++}
+--- /dev/null
++++ b/src/main/features/p3394_bridge/service-execution-grants.ts
+@@ -0,0 +1,103 @@
++/** Owner-confirmed native service execution authority. Public DTOs contain no
++ * callbacks; the optional host lease stays in main. Preview is read-only and
++ * retains its ORIGINAL account-generation fence across owner interactions. */
++import * as fs from 'node:fs';
++import * as path from 'node:path';
++import * as crypto from 'node:crypto';
++import { agentDefinitionFile, userMarketplaceAgentDir, userComponentEnabledFile, userAgentRuntimeConfigFile, userContactDeletionFencesFile, userContactsFile } from '../../paths';
++import { safeId } from '../../storage';
++import { captureSessionAccountGuard } from '../../model/core-agent/session-store';
++import { currentHubIdentity, isHubIdentityCurrent } from '../hub_account/transport';
++import { getAgentRuntimeSpecForUser } from '../agents';
++import { isAgentEnabled } from '../component_enabled';
++import { approveServiceGrant, getServicePeerPin, readServiceExecutionGrantRecord, serviceAuthorizationFile,
++  serviceExecutionScopeDigest, SERVICE_EXECUTION_CAPABILITY, SERVICE_EXECUTION_TOOL_POLICY,
++  type ServiceExecutionBinding, type ServiceExecutionGrantReference, type ServiceExecutionGrantView } from '../contacts/service-authorizations';
++import { serviceDigest } from './service-identity';
++export { SERVICE_EXECUTION_CAPABILITY, SERVICE_EXECUTION_TOOL_POLICY };
++export type { ServiceExecutionBinding, ServiceExecutionGrantReceipt, ServiceExecutionGrantReference, ServiceExecutionGrantView } from '../contacts/service-authorizations';
++export interface ServiceExecutionSelection { pinId: string; targetBotId: string; capability: typeof SERVICE_EXECUTION_CAPABILITY; workspace: string; expiresAt: string }
++export interface ServiceExecutionPreview extends ServiceExecutionSelection { workspaceRoot: string; scopeDigest: string; snapshot: string; targetName: string; callerAccountId: string; callerBotId: string }
++export function captureServiceOwnerGuard(userId: string, hostGuard: () => void): () => void {
++  if (typeof hostGuard !== 'function') throw new Error('service_host_guard_required');
++  hostGuard(); const native = captureSessionAccountGuard(userId); const scope = currentHubIdentity(userId);
++  if (!scope) throw new Error('service_account_required');
++  return () => { hostGuard(); native(); if (!isHubIdentityCurrent(userId, scope)) throw new Error('service_account_changed'); };
++}
++function fileValue(file: string): string | null { try { return fs.readFileSync(file, 'utf8'); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; throw e; } }
++function coreStamp(uid: string) { return serviceDigest([fileValue(serviceAuthorizationFile(uid)), fileValue(userContactDeletionFencesFile(uid)), fileValue(userContactsFile(uid))]); }
++function fenceStamp(uid: string) { return serviceDigest(fileValue(userContactDeletionFencesFile(uid))); }
++function targetStamp(uid: string, bot: string) { return serviceDigest([agentDefinitionFile(uid, bot), userMarketplaceAgentDir(uid, bot)].map((file, index) => fileValue(index ? path.join(file, 'agent.json') : file)).concat([
++  fileValue(path.join(userMarketplaceAgentDir(uid, bot), '_install.json')), fileValue(userComponentEnabledFile(uid)), fileValue(userAgentRuntimeConfigFile(uid)),
++])); }
++async function target(uid: string, bot: string, assert: () => void) {
++  if (!safeId(bot)) throw new Error('service_target_unavailable');
++  const before = targetStamp(uid, bot); const agent = await getAgentRuntimeSpecForUser(uid, bot); assert();
++  if (!agent || agent.agent_id !== bot || agent.enabled === false || !isAgentEnabled(uid, bot, agent.enabled)
++    || agent.runtime && agent.runtime.kind !== 'in_process') throw new Error('service_target_unavailable');
++  if (before !== targetStamp(uid, bot)) throw new Error('service_execution_preview_changed');
++  return { name: agent.name || bot, snapshot: before };
++}
++async function workspace(raw: string) {
++  const { validateReceptionWorkspaceGrant } = await import('../a2a/reception-service');
++  const root = validateReceptionWorkspaceGrant(raw);
++  if (!root) throw new Error('service_workspace_invalid');
++  const stat = fs.statSync(root, { bigint: true });
++  return { root, identity: { dev: String(stat.dev), ino: String(stat.ino) } };
++}
++async function resolve(uid: string, input: ServiceExecutionSelection, assert: () => void) {
++  assert();
++  if (input.capability !== SERVICE_EXECUTION_CAPABILITY) throw new Error('service_execution_capability_unsupported');
++  if (!Number.isFinite(Date.parse(input.expiresAt)) || Date.parse(input.expiresAt) <= Date.now()) throw new Error('service_execution_grant_invalid');
++  const pin = await getServicePeerPin(uid, input.pinId); assert();
++  if (!pin) throw new Error('service_pin_unavailable');
++  const native = await target(uid, input.targetBotId, assert); const root = await workspace(input.workspace); assert();
++  const scope = { version: 1 as const, targetBotId: input.targetBotId, capability: SERVICE_EXECUTION_CAPABILITY,
++    workspaceRoot: root.root, workspaceIdentity: root.identity, toolPolicy: SERVICE_EXECUTION_TOOL_POLICY,
++    pinSnapshot: serviceDigest(pin), targetSnapshot: native.snapshot };
++  const account = currentHubIdentity(uid)!;
++  const execution: ServiceExecutionBinding = { ...scope, scopeDigest: serviceExecutionScopeDigest(account.accountId, input.expiresAt, scope) };
++  const stamp = fenceStamp(uid);
++  const assertFacts = () => {
++    assert();
++    if (Date.parse(input.expiresAt) <= Date.now()) throw new Error('service_execution_grant_invalid');
++    if (stamp !== fenceStamp(uid) || native.snapshot !== targetStamp(uid, input.targetBotId)) throw new Error('service_execution_preview_changed');
++    const stat = fs.statSync(root.root, { bigint: true });
++    if (fs.realpathSync(root.root) !== root.root || !stat.isDirectory() || String(stat.dev) !== root.identity.dev || String(stat.ino) !== root.identity.ino) throw new Error('service_workspace_invalid');
++  };
++  assertFacts(); return { pin, execution, assertFacts, name: native.name };
++}
++const previews = new Map<string, { uid: string; input: string; digest: string; expires: number; assert: () => void }>();
++export async function previewServiceExecutionGrant(uid: string, input: ServiceExecutionSelection, hostGuard: () => void): Promise<ServiceExecutionPreview> {
++  const assert = captureServiceOwnerGuard(uid, hostGuard); const resolved = await resolve(uid, input, assert);
++  for (const [key, entry] of previews) if (entry.expires <= Date.now()) previews.delete(key);
++  if (previews.size >= 128) throw new Error('service_execution_preview_busy');
++  const snapshot = crypto.randomBytes(24).toString('hex');
++  previews.set(snapshot, { uid, input: serviceDigest(input), digest: resolved.execution.scopeDigest, expires: Math.min(Date.now() + 300_000, Date.parse(input.expiresAt)), assert });
++  return { ...input, workspaceRoot: resolved.execution.workspaceRoot, scopeDigest: resolved.execution.scopeDigest, snapshot, targetName: resolved.name, callerAccountId: resolved.pin.accountId, callerBotId: resolved.pin.botId };
++}
++export async function confirmServiceExecutionGrant(uid: string, input: ServiceExecutionSelection & { expectedPreviewSnapshot: string; confirmation: 'owner-confirmed' }, hostGuard: () => void): Promise<ServiceExecutionGrantView> {
++  const assert = captureServiceOwnerGuard(uid, hostGuard);
++  if (input.confirmation !== 'owner-confirmed') throw new Error('service_owner_confirmation_required');
++  const preview = previews.get(input.expectedPreviewSnapshot); previews.delete(input.expectedPreviewSnapshot);
++  const { expectedPreviewSnapshot: _snapshot, confirmation: _confirmation, ...selection } = input;
++  if (!preview || preview.uid !== uid || preview.expires <= Date.now() || preview.input !== serviceDigest(selection)) throw new Error('service_execution_preview_changed');
++  preview.assert(); const resolved = await resolve(uid, selection, assert); preview.assert();
++  if (resolved.execution.scopeDigest !== preview.digest) throw new Error('service_execution_preview_changed');
++  const commit = () => { assert(); preview.assert(); resolved.assertFacts(); };
++  const receipt = await approveServiceGrant(uid, { ...selection, confirmation: 'owner-confirmed' }, commit, resolved.execution); commit();
++  return { pin: resolved.pin, receipt: receipt as ServiceExecutionGrantView['receipt'], execution: resolved.execution };
++}
++export async function captureServiceExecutionGrant(uid: string, ref: ServiceExecutionGrantReference, hostGuard: () => void): Promise<{ grant: ServiceExecutionGrantView; assertCurrent: () => void } | null> {
++  const assert = captureServiceOwnerGuard(uid, hostGuard); const before = coreStamp(uid);
++  const view = await readServiceExecutionGrantRecord(uid, ref, assert); assert();
++  if (!view) return null;
++  const resolved = await resolve(uid, { pinId: ref.pinId, targetBotId: view.execution.targetBotId, capability: view.execution.capability, workspace: view.execution.workspaceRoot, expiresAt: view.receipt.grant.expiresAt }, assert);
++  if (before !== coreStamp(uid) || serviceDigest(view.execution) !== serviceDigest(resolved.execution)) return null;
++  const viewDigest = serviceDigest(view);
++  const assertCurrent = () => { assert(); resolved.assertFacts(); if (serviceDigest(view) !== viewDigest || coreStamp(uid) !== before || Date.parse(view.receipt.grant.expiresAt) <= Date.now()) throw new Error('service_execution_grant_changed'); };
++  assertCurrent(); return { grant: view, assertCurrent };
++}
++export async function readServiceExecutionGrant(uid: string, ref: ServiceExecutionGrantReference, hostGuard: () => void): Promise<ServiceExecutionGrantView | null> {
++  return (await captureServiceExecutionGrant(uid, ref, hostGuard))?.grant ?? null;
++}
+--- a/src/main/features/a2a/service-approval.ts
++++ b/src/main/features/a2a/service-approval.ts
+@@ -19,3 +19,77 @@
+     || !['claimed', 'running'].includes(conversation.a2a_pending_reception.state)) throw new Error('service_reception_confirmation_mismatch');
+   return approveServiceGrant(userId, input);
+ }
++
++import * as crypto from 'node:crypto';
++import { safeId } from '../../storage';
++import { spaceWorkspaceDir } from '../../paths';
++import { isValidP3394AgentId } from '../p3394_bridge/identity';
++import { serviceDigest, serviceKeyFingerprint, type ServiceGrantReceipt } from '../p3394_bridge/service-identity';
++import { captureServiceOwnerGuard, SERVICE_EXECUTION_CAPABILITY } from '../p3394_bridge/service-execution-grants';
++import { importServiceGrantReceipt, listServiceOwnerContacts, listServicePeerPins, serviceContactGeneration } from '../contacts/service-authorizations';
++
++/** Existing data only: no provisioning, Hub round trip, private BOT history,
++ * default workspace or implicit authority is introduced by the owner panel. */
++export async function getServiceOwnerOptions(uid: string, hostGuard: () => void) {
++  const assert = captureServiceOwnerGuard(uid, hostGuard);
++  const { listReceptionAgentsReadOnly, getAgentRuntimeSpecForUser } = await import('../agents');
++  const { isAgentEnabled } = await import('../component_enabled');
++  const contacts = await listServiceOwnerContacts(uid); assert();
++  const agents: Array<{ agentId: string; name: string }> = [];
++  for (const row of await listReceptionAgentsReadOnly(uid)) {
++    const agent = await getAgentRuntimeSpecForUser(uid, row.agent_id); assert();
++    if (agent && agent.agent_id === row.agent_id && agent.enabled !== false && isAgentEnabled(uid, row.agent_id, agent.enabled)
++      && (!agent.runtime || agent.runtime.kind === 'in_process')) agents.push({ agentId: row.agent_id, name: row.name });
++  }
++  const pins = (await listServicePeerPins(uid)).map(pin => ({ id: pin.id, accountId: pin.accountId, botId: pin.botId, applicationId: pin.applicationId, endpoint: pin.endpoint, publicKeyFingerprint: serviceKeyFingerprint(pin.publicKey) })); assert();
++  const { listReceptionSpacesReadOnly } = await import('../spaces');
++  const { validateReceptionWorkspaceGrant } = await import('./reception-service');
++  const workspaces: Array<{ spaceId: string; name: string; workspaceRoot: string }> = [];
++  for (const space of await listReceptionSpacesReadOnly(uid)) {
++    const root = validateReceptionWorkspaceGrant(spaceWorkspaceDir(uid, space.space_id));
++    if (root) workspaces.push({ spaceId: space.space_id, name: space.name, workspaceRoot: root });
++  }
++  assert(); return { agents, contacts, pins, workspaces, capabilities: [SERVICE_EXECUTION_CAPABILITY] };
++}
++export interface ServicePeerPairingSelection { remoteNodeId: string; peerAccountId: string; peerBotId: string; applicationId: string; publicKey: string }
++async function resolvePairing(uid: string, input: ServicePeerPairingSelection, assert: () => void) {
++  assert();
++  if (!safeId(input.peerAccountId) || !isValidP3394AgentId(input.peerBotId) || !isValidP3394AgentId(input.applicationId)) throw new Error('service_invalid_identity');
++  const publicKeyFingerprint = serviceKeyFingerprint(input.publicKey);
++  const { listRemoteNodes } = await import('../p3394_bridge/remote-nodes'); assert();
++  const node = listRemoteNodes().nodes.find(n => n.id === input.remoteNodeId && n.enabled);
++  if (!node) throw new Error('service_remote_node_unavailable');
++  if (node.expected_identity && node.expected_identity !== input.applicationId) throw new Error('service_application_identity_mismatch');
++  const generation = await serviceContactGeneration(uid, input.peerAccountId); assert();
++  return { endpoint: node.endpoint, publicKeyFingerprint, digest: serviceDigest([input, node.endpoint, node.expected_identity, generation]) };
++}
++const pairingPreviews = new Map<string, { uid: string; digest: string; assert: () => void; expires: number }>();
++export async function previewServicePeerPairing(uid: string, input: ServicePeerPairingSelection, hostGuard: () => void) {
++  const assert = captureServiceOwnerGuard(uid, hostGuard); const resolved = await resolvePairing(uid, input, assert);
++  for (const [key, entry] of pairingPreviews) if (entry.expires <= Date.now()) pairingPreviews.delete(key);
++  if (pairingPreviews.size >= 128) throw new Error('service_pairing_preview_busy');
++  const snapshot = crypto.randomBytes(24).toString('hex'); pairingPreviews.set(snapshot, { uid, digest: resolved.digest, assert, expires: Date.now() + 300_000 });
++  return { ...input, endpoint: resolved.endpoint, publicKeyFingerprint: resolved.publicKeyFingerprint, snapshot };
++}
++export async function confirmServicePeerPairing(uid: string, input: ServicePeerPairingSelection & { expectedPreviewSnapshot: string; confirmation: 'owner-confirmed' }, hostGuard: () => void) {
++  const assert = captureServiceOwnerGuard(uid, hostGuard);
++  if (input.confirmation !== 'owner-confirmed') throw new Error('service_owner_confirmation_required');
++  const preview = pairingPreviews.get(input.expectedPreviewSnapshot); pairingPreviews.delete(input.expectedPreviewSnapshot);
++  if (!preview || preview.uid !== uid || preview.expires <= Date.now()) throw new Error('service_pairing_preview_changed');
++  preview.assert(); const { expectedPreviewSnapshot: _snapshot, confirmation: _confirmation, ...selection } = input;
++  const resolved = await resolvePairing(uid, selection, assert); preview.assert();
++  if (resolved.digest !== preview.digest) throw new Error('service_pairing_preview_changed');
++  const { configureP3394RemoteService } = await import('../p3394_bridge/app-wiring');
++  assert(); preview.assert();
++  // No await between the original preview fence and the owning configure
++  // flow capturing its own native guard for the actual storage commit.
++  const result = await configureP3394RemoteService(uid, input.remoteNodeId, { peerAccountId: input.peerAccountId, peerBotId: input.peerBotId, applicationId: input.applicationId, publicKey: input.publicKey, confirmation: 'owner-confirmed' });
++  assert(); preview.assert(); return result;
++}
++export async function importServiceOwnerReceipt(uid: string, input: { pinId: string; receipt: ServiceGrantReceipt }, hostGuard: () => void): Promise<{ grantId: string; scopeDigest: string }> {
++  const assert = captureServiceOwnerGuard(uid, hostGuard);
++  const digest = (input.receipt?.grant as { scopeDigest?: unknown })?.scopeDigest;
++  if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest) || input.receipt.grant.capability !== SERVICE_EXECUTION_CAPABILITY) throw new Error('service_grant_receipt_invalid');
++  await importServiceGrantReceipt(uid, input.pinId, input.receipt, assert); assert();
++  return { grantId: input.receipt.grant.id, scopeDigest: digest };
++}
+--- /dev/null
++++ b/test/main/features/p3394_bridge/service-execution-grants.test.ts
+@@ -0,0 +1,175 @@
++import { beforeEach, afterEach, expect, it, vi } from 'vitest';
++import * as fs from 'node:fs';
++import * as path from 'node:path';
++import * as os from 'node:os';
++import * as crypto from 'node:crypto';
++let root: string; let previous: string | undefined; let nativeGeneration = 1;
++const ownerCalls = vi.hoisted(() => ({ configure: vi.fn() }));
++vi.mock('../../../../src/main/features/p3394_bridge/app-wiring', () => ({ configureP3394RemoteService: ownerCalls.configure }));
++let remoteEndpoint = 'https://peer.example';
++vi.mock('../../../../src/main/features/p3394_bridge/remote-nodes', () => ({ listRemoteNodes: () => ({ ok: true, nodes: [{ id: 'remote_fixture', label: 'Peer', endpoint: remoteEndpoint, expected_identity: 'cogseed', enabled: true, tokenPreview: '***', created_at: 'now' }] }) }));
++vi.mock('../../../../src/main/features/spaces', () => ({ listReceptionSpacesReadOnly: async () => [] }));
++let hub: { accountId: string; sessionId: string; generation: number } | null;
++vi.mock('../../../../src/main/features/hub_account/transport', () => ({ currentHubIdentity: () => hub, isHubIdentityCurrent: (_uid: string, scope: unknown) => hub === scope }));
++vi.mock('../../../../src/main/model/core-agent/session-store', () => ({ captureSessionAccountGuard: () => { const captured = nativeGeneration; return () => { if (captured !== nativeGeneration) throw new Error('native_account_changed'); }; } }));
++vi.mock('../../../../src/main/util/local-secret-store', () => ({ encryptLocalSecret: (_ctx: unknown, value: string) => Buffer.from(value).toString('base64'), decryptLocalSecret: (_ctx: unknown, value: string) => Buffer.from(value, 'base64').toString() }));
++vi.mock('../../../../src/main/features/contacts/store', () => ({ getCachedContact: async (_uid: string, id: string) => id === 'cs_peer' ? { userId: id, name: 'Peer' } : null }));
++vi.mock('../../../../src/main/features/agents', () => ({
++  listReceptionAgentsReadOnly: async () => [{ agent_id: 'receiver', name: 'Receiver' }],
++  getAgentRuntimeSpecForUser: async (uid: string, id: string) => { const { agentDefinitionFile } = await import('../../../../src/main/paths'); try { return JSON.parse(fs.readFileSync(agentDefinitionFile(uid, id), 'utf8')); } catch { return null; } },
++  getAgentForUser: async (uid: string, id: string) => { const { agentDefinitionFile } = await import('../../../../src/main/paths'); try { return JSON.parse(fs.readFileSync(agentDefinitionFile(uid, id), 'utf8')); } catch { return null; } },
++}));
++beforeEach(async () => {
++ previous = process.env.COGSEED_WORKSPACE_ROOT; root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'execution-owner-'))); process.env.COGSEED_WORKSPACE_ROOT = root;
++ remoteEndpoint = 'https://peer.example'; ownerCalls.configure.mockReset(); nativeGeneration = 1; hub = { accountId: 'cs_owner', sessionId: 'hub', generation: 1 }; vi.resetModules();
++ const { agentDefinitionFile, userContactsFile } = await import('../../../../src/main/paths');
++ fs.mkdirSync(path.dirname(userContactsFile('owner')), { recursive: true }); fs.writeFileSync(userContactsFile('owner'), JSON.stringify({ version: 1, contacts: [{ userId: 'cs_peer', name: 'Peer' }] }));
++ const file = agentDefinitionFile('owner', 'receiver');
++ fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ agent_id: 'receiver', name: 'Receiver', runtime: { kind: 'in_process' }, enabled: true, workflow: 'Summarize' }));
++ fs.mkdirSync(path.join(root, 'approved-workspace'));
++});
++afterEach(() => { if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT; else process.env.COGSEED_WORKSPACE_ROOT = previous; fs.rmSync(root, { recursive: true, force: true }); });
++function guard() { const captured = nativeGeneration; return () => { if (captured !== nativeGeneration) throw new Error('native_account_changed'); }; }
++async function fixture() {
++ const api = await import('../../../../src/main/features/p3394_bridge/service-execution-grants').catch(() => null);
++ expect(api, 'execution grant APIs must exist').not.toBeNull();
++ const store = await import('../../../../src/main/features/contacts/service-authorizations');
++ const pair = crypto.generateKeyPairSync('ed25519');
++ const pin = await store.confirmServicePeer('owner', { peerAccountId: 'cs_peer', peerBotId: 'caller', applicationId: 'cogseed', endpoint: 'https://peer.example', publicKey: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString(), confirmation: 'owner-confirmed' });
++ const selection = { pinId: pin.id, targetBotId: 'receiver', capability: 'workspace.summary.read.v1' as const, workspace: path.join(root, 'approved-workspace'), expiresAt: new Date(Date.now() + 120_000).toISOString() };
++ return { api: api!, store, pin, selection, pair };
++}
++it('preview is read-only; explicit confirmation stores exact execution scope and signs only its digest', async () => {
++ const { api, store, selection } = await fixture(); const file = store.serviceAuthorizationFile('owner'); const before = fs.readFileSync(file, 'utf8');
++ const preview = await api.previewServiceExecutionGrant('owner', selection, guard()); expect(fs.readFileSync(file, 'utf8')).toBe(before);
++ const view = await api.confirmServiceExecutionGrant('owner', { ...selection, expectedPreviewSnapshot: preview.snapshot, confirmation: 'owner-confirmed' }, guard());
++ expect(view.execution).toMatchObject({ targetBotId: 'receiver', capability: selection.capability, workspaceRoot: selection.workspace, toolPolicy: { fileRead: 'explicit_roots', fileWrite: 'none', shell: 'none', skillRun: 'none', network: 'none', connectors: 'none' } });
++ expect(view.receipt.grant.scopeDigest).toBe(preview.scopeDigest); expect(JSON.stringify(view.receipt)).not.toContain(selection.workspace);
++ const ref = { pinId: selection.pinId, grantId: view.receipt.grant.id, scopeDigest: view.execution.scopeDigest };
++ expect(await api.readServiceExecutionGrant('owner', ref, guard())).toMatchObject({ receipt: view.receipt });
++ await store.revokeServiceGrant('owner', ref.grantId); expect(await api.readServiceExecutionGrant('owner', ref, guard())).toBeNull();
++});
++it('missing/disabled/non-native exact BOT, non-existing/symlink root and unsupported capability cannot be previewed', async () => {
++ const { api, selection } = await fixture();
++ await expect(api.previewServiceExecutionGrant('owner', { ...selection, targetBotId: 'missing' }, guard())).rejects.toThrow('target_unavailable');
++ for (const patch of [{ enabled: false }, { runtime: { kind: 'cli', cli: 'codex' } }]) {
++  const { agentDefinitionFile } = await import('../../../../src/main/paths'); fs.writeFileSync(agentDefinitionFile('owner', 'receiver'), JSON.stringify({ agent_id: 'receiver', name: 'Receiver', ...patch }));
++  await expect(api.previewServiceExecutionGrant('owner', selection, guard())).rejects.toThrow('target_unavailable');
++ }
++});
++it('root/capability/target/pin changes and a same-uid switch-away/back invalidate the displayed preview', async () => {
++ const { api, store, selection } = await fixture();
++ const preview = await api.previewServiceExecutionGrant('owner', selection, guard());
++ await expect(api.confirmServiceExecutionGrant('owner', { ...selection, workspace: root, expectedPreviewSnapshot: preview.snapshot, confirmation: 'owner-confirmed' }, guard())).rejects.toThrow('preview_changed');
++ const fresh = await api.previewServiceExecutionGrant('owner', selection, guard()); nativeGeneration += 2;
++ await expect(api.confirmServiceExecutionGrant('owner', { ...selection, expectedPreviewSnapshot: fresh.snapshot, confirmation: 'owner-confirmed' }, guard())).rejects.toThrow();
++ expect(JSON.parse(fs.readFileSync(store.serviceAuthorizationFile('owner'), 'utf8')).inbound).toEqual([]);
++});
++it('execution read refuses legacy scope-less grants and capture fences revoke/root replacement after an await', async () => {
++ const { api, store, selection } = await fixture();
++ const old = await store.approveServiceGrant('owner', { ...selection, confirmation: 'owner-confirmed' });
++ expect(await api.readServiceExecutionGrant('owner', { pinId: selection.pinId, grantId: old.grant.id, scopeDigest: '0'.repeat(64) }, guard())).toBeNull();
++ const preview = await api.previewServiceExecutionGrant('owner', selection, guard());
++ const view = await api.confirmServiceExecutionGrant('owner', { ...selection, expectedPreviewSnapshot: preview.snapshot, confirmation: 'owner-confirmed' }, guard());
++ const ref = { pinId: selection.pinId, grantId: view.receipt.grant.id, scopeDigest: view.execution.scopeDigest };
++ const lease = await api.captureServiceExecutionGrant('owner', ref, guard()); expect(lease).not.toBeNull();
++ await store.revokeServiceGrant('owner', ref.grantId); expect(() => lease!.assertCurrent()).toThrow();
++});
++it('confirmation waiting for the real store lock keeps the original host guard and cannot write after account generation changes', async () => {
++ const { api, store, selection } = await fixture(); const preview = await api.previewServiceExecutionGrant('owner', selection, guard());
++ const file = store.serviceAuthorizationFile('owner'); const before = fs.readFileSync(file, 'utf8');
++ const { fileEditLock } = await import('../../../../src/main/util/locks'); const lock = fileEditLock(file); const release = await lock.acquire();
++ const pending = api.confirmServiceExecutionGrant('owner', { ...selection, expectedPreviewSnapshot: preview.snapshot, confirmation: 'owner-confirmed' }, guard()).then(() => null, e => e);
++ await new Promise(resolve => setImmediate(resolve)); nativeGeneration += 2; release();
++ expect(await pending).toBeInstanceOf(Error); expect(fs.readFileSync(file, 'utf8')).toBe(before);
++});
++
++it('explicit existing canonical workspace and the single fixed capability are mandatory; no owner scope is auto-provisioned', async () => {
++ const { api, selection } = await fixture();
++ await expect(api.previewServiceExecutionGrant('owner', { ...selection, workspace: path.join(root, 'missing') }, guard())).rejects.toThrow('workspace_invalid');
++ const link = path.join(root, 'workspace-link'); fs.symlinkSync(selection.workspace, link, 'dir');
++ await expect(api.previewServiceExecutionGrant('owner', { ...selection, workspace: link }, guard())).rejects.toThrow('workspace_invalid');
++ await expect(api.previewServiceExecutionGrant('owner', { ...selection, capability: '*' } as never, guard())).rejects.toThrow('capability_unsupported');
++ hub = null; await expect(api.previewServiceExecutionGrant('owner', selection, guard())).rejects.toThrow('account_required');
++ expect(fs.existsSync(path.join(root, 'missing'))).toBe(false);
++});
++
++it('exact outbound receipt reads keep two scopes distinct and never use any-grant permission', async () => {
++ const { store, pin, pair, selection } = await fixture();
++ expect(store.readOutboundServiceExecutionGrant).toBeTypeOf('function');
++ const caller = await store.provisionServiceBot('owner', 'receiver');
++ const cryptoApi = await import('../../../../src/main/features/p3394_bridge/service-identity');
++ const receipts = ['a', 'b'].map(letter => {
++  const grant = { id: 'grant-' + letter, scopeDigest: letter.repeat(64), issuerAccountId: pin.accountId, targetBotId: pin.botId, callerAccountId: 'cs_owner', callerBotId: 'receiver', callerKeyFingerprint: cryptoApi.serviceKeyFingerprint(caller.publicKey), capability: selection.capability, expiresAt: selection.expiresAt };
++  return { grant, signature: cryptoApi.signServiceValue('p3394-service-grant-v1', grant, pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()) };
++ });
++ for (const receipt of receipts) await store.importServiceGrantReceipt('owner', pin.id, receipt);
++ const refs = receipts.map(r => ({ pinId: pin.id, grantId: r.grant.id, scopeDigest: r.grant.scopeDigest }));
++ expect(await store.listOutboundServiceExecutionGrantReferences('owner', 'receiver', selection.capability, guard())).toEqual(refs);
++ expect(await store.readOutboundServiceExecutionGrant('owner', refs[1], 'receiver', selection.capability, guard())).toEqual(receipts[1]);
++ expect(await store.readOutboundServiceExecutionGrant('owner', { ...refs[1], scopeDigest: refs[0].scopeDigest }, 'receiver', selection.capability, guard())).toBeNull();
++ expect(await store.readOutboundServiceExecutionGrant('owner', refs[1], 'wrong', selection.capability, guard())).toBeNull();
++});
++it('owner options and pairing use main-owned previews without implicit grants or IPC business logic', async () => {
++ const { store, pin, pair } = await fixture(); const owner = await import('../../../../src/main/features/a2a/service-approval');
++ expect(owner.getServiceOwnerOptions).toBeTypeOf('function'); expect(owner.previewServicePeerPairing).toBeTypeOf('function');
++ const file = store.serviceAuthorizationFile('owner'); const before = fs.readFileSync(file, 'utf8');
++ const options = await owner.getServiceOwnerOptions('owner', guard()); expect(options.agents).toEqual([{ agentId: 'receiver', name: 'Receiver' }]); expect(options.contacts).toEqual([{ accountId: 'cs_peer', name: 'Peer' }]);
++ const input = { remoteNodeId: 'remote_fixture', peerAccountId: pin.accountId, peerBotId: pin.botId, applicationId: pin.applicationId, publicKey: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString() };
++ const preview = await owner.previewServicePeerPairing('owner', input, guard()); expect(ownerCalls.configure).not.toHaveBeenCalled(); expect(fs.readFileSync(file, 'utf8')).toBe(before);
++ remoteEndpoint = 'https://changed.example';
++ await expect(owner.confirmServicePeerPairing('owner', { ...input, expectedPreviewSnapshot: preview.snapshot, confirmation: 'owner-confirmed' }, guard())).rejects.toThrow('pairing_preview_changed');
++ expect(ownerCalls.configure).not.toHaveBeenCalled(); remoteEndpoint = 'https://peer.example';
++ const fresh = await owner.previewServicePeerPairing('owner', input, guard()); ownerCalls.configure.mockResolvedValue({ pin, nodeId: input.remoteNodeId, publicAgentId: 'public' });
++ await owner.confirmServicePeerPairing('owner', { ...input, expectedPreviewSnapshot: fresh.snapshot, confirmation: 'owner-confirmed' }, guard()); expect(ownerCalls.configure).toHaveBeenCalledTimes(1);
++ expect(JSON.parse(fs.readFileSync(file, 'utf8')).inbound).toEqual([]);
++});
++it('a pin committed by an already-held writer while confirmation waits cannot receive the old preview scope', async () => {
++ const { api, store, selection } = await fixture(); const preview = await api.previewServiceExecutionGrant('owner', selection, guard());
++ const file = store.serviceAuthorizationFile('owner'); const { fileEditLock } = await import('../../../../src/main/util/locks'); const lock = fileEditLock(file); const release = await lock.acquire();
++ let queued!: () => void; const reached = new Promise<void>(resolve => { queued = resolve; }); const run = lock.runExclusive.bind(lock);
++ const spy = vi.spyOn(lock, 'runExclusive').mockImplementation((...args) => { queued(); return run(...args); });
++ const pending = api.confirmServiceExecutionGrant('owner', { ...selection, expectedPreviewSnapshot: preview.snapshot, confirmation: 'owner-confirmed' }, guard()).then(() => null, error => error);
++ await reached;
++ const updated = JSON.parse(fs.readFileSync(file, 'utf8')); updated.pins[0].publicKey = crypto.generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString(); fs.writeFileSync(file, JSON.stringify(updated));
++ const before = fs.readFileSync(file, 'utf8'); release(); expect(await pending).toBeInstanceOf(Error); spy.mockRestore(); expect(fs.readFileSync(file, 'utf8')).toBe(before);
++});
++it('a host execution lease cannot silently authorize a caller-mutated scope DTO', async () => {
++ const { api, selection } = await fixture(); const preview = await api.previewServiceExecutionGrant('owner', selection, guard());
++ const view = await api.confirmServiceExecutionGrant('owner', { ...selection, expectedPreviewSnapshot: preview.snapshot, confirmation: 'owner-confirmed' }, guard());
++ const lease = (await api.captureServiceExecutionGrant('owner', { pinId: selection.pinId, grantId: view.receipt.grant.id, scopeDigest: view.execution.scopeDigest }, guard()))!;
++ let changed = false; try { lease.grant.execution.workspaceRoot = root; changed = true; } catch { /* immutable host proof is also acceptable */ }
++ if (changed) expect(() => lease.assertCurrent()).toThrow(); else expect(lease.grant.execution.workspaceRoot).toBe(selection.workspace);
++});
++it('root inode replacement, disabled target and corrupted persisted binding cannot remain executable', async () => {
++ const { api, store, selection } = await fixture(); const preview = await api.previewServiceExecutionGrant('owner', selection, guard());
++ const view = await api.confirmServiceExecutionGrant('owner', { ...selection, expectedPreviewSnapshot: preview.snapshot, confirmation: 'owner-confirmed' }, guard());
++ const ref = { pinId: selection.pinId, grantId: view.receipt.grant.id, scopeDigest: view.execution.scopeDigest };
++ const lease = (await api.captureServiceExecutionGrant('owner', ref, guard()))!;
++ fs.renameSync(selection.workspace, selection.workspace + '-old'); fs.mkdirSync(selection.workspace);
++ expect(() => lease.assertCurrent()).toThrow(); expect(await api.readServiceExecutionGrant('owner', ref, guard())).toBeNull();
++ fs.rmdirSync(selection.workspace); fs.renameSync(selection.workspace + '-old', selection.workspace);
++ const { agentDefinitionFile } = await import('../../../../src/main/paths'); const botFile = agentDefinitionFile('owner', selection.targetBotId); const original = fs.readFileSync(botFile, 'utf8'); fs.writeFileSync(botFile, JSON.stringify({ ...JSON.parse(original), enabled: false }));
++ await expect(api.readServiceExecutionGrant('owner', ref, guard())).rejects.toThrow('target_unavailable'); fs.writeFileSync(botFile, original);
++ const file = store.serviceAuthorizationFile('owner'); const data = JSON.parse(fs.readFileSync(file, 'utf8')); data.inbound[0].execution.toolPolicy.shell = 'allow_with_confirmation'; const bytes = JSON.stringify(data); fs.writeFileSync(file, bytes);
++ await expect(api.readServiceExecutionGrant('owner', ref, guard())).rejects.toThrow('service_state_invalid'); expect(fs.readFileSync(file, 'utf8')).toBe(bytes);
++});
++it('runtime scopes of two owner-approved workspaces are selected only by exact grant id and digest', async () => {
++ const { api, selection } = await fixture(); const a = await api.previewServiceExecutionGrant('owner', selection, guard());
++ const first = await api.confirmServiceExecutionGrant('owner', { ...selection, expectedPreviewSnapshot: a.snapshot, confirmation: 'owner-confirmed' }, guard());
++ const otherRoot = path.join(root, 'second-workspace'); fs.mkdirSync(otherRoot); const secondSelection = { ...selection, workspace: otherRoot };
++ const b = await api.previewServiceExecutionGrant('owner', secondSelection, guard()); const second = await api.confirmServiceExecutionGrant('owner', { ...secondSelection, expectedPreviewSnapshot: b.snapshot, confirmation: 'owner-confirmed' }, guard());
++ expect(first.receipt.grant.id).not.toBe(second.receipt.grant.id); expect(first.execution.scopeDigest).not.toBe(second.execution.scopeDigest);
++ expect(await api.readServiceExecutionGrant('owner', { pinId: selection.pinId, grantId: first.receipt.grant.id, scopeDigest: second.execution.scopeDigest }, guard())).toBeNull();
++ expect((await api.readServiceExecutionGrant('owner', { pinId: selection.pinId, grantId: second.receipt.grant.id, scopeDigest: second.execution.scopeDigest }, guard()))?.execution.workspaceRoot).toBe(otherRoot);
++});
++it('explicit owner receipt import returns only exact opaque selection and uses its original host generation guard', async () => {
++ const { store, pair, pin, selection } = await fixture(); const owner = await import('../../../../src/main/features/a2a/service-approval');
++ const caller = await store.provisionServiceBot('owner', 'receiver'); const cryptoApi = await import('../../../../src/main/features/p3394_bridge/service-identity');
++ const grant = { id: 'owner-import', scopeDigest: 'a'.repeat(64), issuerAccountId: pin.accountId, targetBotId: pin.botId, callerAccountId: 'cs_owner', callerBotId: 'receiver', callerKeyFingerprint: cryptoApi.serviceKeyFingerprint(caller.publicKey), capability: selection.capability, expiresAt: selection.expiresAt };
++ const receipt = { grant, signature: cryptoApi.signServiceValue('p3394-service-grant-v1', grant, pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()) };
++ expect(await owner.importServiceOwnerReceipt('owner', { pinId: pin.id, receipt }, guard())).toEqual({ grantId: grant.id, scopeDigest: grant.scopeDigest });
++ const stale = guard(); nativeGeneration += 2; const file = store.serviceAuthorizationFile('owner'); const before = fs.readFileSync(file, 'utf8');
++ await expect(owner.importServiceOwnerReceipt('owner', { pinId: pin.id, receipt }, stale)).rejects.toThrow('native_account_changed'); expect(fs.readFileSync(file, 'utf8')).toBe(before);
++});
++

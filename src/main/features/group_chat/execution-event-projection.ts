@@ -1,3 +1,4 @@
+import type { RunKstarProvenanceResolutionV1 } from './run_store';
 /** UI-side process-event projection extracted from bus (WP9). */
 export interface ProjectedProcessEventInput {
   cid: string;
@@ -29,6 +30,7 @@ export function projectProcessEventEnvelope(input: ProjectedProcessEventInput): 
 
 /** Audit-side terminal snapshot (WP9): immutable, no UI projection semantics. */
 export interface TaskTerminalAuditInput {
+  kstarProvenanceResolution?: RunKstarProvenanceResolutionV1;
   runId: string;
   startedAtMs: number;
   finishedAtMs: number;
@@ -51,7 +53,10 @@ export function buildTaskTerminalAuditSnapshot<T extends TaskTerminalAuditInput>
   const frozenReuseTurnIds = input.reuseTurnIds === undefined
     ? undefined
     : Object.freeze([...input.reuseTurnIds]);
-  return Object.freeze({ ...input, reuseTurnIds: frozenReuseTurnIds }) as Readonly<T>;
+  const provenance = input.kstarProvenanceResolution
+    ? Object.freeze({ ...input.kstarProvenanceResolution }) : undefined;
+  return Object.freeze({ ...input, reuseTurnIds: frozenReuseTurnIds,
+    ...(provenance ? { kstarProvenanceResolution: provenance } : {}) }) as Readonly<T>;
 }
 
 /** Audit event fields only; persistence and listeners stay in bus. */
@@ -59,7 +64,10 @@ export function buildTaskTerminalAuditEvent(
   snapshot: TaskTerminalAuditInput & { reuseTurnIds?: readonly string[] },
   identity: { userId: string; conversationId: string },
 ): Record<string, unknown> {
+  const provenance = snapshot.kstarProvenanceResolution
+    ? Object.freeze({ ...snapshot.kstarProvenanceResolution }) : undefined;
   return Object.freeze({
+    ...(provenance ? { kstar_provenance_resolution: provenance } : {}),
     run_id: snapshot.runId,
     user_id: identity.userId,
     conversation_id: identity.conversationId,

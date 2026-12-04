@@ -59,6 +59,29 @@ const PARAMS: CompletionParams = {
   messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
 };
 
+it.each(['stream', 'complete'] as const)('retained model source fence runs after the final async admission before %s transport', async mode => {
+  let current = true, transports = 0, checks = 0;
+  const peer: LLMProvider = {
+    id: 'synthetic-peer', name: 'Synthetic peer', validateAuth: async () => true,
+    async complete() { transports++; return { text: 'current source' } as any; },
+    async *stream() { transports++; yield { type: 'text', text: 'current source' } as any; },
+  };
+  const guard = () => { checks++; if (!current) throw new Error('original source changed'); };
+  const make = (invalidate: boolean) => createRotatingProvider({ providerId: 'test',
+    candidates: [{ profileId: 'synthetic-source', providerId: 'test', modelId: 'test-model', build: async () => peer }],
+    beforeDispatch: async () => { if (invalidate) current = false; },
+    beforeModelDispatch: guard,
+  });
+  const valid = make(false);
+  if (mode === 'stream') expect(await collect(valid.stream(PARAMS))).toHaveLength(1);
+  else expect(await valid.complete(PARAMS)).toMatchObject({ text: 'current source' });
+  expect(transports).toBe(1);
+  const before = checks, invalid = make(true);
+  await expect(mode === 'stream' ? collect(invalid.stream(PARAMS)) : invalid.complete(PARAMS)).rejects.toThrow('original source changed');
+  expect(checks).toBeGreaterThan(before);
+  expect(transports, 'Changed private context must never reach provider stream or complete').toBe(1);
+});
+
 describe('rotating-provider › 首事件预算（有后备时收紧）', () => {
   it('多候选把过长预算收到 20s，单候选保持原值', () => {
     expect(resolveFirstEventTimeoutMs(180_000, 2)).toBe(FALLBACK_FIRST_EVENT_TIMEOUT_MS);

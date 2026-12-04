@@ -1,0 +1,22 @@
+[
+  {
+    "path": "src/main/features/cogseed_backend/p3394-host-adapter.ts",
+    "bytes": 13282,
+    "sha256": "4c57a35b19a112df641f56b8f33c01b0900d5785e49323ba4fc6bd2f258c2564"
+  },
+  {
+    "path": "src/main/features/cogseed_backend/host-tool-router.ts",
+    "bytes": 26817,
+    "sha256": "b761c6a864fe55588bf370196d5844d81ca78dccc442a1b3127531c59a79d315"
+  },
+  {
+    "path": "src/main/features/cogseed_backend/p3394-host-trusted-binding.ts",
+    "bytes": 6095,
+    "sha256": "def7d25c27f3e17f0e28e51d00aa9926d9bfbed9b51a5cec6590b9398212a95c"
+  },
+  {
+    "path": "test/main/features/cogseed_backend/p3394-host-runtime-binding.test.ts",
+    "bytes": 17353,
+    "sha256": "05df49c49aca4a5aaba9a244194ab16fc24b2c0f3143967472652c5986b88da1"
+  }
+]

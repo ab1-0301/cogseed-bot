@@ -2,7 +2,8 @@
 //
 // Classic script. The panel embeds the original panels into their tabs:
 //   - Agent tab      ← #panel-agents（AI 团队）
-//   - MCP与工具 tab  ← connectors 网格 + 插件中心
+//   - MCP与工具 tab  ← connectors 网格
+//   - Plugins tab    ← 原插件中心（独立同级 pane）
 //   - Skills tab     ← #panel-skills（技能库）
 //   - 数据源 tab     ← #panel-contexts（资料库）
 //   - 触点 tab       ← messaging/touchpoint（自设置迁入）
@@ -14,7 +15,7 @@ function _connectionsEl(id) {
 }
 
 // 一级页面 header：统一由 uiPageHeader() 渲染（页面骨架规格 PH-01..PH-06）。
-// 能力页是五个 tab 的容器，页级没有单一主操作（操作落在各 tab 内），故只渲染
+// 能力页是六个 tab 的容器，页级没有单一主操作（操作落在各 tab 内），故只渲染
 // 当前 tab 的语义 h1 标题，不设操作（PH-05：无操作页面保持同一标题骨架）。
 function _renderConnectionsPageHeader() {
   const root = _connectionsEl('connections-page-header');
@@ -78,41 +79,27 @@ function _bindConnectionsTablist(host, selector, activate) {
   });
 }
 
-function _renderConnectionsToolsSwitcher() {
-  const host = _connectionsEl('connections-tools-switcher');
-  if (!host || typeof uiSegmentedControl !== 'function') return;
-  const items = [
-    { key: 'mcp', label: _connectionsText('connections.tools.mcp', 'MCP 连接器') },
-    { key: 'plugins', label: _connectionsText('connections.tab.plugins', '插件') },
-  ];
-  host.innerHTML = uiSegmentedControl({
-    ariaLabel: _connectionsText('connections.tab.mcp', 'MCP与工具'),
-    role: 'tablist',
-    value: _connectionsToolsLastView,
-    className: 'connections-tools-segments',
-    items: items.map((item) => ({
-      label: item.label,
-      value: item.key,
-      attrs: { 'data-connections-tools-tab': item.key },
-    })),
+function _ensureConnectionsPluginNavigation() {
+  const pluginNav = _connectionsEl('connections-plugin-nav');
+  if (pluginNav) pluginNav.outerHTML = uiButton({
+    label: _connectionsText('connections.tab.plugins', '插件'), role: 'ghost', size: 'sm',
+    className: 'connections-tab sidebar-nav-item', attrs: {
+      role: 'tab', 'aria-selected': 'false', 'data-connections-tab': 'plugins', 'data-i18n': 'connections.tab.plugins',
+    },
   });
-  const buttons = Array.from(host.querySelectorAll('[data-connections-tools-tab]'));
-  buttons.forEach((button) => {
-    button.addEventListener('click', () => activateConnectionsToolsView(button.dataset.connectionsToolsTab));
-  });
-  _syncConnectionsTabState(buttons, buttons.find((button) => button.dataset.connectionsToolsTab === _connectionsToolsLastView));
-  _bindConnectionsTablist(host, '[data-connections-tools-tab]', (button) => activateConnectionsToolsView(button.dataset.connectionsToolsTab));
 }
 
 function initConnections() {
+  _ensureConnectionsPluginNavigation();
   const tabs = document.querySelectorAll('.connections-tab');
   if (!tabs.length) return;
 
   if (!_connectionsBound) {
     _connectionsBound = true;
     window.addEventListener('i18n-change', () => {
+      const pluginLabel = document.querySelector('[data-connections-tab="plugins"] .ui-button__label');
+      if (pluginLabel) pluginLabel.textContent = _connectionsText('connections.tab.plugins', '插件');
       _renderConnectionsPageHeader();
-      _renderConnectionsToolsSwitcher();
     });
     tabs.forEach((btn) => {
       btn.addEventListener('click', () => activateConnectionsTab(btn.dataset.connectionsTab));
@@ -132,7 +119,6 @@ function initConnections() {
   const requestedTab = window.__connectionsPendingTab || '';
   window.__connectionsPendingTab = '';
   const lastTab = requestedTab || _connectionsLastTab || document.querySelector('.connections-tab.is-active')?.dataset.connectionsTab || tabs[0].dataset.connectionsTab;
-  _renderConnectionsToolsSwitcher();
   activateConnectionsTab(lastTab);
 }
 
@@ -140,7 +126,6 @@ let _connectionsBound = false;
 let _connectionsLastTab = '';
 let _connectionsMcpPrimed = false;
 let _connectionsSkillsPrimed = false;
-let _connectionsToolsLastView = 'mcp';
 
 function _connectionsOpenTarget(target) {
   if (target === 'touchpoints') {
@@ -196,28 +181,25 @@ function _primeConnectionsPlugins() {
     });
 }
 
+// Compatibility for existing tool links: both destinations are now peer tabs.
 function activateConnectionsToolsView(name) {
-  const target = name === 'plugins' ? 'plugins' : 'mcp';
-  _connectionsToolsLastView = target;
-  document.querySelectorAll('[data-connections-tools-view]').forEach((view) => {
-    view.hidden = view.dataset.connectionsToolsView !== target;
-  });
-  const buttons = Array.from(document.querySelectorAll('[data-connections-tools-tab]'));
-  _syncConnectionsTabState(buttons, buttons.find((button) => button.dataset.connectionsToolsTab === target));
-  if (target === 'plugins') _primeConnectionsPlugins();
-  else _primeConnectionsMcp();
+  activateConnectionsTab(name === 'plugins' ? 'plugins' : 'mcp');
+}
+
+function openPluginsCenter() {
+  window.__connectionsPendingTab = 'plugins';
+  if (typeof setView === 'function') setView('connections');
+  // setView may initialize synchronously or after loading the host bundle.
+  if (window.__connectionsPendingTab === 'plugins') activateConnectionsTab('plugins');
 }
 
 function activateConnectionsTab(name) {
+  _ensureConnectionsPluginNavigation();
   const tabs = Array.from(document.querySelectorAll('.connections-tab'));
   if (!tabs.length) return;
   if (name === 'models') {
     _connectionsOpenTarget('models');
     return;
-  }
-  if (name === 'plugins') {
-    _connectionsToolsLastView = 'plugins';
-    name = 'mcp';
   }
   const existing = tabs.find((btn) => btn.dataset.connectionsTab === name);
   const target = existing ? name : tabs[0].dataset.connectionsTab;
@@ -230,10 +212,8 @@ function activateConnectionsTab(name) {
   });
   _renderConnectionsPageHeader();
 
-  // The MCP pane hosts both connectors and plugins behind a secondary switch.
-  if (target === 'mcp') {
-    activateConnectionsToolsView(_connectionsToolsLastView);
-  }
+  if (target === 'mcp') _primeConnectionsMcp();
+  if (target === 'plugins') _primeConnectionsPlugins();
 
   // 技能 tab 承载技能市场与外部 Skill 库（可用资源，不是个人认知资产）。
   // 技能库的渲染函数在 skills.js，属于 `skills` 懒加载包。
@@ -320,3 +300,4 @@ function activateConnectionsTab(name) {
 window.initConnections = initConnections;
 window.activateConnectionsTab = activateConnectionsTab;
 window.activateConnectionsToolsView = activateConnectionsToolsView;
+window.openPluginsCenter = openPluginsCenter;

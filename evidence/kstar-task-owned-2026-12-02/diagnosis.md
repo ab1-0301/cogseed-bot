@@ -1,0 +1,7 @@
+Task closure has no default model dispatcher. Generic Recall enabled gates review. Requirement AAR copies reason as lesson/candidateSeed. Model routing has a configured system-first route; model budget accounts usage and persistent failure circuit only (no workload quota). Formation provenance currently couples draft admission to generic/background toggles. No tests run yet: exclusive test slot held by another worker.
+
+Additional closure ordering gap: group/native requirement membership is appended AFTER finishClosure currently. Strict task-owned source validation therefore needs exact-identity membership attached after episode persistence and BEFORE review dispatch; no current/latest requirement fallback.
+
+Interop: scoring owner added actorScope with same taskId; only frozen exact-run member IDs and persisted same-run names can enter task_snapshot mapping. unknownActors, unobservedPlanSteps, and upcoming unknownTools lower coverage confidence; unknown action coverage is never itself a negative final-result verdict.
+
+No shared kstar/types.ts or requirement-types.ts edits planned. Proposed limited expansion: recall/kstar-formation-provenance.ts (taskOwnedDraft source branch validates exact persisted episode/source/deny/account and cannot combine automatic publication), kstar/evolution-ontology.ts (pass draft policy while approvalMode manual). Skill methods use existing submitCognitionCandidate + skill target, preserving existing candidate confirmation/activation paths. No nightly enable/config/quota changes.

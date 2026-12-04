@@ -1,0 +1,162 @@
+--- a/src/main/features/contacts/service-authorizations.ts
++++ b/src/main/features/contacts/service-authorizations.ts
+@@ -244,6 +244,7 @@
+       || serviceExecutionScopeDigest(owner.accountId, grant.expiresAt, execution) !== execution.scopeDigest)) throw new Error('service_execution_grant_invalid');
+     const privateKey = decryptLocalSecret(secretContext(userId, key.accountId, key.botId), key.privateKeyEnc);
+     const receipt = { grant, signature: signServiceValue('p3394-service-grant-v1', grant, privateKey) };
++    if (!validServiceReceipt(receipt)) throw new Error('service_invalid_grant');
+     data.inbound.push({ pinId: pin.id, receipt, revoked: false, ...(execution ? { execution: JSON.parse(JSON.stringify(execution)) as ServiceExecutionBinding } : {}) });
+     return receipt;
+   }, hostAssertCurrent);
+--- a/src/main/features/p3394_bridge/service-execution-grants.ts
++++ b/src/main/features/p3394_bridge/service-execution-grants.ts
+@@ -48,7 +48,7 @@
+ async function resolve(uid: string, input: ServiceExecutionSelection, assert: () => void) {
+   assert();
+   if (input.capability !== SERVICE_EXECUTION_CAPABILITY) throw new Error('service_execution_capability_unsupported');
+-  if (!Number.isFinite(Date.parse(input.expiresAt)) || Date.parse(input.expiresAt) <= Date.now()) throw new Error('service_execution_grant_invalid');
++  if (typeof input.expiresAt !== 'string' || !input.expiresAt || input.expiresAt.length > 256 || input.expiresAt !== input.expiresAt.trim() || !Number.isFinite(Date.parse(input.expiresAt)) || Date.parse(input.expiresAt) <= Date.now()) throw new Error('service_execution_grant_invalid');
+   const pin = await getServicePeerPin(uid, input.pinId); assert();
+   if (!pin) throw new Error('service_pin_unavailable');
+   const native = await target(uid, input.targetBotId, assert); const root = await workspace(input.workspace); assert();
+--- a/src/main/features/a2a/service-approval.ts
++++ b/src/main/features/a2a/service-approval.ts
+@@ -21,8 +21,9 @@
+ }
+ 
+ import * as crypto from 'node:crypto';
++import * as fs from 'node:fs';
+ import { safeId } from '../../storage';
+-import { spaceWorkspaceDir } from '../../paths';
++import { spaceWorkspaceDir, userContactDeletionFencesFile, userContactsFile } from '../../paths';
+ import { isValidP3394AgentId } from '../p3394_bridge/identity';
+ import { serviceDigest, serviceKeyFingerprint, type ServiceGrantReceipt } from '../p3394_bridge/service-identity';
+ import { captureServiceOwnerGuard, SERVICE_EXECUTION_CAPABILITY } from '../p3394_bridge/service-execution-grants';
+@@ -60,15 +61,22 @@
+   const node = listRemoteNodes().nodes.find(n => n.id === input.remoteNodeId && n.enabled);
+   if (!node) throw new Error('service_remote_node_unavailable');
+   if (node.expected_identity && node.expected_identity !== input.applicationId) throw new Error('service_application_identity_mismatch');
++  const readFacts = () => {
++    const raw = (file: string) => { try { return fs.readFileSync(file, 'utf8'); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; } };
++    return serviceDigest([listRemoteNodes().nodes.find(n => n.id === input.remoteNodeId), raw(userContactDeletionFencesFile(uid)), raw(userContactsFile(uid))]);
++  };
++  const facts = readFacts();
+   const generation = await serviceContactGeneration(uid, input.peerAccountId); assert();
+-  return { endpoint: node.endpoint, publicKeyFingerprint, digest: serviceDigest([input, node.endpoint, node.expected_identity, generation]) };
++  const assertFacts = () => { assert(); if (readFacts() !== facts) throw new Error('service_pairing_preview_changed'); };
++  assertFacts();
++  return { endpoint: node.endpoint, publicKeyFingerprint, assertFacts, digest: serviceDigest([input, node.endpoint, node.expected_identity, generation, facts]) };
+ }
+ const pairingPreviews = new Map<string, { uid: string; digest: string; assert: () => void; expires: number }>();
+ export async function previewServicePeerPairing(uid: string, input: ServicePeerPairingSelection, hostGuard: () => void) {
+   const assert = captureServiceOwnerGuard(uid, hostGuard); const resolved = await resolvePairing(uid, input, assert);
+   for (const [key, entry] of pairingPreviews) if (entry.expires <= Date.now()) pairingPreviews.delete(key);
+   if (pairingPreviews.size >= 128) throw new Error('service_pairing_preview_busy');
+-  const snapshot = crypto.randomBytes(24).toString('hex'); pairingPreviews.set(snapshot, { uid, digest: resolved.digest, assert, expires: Date.now() + 300_000 });
++  const snapshot = crypto.randomBytes(24).toString('hex'); pairingPreviews.set(snapshot, { uid, digest: resolved.digest, assert: resolved.assertFacts, expires: Date.now() + 300_000 });
+   return { ...input, endpoint: resolved.endpoint, publicKeyFingerprint: resolved.publicKeyFingerprint, snapshot };
+ }
+ export async function confirmServicePeerPairing(uid: string, input: ServicePeerPairingSelection & { expectedPreviewSnapshot: string; confirmation: 'owner-confirmed' }, hostGuard: () => void) {
+@@ -79,12 +87,23 @@
+   preview.assert(); const { expectedPreviewSnapshot: _snapshot, confirmation: _confirmation, ...selection } = input;
+   const resolved = await resolvePairing(uid, selection, assert); preview.assert();
+   if (resolved.digest !== preview.digest) throw new Error('service_pairing_preview_changed');
+-  const { configureP3394RemoteService } = await import('../p3394_bridge/app-wiring');
+-  assert(); preview.assert();
+-  // No await between the original preview fence and the owning configure
+-  // flow capturing its own native guard for the actual storage commit.
+-  const result = await configureP3394RemoteService(uid, input.remoteNodeId, { peerAccountId: input.peerAccountId, peerBotId: input.peerBotId, applicationId: input.applicationId, publicKey: input.publicKey, confirmation: 'owner-confirmed' });
+-  assert(); preview.assert(); return result;
++  const { getP3394BridgeHandle } = await import('../p3394_bridge/app-wiring');
++  const { bindRemoteNodeServiceIdentity, registerServiceRemoteNode } = await import('../p3394_bridge/remote-nodes');
++  const handle = getP3394BridgeHandle();
++  if (!handle || handle.ownerUserId !== uid || !handle.assertCurrentAccount) throw new Error('service_bridge_owner_required');
++  const commit = () => {
++    assert(); preview.assert(); resolved.assertFacts();
++    const current = getP3394BridgeHandle();
++    if (current !== handle) throw new Error('service_bridge_owner_changed');
++    handle.assertCurrentAccount!();
++  };
++  commit();
++  const paired = await bindRemoteNodeServiceIdentity(uid, input.remoteNodeId, { peerAccountId: input.peerAccountId, peerBotId: input.peerBotId, applicationId: input.applicationId, publicKey: input.publicKey, confirmation: 'owner-confirmed' }, commit);
++  commit();
++  const registered = await registerServiceRemoteNode(uid, input.remoteNodeId, paired.pin.id, handle.registry, commit);
++  commit();
++  if (!registered.ok) throw new Error('service_registry_registration_failed');
++  return paired;
+ }
+ export async function importServiceOwnerReceipt(uid: string, input: { pinId: string; receipt: ServiceGrantReceipt }, hostGuard: () => void): Promise<{ grantId: string; scopeDigest: string }> {
+   const assert = captureServiceOwnerGuard(uid, hostGuard);
+--- a/test/main/features/p3394_bridge/service-execution-grants.test.ts
++++ b/test/main/features/p3394_bridge/service-execution-grants.test.ts
+@@ -3,11 +3,18 @@
+ import * as path from 'node:path';
+ import * as os from 'node:os';
+ import * as crypto from 'node:crypto';
+-let root: string; let previous: string | undefined; let nativeGeneration = 1;
+-const ownerCalls = vi.hoisted(() => ({ configure: vi.fn() }));
+-vi.mock('../../../../src/main/features/p3394_bridge/app-wiring', () => ({ configureP3394RemoteService: ownerCalls.configure }));
++let root: string; let previous: string | undefined; let previousVariant: string | undefined; let nativeGeneration = 1;
++const ownerCalls = vi.hoisted(() => ({ configure: vi.fn(), beforeBind: null as null | (() => void), realPairing: false }));
++const bridgeHandle = { ownerUserId: 'owner', assertCurrentAccount: () => {}, registry: {} };
++vi.mock('../../../../src/main/features/p3394_bridge/app-wiring', () => ({ configureP3394RemoteService: async (...args: unknown[]) => { ownerCalls.beforeBind?.(); return ownerCalls.configure(...args); }, getP3394BridgeHandle: () => bridgeHandle }));
+ let remoteEndpoint = 'https://peer.example';
+-vi.mock('../../../../src/main/features/p3394_bridge/remote-nodes', () => ({ listRemoteNodes: () => ({ ok: true, nodes: [{ id: 'remote_fixture', label: 'Peer', endpoint: remoteEndpoint, expected_identity: 'cogseed', enabled: true, tokenPreview: '***', created_at: 'now' }] }) }));
++vi.mock('../../../../src/main/features/p3394_bridge/remote-nodes', async original => {
++ const actual = await original<typeof import('../../../../src/main/features/p3394_bridge/remote-nodes')>();
++ return { ...actual,
++ listRemoteNodes: () => ownerCalls.realPairing ? actual.listRemoteNodes() : ({ ok: true, nodes: [{ id: 'remote_fixture', label: 'Peer', endpoint: remoteEndpoint, expected_identity: 'cogseed', enabled: true, tokenPreview: '***', created_at: 'now' }] }),
++ bindRemoteNodeServiceIdentity: async (...args: Parameters<typeof actual.bindRemoteNodeServiceIdentity>) => { if (ownerCalls.realPairing) return actual.bindRemoteNodeServiceIdentity(...args); ownerCalls.beforeBind?.(); args[3]?.(); return ownerCalls.configure(...args); },
++ registerServiceRemoteNode: async (...args: Parameters<typeof actual.registerServiceRemoteNode>) => { if (ownerCalls.realPairing) return actual.registerServiceRemoteNode(...args); args[4]?.(); return { ok: true }; },
++ }; });
+ vi.mock('../../../../src/main/features/spaces', () => ({ listReceptionSpacesReadOnly: async () => [] }));
+ let hub: { accountId: string; sessionId: string; generation: number } | null;
+ vi.mock('../../../../src/main/features/hub_account/transport', () => ({ currentHubIdentity: () => hub, isHubIdentityCurrent: (_uid: string, scope: unknown) => hub === scope }));
+@@ -20,15 +27,15 @@
+   getAgentForUser: async (uid: string, id: string) => { const { agentDefinitionFile } = await import('../../../../src/main/paths'); try { return JSON.parse(fs.readFileSync(agentDefinitionFile(uid, id), 'utf8')); } catch { return null; } },
+ }));
+ beforeEach(async () => {
+- previous = process.env.COGSEED_WORKSPACE_ROOT; root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'execution-owner-'))); process.env.COGSEED_WORKSPACE_ROOT = root;
+- remoteEndpoint = 'https://peer.example'; ownerCalls.configure.mockReset(); nativeGeneration = 1; hub = { accountId: 'cs_owner', sessionId: 'hub', generation: 1 }; vi.resetModules();
++ previousVariant = process.env.COGSEED_VARIANT_BASE_DIR; previous = process.env.COGSEED_WORKSPACE_ROOT; root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'execution-owner-'))); process.env.COGSEED_WORKSPACE_ROOT = root; process.env.COGSEED_VARIANT_BASE_DIR = root;
++ ownerCalls.realPairing = false; remoteEndpoint = 'https://peer.example'; ownerCalls.configure.mockReset(); ownerCalls.beforeBind = null; nativeGeneration = 1; hub = { accountId: 'cs_owner', sessionId: 'hub', generation: 1 }; vi.resetModules();
+  const { agentDefinitionFile, userContactsFile } = await import('../../../../src/main/paths');
+  fs.mkdirSync(path.dirname(userContactsFile('owner')), { recursive: true }); fs.writeFileSync(userContactsFile('owner'), JSON.stringify({ version: 1, contacts: [{ userId: 'cs_peer', name: 'Peer' }] }));
+  const file = agentDefinitionFile('owner', 'receiver');
+  fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ agent_id: 'receiver', name: 'Receiver', runtime: { kind: 'in_process' }, enabled: true, workflow: 'Summarize' }));
+  fs.mkdirSync(path.join(root, 'approved-workspace'));
+ });
+-afterEach(() => { if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT; else process.env.COGSEED_WORKSPACE_ROOT = previous; fs.rmSync(root, { recursive: true, force: true }); });
++afterEach(() => { if (previousVariant === undefined) delete process.env.COGSEED_VARIANT_BASE_DIR; else process.env.COGSEED_VARIANT_BASE_DIR = previousVariant; if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT; else process.env.COGSEED_WORKSPACE_ROOT = previous; fs.rmSync(root, { recursive: true, force: true }); });
+ function guard() { const captured = nativeGeneration; return () => { if (captured !== nativeGeneration) throw new Error('native_account_changed'); }; }
+ async function fixture() {
+  const api = await import('../../../../src/main/features/p3394_bridge/service-execution-grants').catch(() => null);
+@@ -173,3 +180,28 @@
+  await expect(owner.importServiceOwnerReceipt('owner', { pinId: pin.id, receipt }, stale)).rejects.toThrow('native_account_changed'); expect(fs.readFileSync(file, 'utf8')).toBe(before);
+ });
+ 
++it('review: bounded canonical expiry cannot write a grant that strict read rejects', async () => {
++ const { api, store, selection } = await fixture(); const file = store.serviceAuthorizationFile('owner'); const before = fs.readFileSync(file, 'utf8');
++ const bad = { ...selection, expiresAt: ' ' + new Date(selection.expiresAt).toUTCString() + ' ' }; expect(Number.isFinite(Date.parse(bad.expiresAt))).toBe(true);
++ const result = await api.previewServiceExecutionGrant('owner', bad, guard()).then(preview => api.confirmServiceExecutionGrant('owner', { ...bad, expectedPreviewSnapshot: preview.snapshot, confirmation: 'owner-confirmed' }, guard())).then(() => null, e => e);
++ expect(result).toBeInstanceOf(Error); expect(fs.readFileSync(file, 'utf8')).toBe(before);
++});
++it('review: pairing facts and original guard remain authoritative during the async owner-configure handoff', async () => {
++ const { pin, pair } = await fixture(); const owner = await import('../../../../src/main/features/a2a/service-approval');
++ const input = { remoteNodeId: 'remote_fixture', peerAccountId: pin.accountId, peerBotId: pin.botId, applicationId: pin.applicationId, publicKey: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString() };
++ const preview = await owner.previewServicePeerPairing('owner', input, guard()); ownerCalls.configure.mockResolvedValue({ pin, nodeId: 'remote_fixture', publicAgentId: 'public' });
++ ownerCalls.beforeBind = () => { remoteEndpoint = 'https://changed-after-preview.example'; };
++ await expect(owner.confirmServicePeerPairing('owner', { ...input, expectedPreviewSnapshot: preview.snapshot, confirmation: 'owner-confirmed' }, guard())).rejects.toThrow('pairing_preview_changed');
++});
++
++it('review: real pairing bind waiting on the actual service-store lock refuses a changed endpoint before committing any pin', async () => {
++ const { store, pin, pair } = await fixture(); ownerCalls.realPairing = true;
++ const remote = await import('../../../../src/main/features/p3394_bridge/remote-nodes'); const node = remote.addRemoteNode({ endpoint: pin.endpoint, token: 'fixture', expected_identity: pin.applicationId }); expect(node.ok).toBe(true); if (!node.ok) return;
++ const owner = await import('../../../../src/main/features/a2a/service-approval'); const input = { remoteNodeId: node.node.id, peerAccountId: pin.accountId, peerBotId: pin.botId, applicationId: pin.applicationId, publicKey: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString() };
++ const preview = await owner.previewServicePeerPairing('owner', input, guard());
++ const file = store.serviceAuthorizationFile('owner'); const before = fs.readFileSync(file, 'utf8'); const { fileEditLock } = await import('../../../../src/main/util/locks'); const lock = fileEditLock(file); const release = await lock.acquire();
++ let queued!: () => void; const reached = new Promise<void>(resolve => { queued = resolve; }); const run = lock.runExclusive.bind(lock); const spy = vi.spyOn(lock, 'runExclusive').mockImplementation((...args) => { queued(); return run(...args); });
++ const pending = owner.confirmServicePeerPairing('owner', { ...input, expectedPreviewSnapshot: preview.snapshot, confirmation: 'owner-confirmed' }, guard()).then(() => null, e => e);
++ await reached; remote.updateRemoteNode(node.node.id, { endpoint: 'https://changed-during-lock.example' }); release(); const error = await pending; spy.mockRestore();
++ expect(error).toBeInstanceOf(Error); expect(error.message).toBe('service_pairing_preview_changed'); expect(fs.readFileSync(file, 'utf8')).toBe(before);
++});

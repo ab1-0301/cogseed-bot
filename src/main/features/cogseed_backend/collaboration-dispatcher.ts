@@ -17,7 +17,7 @@ export function createCogSeedCollaborationDispatcher(deps: CogSeedCollaborationD
   return {
     async dispatchStep(scope, _run: WorkflowRun, step: WorkflowStep): Promise<DispatchReceipt> {
       cogseed(scope); const coordination = await readCogSeedCoordination(scope.ownerId, scope.scopeId); if (!coordination) throw new Error('CogSeed coordination not found');
-      const parent = await readTask(scope.ownerId, coordination.parentTaskId); if (!parent) throw new Error('CogSeed coordination parent task not found');
+      const parent = await readTask(scope.ownerId, coordination.parentTaskId); if (!parent || parent.ownerId !== scope.ownerId) throw new Error('CogSeed coordination parent task not found');
       const requestId = step.resume_token?.startsWith('req-') ? step.resume_token : `req-${step.id}`;
       const child = await deps.startTask(scope.ownerId, {
         requestId,
@@ -27,6 +27,7 @@ export function createCogSeedCollaborationDispatcher(deps: CogSeedCollaborationD
         ...(parent.workingDir ? { workingDir: parent.workingDir } : {}),
         coordinationId: coordination.coordinationId,
         parentTaskId: parent.taskId,
+        ...(parent.conversationId ? { conversationId: parent.conversationId } : {}),
         coordinationDepth: (parent.coordinationDepth ?? 0) + 1,
       });
       return { executionId: child.taskId, status: child.status === 'completed' ? 'completed' : child.status === 'failed' ? 'failed' : child.status === 'cancelled' ? 'cancelled' : 'running' };

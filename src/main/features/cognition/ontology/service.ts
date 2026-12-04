@@ -1,3 +1,4 @@
+import { prepareCandidateLearningGuard } from '../../recall/task-learning-boundary';
 /** 本体提交与读取复用认知主档、transition → document锁和坏档拒写。
  * 读取直接复用 store 缓存中 normalize 已校验的 ontology；同版本对象共享，调用方只读。 */
 import { createHash, randomUUID } from 'node:crypto';
@@ -30,9 +31,12 @@ export function previewOntologyCommand(userId: string, input: unknown): Ontology
   return applyOntologyCommand(readOntologyDocument(userId), input, new Date().toISOString());
 }
 export async function commitOntologyCommand(userId: string, input: unknown, sourceOverride?: OntologyCommandSourceOverride, userEditDecision?: CognitionEditDecision): Promise<Omit<OntologyCommandOutcome, 'document'>> {
+  const candidate=sourceOverride?.kind==='candidate' ? await(await import('../../recall/candidate-service')).readRecallCandidate(userId,sourceOverride.recordId) : undefined;
+  const learningGuard=candidate?await prepareCandidateLearningGuard(userId,candidate):undefined;
   let result: OntologyCommandOutcome;
   try {
-    const outcome = await withCognitionTransition(userId, () => {
+    const outcome = await withCognitionTransition(userId, async () => {
+      await learningGuard?.assertCurrent();
       const current = readOntologyDocument(userId);
       const command = validateOntologyCommand(input);
       for (const action of command.actions) {

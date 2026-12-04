@@ -21,7 +21,10 @@ import { outboxRequeueIsolated } from '../features/p3394_bridge/outbound-outbox'
 import { app, ipcMain, dialog, BrowserWindow, screen, type WebContents } from 'electron';
 
 import * as users from '../features/users';
+import { captureSessionAccountGuard } from '../model/core-agent/session-store';
 import * as chats from '../features/chats';
+import { captureConversationHistoryAccess, listAuthorizedConversationHistoryTitles } from '../features/personal_bot_collaboration';
+import { capturePersonalBotFileScope, type ConversationFileScope } from '../features/personal_bot_file_scope';
 import * as conversationAside from '../features/conversation_aside';
 import * as kbQa from '../features/kb_qa';
 import * as kbQaAgent from '../features/kb_qa_agent';
@@ -107,6 +110,7 @@ import type { GroupEvent } from '../features/group_chat/bus';
 import { setGroupChatMessageBroadcaster } from '../features/group_chat/bus';
 import { setCognitionChangeBroadcaster } from '../features/recall/store-events';
 import * as agents from '../features/agents';
+import { assertAssistantLifecycleAvailable } from '../features/assistant_lifecycle/admission';
 import * as autoTasks from '../features/auto_tasks';
 import { isAgentEnabled } from '../features/component_enabled';
 import * as skills from '../features/skills';
@@ -177,7 +181,7 @@ import { annotateChannelConversations } from '../features/messaging/channel-anno
 import { invokeHandlers as personalContextHandlers } from './personal-context';
 import { invokeHandlers as touchpointHandlers } from './touchpoints';
 import { invokeHandlers as desktopWorkbenchHandlers } from './desktop-workbench';
-import { invokeHandlers as personalBotHandlers } from './personal-bot';
+import { invokeHandlers as personalBotHandlers, readPersonalDraftHandle } from './personal-bot';
 import { invokeHandlers as hubAccountHandlers } from './hub-account';
 import { invokeHandlers as a2aReceptionHandlers } from './a2a-reception';
 import { invokeHandlers as contributionHandlers } from './contribution';
@@ -595,7 +599,8 @@ function _pruneOfficePreviewPdfDir(dir: string): void {
   } catch { /* best effort */ }
 }
 
-/** Build the allowed-roots list for the file-class IPC sandbox: workspace ∪
+/** Build the allowed-roots list for the file-class IPC sandbox. Personal
+ *  sources use the feature-owned read ceiling; ordinary scopes retain workspace ∪
  *  current cid's attachment dir ∪ payload's project-file dir. The actual
  *  containment check happens via `util/path-sandbox.isPathAllowed`, which
  *  realpath-resolves both candidate and roots so a symlink planted inside
@@ -611,6 +616,13 @@ function _pruneOfficePreviewPdfDir(dir: string): void {
  *  apparent path through `produced.writeText` and the bytes land at
  *  attacker-chosen target). */
 async function _ipcFileSandboxAllowedRoots(userId: string, payload: any): Promise<string[]> {
+  try {
+    const source = await capturePersonalBotFileScope(userId, payload?.cid);
+    if (source.roots !== null) {
+      source.assertCurrent();
+      return [...source.roots];
+    }
+  } catch { return []; /* A broken source cannot borrow default/project roots. */ }
   const projectId = await _resolveWorkspaceScope(userId, payload);
   const roots: string[] = [userWorkspace.getWorkspacePath(userId, projectId)];
   const att = _attachmentScopeForPayload(userId, payload);
@@ -651,7 +663,21 @@ async function _isConversationRecordedFile(userId: string, cid: string, absPath:
 
 const MAX_PATH_HINTS_PER_CALL = 50;
 
-async function _isAllowedFileActionPath(userId: string, payload: any, absPath: string): Promise<boolean> {
+async function _isAllowedFileActionPath(userId: string, payload: any, absPath: string, access: 'read' | 'write' = 'write', captured?: ConversationFileScope): Promise<boolean> {
+  let source: ConversationFileScope;
+  let sourceAllowance: boolean | undefined;
+  try {
+    source = captured ?? await capturePersonalBotFileScope(userId, payload?.cid);
+    sourceAllowance = source.allowsPath(absPath);
+    if (sourceAllowance === false) return false;
+  } catch { return false; }
+  const { isPublishedOutputSnapshot, isPublishedOutputStoragePath } = await import('../features/cogseed_backend/published-output-snapshots');
+  if (isPublishedOutputStoragePath(absPath)) {
+    const cid = payload?.cid;
+    return access === 'read' && typeof cid === 'string'
+      && isPublishedOutputSnapshot(userId, cid, absPath) && !!await chats.getConversation(userId, cid);
+  }
+  if (sourceAllowance === true) return true;
   if (isPathAllowed(absPath, await _ipcFileSandboxAllowedRoots(userId, payload))) return true;
   // 本地文件夹导入：空间内容目录内的文件放行（文件夹导入产物在 `<空间>/imports/` 下，
   // 条目无 cid）。仅当调用方显式声明 spaceId 且该空间属于当前用户——防越权。
@@ -660,23 +686,22 @@ async function _isAllowedFileActionPath(userId: string, payload: any, absPath: s
     try {
       const { spaceContentDir } = await import('../paths');
       const contentDir = path.resolve(spaceContentDir(userId, spaceId));
-      const target = path.resolve(absPath);
-      if (target === contentDir || target.startsWith(contentDir + path.sep)) return true;
+      if (isPathAllowed(absPath, [contentDir])) return true;
     } catch { /* fall through */ }
   }
   const cid = payload?.cid;
   if (typeof cid !== 'string' || !cid) return false;
-  // 1) 会话记录过的产物文件（消息 produced[]）
-  if (await _isConversationRecordedFile(userId, cid, absPath)) return true;
-  // 2) 空间会话工作区目录内的文件（工作区兜底扫到的产物——部分工具直接写文件、
-  //    未登记 produced，打开/定位产物时也应放行）
   try {
     const conv = await chats.getConversation(userId, cid);
+    // Keep the legacy produced[] allow-list for live ordinary conversations only.
+    // Personal assistant messages cannot grant file access with a path string;
+    // they use authorized roots or the verified published-snapshot branch above.
+    if (conv && !conv.deleted_at && !conv.personal_bot_agent_id && await _isConversationRecordedFile(userId, cid, absPath)) return true;
+    // 空间会话工作区目录内的文件（部分工具直接写文件、未登记 produced）
     if (conv?.space_id) {
       const { getConversationWorkspacePath } = await import('../features/group_chat/conv_workspace');
       const wsDir = path.resolve(await getConversationWorkspacePath(userId, cid));
-      const target = path.resolve(absPath);
-      if (target === wsDir || target.startsWith(wsDir + path.sep)) return true;
+      if (isPathAllowed(absPath, [wsDir])) return true;
     }
   } catch { /* fall through to false */ }
   return false;
@@ -1135,7 +1160,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (!Array.isArray(cids) || cids.length > 50 || cids.some((cid) => typeof cid !== 'string' || !safeId(cid))) {
       throw new Error('invalid conversation title batch');
     }
-    return { ok: true, titles: await chats.listConversationTitles(ctx.userId, cids) };
+    return { ok: true, titles: await listAuthorizedConversationHistoryTitles(ctx.userId, cids) };
   },
   'conversations.waitingApproval': async (_args, ctx) => {
     // 只回会话 id 列表（一次索引读，文件戳失效）：渲染层据此对**全部已知行**做
@@ -1149,8 +1174,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'conversations.get': async (args, ctx) => {
     const { cid } = args;
     if (!safeId(cid)) throw new Error('invalid cid');
-    const conv = await chats.getConversation(ctx.userId, cid, conversationProjectHint(args));
-    if (!conv) throw new Error('conversation not found');
+    const source = await captureConversationHistoryAccess(ctx.userId, cid, conversationProjectHint(args));
+    const conv = await source.readDisplayConversation();
     // Same channel annotation as the list endpoints — a freshly hydrated
     // sidebar row (e.g. external inbound to a brand-new conversation) must
     // land in its channel group immediately. 单条也要带 waiting_approval：
@@ -1167,13 +1192,17 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         messagingRegistry.listInstances(ctx.userId).catch(() => []),
       ]);
       const [annotated] = annotateChannelConversations([conv], bindings, instances);
-      return { conversation: await withApproval(annotated || conv) };
+      const conversation = await withApproval(annotated || conv);
+      source.assertCurrent();
+      return { conversation };
     }
     const [instances] = await Promise.all([
       messagingRegistry.listInstances(ctx.userId).catch(() => []),
     ]);
     const [annotated] = annotateChannelConversations([conv], [], instances);
-    return { conversation: await withApproval(annotated || conv) };
+    const conversation = await withApproval(annotated || conv);
+    source.assertCurrent();
+    return { conversation };
   },
 
   'conversations.setPermissionMode': async (args, ctx) => {
@@ -1190,9 +1219,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'conversations.history': async (args, ctx) => {
     const { cid, limit = 10, before, around_index } = args;
     if (!safeId(cid)) throw new Error('invalid cid');
-    const projectIdHint = conversationProjectHint(args);
-    const conv = await chats.getConversation(ctx.userId, cid, projectIdHint);
-    if (!conv) throw new Error('conversation not found');
+    const source = await captureConversationHistoryAccess(ctx.userId, cid, conversationProjectHint(args));
+    const conv = await source.readDisplayConversation();
     const resolvedProjectId = conv.project_id ?? null;
     // Stamp the conv-bound agent's current enabled state so the renderer can
     // grey out the input + show a banner without making a second IPC round trip.
@@ -1203,6 +1231,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const requestedBefore = Number(before);
     const requestedAroundIndex = Number(around_index);
     const hasAroundIndex = Number.isSafeInteger(requestedAroundIndex) && requestedAroundIndex >= 0;
+    source.assertCurrent();
     const page = hasAroundIndex
       ? await chats.getMessagesPageAtIndex(
         ctx.userId, cid, requestedAroundIndex, requestedLimit, resolvedProjectId)
@@ -1216,7 +1245,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     // 引用卡归属两家：历史引用行（aa-*）按本体对象/SKILL 指针对应到新家，
     // 旧消息同样生效；解析不到的保留原文案。
     const { enrichHistoryCitationHomes } = await import('../features/cognition/citation-homes');
-    const history = enrichHistoryCitationHomes(ctx.userId, page.history as Array<{ recall_citations?: unknown }>);
+    const { enrichProjectedHistory } = await import('../features/cogseed_backend/projected-history');
+    const uiHistory = await enrichProjectedHistory(ctx.userId, cid, page.history);
+    const history = enrichHistoryCitationHomes(ctx.userId, uiHistory as Array<{ recall_citations?: unknown }>);
+    source.assertCurrent();
     return {
       conversation: { ...conv, ...runtime, agent_enabled },
       history,
@@ -2009,7 +2041,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const opts: { projectId?: string | null } = {};
     if (projectId === null) opts.projectId = null;
     else if (typeof projectId === 'string' && projectId) opts.projectId = projectId;
-    const tasks = await autoTasks.listTasks(ctx.userId, opts);
+    const tasks = await autoTasks.listTasksForDisplay(ctx.userId, opts);
     return { tasks };
   },
 
@@ -2190,9 +2222,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { task: result.task };
   },
 
-  'autoTasks.runNow': async ({ taskId } = {}, ctx) => {
+  'autoTasks.runNow': async ({ taskId, requestId } = {}, ctx) => {
     if (typeof taskId !== 'string' || !taskId) throw new Error('invalid taskId');
-    return autoTasks.runTaskNow(ctx.userId, taskId);
+    if (requestId !== undefined && (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(requestId))) throw new Error('invalid requestId');
+    return autoTasks.runTaskNow(ctx.userId, taskId, requestId === undefined ? undefined : { requestId });
   },
 
   // S5 Hub 模板：列表 / 详情走模板目录（映射层在 features 内），依赖检查走 template_refs。
@@ -2224,7 +2257,9 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // 任务级引用合并（@ 产物/资产 → task_references）已下沉到 groupChat.send() 核心——
   // conversations.sendStream（标准 composer 实际走的流式路径）与 groupChat.send 都汇聚
   // 到那里，引用才能随消息发出。这里只做参数透传。
-  'groupChat.send': async ({ cid, content, attachments, use_selections, references, recipient_agent_id, recipient_origin }, ctx) => {
+  'groupChat.send': async ({ cid, content, attachments, use_selections, references, recipient_agent_id, recipient_origin, submit_request_id, exclude_from_learning }, ctx) => {
+    if (exclude_from_learning !== undefined && typeof exclude_from_learning !== 'boolean') throw new Error('invalid task learning choice');
+    if (submit_request_id !== undefined && (typeof submit_request_id !== 'string' || !safeId(submit_request_id))) throw new Error('invalid submit request id');
     if (!safeId(cid)) throw new Error('invalid cid');
     const text = (content || '').trim();
     if (!text) throw new Error('empty message');
@@ -2238,6 +2273,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     }
     const sent = await groupChat.send({
       userId: ctx.userId, cid, text,
+      ...(exclude_from_learning === true ? {exclude_from_learning:true} : {}),
+      ...(submit_request_id ? {submit_request_id} : {}),
       ...(atts.length ? { attachments: atts } : {}),
       ...(useSelections.length ? { use_selections: useSelections } : {}),
       ...(refs.length ? { references: refs } : {}),
@@ -3620,6 +3657,53 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
 
   // ── Chat attachments (per-cid file pool for main chat) ──
+  'personal_bot.thread_draft_pick': async (payload, ctx) => {
+    const account = captureSessionAccountGuard(ctx.userId);
+    const draft = readPersonalDraftHandle(payload);
+    const admission = await chatAttachments.verifyPersonalDraftSelection(ctx.userId, { ...draft, selected: [] });
+    let picked: string[];
+    if (payload.kind === 'file') {
+      picked = await _pickLocalFiles('Choose files', CHAT_PICK_EXTENSIONS, true);
+    } else if (payload.kind === 'directory') {
+      const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      const options: Electron.OpenDialogOptions = { title: 'Choose folder', properties: ['openDirectory'] };
+      const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+      picked = result.canceled ? [] : result.filePaths;
+    } else throw new Error('invalid personal draft picker');
+    account();
+    admission.assertCurrent();
+    const items = [];
+    const errors = [];
+    for (const file of picked) {
+      // A prior selected item legitimately changes the draft's binding index.
+      // Account and exact intended scope are re-admitted for each item.
+      account();
+      const result = await chatAttachments.importPersonalDraftPath(ctx.userId, draft, file);
+      if (result.ok) items.push(result.info);
+      else errors.push({ name: path.basename(file), error: (result as { error: string }).error });
+    }
+    account();
+    return { items, errors };
+  },
+
+  'personal_bot.thread_draft_import': async (payload, ctx) => {
+    const account = captureSessionAccountGuard(ctx.userId);
+    const draft = readPersonalDraftHandle(payload);
+    const entries = Array.isArray(payload.entries) ? payload.entries.slice(0, 50) : [];
+    const items = [];
+    const errors = [];
+    for (const entry of entries) {
+      account();
+      if (typeof entry?.sourcePath !== 'string') throw new Error('invalid attachment path');
+      const name = typeof entry.name === 'string' ? entry.name : undefined;
+      const result = await chatAttachments.importPersonalDraftPath(ctx.userId, draft, entry.sourcePath, name);
+      if (result.ok) items.push(result.info);
+      else errors.push({ name: name || path.basename(entry.sourcePath), error: (result as { error: string }).error });
+    }
+    account();
+    return { items, errors };
+  },
+
   'conversations.attachments.list': async ({ cid }, ctx) => {
     if (!safeId(cid)) throw new Error('invalid cid');
     await chatAttachments.warmConversationSpace(ctx.userId, cid);
@@ -3751,26 +3835,30 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // the "@ Library" picker path. `cid` is the draft pool (main_chat /
   // projchat-<id>), not a real conversation yet; `relPath` is validated by
   // `resolveContextFileAbsPath` (traversal / hidden-segment / must-exist).
-  'contexts.attachToDraft': async ({ relPath, cid } = {}, ctx) => {
-    if (!safeId(cid)) throw new Error('invalid cid');
+  'contexts.attachToDraft': async ({ relPath, cid, personalDraft } = {}, ctx) => {
+    const draft = personalDraft === undefined ? null : readPersonalDraftHandle(personalDraft);
+    if (draft ? cid !== draft.draftCid : !safeId(cid)) throw new Error('invalid cid');
     if (typeof relPath !== 'string' || !relPath.trim()) throw new Error('missing relPath');
     const absPath = contexts.resolveContextFileAbsPath(relPath);
     const st = fs.statSync(absPath);
     if (!st.isFile()) throw new Error('not_a_file');
-    const res = await chatAttachments.importAttachmentFromPath(ctx.userId, cid, absPath);
+    const res = draft ? await chatAttachments.importPersonalDraftPath(ctx.userId, draft, absPath, undefined, true)
+      : await chatAttachments.importAttachmentFromPath(ctx.userId, cid, absPath);
     if (!res.ok) throw new Error((res as { error: string }).error);
     return { info: res.info };
   },
 
   // Same as above but for a space-scoped Library file — resolves through
   // `resolveSpaceFileAbsPath`, which validates space ownership + name.
-  'spaces.files.attachToDraft': async ({ spaceId, name, cid } = {}, ctx) => {
-    if (!safeId(cid)) throw new Error('invalid cid');
+  'spaces.files.attachToDraft': async ({ spaceId, name, cid, personalDraft } = {}, ctx) => {
+    const draft = personalDraft === undefined ? null : readPersonalDraftHandle(personalDraft);
+    if (draft ? cid !== draft.draftCid || draft.spaceId !== spaceId : !safeId(cid)) throw new Error('invalid cid');
     if (!safeId(spaceId)) throw new Error('invalid spaceId');
     if (typeof name !== 'string' || !name.trim()) throw new Error('missing name');
     const resolved = await spaceFiles.resolveSpaceFileAbsPath(ctx.userId, spaceId, name);
     if (!resolved.ok) throw new Error((resolved as { error?: string }).error || 'not_found');
-    const res = await chatAttachments.importAttachmentFromPath(ctx.userId, cid, resolved.absPath);
+    const res = draft ? await chatAttachments.importPersonalDraftPath(ctx.userId, draft, resolved.absPath, undefined, true)
+      : await chatAttachments.importAttachmentFromPath(ctx.userId, cid, resolved.absPath);
     if (!res.ok) throw new Error((res as { error: string }).error);
     return { info: res.info };
   },
@@ -3852,6 +3940,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { agent: await agents.createCustomAgentForUser(ctx.userId, { name, description, description_zh, description_en, workflow, icon, color, runtime, category, output_format }) };
   },
 
+  'agents.create_personal_assistant': async ({ name, description, icon, color, instructions }, ctx) => ({
+    agent: await agents.createPersonalAssistantForUser(ctx.userId, { name, description, icon, color, instructions }),
+  }),
+
 
   'agents.update': async ({ agent_id, updates }, ctx) => {
     if (!agents.isValidAgentId(agent_id)) throw new Error('invalid agent_id');
@@ -3901,6 +3993,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'agents.setEnabled': async ({ agent_id, enabled }, ctx) => {
     if (!agents.isValidAgentId(agent_id)) throw new Error('invalid agent_id');
     if (typeof enabled !== 'boolean') throw new Error('enabled must be boolean');
+    // A tombstoned/deletion-pending assistant must not be toggled back to
+    // enabled; final write stays under the lifecycle lock, after any gateway
+    // side effect has been rejected by this first check.
+    await assertAssistantLifecycleAvailable(ctx.userId, agent_id);
     // P3394 外接智能体停用联动：禁用即停托管网关（否则网关心跳继续、
     // peer 保持 online，与"已停用"的 UI 状态矛盾）；重新启用按需自愈
     // （下一次 turn 的 runP3394GatewayTurn 会自动拉起）。
@@ -3922,7 +4018,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         log.warn('P3394 gateway stop on agent disable failed', { agent_id, error: error instanceof Error ? error.message : String(error) });
       }
     }
-    agents.setAgentEnabledForUser(ctx.userId, agent_id, enabled);
+    // The owning method takes final lifecycle admission around its write.
+    await agents.setAgentEnabledForUser(ctx.userId, agent_id, enabled);
     return { ok: true, enabled };
   },
 
@@ -6711,16 +6808,20 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       throw new Error('missing path');
     }
     const norm = path.resolve(target);
-    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm)) {
+    const source = await capturePersonalBotFileScope(ctx.userId, payload?.cid);
+    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm, 'read', source)) {
       throw new Error('path is outside the user workspace');
     }
+    source.assertCurrent();
     let st: fs.Stats;
     try { st = fs.statSync(norm); }
     catch { throw new Error('file not found'); }
     if (st.isDirectory()) {
       throw new Error('path is a directory');
     }
+    source.assertCurrent();
     const openErr = await shell.openPath(norm);
+    source.assertCurrent();
     if (openErr) throw new Error(openErr);
     return { path: norm };
   },
@@ -6731,18 +6832,22 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       throw new Error('missing path');
     }
     const norm = path.resolve(target);
-    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm)) {
+    const source = await capturePersonalBotFileScope(ctx.userId, payload?.cid);
+    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm, 'read', source)) {
       throw new Error('path is outside the user workspace');
     }
+    source.assertCurrent();
     let st: fs.Stats;
     try { st = fs.statSync(norm); }
     catch { throw new Error('file not found'); }
+    source.assertCurrent();
     if (st.isDirectory()) {
       const openErr = await shell.openPath(norm);
       if (openErr) throw new Error(openErr);
     } else {
       shell.showItemInFolder(norm);
     }
+    source.assertCurrent();
     return { path: norm };
   },
 
@@ -6754,14 +6859,18 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       throw new Error('missing path');
     }
     const norm = path.resolve(target);
-    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm)) {
+    const source = await capturePersonalBotFileScope(ctx.userId, payload?.cid);
+    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm, 'read', source)) {
       throw new Error('path is outside the user workspace');
     }
+    source.assertCurrent();
     let st: fs.Stats;
     try { st = fs.statSync(norm); }
     catch { throw new Error('file not found'); }
     if (!st.isFile()) throw new Error('path is not a file');
+    source.assertCurrent();
     const openErr = await shell.openPath(norm);
+    source.assertCurrent();
     if (openErr) throw new Error(openErr);
     return { ok: true, path: norm };
   },
@@ -6821,7 +6930,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       throw new Error('missing path');
     }
     const norm = path.resolve(target);
-    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm)) {
+    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm, 'read')) {
       throw new Error('path is outside the user workspace');
     }
     let st: fs.Stats;
@@ -6944,12 +7053,15 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       throw new Error('missing path');
     }
     const norm = path.resolve(target);
-    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm)) {
+    const source = await capturePersonalBotFileScope(ctx.userId, payload?.cid);
+    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm, 'read', source)) {
       throw new Error('path is outside the user workspace');
     }
+    source.assertCurrent();
     let st: fs.Stats;
-    try { st = fs.statSync(norm); }
+    try { st = await fs.promises.stat(norm); }
     catch { return { ok: false, error: 'not_found' }; }
+    source.assertCurrent();
     if (!st.isFile()) return { ok: false, error: 'not_found' };
     const MAX_TEXT_BYTES = 2 * 1024 * 1024;
     if (st.size > MAX_TEXT_BYTES) {
@@ -6957,11 +7069,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     }
     let text: string;
     try {
-      text = fs.readFileSync(norm, 'utf8');
+      text = await fs.promises.readFile(norm, 'utf8');
     }
     catch (err) { return { ok: false, error: String((err as Error).message || 'read failed') }; }
     // Strip UTF-8 BOM so markdown / json don't render a leading invisible char.
     if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    source.assertCurrent();
     return { ok: true, text, size: st.size };
   },
 
@@ -6974,9 +7087,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       throw new Error('missing path');
     }
     const norm = path.resolve(target);
-    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm)) {
+    const source = await capturePersonalBotFileScope(ctx.userId, payload?.cid);
+    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm, 'read', source)) {
       throw new Error('path is outside the user workspace');
     }
+    source.assertCurrent();
     const kind = officePreviewKindForExt(path.extname(norm).toLowerCase());
     if (!kind) return { ok: false, error: 'unsupported' };
     let st: fs.Stats;
@@ -6988,8 +7103,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       return { ok: false, error: 'too_large', size: st.size, cap: MAX_OFFICE_PREVIEW_BYTES };
     }
     const cacheKey = `${norm}:${st.size}:${st.mtimeMs}:${payload?.mode === 'card' ? 'card' : 'full'}:${_officePreviewEngineStamp()}`;
+    source.assertCurrent();
     const cached = _officePreviewCacheGet(cacheKey);
     if (cached) {
+      source.assertCurrent();
       return {
         ok: true,
         html: cached.html,
@@ -7011,7 +7128,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         title: path.basename(norm),
         compact,
       });
+      // Keep the entry proof across conversion: a revoked result must never
+      // enter the path cache and later be delivered through another source.
+      source.assertCurrent();
       _officePreviewCachePut(cacheKey, preview);
+      source.assertCurrent();
       return {
         ok: true,
         html: preview.html,
@@ -7038,9 +7159,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       throw new Error('missing path');
     }
     const norm = path.resolve(target);
-    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm)) {
+    const source = await capturePersonalBotFileScope(ctx.userId, payload?.cid);
+    if (!await _isAllowedFileActionPath(ctx.userId, payload, norm, 'read', source)) {
       throw new Error('path is outside the user workspace');
     }
+    source.assertCurrent();
     const kind = officePreviewKindForExt(path.extname(norm).toLowerCase());
     if (!kind) return { ok: false, error: 'unsupported' };
     let st: fs.Stats;
@@ -7053,13 +7176,18 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     try {
       if (!fs.existsSync(outPath)) {
         const rendered = await renderOfficeToPdf({ absPath: norm, outPath });
+        source.assertCurrent();
         if ('error' in rendered) return { ok: false, error: rendered.error };
         _pruneOfficePreviewPdfDir(path.dirname(outPath));
       }
     } catch (err) {
       return { ok: false, error: String((err as Error).message || 'pdf failed') };
     }
+    // This also fences the existing-PDF cache path. Never recapture source
+    // authority after rendering or immediately before the OS dispatch.
+    source.assertCurrent();
     const openErr = await shell.openPath(outPath);
+    source.assertCurrent();
     if (openErr) return { ok: false, error: openErr };
     return { ok: true, path: outPath };
   },
@@ -7428,7 +7556,8 @@ const streamHandlers: Record<string, StreamHandler> = {
     yield* cogseedBackend.cogseedIpcService.streamDashboardChanges(ctx.userId, signal);
   },
 
-  'conversations.sendStream': async function* ({ cid, content, attachments, use_selections, references, recipient_agent_id, recipient_origin, execution_config, member_agent_ids, mention_agent_ids, execution_configs, submit_request_id, retry_message_id, retry_request_id, edit_message_id }, ctx, signal) {
+  'conversations.sendStream': async function* ({ cid, content, attachments, use_selections, references, recipient_agent_id, recipient_origin, execution_config, member_agent_ids, mention_agent_ids, execution_configs, submit_request_id, retry_message_id, retry_request_id, edit_message_id, exclude_from_learning, personal_bot_thread_request_id }, ctx, signal) {
+    if (exclude_from_learning !== undefined && typeof exclude_from_learning !== 'boolean') { yield {type:'error',text:'invalid task learning choice'}; return; }
     if (!safeId(cid)) {
       yield { type: 'error', text: 'invalid cid' };
       return;
@@ -7480,6 +7609,39 @@ const streamHandlers: Record<string, StreamHandler> = {
         || submit_request_id.length > 64)) {
       yield { type: 'error', text: 'invalid submit request id' };
       return;
+    }
+    const sendInput = {
+      userId: ctx.userId, cid, text,
+      ...(exclude_from_learning === true ? { exclude_from_learning: true } : {}),
+      ...(atts.length ? { attachments: atts } : {}),
+      ...(useSelections.length ? { use_selections: useSelections } : {}),
+      ...(refs.length ? { references: refs } : {}),
+      ...(recipient_agent_id ? { recipient_agent_id, recipient_origin } : {}),
+      ...(execution_config ? { execution_config } : {}),
+      ...(memberIds?.length ? { member_agent_ids: memberIds } : {}),
+      ...(mentionIds?.length ? { mention_agent_ids: mentionIds } : {}),
+      ...(execution_configs ? { execution_configs } : {}),
+      ...(submit_request_id ? { submit_request_id } : {}),
+    };
+    let threadCurrent: (() => boolean) | undefined;
+    if (personal_bot_thread_request_id !== undefined) {
+      if (retry_message_id || retry_request_id || edit_message_id
+        || !submit_request_id || personal_bot_thread_request_id !== submit_request_id) {
+        yield { type: 'error', text: 'invalid personal bot thread request' };
+        return;
+      }
+      try {
+        const account = captureSessionAccountGuard(ctx.userId);
+        const { capturePersonalBotThreadDispatch } = await import('../features/personal_bot_thread_submission');
+        account();
+        const current = await capturePersonalBotThreadDispatch(ctx.userId, personal_bot_thread_request_id, sendInput);
+        threadCurrent = () => { account(); return current(); };
+        threadCurrent();
+        if (signal.aborted) return;
+      } catch (error) {
+        yield { type: 'error', text: (error as Error).message };
+        return;
+      }
     }
     // Legacy `conversations.stream` is now a thin wrapper around the
     // group_chat bus. Subscribe to the bus directly BEFORE calling
@@ -7555,16 +7717,8 @@ const streamHandlers: Record<string, StreamHandler> = {
                 : `req-chat-retry-${genId12()}`,
             })
             : await groupChat.send({
-                userId: ctx.userId, cid, text,
-                ...(atts.length ? { attachments: atts } : {}),
-                ...(useSelections.length ? { use_selections: useSelections } : {}),
-                ...(refs.length ? { references: refs } : {}),
-                ...(recipient_agent_id ? { recipient_agent_id, recipient_origin } : {}),
-                ...(execution_config ? { execution_config } : {}),
-                ...(memberIds && memberIds.length ? { member_agent_ids: memberIds } : {}),
-                ...(mentionIds && mentionIds.length ? { mention_agent_ids: mentionIds } : {}),
-                ...(execution_configs ? { execution_configs } : {}),
-                ...(submit_request_id ? { submit_request_id } : {}),
+                ...sendInput,
+                ...(threadCurrent ? { isCurrent: threadCurrent } : {}),
               });
         // 新会话里第一次把 Hub Agent 纳入成员/点名/接收者时计一次会话启动。
         // 重试/编辑不重复计；标记文件保证同一会话同一 Agent 只发一次。

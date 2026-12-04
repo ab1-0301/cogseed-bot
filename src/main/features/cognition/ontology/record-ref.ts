@@ -8,6 +8,7 @@ import { loadCognitionStoreSync } from '../../cognition_kernel/store';
 import { legacyAssetAliasFor } from '../object-compat';
 import { OntologyError } from './model';
 import { readOntologyView } from './service';
+import { assessOntologyAgentReadSources, ontologyWithAdmittedSources, type OntologySourceContext } from './source-admission';
 
 export function stripOntologyModulePrefix(value: string): string {
   return String(value || '').replace(/^[A-Za-z0-9_-]+\//, '').trim();
@@ -20,10 +21,13 @@ function recordModuleId(record: { kind: string; moduleId?: string }): string | u
 export async function resolveOntologyRecordRefForUser(
   userId: string,
   raw: string,
+  agentContext?: OntologySourceContext,
 ): Promise<{ recordId: string; moduleId?: string; via: 'exact' | 'scoped' | 'alias' }> {
   const text = String(raw || '').trim();
   if (!text) throw new OntologyError('invalid_input', 'recordId 不能为空');
-  const doc = await readOntologyView(userId);
+  const original = await readOntologyView(userId);
+  const doc = agentContext === undefined ? original : ontologyWithAdmittedSources(original,
+    await assessOntologyAgentReadSources(userId, original, agentContext));
 
   const exact = doc.records[text];
   if (exact) return { recordId: exact.id, ...(recordModuleId(exact) ? { moduleId: recordModuleId(exact) } : {}), via: 'exact' };

@@ -29,7 +29,7 @@ import {
   type KstarEvolutionTrigger,
 } from './evolution-card';
 import { evolveOntologyFromReview, type OntologyEvolutionResult } from './evolution-ontology';
-import { reconcileSkillsFromReview, evolveSkillsFromReview } from './evolution-skill';
+import { reconcileApprovedSkillPackageTargets, reconcileSkillsFromReview, evolveSkillsFromReview } from './evolution-skill';
 import { evolutionApprovalMode, isAutoEvolutionTrigger } from './evolution-approval';
 import type { KstarEpisodeRecord, KstarReviewRecord } from './types';
 
@@ -215,6 +215,18 @@ async function reconcileAwaitingCard(
 /** Resolve durable source/target receipts before retry/done decisions. Never dispatch a model. */
 export async function reconcileEvolutionReceipts(userId: string, card: KstarEvolutionCardRecord,
   options: Pick<RunKstarEvolutionOptions, 'invokedSkillIds' | 'signal'> = {}): Promise<KstarEvolutionCardRecord> {
+  // Existing explicitly approved packages are receipts, not new background
+  // learning. Resolve only original target identities before draft/model gates.
+  const packageReceipt = card.targets.some(target => target.kind === 'skill' && target.mode === 'create'
+    && target.status === 'awaiting_confirmation') ? await reconcileApprovedSkillPackageTargets(userId, card) : undefined;
+  if (packageReceipt) {
+    const complete = packageReceipt.targets.every(target => ['applied', 'rolled_back', 'skipped'].includes(target.status));
+    packageReceipt.assertCurrent();
+    return replaceEvolutionCard(userId, { ...card, targets: packageReceipt.targets,
+      ...(complete ? { status: 'applied' as const, evaluatedFingerprint: card.fingerprint,
+        ...(card.checkpoint ? { checkpoint: { ...card.checkpoint, state: 'complete' as const, reason: 'target_receipt_reconciled' } } : {}) } : {}) },
+    { isCurrent: () => { packageReceipt.assertCurrent(); return true; } });
+  }
   if (!card.attempts.length && !card.checkpoint) return card;
   if (await backgroundModelHeldReason(userId) === 'background_learning_disabled') return card;
   if (card.status === 'awaiting_confirmation' && card.targets.some(t => t.kind === 'ontology')) {

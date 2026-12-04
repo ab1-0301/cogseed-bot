@@ -12,6 +12,7 @@ import { decodeManagementCursor, encodeManagementCursor, MANAGEMENT_PAGE_TOKENS,
 import { readOntologyManagementView } from './legacy-view';
 import { OntologyError, validateOntologyId, type OntologyDocument, type OntologyRecord } from './model';
 import { readOntologyDocument } from './service';
+import { assessOntologyAgentReadSources, type OntologySourceContext } from './source-admission';
 
 type SourceState = 'available' | 'withheld' | 'unavailable';
 function sourcesForManagement(userId: string, doc: OntologyDocument) {
@@ -85,9 +86,15 @@ const viewVersion = (v: Awaited<ReturnType<typeof view>>) => managementReadVersi
 export const ontologyManagementContract = (record: OntologyRecord, fullText?: string) => ({ record,
   ...(fullText !== undefined ? { legacySourceContent: { format: 'text', text: fullText, complete: true, readOnly: true } } : {}) });
 
-export async function readOntologyManagementRecord(userId: string, recordId: string, contentCursor?: unknown, expectedRevision?: unknown) {
+export async function readOntologyManagementRecord(userId: string, recordId: string, contentCursor?: unknown, expectedRevision?: unknown, agentContext?: OntologySourceContext) {
   const snapshot = await view(userId), record = snapshot.ontology.records[recordId];
   if (!record) throw new OntologyError('not_found', t('cognition.read.record_unavailable'));
+  const agentAllowed = async () => {
+    if (agentContext === undefined) return true; // owner UI, never the Agent tool
+    const statuses = await assessOntologyAgentReadSources(userId, snapshot.ontology, agentContext);
+    return statuses.get(record.id) === 'allowed' && (record.kind === 'module' || statuses.get(record.moduleId) === 'allowed');
+  };
+  if (!await agentAllowed()) throw new OntologyError('not_authorized', t('cognition.read.record_unavailable'));
   if (expectedRevision !== undefined && expectedRevision !== snapshot.canonical.revision) throw new OntologyError('inventory_snapshot_changed', t('cognition.read.snapshot_changed'));
   const sources = sourcesForManagement(userId, snapshot.ontology), state = await sources.record(record);
   if (state !== 'available') throw new OntologyError('source_unavailable', t('cognition.read.source_unavailable'));
@@ -97,6 +104,7 @@ export async function readOntologyManagementRecord(userId: string, recordId: str
     useBoundary: t('cognition.read.use_boundary') };
   const version = viewVersion(snapshot);
   await sources.verify();
+  if (!await agentAllowed()) throw new OntologyError('not_authorized', t('cognition.read.record_unavailable'));
   if (viewVersion(await view(userId)) !== version) throw new OntologyError('inventory_snapshot_changed', t('cognition.read.snapshot_changed'));
   return { doc: snapshot.ontology, record, contract,
     content: contentCursor === undefined ? contract : managementContentChunk(userId, 'ontology', recordId, contract, contentCursor) };
@@ -109,7 +117,7 @@ function counts(rows: OntologyRecord[]) {
 const INVENTORY_KINDS: ReadonlySet<OntologyRecord['kind']> = new Set(['module', 'definition', 'entity', 'assertion', 'rule', 'reference']);
 export async function readOntologyInventory(userId: string, input: {
   limit?: unknown; cursor?: unknown; expectedRevision?: unknown; moduleId?: unknown; kind?: unknown;
-}) {
+}, agentContext?: OntologySourceContext) {
   const limit = input.limit === undefined ? 25 : input.limit;
   if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new OntologyError('invalid_input', t('cognition.read.invalid_limit'));
   const moduleId = input.moduleId === undefined ? undefined : validateOntologyId(String(input.moduleId));
@@ -117,18 +125,25 @@ export async function readOntologyInventory(userId: string, input: {
   if (kind !== undefined && !INVENTORY_KINDS.has(kind)) throw new OntologyError('invalid_input', 'unknown ontology record kind');
   const snapshot = await view(userId), revision = snapshot.canonical.revision;
   if (input.expectedRevision !== undefined && input.expectedRevision !== revision) throw new OntologyError('inventory_snapshot_changed', t('cognition.read.snapshot_changed'));
+  const admissions = agentContext === undefined ? undefined : await assessOntologyAgentReadSources(userId, snapshot.ontology, agentContext);
+  const agentAllowed = (row: OntologyRecord) => !admissions || admissions.get(row.id) === 'allowed'
+    && (row.kind === 'module' || admissions.get(row.moduleId) === 'allowed');
   if (moduleId !== undefined) {
     const module = snapshot.ontology.records[moduleId];
-    if (!module || module.kind !== 'module') throw new OntologyError('not_found', t('cognition.read.record_unavailable'), { recordId: moduleId });
+    if (!module || module.kind !== 'module' || !agentAllowed(module)) throw new OntologyError('not_found', t('cognition.read.record_unavailable'), { recordId: moduleId });
   }
-  const rows = Object.values(snapshot.ontology.records)
+  const matchingRows = Object.values(snapshot.ontology.records)
     .filter(row => moduleId === undefined || (row.kind === 'module' ? row.id === moduleId : row.moduleId === moduleId))
-    .filter(row => kind === undefined || row.kind === kind)
-    .sort((a, b) => a.id.localeCompare(b.id));
+    .filter(row => kind === undefined || row.kind === kind);
+  // Unknown admission is not an empty library. Retain aggregate uncertainty
+  // before filtering, while exposing no withheld record identity or content.
+  const admissionUnavailable = admissions ? matchingRows.filter(row => admissions.get(row.id) === 'unavailable'
+    || row.kind !== 'module' && admissions.get(row.moduleId) === 'unavailable').length : 0;
+  const rows = matchingRows.filter(agentAllowed).sort((a, b) => a.id.localeCompare(b.id));
   const sources = sourcesForManagement(userId, snapshot.ontology), states = new Map<string, SourceState>();
   for (const row of rows) states.set(row.id, await sources.record(row));
-  const version = managementReadVersion({ view: viewVersion(snapshot), sources: [...states], filter: { moduleId, kind } });
-  const key = `${userId}:ontology:inventory:${moduleId ?? '*'}:${kind ?? '*'}`;
+  const version = managementReadVersion({ view: viewVersion(snapshot), sources: [...states], filter: { moduleId, kind }, agentContext });
+  const key = `${userId}:ontology:inventory:${moduleId ?? '*'}:${kind ?? '*'}:${managementReadVersion(agentContext ?? null)}`;
   const offset = input.cursor === undefined ? 0 : decodeManagementCursor(input.cursor, key, version);
   if (offset > rows.length) throw new OntologyError('invalid_cursor', t('cognition.read.invalid_cursor'));
   const records: Record<string, unknown>[] = [];
@@ -144,19 +159,27 @@ export async function readOntologyInventory(userId: string, input: {
     records.push(entry);
   }
   await sources.verify();
+  if (agentContext !== undefined) {
+    const currentAdmissions = await assessOntologyAgentReadSources(userId, snapshot.ontology, agentContext);
+    if ([...admissions!].some(([id, state]) => currentAdmissions.get(id) !== state))
+      throw new OntologyError('inventory_snapshot_changed', t('cognition.read.snapshot_changed'));
+  }
   if (viewVersion(await view(userId)) !== viewVersion(snapshot)) throw new OntologyError('inventory_snapshot_changed', t('cognition.read.snapshot_changed'));
   const canonicalRows = Object.values(snapshot.canonical.records)
+    .filter(agentAllowed)
     .filter(row => moduleId === undefined || (row.kind === 'module' ? row.id === moduleId : row.moduleId === moduleId))
     .filter(row => kind === undefined || row.kind === kind);
   const legacyRows = rows.filter(r => !Object.hasOwn(snapshot.canonical.records, r.id));
   const next = offset + records.length;
-  return { mode: 'inventory', status: snapshot.legacyComplete ? 'ok' : 'partial', snapshot: { revision, token: version },
+  const unavailableSourceCount = admissionUnavailable + [...states.values()].filter(s => s === 'unavailable').length;
+  const totalKnown = snapshot.legacyComplete && unavailableSourceCount === 0;
+  return { mode: 'inventory', status: totalKnown ? 'ok' : 'partial', snapshot: { revision, token: version },
     filter: { ...(moduleId !== undefined ? { moduleId } : {}), ...(kind !== undefined ? { kind } : {}) },
-    counts: { ...(snapshot.legacyComplete ? counts(rows) : { total: null, modules: null }), canonical: counts(canonicalRows),
+    counts: { ...(totalKnown ? counts(rows) : { total: null, modules: null }), canonical: counts(canonicalRows),
       legacyAdditional: snapshot.legacyComplete ? counts(legacyRows) : null }, records,
     page: { offset, returned: records.length, nextCursor: snapshot.legacyComplete && next < rows.length ? encodeManagementCursor(key, version, next) : null },
-    coverage: { scope: 'owner_all_current_records', totalKnown: snapshot.legacyComplete, legacy: snapshot.legacyComplete ? 'complete' : 'unavailable',
-      withheldSourceCount: [...states.values()].filter(s => s === 'withheld').length, unavailableSourceCount: [...states.values()].filter(s => s === 'unavailable').length,
+    coverage: { scope: agentContext === undefined ? 'owner_all_current_records' : 'agent_current_records', totalKnown, legacy: snapshot.legacyComplete ? 'complete' : 'unavailable',
+      withheldSourceCount: [...states.values()].filter(s => s === 'withheld').length, unavailableSourceCount,
       pageContentComplete: records.every(r => r.contentState === 'complete') },
     useBoundary: t('cognition.read.inventory_boundary') };
 }

@@ -1,0 +1,438 @@
+--- a/src/main/features/p3394_bridge/service-identity.ts
++++ b/src/main/features/p3394_bridge/service-identity.ts
+@@ -3,8 +3,21 @@
+  * No discovery/manifest/hello field can enroll a key or grant service access. */
+ import * as crypto from 'node:crypto';
+ import type { P3394Envelope } from './envelope';
++import { isValidP3394AgentId } from './identity';
+ 
+ export interface ServiceBotIdentity { accountId: string; botId: string; applicationId: string }
++/** Public wire namespace, independent of local uid, display name, endpoint
++ * and key rotation. This derives an identifier, NOT proof of the input claims.
++ * Only a host account/caller or a verified peer pin supplies those claims. */
++export function publicServiceAgentId(identity: ServiceBotIdentity): string {
++  if (!identity || typeof identity.accountId !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(identity.accountId)
++    || !isValidP3394AgentId(identity.botId) || !isValidP3394AgentId(identity.applicationId)) throw new Error('service_invalid_identity');
++  return 'svc-' + crypto.createHash('sha256').update('p3394-service-agent-v1\n'
++    + JSON.stringify([identity.accountId, identity.botId, identity.applicationId])).digest('hex');
++}
++export function isPublicServiceAgentId(value: unknown): value is string {
++  return typeof value === 'string' && /^svc-[a-f0-9]{64}$/.test(value);
++}
+ export interface ServicePeerPin extends ServiceBotIdentity {
+   id: string;
+   ownerAccountId: string;
+@@ -76,10 +89,12 @@
+   return { ...claim, signature: signServiceValue('p3394-service-envelope-v1', claim, privateKey) };
+ }
+ export function verifyServiceEnvelope(envelope: P3394Envelope, proof: ServiceEnvelopeProof, pin: ServicePeerPin, target: ServiceBotIdentity, audience: string, now = Date.now()): boolean {
++  let senderId: string; let recipientId: string;
++  try { senderId = publicServiceAgentId(pin); recipientId = publicServiceAgentId(target); } catch { return false; }
+   if (!proof || !sameServiceIdentity(proof.identity, pin) || !sameServiceIdentity(proof.target, target)
+     || proof.audience !== audience || !Number.isFinite(proof.issuedAt) || Math.abs(now - proof.issuedAt) > SERVICE_PROOF_MAX_AGE_MS
+     || !/^[a-f0-9]{48}$/.test(proof.nonce) || proof.envelopeDigest !== serviceDigest(envelope)
+-    || envelope.sender.agent_id !== pin.botId || envelope.recipients.length !== 1 || envelope.recipients[0].agent_id !== target.botId) return false;
++    || envelope.sender.agent_id !== senderId || envelope.recipients.length !== 1 || envelope.recipients[0].agent_id !== recipientId) return false;
+   const { signature, ...claim } = proof;
+   return verifyServiceValue('p3394-service-envelope-v1', claim, signature, pin.publicKey);
+ }
+--- a/src/main/features/p3394_bridge/service-admission.ts
++++ b/src/main/features/p3394_bridge/service-admission.ts
+@@ -3,13 +3,15 @@
+  * existing send choke point (including after dial and before durable writes). */
+ import { currentHubIdentity, isHubIdentityCurrent } from '../hub_account/transport';
+ import { getServicePeerPin, hasOutboundServiceGrant, isServiceGranted, listServicePeerPins, localServiceSigningKey } from '../contacts/service-authorizations';
+-import { signServiceEnvelope, signServiceChallenge, verifyServiceEnvelope, serviceDigest, SERVICE_PROOF_MAX_AGE_MS, type ServiceEnvelopeProof, type ServicePeerPin } from './service-identity';
++import { publicServiceAgentId, signServiceEnvelope, signServiceChallenge, verifyServiceEnvelope, serviceDigest, SERVICE_PROOF_MAX_AGE_MS, type ServiceEnvelopeProof, type ServicePeerPin } from './service-identity';
+ import type { P3394Envelope } from './envelope';
+ import type { P3394HttpChannelOptions, P3394HttpDialConfig } from './http-channel';
+ import type { P3394ChannelAuthentication } from './channel-adapter';
+ 
+ export interface ServiceHostExecution {
+   callerBotId: string;
++  /** Host precomputes this from its real account/BOT/application, never model fields. */
++  callerPublicAgentId: string;
+   rootTaskId: string;
+   /** Captured from the native task/account lifecycle, never from model input. */
+   isCurrent(): boolean;
+@@ -18,7 +20,8 @@
+   async function host() {
+     const scope = currentHubIdentity(userId);
+     const execution = await resolveHostExecution();
+-    if (!scope || !isHubIdentityCurrent(userId, scope) || !execution?.callerBotId || !execution.rootTaskId || !execution.isCurrent()) throw new Error('service_host_execution_required');
++    if (!scope || !isHubIdentityCurrent(userId, scope) || !execution?.callerBotId || !execution.rootTaskId || !execution.isCurrent()
++      || execution.callerPublicAgentId !== publicServiceAgentId({ accountId: scope.accountId, botId: execution.callerBotId, applicationId: 'cogseed' })) throw new Error('service_host_execution_required');
+     return { execution, scope };
+   }
+   return {
+@@ -31,7 +34,7 @@
+       return eligible;
+     },
+     async admit(input: { pinId: string; capability: string; envelope: P3394Envelope; bearerToken: string }): Promise<{
+-      callerBotId: string; rootTaskId: string; pin: ServicePeerPin;
++      callerBotId: string; callerPublicAgentId: string; targetPublicAgentId: string; rootTaskId: string; pin: ServicePeerPin;
+       authorize(): Promise<void>;
+       dial: P3394HttpDialConfig;
+     }> {
+@@ -40,12 +43,14 @@
+       if (!pin || !input.bearerToken) throw new Error('service_pin_unavailable');
+       // Snapshot caller/root and wire bytes, not a mutable model-owned object.
+       const callerBotId = execution.callerBotId;
++      const callerPublicAgentId = execution.callerPublicAgentId;
++      const targetPublicAgentId = publicServiceAgentId(pin);
+       const rootTaskId = execution.rootTaskId;
+       const digest = serviceDigest(input.envelope);
+       const authorize = async () => {
+         const live = await host();
+-        if (!execution.isCurrent() || !isHubIdentityCurrent(userId, scope) || live.execution.callerBotId !== callerBotId || live.execution.rootTaskId !== rootTaskId
+-          || input.envelope.sender.agent_id !== callerBotId || input.envelope.recipients.length !== 1 || input.envelope.recipients[0].agent_id !== pin.botId
++        if (!execution.isCurrent() || !isHubIdentityCurrent(userId, scope) || live.execution.callerBotId !== callerBotId || live.execution.rootTaskId !== rootTaskId || live.execution.callerPublicAgentId !== callerPublicAgentId
++          || input.envelope.sender.agent_id !== callerPublicAgentId || input.envelope.recipients.length !== 1 || input.envelope.recipients[0].agent_id !== targetPublicAgentId
+           || input.envelope.extensions?.service_capability !== input.capability || serviceDigest(input.envelope) !== digest) throw new Error('service_host_execution_changed');
+         const currentPin = await getServicePeerPin(userId, pin.id);
+         if (!currentPin || currentPin.publicKey !== pin.publicKey || currentPin.applicationId !== pin.applicationId
+@@ -53,7 +58,7 @@
+         if (!isHubIdentityCurrent(userId, scope) || !execution.isCurrent() || !live.execution.isCurrent()) throw new Error('service_host_execution_changed');
+       };
+       await authorize();
+-      return { callerBotId, rootTaskId, pin, authorize, dial: {
++      return { callerBotId, callerPublicAgentId, targetPublicAgentId, rootTaskId, pin, authorize, dial: {
+         endpoints: [pin.endpoint], bearerToken: input.bearerToken, expected_identity: pin.applicationId, expected_service_identity: pin,
+         signServiceEnvelope: async (envelope, endpoint) => {
+           await authorize();
+@@ -95,7 +100,7 @@
+       if (!isHubIdentityCurrent(userId, scope)) return null;
+       const now = Date.now();
+       for (const [nonce, expiry] of nonces) if (expiry < now) nonces.delete(nonce);
+-      const nonce = serviceDigest([pin.accountId, pin.botId, proof.nonce]);
++      const nonce = serviceDigest([publicServiceAgentId(pin), proof.nonce]);
+       if (nonces.has(nonce) || nonces.size >= 4096) return null;
+       nonces.set(nonce, proof.issuedAt + SERVICE_PROOF_MAX_AGE_MS);
+       return { kind: 'service-bot', pin, target: proof.target };
+@@ -107,6 +112,8 @@
+  * original-request correlation; a reply_to claim alone grants nothing. */
+ export async function authorizeServiceRequest(userId: string, envelope: P3394Envelope, authentication: P3394ChannelAuthentication): Promise<boolean> {
+   if (authentication.kind !== 'service-bot' || envelope.reply_to || envelope.extensions?.forward_to || envelope.kind !== 'task' || envelope.performative !== 'request') return false;
++  if (envelope.sender.agent_id !== publicServiceAgentId(authentication.pin) || envelope.recipients.length !== 1
++    || envelope.recipients[0].agent_id !== publicServiceAgentId(authentication.target)) return false;
+   const capability = envelope.extensions?.service_capability;
+   return typeof capability === 'string' && await isServiceGranted(userId, authentication.pin.id, authentication.target.botId, capability);
+ }
+--- a/src/main/features/p3394_bridge/remote-nodes.ts
++++ b/src/main/features/p3394_bridge/remote-nodes.ts
+@@ -3,6 +3,7 @@
+ import * as crypto from 'node:crypto';
+ import { p3394StateFile } from './runtime-paths';
+ import { P3394HttpChannel } from './http-channel';
++import { publicServiceAgentId } from './service-identity';
+ 
+ /**
+  * 第二期 Dashboard：远端 P3394 节点的配置存储与连通性校验。
+@@ -247,7 +248,7 @@
+   if (node.expected_identity && node.expected_identity !== input.applicationId) throw new Error('service_application_identity_mismatch');
+   const { confirmServicePeer } = await import('../contacts/service-authorizations');
+   const pin = await confirmServicePeer(userId, { ...input, endpoint: node.endpoint });
+-  return { pin, nodeId: node.id };
++  return { pin, nodeId: node.id, publicAgentId: publicServiceAgentId(pin) };
+ }
+ 
+ /** Register a confirmed pin into the existing routing registry. This is a hint,
+@@ -258,10 +259,12 @@
+   const pin = await getServicePeerPin(userId, pinId);
+   if (!node?.enabled || !pin || pin.endpoint !== node.endpoint || node.expected_identity && node.expected_identity !== pin.applicationId) throw new Error('service_remote_pin_mismatch');
+   const { buildP3394BridgeManifest } = await import('./manifest');
+-  const result = buildP3394BridgeManifest({ agent_id: pin.botId, name: node.label, description_zh: '', description_en: '', workflow: '', category: 'general' } as never);
++  const publicAgentId = publicServiceAgentId(pin);
++  const result = buildP3394BridgeManifest({ agent_id: publicAgentId, name: node.label, description_zh: '', description_en: '', workflow: '', category: 'general' } as never);
+   if (!result.ok) throw new Error('service_manifest_invalid');
+-  const previous = registry.resolve(pin.botId);
+-  if (previous.ok && previous.value.service_pin_id !== pin.id) throw new Error('service_registry_identity_conflict');
++  const previous = registry.list().find(peer => peer.identity.agent_id === publicAgentId);
++  if (previous && previous.service_pin_id !== pin.id) throw new Error('service_registry_identity_conflict');
++  if (previous?.disabled) throw new Error('service_peer_disabled');
+   return registry.register({ identity: result.manifest.identity, manifest: result.manifest, endpoints: [pin.endpoint], locality: 'external',
+     expected_identity: pin.applicationId, dial_token: node.token, service_pin_id: pin.id, trust_policy: 'owner-pinned-service' });
+ }
+@@ -280,6 +283,6 @@
+   } });
+   try {
+     const result = await channel.negotiate();
+-    return result.ok ? { ok: true, peer_agent_id: pin.botId } : { ok: false, error: { reason: 'service_identity_unverified', message: 'Service identity verification failed.' } };
++    return result.ok ? { ok: true, peer_agent_id: publicServiceAgentId(pin) } : { ok: false, error: { reason: 'service_identity_unverified', message: 'Service identity verification failed.' } };
+   } finally { await channel.close(); }
+ }
+--- a/src/main/features/p3394_bridge/app-wiring.ts
++++ b/src/main/features/p3394_bridge/app-wiring.ts
+@@ -33,6 +33,7 @@
+ import { P3394HttpChannel } from './http-channel';
+ import { missingP3394ChannelCapabilities } from './channel-adapter';
+ import { createServiceHttpIdentity, authorizeServiceRequest } from './service-admission';
++import { publicServiceAgentId, isPublicServiceAgentId } from './service-identity';
+ import { getServicePeerPin } from '../contacts/service-authorizations';
+ import { findDelegationByProtocolTask, consumePersonalBotDelegationEnvelope } from '../personal_bot_delegation';
+ import { outboxListRecords } from './outbound-outbox';
+@@ -308,7 +309,7 @@
+     captureAccountGuard:uid=>{bridgeAccount();const guard=captureSessionAccountGuard(uid);return()=>{bridgeAccount();guard();};},
+     // Generic legacy hub has no BOT proof signer/admission hook. Parent must
+     // integrate service admission before enabling these peers in this sender.
+-    listPeers: () => bridge.registry.list().filter(peer => !peer.service_pin_id),
++    listPeers: () => bridge.registry.list().filter(peer => !peer.service_pin_id && !isPublicServiceAgentId(peer.identity.agent_id)),
+     userId: () => userId,
+     deliverBackgroundResult: deliverBackgroundResultToConversation,
+     deliverOwnedBackgroundResult:(uid,input)=>consumeP3394OwnedBackgroundResult(uid,input,deliverBackgroundResultToConversation,()=>{try{bridgeAccount();return activeHandle?.channel===channel;}catch{return false;}}),
+@@ -402,19 +403,20 @@
+     const service = authentication?.kind === 'service-bot' ? authentication : null;
+     const senderRecord = bridge.registry.list().find(peer => peer.identity.agent_id === envelope.sender.agent_id);
+     const registeredSender = bridge.registry.resolve(envelope.sender.agent_id);
+-    if (!service && (!['local-bearer', 'legacy-bearer'].includes(authentication?.kind ?? '') || senderRecord?.service_pin_id)) {
++    if (!service && (!['local-bearer', 'legacy-bearer'].includes(authentication?.kind ?? '') || senderRecord?.service_pin_id || isPublicServiceAgentId(envelope.sender.agent_id))) {
+       return { ok: false, error: { message: 'p3394_service_identity_required' } };
+     }
+     if (service) {
+       const pin = await getServicePeerPin(userId, service.pin.id);
+       bridgeAccount();
+-      if (!pin || pin.publicKey !== service.pin.publicKey || pin.botId !== envelope.sender.agent_id
++      if (!pin || pin.publicKey !== service.pin.publicKey || publicServiceAgentId(pin) !== envelope.sender.agent_id
++        || envelope.recipients.length !== 1 || envelope.recipients[0].agent_id !== publicServiceAgentId(service.target)
+         || senderRecord && (senderRecord.disabled || senderRecord.service_pin_id !== pin.id)) {
+         return { ok: false, error: { message: 'p3394_service_pin_changed' } };
+       }
+       // This registry row comes from the confirmed pin, never a remote hello.
+       if (!registeredSender.ok) {
+-        const registered = bridge.registry.register({ identity: { agent_id: pin.botId, display_name: pin.botId }, manifest: manifestOf(pin.botId),
++        const registered = bridge.registry.register({ identity: { agent_id: publicServiceAgentId(pin), display_name: pin.botId }, manifest: manifestOf(publicServiceAgentId(pin)),
+           endpoints: [pin.endpoint], expected_identity: pin.applicationId, locality: 'external', service_pin_id: pin.id, trust_policy: 'owner-pinned-service' });
+         if (!registered.ok) return registered;
+       }
+@@ -428,6 +430,19 @@
+       }
+       // Only exact original-delegation receipts may continue below. No remote
+       // hello/projection/forwarding or new conversation on this opt-in lane.
++      // The transport verified target.accountId + target.botId against the
++      // local provisioned identity. Keep that true BOT id in the principal;
++      // only its derived public id participates in kernel receipt routing.
++      const recipientId = publicServiceAgentId(service.target);
++      const recipient = bridge.registry.list().find(peer => peer.identity.agent_id === recipientId);
++      if (recipient && (recipient.disabled || recipient.service_pin_id || recipient.trust_policy !== 'local-service-bot')) {
++        return { ok: false, error: { message: 'p3394_service_target_conflict' } };
++      }
++      if (!recipient) {
++        const registered = bridge.registry.register({ identity: { agent_id: recipientId, display_name: service.target.botId },
++          manifest: manifestOf(recipientId), locality: 'in_process', trust_policy: 'local-service-bot' });
++        if (!registered.ok) return registered;
++      }
+       const owned = await consumeOwnedDelegation(envelope);
+       bridgeAccount();
+       return owned ?? { ok: false, error: { message: 'p3394_service_reply_unmatched' } };
+@@ -855,12 +870,12 @@
+   if (!activeHandle) return { ok: false, error: 'p3394_bridge_unavailable' };
+   const byId = activeHandle.registry.resolve(requested);
+   if (byId.ok) {
+-    if (byId.value.service_pin_id) return { ok: false, error: 'p3394_service_host_admission_required' };
++    if (byId.value.service_pin_id || isPublicServiceAgentId(byId.value.identity.agent_id)) return { ok: false, error: 'p3394_service_host_admission_required' };
+     return { ok: true, agent_id: byId.value.identity.agent_id, display_name: byId.value.identity.display_name };
+   }
+   const byCapability = activeHandle.registry.findByCapability(requested, { preferLocal: true });
+   if (byCapability.ok) {
+-    if (byCapability.value.service_pin_id) return { ok: false, error: 'p3394_service_host_admission_required' };
++    if (byCapability.value.service_pin_id || isPublicServiceAgentId(byCapability.value.identity.agent_id)) return { ok: false, error: 'p3394_service_host_admission_required' };
+     return { ok: true, agent_id: byCapability.value.identity.agent_id, display_name: byCapability.value.identity.display_name };
+   }
+   return { ok: false, error: 'p3394_peer_not_registered' };
+@@ -892,7 +907,7 @@
+ export function listP3394Peers(): P3394PeerSummary[] {
+   if (!activeHandle) return [];
+   const now = Date.now();
+-  return activeHandle.registry.list().filter(peer => !peer.service_pin_id).map((peer) => ({
++  return activeHandle.registry.list().filter(peer => !peer.service_pin_id && !isPublicServiceAgentId(peer.identity.agent_id)).map((peer) => ({
+     agent_id: peer.identity.agent_id,
+     display_name: peer.identity.display_name,
+     capabilities: [...(peer.capabilities ?? [])],
+@@ -1000,7 +1015,7 @@
+   const registered = await registerServiceRemoteNode(userId, remoteNodeId, paired.pin.id, handle.registry);
+   assert();
+   if (!registered.ok) throw new Error('service_registry_registration_failed');
+-  return { pin: paired.pin, nodeId: paired.nodeId };
++  return { pin: paired.pin, nodeId: paired.nodeId, publicAgentId: paired.publicAgentId };
+ }
+ 
+ export function getP3394OutboundHub(): P3394OutboundHub | null {
+--- a/test/main/features/p3394_bridge/service-identity.test.ts
++++ b/test/main/features/p3394_bridge/service-identity.test.ts
+@@ -1,11 +1,11 @@
+ import { expect, it, vi } from 'vitest';
+ import * as crypto from 'node:crypto';
+-import { serviceCanonical, signServiceEnvelope, verifyServiceEnvelope, signServiceChallenge, verifyServiceChallenge, type ServicePeerPin } from '../../../../src/main/features/p3394_bridge/service-identity';
++import { publicServiceAgentId, serviceCanonical, signServiceEnvelope, verifyServiceEnvelope, signServiceChallenge, verifyServiceChallenge, type ServicePeerPin } from '../../../../src/main/features/p3394_bridge/service-identity';
+ const pair = crypto.generateKeyPairSync('ed25519');
+ const privateKey = pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+ const pin: ServicePeerPin = { id: 'pin', accountId: 'cs_a', botId: 'bot-a', applicationId: 'cogseed', publicKey: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString(), endpoint: 'https://a.example', ownerAccountId: 'cs_b', contactGeneration: 1, confirmedAt: 'now' };
+ const target = { accountId: 'cs_b', botId: 'bot-b', applicationId: 'cogseed' };
+-const envelope = { spec_version: 'p3394/1.0', message_id: 'm', session_id: 's', task_id: 't', kind: 'task', performative: 'request', sender: { agent_id: 'bot-a' }, recipients: [{ agent_id: 'bot-b' }], payload: { parts: [{ type: 'text', text: 'request' }] }, idempotency_key: 'i', extensions: { service_capability: 'summarize' } } as never;
++const envelope = { spec_version: 'p3394/1.0', message_id: 'm', session_id: 's', task_id: 't', kind: 'task', performative: 'request', sender: { agent_id: publicServiceAgentId(pin) }, recipients: [{ agent_id: publicServiceAgentId(target) }], payload: { parts: [{ type: 'text', text: 'request' }] }, idempotency_key: 'i', extensions: { service_capability: 'summarize' } } as never;
+ it('proof binds exact envelope/account/BOT/target/endpoint, independently of self-described names', () => {
+   const proof = signServiceEnvelope(envelope, pin, target, 'https://b.example', privateKey, 1000);
+   expect(verifyServiceEnvelope(envelope, proof, pin, target, 'https://b.example', 1000)).toBe(true);
+--- a/test/main/features/p3394_bridge/service-authorization.test.ts
++++ b/test/main/features/p3394_bridge/service-authorization.test.ts
+@@ -109,13 +109,22 @@
+ it('send admission derives caller/root from the host and rechecks them after dial, including live relation revocation', async () => {
+   const { pin } = await outboundFixture();
+   const api = await import('../../../../src/main/features/p3394_bridge/service-admission');
++  const { publicServiceAgentId } = await import('../../../../src/main/features/p3394_bridge/service-identity');
+   let rootTaskId = 'root-1'; let callerBotId = 'bot-a'; let live = true;
+-  const admission = api.createServiceSendAdmission('owner', async () => ({ rootTaskId, callerBotId, isCurrent: () => live }));
++  const callerPublicId = () => publicServiceAgentId({ accountId: 'cs_owner', botId: callerBotId, applicationId: 'cogseed' });
++  const admission = api.createServiceSendAdmission('owner', async () => ({ rootTaskId, callerBotId, callerPublicAgentId: callerPublicId(), isCurrent: () => live }));
+   expect((await admission.list('summarize')).map(p => p.id)).toEqual([pin.id]);
+   expect(await admission.list('shell')).toEqual([]);
+-  const envelope = { spec_version: 'p3394/1.0', message_id: 'm', task_id: 'remote-task', session_id: 's', kind: 'task', performative: 'request', sender: { agent_id: 'bot-a' }, recipients: [{ agent_id: 'bot-b' }], payload: { parts: [{ type: 'text', text: 'hello' }] }, idempotency_key: 'i', extensions: { service_capability: 'summarize' } } as never;
++  const envelope = { spec_version: 'p3394/1.0', message_id: 'm', task_id: 'remote-task', session_id: 's', kind: 'task', performative: 'request', sender: { agent_id: callerPublicId() }, recipients: [{ agent_id: publicServiceAgentId(pin) }], payload: { parts: [{ type: 'text', text: 'hello' }] }, idempotency_key: 'i', extensions: { service_capability: 'summarize' } } as never;
+   const admitted = await admission.admit({ pinId: pin.id, capability: 'summarize', envelope, bearerToken: 'existing' });
+   expect(admitted.rootTaskId).toBe('root-1');
++  expect(admitted.callerPublicAgentId).toBe(callerPublicId());
++  expect(admitted.targetPublicAgentId).toBe(publicServiceAgentId(pin));
++  const fakeHost = api.createServiceSendAdmission('owner', async () => ({ rootTaskId, callerBotId, callerPublicAgentId: publicServiceAgentId({ accountId: 'cs_other', botId: callerBotId, applicationId: 'cogseed' }), isCurrent: () => true }));
++  await expect(fakeHost.admit({ pinId: pin.id, capability: 'summarize', envelope, bearerToken: 'existing' })).rejects.toThrow('execution_required');
++  for (const participants of [{ sender: { agent_id: 'bot-a' } }, { recipients: [{ agent_id: 'bot-b' }] }]) {
++    await expect(admission.admit({ pinId: pin.id, capability: 'summarize', envelope: { ...envelope as object, ...participants } as never, bearerToken: 'existing' })).rejects.toThrow('execution_changed');
++  }
+   expect(await admitted.dial.signServiceEnvelope!(envelope, pin.endpoint)).toMatchObject({ identity: { accountId: 'cs_owner', botId: 'bot-a' } });
+   rootTaskId = 'forged-root';
+   await expect(admitted.authorize()).rejects.toThrow('execution_changed');
+@@ -133,12 +142,12 @@
+   await s.provisionServiceBot('owner', 'bot-b');
+   const api = await import('../../../../src/main/features/p3394_bridge/service-admission');
+   const identity = await import('../../../../src/main/features/p3394_bridge/service-identity');
+-  const envelope = { spec_version: 'p3394/1.0', message_id: 'm', task_id: 't', session_id: 's', kind: 'task', performative: 'request', sender: { agent_id: 'bot-a' }, recipients: [{ agent_id: 'bot-b' }], payload: { parts: [{ type: 'text', text: 'hello' }] }, idempotency_key: 'i', extensions: { service_capability: 'summarize' } } as never;
+   const target = { accountId: 'cs_owner', botId: 'bot-b', applicationId: 'cogseed' };
++  const envelope = { spec_version: 'p3394/1.0', message_id: 'm', task_id: 't', session_id: 's', kind: 'task', performative: 'request', sender: { agent_id: identity.publicServiceAgentId(pin) }, recipients: [{ agent_id: identity.publicServiceAgentId(target) }], payload: { parts: [{ type: 'text', text: 'hello' }] }, idempotency_key: 'i', extensions: { service_capability: 'summarize' } } as never;
+   const proof = identity.signServiceEnvelope(envelope, pin, target, 'https://owner.example', caller.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
+   const hooks = api.createServiceHttpIdentity('owner', () => 'https://owner.example', () => {});
+   const auth = await hooks.verify(envelope, proof);
+-  expect(auth?.kind).toBe('service-bot');
++  expect(auth).toMatchObject({ kind: 'service-bot', target: { accountId: 'cs_owner', botId: 'bot-b' }, pin: { accountId: 'cs_peer', botId: 'bot-a' } });
+   expect(await hooks.verify(envelope, proof)).toBeNull();
+   expect(await api.authorizeServiceRequest('owner', envelope, auth!)).toBe(false);
+   await s.approveServiceGrant('owner', { pinId: pin.id, targetBotId: 'bot-b', capability: 'summarize', expiresAt: new Date(Date.now() + 60_000).toISOString(), confirmation: 'owner-confirmed' });
+--- a/test/main/features/p3394_bridge/remote-service-entry.test.ts
++++ b/test/main/features/p3394_bridge/remote-service-entry.test.ts
+@@ -2,6 +2,7 @@
+ import * as fs from 'node:fs';
+ import * as os from 'node:os';
+ import * as path from 'node:path';
++import { publicServiceAgentId } from '../../../../src/main/features/p3394_bridge/service-identity';
+ import { P3394PeerRegistry } from '../../../../src/main/features/p3394_bridge/registry';
+ let base: string;
+ let prior: string | undefined;
+@@ -11,7 +12,7 @@
+   confirmServicePeer: async (_user: string, input: unknown) => { pins.confirm(input); return pins.value; },
+ }));
+ import { addRemoteNode, bindRemoteNodeServiceIdentity, registerServiceRemoteNode, updateRemoteNode } from '../../../../src/main/features/p3394_bridge/remote-nodes';
+-beforeEach(() => { base = fs.mkdtempSync(path.join(os.tmpdir(), 'service-remote-')); prior = process.env.COGSEED_VARIANT_BASE_DIR; process.env.COGSEED_VARIANT_BASE_DIR = base; pins.value.id = 'a'.repeat(64); });
++beforeEach(() => { base = fs.mkdtempSync(path.join(os.tmpdir(), 'service-remote-')); prior = process.env.COGSEED_VARIANT_BASE_DIR; process.env.COGSEED_VARIANT_BASE_DIR = base; pins.value = { ...pins.value, id: 'a'.repeat(64), accountId: 'peer', endpoint: 'https://peer.example' }; });
+ afterEach(() => { if (prior === undefined) delete process.env.COGSEED_VARIANT_BASE_DIR; else process.env.COGSEED_VARIANT_BASE_DIR = prior; fs.rmSync(base, { recursive: true, force: true }); });
+ it('existing remote-node entry explicitly pairs/registers a service pin; bare add remains connection-only', async () => {
+   pins.confirm.mockClear();
+@@ -21,11 +22,26 @@
+   const paired = await bindRemoteNodeServiceIdentity('owner', added.node.id, { peerAccountId: 'peer', peerBotId: 'reviewer', applicationId: 'cogseed', publicKey: 'fixture', confirmation: 'owner-confirmed' });
+   const registry = new P3394PeerRegistry();
+   expect((await registerServiceRemoteNode('owner', paired.nodeId, paired.pin.id, registry)).ok).toBe(true);
+-  expect(registry.resolve('reviewer')).toMatchObject({ ok: true, value: { service_pin_id: paired.pin.id } });
+-  // Identical local BOT names under different pins/accounts must not overwrite.
+-  pins.value.id = 'b'.repeat(64);
++  const firstPin = { ...paired.pin };
++  const firstPublicId = publicServiceAgentId(firstPin);
++  expect(paired.publicAgentId).toBe(firstPublicId);
++  expect(registry.resolve(firstPublicId)).toMatchObject({ ok: true, value: { service_pin_id: firstPin.id, identity: { display_name: added.node.label } } });
++  expect(registry.resolve('reviewer').ok).toBe(false);
++  // Same BOT id and display label under a second account coexist.
++  pins.value = { ...firstPin, id: 'b'.repeat(64), accountId: 'another_peer', endpoint: 'https://another.example' };
++  const second = addRemoteNode({ endpoint: pins.value.endpoint, label: added.node.label, token: 'other-token', expected_identity: 'cogseed' });
++  expect(second.ok).toBe(true); if (!second.ok) return;
++  expect((await registerServiceRemoteNode('owner', second.node.id, pins.value.id, registry)).ok).toBe(true);
++  expect(registry.resolve(publicServiceAgentId(pins.value))).toMatchObject({ ok: true, value: { service_pin_id: pins.value.id } });
++  expect(registry.resolve(firstPublicId)).toMatchObject({ ok: true, value: { service_pin_id: firstPin.id } });
++  expect(registry.list()).toHaveLength(2);
++  // A different pin cannot take over the same verified triple's public id.
++  pins.value = { ...firstPin, id: 'c'.repeat(64) };
+   await expect(registerServiceRemoteNode('owner', paired.nodeId, pins.value.id, registry)).rejects.toThrow('identity_conflict');
+-  pins.value.id = paired.pin.id;
++  pins.value = firstPin;
++  registry.disable(firstPublicId);
++  await expect(registerServiceRemoteNode('owner', paired.nodeId, firstPin.id, registry)).rejects.toThrow('peer_disabled');
++  expect(registry.list().find(peer => peer.identity.agent_id === firstPublicId)?.disabled).toBe(true);
+   updateRemoteNode(added.node.id, { endpoint: 'https://changed.example' });
+   await expect(registerServiceRemoteNode('owner', paired.nodeId, pins.value.id, registry)).rejects.toThrow('pin_mismatch');
+ });
+--- a/test/main/features/p3394_bridge/delegation-ingress.test.ts
++++ b/test/main/features/p3394_bridge/delegation-ingress.test.ts
+@@ -1,4 +1,5 @@
+ import { expect, it, vi } from 'vitest';
++import { publicServiceAgentId } from '../../../../src/main/features/p3394_bridge/service-identity';
+ import { consumeDelegationIngress } from '../../../../src/main/features/p3394_bridge/delegation-ingress';
+ const envelope = { sender: { agent_id: 'peer' }, task_id: 'task', session_id: 'session', reply_to: 'request', recipients: [{ agent_id: 'caller' }] } as never;
+ const binding = { protocolMessageId: 'request', protocolSessionId: 'session', protocolSenderId: 'caller' } as never;
+@@ -37,3 +38,17 @@
+   deps.consume.mockResolvedValue(false);
+   expect(await consumeDelegationIngress('uid', envelope, deps)).toMatchObject({ ok: false });
+ });
++
++it('owned service receipts retain public sender/recipient ids without confusing identical local BOT names', async () => {
++  const sender = publicServiceAgentId({ accountId: 'account-a', botId: 'reviewer', applicationId: 'cogseed' });
++  const recipient = publicServiceAgentId({ accountId: 'account-b', botId: 'reviewer', applicationId: 'cogseed' });
++  const incoming = { ...envelope as object, sender: { agent_id: sender }, recipients: [{ agent_id: recipient }] } as never;
++  const deps = fixture();
++  deps.find.mockResolvedValue({ ...binding as object, protocolSenderId: recipient } as never);
++  expect(await consumeDelegationIngress('uid', incoming, deps)).toEqual({ ok: true });
++  expect(deps.find).toHaveBeenCalledWith('uid', sender, 'task');
++  expect(deps.consume).toHaveBeenCalledWith('uid', incoming);
++  deps.consume.mockClear();
++  expect(await consumeDelegationIngress('uid', { ...incoming as object, recipients: [{ agent_id: sender }] } as never, deps)).toMatchObject({ ok: false });
++  expect(deps.consume).not.toHaveBeenCalled();
++});
+--- /dev/null
++++ b/test/main/features/p3394_bridge/service-public-wire-id.test.ts
+@@ -0,0 +1,42 @@
++import { expect, it } from 'vitest';
++import * as crypto from 'node:crypto';
++import * as identity from '../../../../src/main/features/p3394_bridge/service-identity';
++
++const a = { accountId: 'cs_a', botId: 'reviewer', applicationId: 'cogseed' };
++const b = { accountId: 'cs_b', botId: 'reviewer', applicationId: 'cogseed' };
++function publicId(value: identity.ServiceBotIdentity) {
++  expect(identity.publicServiceAgentId, 'a public account/BOT/app namespace must exist').toBeTypeOf('function');
++  return identity.publicServiceAgentId(value);
++}
++it('same local BOT under different verified accounts/applications has a stable distinct public identity', () => {
++  const expected = 'svc-' + crypto.createHash('sha256').update('p3394-service-agent-v1\n["cs_a","reviewer","cogseed"]').digest('hex');
++  expect(publicId(a)).toBe(expected);
++  expect(publicId({ applicationId: 'cogseed', botId: 'reviewer', accountId: 'cs_a' })).toBe(expected);
++  expect(publicId({ ...a, uid: 'local-device-user', endpoint: 'https://changed.example', display_name: 'Another name' } as never)).toBe(expected);
++  expect(publicId(a)).not.toBe(publicId(b));
++  expect(publicId(a)).not.toBe(publicId({ ...a, applicationId: 'other-app' }));
++  expect(publicId(a)).not.toBe(publicId({ ...a, botId: 'another-bot' }));
++  for (const invalid of [{ ...a, accountId: '' }, { ...a, accountId: '../cs_a' }, { ...a, botId: ' reviewer' }, { ...a, applicationId: '' }]) {
++    expect(() => publicId(invalid)).toThrow('service_invalid_identity');
++  }
++});
++it('proof keeps real BOT ids, while wire participants must match the verified triples exactly', () => {
++  const pair = crypto.generateKeyPairSync('ed25519');
++  const privateKey = pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
++  const pin: identity.ServicePeerPin = { ...a, id: 'pin', ownerAccountId: b.accountId, endpoint: 'https://a.example', publicKey: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString(), contactGeneration: 1, confirmedAt: 'now' };
++  const envelope = { sender: { agent_id: publicId(a), alias: 'reviewer' }, recipients: [{ agent_id: publicId(b) }], session_id: 'unchanged-session', task_id: 'unchanged-task', payload: { parts: [{ type: 'text', text: 'hello' }] } } as never;
++  const proof = identity.signServiceEnvelope(envelope, a, b, 'https://b.example', privateKey, 1000);
++  expect(proof.identity.botId).toBe('reviewer'); expect(proof.target.botId).toBe('reviewer');
++  expect(identity.verifyServiceEnvelope(envelope, proof, pin, b, 'https://b.example', 1000)).toBe(true);
++  for (const participants of [
++    { sender: { agent_id: 'reviewer' } }, { sender: { agent_id: publicId(b) } },
++    { recipients: [{ agent_id: 'reviewer' }] }, { recipients: [{ agent_id: publicId(a) }] },
++  ]) {
++    const changed = { ...envelope as object, ...participants } as never;
++    // Even a valid signature on the incorrect wire cannot authorize it.
++    const signedWrongWire = identity.signServiceEnvelope(changed, a, b, 'https://b.example', privateKey, 1000);
++    expect(identity.verifyServiceEnvelope(changed, signedWrongWire, pin, b, 'https://b.example', 1000)).toBe(false);
++  }
++  const wrongAccount = { ...proof, identity: b };
++  expect(identity.verifyServiceEnvelope(envelope, wrongAccount, pin, b, 'https://b.example', 1000)).toBe(false);
++});

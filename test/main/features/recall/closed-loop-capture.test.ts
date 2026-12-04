@@ -184,3 +184,72 @@ describe('Recall nightly extraction closed loop', () => {
     expect(await candidates.listRecallCandidates(USER_ID)).toEqual([]);
   });
 });
+
+
+async function seedTurnCapture(status: 'completed' | 'failed') {
+  const store = await import('../../../../src/main/features/recall/store');
+  const now = new Date().toISOString();
+  return store.updateRecallJsonRecord(USER_ID, 'captures', 'capture-turn-nightly', () => ({
+    schemaVersion: 1,
+    taxonomyVersion: 2,
+    ownerId: USER_ID,
+    id: 'capture-turn-nightly',
+    conversationId: CONVERSATION_ID,
+    terminalRunId: 'run-turn-nightly',
+    anchorMessageId: messages[0].id,
+    messageIds: messages.map(message => message.id),
+    status,
+    visibility: 'visible',
+    screeningStatus: 'qualified',
+    executionPolicy: 'turn',
+    reviewDay: '2026-08-14',
+    attempt: 1,
+    candidateIds: [],
+    createdAt: now,
+    updatedAt: now,
+  }));
+}
+
+async function runSweepForTurnDay() {
+  const { capture, settings } = await modules();
+  return capture.runNightlyCaptureSweep(
+    USER_ID,
+    new Date(2026, 7, 15, 3).toISOString(),
+    await settings.readRecallCaptureSettings(USER_ID),
+    undefined,
+    {
+      manual: true,
+      reviewDay: {
+        key: '2026-08-14',
+        start: new Date(2026, 7, 14, 0, 0, 0),
+        end: new Date(2026, 7, 15, 0, 0, 0),
+      },
+    },
+  );
+}
+
+describe('Recall turn capture nightly reconciliation', () => {
+  it('PR327 reconcile: does not re-admit messages settled by a historical turn capture', async () => {
+    await seedTurnCapture('completed');
+    const run = await runSweepForTurnDay();
+    expect(run.ran).toBe(true);
+    if (!run.ran) return;
+    const paths = await import('../../../../src/main/features/recall/paths');
+    const directory = path.dirname(paths.recallJsonRecordPath(USER_ID, 'captures', 'placeholder'));
+    const captures = (await fs.readdir(directory)).filter(name => name.endsWith('.json'));
+    expect(captures).toEqual(['capture-turn-nightly.json']);
+    expect(run.receipt?.candidateIds).toEqual([]);
+  });
+
+  it('PR327 reconcile: holds an unapproved failed turn with no source identity instead of retrying owner-wide', async () => {
+    await seedTurnCapture('failed');
+    const run = await runSweepForTurnDay();
+    expect(run.ran).toBe(true);
+    if (!run.ran) return;
+    expect(run.retried).toBe(0);
+    const capture = await import('../../../../src/main/features/recall/capture-service');
+    await expect(capture.readRecallCapture(USER_ID, 'capture-turn-nightly')).resolves.toMatchObject({
+      status: 'failed',
+    });
+  });
+});

@@ -1,4 +1,5 @@
 /** Source-grounded ontology proposals; materialization shares the cognition commit. */
+import { normalizeLearningSourceOrigin, type LearningSourceOriginV1 } from './learning-source-origin';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { withCognitionSourceDependency } from '../cognition_bridge';
@@ -220,14 +221,14 @@ export function resolveSharedRuleBodyEnvelope(doc: OntologyDocument, raw: unknow
 }
 /** Prepare a visible blocked plan; the commit repeats this against actual persisted asset restrictions. */
 export function validateOntologyFormationScope(userId: string, doc: OntologyDocument, input: OntologyFormationPlan | undefined,
-  scopePolicy?: RecallAbilityAssetScopePolicy): OntologyFormationPlan | undefined {
+  scopePolicy?: RecallAbilityAssetScopePolicy, sourceOrigin?: LearningSourceOriginV1): OntologyFormationPlan | undefined {
   if (!input) return undefined;
   if (doc.ownerId !== userId || input.ownerId && input.ownerId !== userId) throw new OntologyError('invalid_user', 'formation scope owner mismatch');
   const plan = structuredClone(input);
   const preview = { ...doc, records: { ...doc.records } };
   for (const row of plan.previewChanges) preview.records[row.after.id] = row.after;
   const records = plan.previewChanges.map(row => row.after);
-  const violations = scopeViolations(preview, records, scopePolicy);
+  const violations = scopeViolations(preview, records, scopePolicy, sourceOrigin);
   plan.blockedReasons = [...new Set([...plan.blockedReasons, ...violations])];
   return plan;
 }
@@ -458,7 +459,9 @@ export async function withOntologyOnlyFormation<T>(userId: string, input: Ontolo
     const result = applyOntologyCommand(current, { commandId: plan.commandId, expectedRevision, actions: plan.actions }, now,
       { kind: 'candidate', recordId: plan.candidateId, label: '本体独立形成与更新' });
     const violations = scopeViolations(result.document, result.receipt.changedIds.map(id => result.document.records[id]),
-      candidate.scopePolicy as RecallAbilityAssetScopePolicy | undefined);
+      candidate.scopePolicy as RecallAbilityAssetScopePolicy | undefined,
+      normalizeLearningSourceOrigin((candidate.kstarProvenance as RecallCandidateRecord['kstarProvenance'])?.sourceOrigin
+        || (candidate.captureProvenance as RecallCandidateRecord['captureProvenance'])?.sourceOrigin));
     if (violations.length) throw new OntologyError('formation_blocked', 'ontology changes exceed source scope', { reasons: violations });
     for (const ref of plan.refs) {
       const record = result.document.records[ref.recordId];

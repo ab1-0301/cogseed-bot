@@ -258,11 +258,12 @@ let kstarClosureStoppers: KstarClosureStoppers = [];
 async function startKstarClosureOrchestrators(): Promise<KstarClosureStoppers> {
   try {
     const { startAutoCloseRecovery, startGroupKstarClosure } = await import('./features/kstar/task-closure');
+    const { startRecallCaptureOrchestrator } = await import('./features/recall/capture-service');
     // 启动对账：修复历史上"收口已提交、终局 drain 未跑"的任务悬账（幂等）。
     void import('./features/kstar/task-aggregate')
       .then((m) => m.reconcileKstarClosingTasks())
       .catch((error) => log.warn('kstar ledger reconcile unavailable', { error: (error as Error).message }));
-    return [startGroupKstarClosure(), startAutoCloseRecovery()];
+    return [startRecallCaptureOrchestrator(), startGroupKstarClosure(), startAutoCloseRecovery()];
   } catch (error) {
     log.warn('kstar closure orchestrators unavailable', { error: (error as Error).message });
     return [];
@@ -1453,6 +1454,15 @@ function registerChatMediaProtocol(): void {
         // terminal, so we don't mask a real error by re-checking under a
         // different bucket.
         const abs = _pathnameToAbsPath(u.pathname || '');
+        const { isPublishedOutputStoragePath, isPublishedOutputSnapshot } = await import('./features/cogseed_backend/published-output-snapshots');
+        if (isPublishedOutputStoragePath(abs)) {
+          const uid = users.getActiveUserId();
+          const cid = u.searchParams.get('snapshotCid') || '';
+          const chats = await import('./features/chats');
+          if (!isPublishedOutputSnapshot(uid, cid, abs) || !await chats.getConversation(uid, cid)) {
+            return new Response('forbidden', { status: 403 });
+          }
+        }
         let resolved: ReturnType<typeof chatAttachments.resolveLocalMediaPath>
           | ReturnType<typeof chatAttachments.resolveLocalPreviewPath>
           = chatAttachments.resolveLocalMediaPath(abs);
@@ -2113,6 +2123,11 @@ if (!gotLock) {
     // Maintenance that can scan hundreds of sessions or invoke model-backed
     // reflection starts after the measured 30-second startup window. The two
     // tasks share a serial cohort so their disk walks cannot overlap.
+    registerDeferred('kstar:episode-membership-and-noinput-reconcile', async (signal) => {
+      const uid = users.getActiveUserId();
+      const { reconcileNoInputEvolutionCards } = await import('./features/kstar/task-closure');
+      await reconcileNoInputEvolutionCards(uid, { signal });
+    }, 'serial', BOOT_POST_STARTUP_DELAY_MS, idleDisk);
     registerDeferred('chats:index-repair', async (signal) => {
       await chatsFeature.repairConversationIndex(users.getActiveUserId(), signal);
     }, 'serial', BOOT_POST_STARTUP_DELAY_MS, idleDisk);

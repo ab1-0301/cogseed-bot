@@ -1,0 +1,72 @@
+[
+  {
+    "path": "src/main/features/personal_bot_collaboration.ts",
+    "sha256": "bf761d39b50539c0070f929228442ba9eff8d1e5e790b0cdc0d38eadbfd5f382",
+    "bytes": 14970
+  },
+  {
+    "path": "src/main/features/group_chat/index.ts",
+    "sha256": "ec60782ea95c656c22c87f0a97b3b874361fc0d0754c27db090a74e5b76b1c07",
+    "bytes": 173544
+  },
+  {
+    "path": "src/main/features/group_chat/bus.ts",
+    "sha256": "0814a32ddf80b4f030e0ef4ae20e0b44cbab3868b0cb4ad9144b60d29a6b61b8",
+    "bytes": 688598
+  },
+  {
+    "path": "src/main/features/group_chat/collaboration.ts",
+    "sha256": "3cde9b65144d37cb6792a42d77af92e4d1fd46802a52c82341d0eac63cae3102",
+    "bytes": 138860
+  },
+  {
+    "path": "src/main/features/group_chat/state.ts",
+    "sha256": "6dc6ad6b3c44e3e929959760ed3718cb10456da6f0f0fdc4cd900d13a18e4c0a",
+    "bytes": 62301
+  },
+  {
+    "path": "src/main/features/group_chat/run_store.ts",
+    "sha256": "029c0ffc5a4a3c41c3eb9c0952099cea0c39e225b9856d8438647bced2ff13f8",
+    "bytes": 54225
+  },
+  {
+    "path": "src/main/features/group_chat/router.ts",
+    "sha256": "5e6d12fe0b70874003767c8f7ac827046b27a06a3e4cd033f8d12cbd44f5f38d",
+    "bytes": 27864
+  },
+  {
+    "path": "src/main/features/group_chat/visibility.ts",
+    "sha256": "1598ac49c15e738af333f23b5edf2ca74a501a3b02adef6e36163a279ee08bef",
+    "bytes": 29176
+  },
+  {
+    "path": "src/main/features/group_chat/coordinator_activity.ts",
+    "sha256": "ec18d7b8e06edb3520683153594f8d22b61dfd81a3d006efedabab1810a52bb1",
+    "bytes": 5276
+  },
+  {
+    "path": "src/main/model/core-agent/runner.ts",
+    "sha256": "787e1dc3ea6037d49dc8ee858a1cf3588972d2bdc0a67ca8a969ed492e4232de",
+    "bytes": 124040
+  },
+  {
+    "path": "src/main/model/core-agent/client.ts",
+    "sha256": "c80c0ff7ca32788fc2f2849448109c3fe8779b8379b746603cec640f62b1ff1c",
+    "bytes": 90939
+  },
+  {
+    "path": "src/main/model/core-agent/session-store.ts",
+    "sha256": "0a2018eb25769ce0745df9cd955808c1d3347375646844be4a4a0ce90cc09486",
+    "bytes": 32333
+  },
+  {
+    "path": "src/main/model/client.ts",
+    "sha256": "afd69468e54aa238396ca706e5facb5df054fb77077bc838e1269b1e21161c00",
+    "bytes": 22927
+  },
+  {
+    "path": "test/main/features/group_chat/personal-bot-collaboration.test.ts",
+    "sha256": "253b2f83522ba49cb55d01c78b46b6419331c489f4936cdfa89f113badcd5612",
+    "bytes": 17083
+  }
+]

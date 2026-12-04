@@ -2,8 +2,8 @@
  * CogSeed Runtime host-tool adapter for read-only cognition queries.
  *
  * Two tools: `ontology_task_query` (Stage 1 `runOntologyTaskQuery` kernel,
- * plus the query read receipt) and `search_ability_assets` (the shared recall
- * tool suite with asset admission and agent-read receipts).
+ * plus the query read receipt) and `search_ability_assets` (canonical knowledge
+ * records with task admission and agent-read receipts).
  *
  * Hard rule: the Worker never supplies scope. Every identity/scope field
  * (user, agent, project, workspace, conversation) is re-derived here from the
@@ -12,15 +12,17 @@
  * and any extra input field is rejected with a stable error code.
  */
 import { createLogger } from '../../logger';
+import { esticogseedToolResultTokens } from '../../util/tool-result-cap';
 import type { CogSeedHostToolResult, CogSeedHostToolScope } from './office-adapter';
 import { localCalendarDay } from '../cognition/ontology/calendar-day';
 import { isCalendarDate } from '../cognition/ontology/model';
 import { inferOntologyTaskKind } from '../cognition/ontology/task-kind';
+import { ontologySearchScore } from '../cognition/ontology/search-text';
 import type { OntologyTaskQueryLimits, OntologyTaskQueryResult } from '../cognition/ontology/task-query';
 
 const log = createLogger('cogseed-backend:cognition-query');
 
-export type CognitionQueryHostToolName = 'ontology_task_query';
+export type CognitionQueryHostToolName = 'ontology_task_query' | 'search_ability_assets';
 
 /** Strict per-tool input whitelist; anything else is a privilege escalation. */
 const ONTOLOGY_TASK_QUERY_FIELDS = new Set(['query', 'queries', 'module_id', 'entity_id', 'purpose', 'task_kind', 'at']);
@@ -32,11 +34,13 @@ interface DerivedTaskScope {
   executionId?: string;
   taskText: string;
   childTask: boolean;
+  allowedSkillIds: readonly string[];
   agentId?: string;
   conversationId?: string;
   spaceId?: string;
   projectId?: string;
   workspaceId?: string;
+  resolvedWorkspaceId?: string | null;
   conversationKind?: string;
 }
 
@@ -58,11 +62,19 @@ export async function deriveRuntimeTaskScope(scope: CogSeedHostToolScope): Promi
   const conversationId = task.conversationId ?? session.conversationId;
   let projectId: string | undefined;
   let workspaceId: string | undefined;
+  let resolvedWorkspaceId: string | null | undefined;
   let conversationKind: string | undefined;
   if (conversationId) {
     const { getConversation } = await import('../chats');
     const conversation = await getConversation(scope.userId, conversationId);
     if (!conversation) return scopeError('[E_COGNITION_QUERY_SCOPE_UNAVAILABLE] current conversation scope unavailable');
+    const currentSpace = conversation.space_id || undefined;
+    const taskSpace = task.spaceId || undefined;
+    // A loaded conversation establishes default space; a task's missing field
+    // alone cannot. Conflicting persisted owners leave the private scope unknown.
+    if (!conversation.deleted_at && (!taskSpace || taskSpace === currentSpace)
+      && (!task.conversationId || !session.conversationId || task.conversationId === session.conversationId))
+      resolvedWorkspaceId = currentSpace === undefined ? null : currentSpace;
     projectId = conversation.project_id || undefined;
     workspaceId = conversation.space_id || task.spaceId || undefined;
     conversationKind = conversation.kind || undefined;
@@ -75,9 +87,11 @@ export async function deriveRuntimeTaskScope(scope: CogSeedHostToolScope): Promi
     ...(task.executionId ? { executionId: task.executionId } : {}),
     taskText: task.task,
     childTask: Boolean(task.parentTaskId) || (task.coordinationDepth ?? 0) > 0,
+    allowedSkillIds: task.allowedSkillIds ?? [],
     ...(task.agentId ? { agentId: task.agentId } : {}),
     ...(conversationId ? { conversationId } : {}),
     ...(workspaceId ? { spaceId: workspaceId, workspaceId } : {}),
+    ...(resolvedWorkspaceId !== undefined ? { resolvedWorkspaceId } : {}),
     ...(projectId ? { projectId } : {}),
     ...(conversationKind ? { conversationKind } : {}),
   };
@@ -178,6 +192,7 @@ async function runOntologyTaskQueryTool(
     purpose: typeof input.purpose === 'string' && input.purpose ? input.purpose : derived.taskText,
     ...(derived.projectId ? { projectId: derived.projectId } : {}),
     ...(derived.workspaceId ? { workspaceId: derived.workspaceId } : {}),
+    ...(derived.resolvedWorkspaceId !== undefined ? { resolvedWorkspaceId: derived.resolvedWorkspaceId } : {}),
     ...(derived.conversationKind ? { conversationKind: derived.conversationKind } : {}),
   };
   const taskKind = typeof input.task_kind === 'string' && input.task_kind
@@ -211,6 +226,59 @@ async function runOntologyTaskQueryTool(
   return { content: JSON.stringify({ ...bounded, readReceipt }) };
 }
 
+async function runSearchAbilityAssetsTool(input: Record<string, unknown>, derived: DerivedTaskScope): Promise<CogSeedHostToolResult> {
+  const query = typeof input.query === 'string' ? input.query.trim() : '';
+  const assetIds = [...new Set(stringList(input.assetIds, 6).map(id => id.trim()))];
+  const limit = input.k === undefined ? 20 : input.k;
+  const offset = input.offset === undefined ? 0 : input.offset;
+  if ((input.query !== undefined && typeof input.query !== 'string') || query.length > 400
+    || (input.assetIds !== undefined && (!Array.isArray(input.assetIds) || !assetIds.length))
+    || typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 50
+    || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > 10_000) {
+    return { content: '[E_COGNITION_QUERY_INVALID_INPUT] Invalid ability search parameters', isError: true };
+  }
+
+  const { listKnowledgeRecords, knowledgeActiveVersion } = await import('../cognition/knowledge-service');
+  const readable = await listKnowledgeRecords(derived.userId, { statuses: ['active'], taskScope: derived });
+  const filtered = readable.filter(asset => (input.scope === undefined || asset.scope === input.scope)
+    && (input.spaceId === undefined || asset.spaceId === input.spaceId)
+    && (input.type === undefined || asset.type === (input.type === 'skill' ? 'skill_method' : input.type)));
+  const byId = new Map(filtered.map(asset => [asset.id, asset]));
+  const matches = assetIds.length
+    ? assetIds.flatMap(id => { const asset = byId.get(id); return asset ? [asset] : []; })
+    : filtered.map(asset => ({ asset, score: query ? ontologySearchScore([
+        asset.id, asset.title, asset.statement, ...(asset.applicableWhen ?? []), ...(asset.forbiddenWhen ?? []),
+      ], query) : 1 }))
+      .filter(match => match.score > 0)
+      .sort((a, b) => b.score - a.score || String(b.asset.updatedAt ?? '').localeCompare(String(a.asset.updatedAt ?? ''))
+        || a.asset.id.localeCompare(b.asset.id))
+      .map(match => match.asset);
+
+  // Results are source-controlled, so pagination must work without a spill ref.
+  const assets: Array<{
+    id: string; title: string; type: string; scope: string; version: string; maturity?: string;
+    statement?: string; applicableWhen?: string[]; forbiddenWhen?: string[]; bodyTooLarge?: true;
+  }> = [];
+  const encode = () => JSON.stringify({ assets, total: matches.length, offset,
+    nextOffset: offset + assets.length < matches.length ? offset + assets.length : null });
+  for (const asset of matches.slice(offset, offset + limit)) {
+    const summary = { id: asset.id, title: asset.title, type: asset.type, scope: asset.scope,
+      version: knowledgeActiveVersion(asset), maturity: asset.maturity };
+    assets.push(assetIds.length ? { ...summary, statement: asset.statement,
+      applicableWhen: asset.applicableWhen, forbiddenWhen: asset.forbiddenWhen } : summary);
+    if (esticogseedToolResultTokens(encode()) <= 5_000) continue;
+    assets.pop();
+    if (assets.length) break;
+    assets.push({ ...summary, title: summary.title.slice(0, 240), ...(assetIds.length ? { bodyTooLarge: true } : {}) });
+  }
+  const bodies = assets.filter(asset => typeof asset.statement === 'string');
+  if (bodies.length) {
+    const { recordAssetAgentReads } = await import('../recall/agent-read-accounting');
+    await recordAssetAgentReads({ userId: derived.userId, turnId: derived.taskId, spaceId: derived.spaceId },
+      bodies.map(asset => ({ assetId: asset.id, assetVersion: asset.version })));
+  }
+  return { content: encode() };
+}
 
 export async function runCognitionQueryHostTool(
   name: CognitionQueryHostToolName,
@@ -231,7 +299,9 @@ export async function runCognitionQueryHostTool(
     if (receptionTask) {
       return { content: '[E_COGNITION_QUERY_FORBIDDEN] reception tasks cannot read owner cognition', isError: true };
     }
-    return await runOntologyTaskQueryTool(input, scope, derived);
+    return name === 'search_ability_assets'
+      ? await runSearchAbilityAssetsTool(input, derived)
+      : await runOntologyTaskQueryTool(input, scope, derived);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     log.warn('cognition query host tool failed', { tool: name, error: message });

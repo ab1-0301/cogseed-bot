@@ -14,9 +14,17 @@
 
 import { nowIso, readJson, safeId, writeJson } from '../storage';
 import { fileEditLock } from '../util/locks';
+import { createReadInputProof } from '../util/read-input-proof';
 import * as fsp from 'node:fs/promises';
 import { userPersonalBotDelegationFile, userPersonalBotDelegationsDir } from '../paths';
 import { createLogger } from '../logger';
+import { captureSessionAccountGuard } from '../model/core-agent/session-store';
+import { assertAssistantLifecycleAvailable } from './assistant_lifecycle/admission';
+import { assistantLifecycleGateFile } from './assistant_lifecycle/store';
+import { getConversationSourceSnapshot } from './chats';
+import { resolvePersonalBotAgent, validatePersonalBotSpace } from './personal_bot';
+import { validateP3394Envelope, type P3394Envelope } from './p3394_bridge/envelope';
+import { parseBackgroundPhase, backgroundJobId } from './p3394_bridge/background-jobs';
 
 const log = createLogger('personal_bot_delegation');
 
@@ -37,6 +45,12 @@ export interface PersonalBotDelegation {
   protocolTaskId: string;
   /** 幂等键：同一父任务的一次委派只有一个。 */
   idempotencyKey: string;
+  /** Present together only on host-created, fully correlated requests. No tokens. */
+  conversationId?: string;
+  ownerAgentId?: string;
+  protocolSessionId?: string;
+  protocolMessageId?: string;
+  protocolSenderId?: string;
   state: PersonalBotDelegationState;
   createdAt: string;
   updatedAt: string;
@@ -107,8 +121,16 @@ export function guardDelegationPayload(input: Record<string, unknown>): Delegati
 
 async function readDelegation(userId: string, parentTaskId: string): Promise<PersonalBotDelegation | null> {
   if (!safeId(parentTaskId)) return null;
-  const raw = await readJson(userPersonalBotDelegationFile(userId, parentTaskId)).catch(() => null) as PersonalBotRecordRow | null;
-  return normaliseDelegation(raw);
+  const file = userPersonalBotDelegationFile(userId, parentTaskId);
+  const raw = await readJson(file, { strict: true }) as PersonalBotRecordRow;
+  const record = normaliseDelegation(raw);
+  if (!record) {
+    try { await fsp.stat(file); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+    throw new Error('personal_bot_delegation_invalid');
+  }
+  if (record.parentTaskId !== parentTaskId) throw new Error('personal_bot_delegation_invalid');
+  return record;
 }
 
 type PersonalBotRecordRow = Record<string, unknown>;
@@ -121,6 +143,10 @@ function normaliseDelegation(raw: unknown): PersonalBotDelegation | null {
   const peerId = typeof row.peerId === 'string' ? row.peerId : '';
   const protocolTaskId = typeof row.protocolTaskId === 'string' ? row.protocolTaskId : '';
   if (!safeId(parentTaskId) || !safeId(peerId) || !protocolTaskId) return null;
+  const wireKeys = ['conversationId', 'ownerAgentId', 'protocolSessionId', 'protocolMessageId', 'protocolSenderId'] as const;
+  const declaredWire = wireKeys.some(key => key in row);
+  if (declaredWire && wireKeys.some(key => typeof row[key] !== 'string' || !row[key]
+    || String(row[key]).length > 256 || /[\x00-\x1f]/.test(String(row[key])))) return null;
   const state = row.state;
   if (state !== 'pending' && state !== 'delivered' && state !== 'failed'
     && state !== 'cancelled' && state !== 'awaiting_reconciliation') return null;
@@ -129,6 +155,7 @@ function normaliseDelegation(raw: unknown): PersonalBotDelegation | null {
     parentTaskId,
     peerId,
     protocolTaskId,
+    ...(declaredWire ? Object.fromEntries(wireKeys.map(key => [key, row[key]])) : {}),
     idempotencyKey: typeof row.idempotencyKey === 'string' ? row.idempotencyKey : '',
     state,
     createdAt: typeof row.createdAt === 'string' ? row.createdAt : '',
@@ -145,6 +172,9 @@ export interface BindDelegationInput {
   peerId: string;
   protocolTaskId: string;
   purpose?: string;
+  /** Internal host-derived association; never accepted by the bind IPC. */
+  isCurrent?: () => boolean;
+  association?: Pick<PersonalBotDelegation, 'conversationId' | 'ownerAgentId' | 'protocolSessionId' | 'protocolMessageId' | 'protocolSenderId'>;
 }
 
 /**
@@ -159,11 +189,13 @@ export async function bindDelegation(
   const peerId = typeof input.peerId === 'string' ? input.peerId.trim() : '';
   const protocolTaskId = typeof input.protocolTaskId === 'string' ? input.protocolTaskId.trim() : '';
   if (!safeId(parentTaskId) || !safeId(peerId) || !protocolTaskId) return { ok: false, reason: 'invalid' };
+  if (input.association && (!normaliseDelegation({ schemaVersion: 1, parentTaskId, peerId, protocolTaskId,
+    state: 'pending', ...input.association }) || Object.keys(input.association).length !== 5)) return { ok: false, reason: 'invalid' };
   const file = userPersonalBotDelegationFile(userId, parentTaskId);
   return fileEditLock(file).runExclusive(async () => {
     const existing = await readDelegation(userId, parentTaskId);
     if (existing) {
-      if (existing.protocolTaskId === protocolTaskId) {
+      if (existing.protocolTaskId === protocolTaskId && existing.peerId === peerId) {
         return { ok: false as const, reason: 'already_bound' as const, delegation: existing };
       }
       log.warn(`delegation rebind refused parent=${parentTaskId} peer=${peerId}`);
@@ -175,13 +207,14 @@ export async function bindDelegation(
       parentTaskId,
       peerId,
       protocolTaskId,
+      ...(input.association || {}),
       idempotencyKey: delegationIdempotencyKey(parentTaskId, peerId, input.purpose || ''),
       state: 'pending',
       createdAt: now,
       updatedAt: now,
       appliedEventIds: [],
     };
-    await writeJson(file, delegation);
+    await writeJson(file, delegation, input.isCurrent);
     return { ok: true as const, delegation };
   });
 }
@@ -226,12 +259,42 @@ export async function sendDelegation(
   if (message.length > MAX_DELEGATION_MESSAGE_CHARS) return { ok: false, error: 'message_too_long' };
   if (EMBEDDED_LOCAL_PATH_RE.test(message)) return { ok: false, error: 'payload_contains_local_path' };
 
+  const account = captureSessionAccountGuard(userId);
+  let parent: import('./cogseed_backend/types').CogSeedTaskRecord;
   try {
     const { readCogSeedTask } = await import('./cogseed_backend/task-store');
-    const parent = await readCogSeedTask(userId, parentTaskId);
-    if (!parent) return { ok: false, error: 'parent_task_not_found' };
+    const stored = await readCogSeedTask(userId, parentTaskId);
+    if (!stored) return { ok: false, error: 'parent_task_not_found' };
+    if (stored.ownerId !== userId || !stored.conversationId || !stored.agentId) return { ok: false, error: 'parent_task_scope_unavailable' };
+    parent = stored;
   } catch {
     return { ok: false, error: 'parent_task_not_found' };
+  }
+
+  let assertScopeCurrent: () => void = account;
+  try {
+    const snapshot = await getConversationSourceSnapshot(userId, parent.conversationId);
+    if (!snapshot && parent.spaceId !== undefined) return { ok: false, error: 'parent_task_scope_unavailable' };
+    if (snapshot?.conversation.personal_bot_agent_id) {
+      const ownerId = snapshot.conversation.personal_bot_agent_id;
+      const spaceId = snapshot.conversation.space_id || null;
+      if (ownerId !== parent.agentId || (parent.spaceId !== undefined && parent.spaceId !== spaceId)) {
+        return { ok: false, error: 'parent_task_scope_unavailable' };
+      }
+      const proof = createReadInputProof();
+      proof.file(assistantLifecycleGateFile(userId, ownerId));
+      await assertAssistantLifecycleAvailable(userId, ownerId);
+      await resolvePersonalBotAgent(userId, ownerId, { submit: true, proof });
+      await validatePersonalBotSpace(userId, spaceId, ownerId, proof, 'execute');
+      assertScopeCurrent = () => {
+        account();
+        snapshot.assertCurrent();
+        proof.assertCurrent();
+      };
+      assertScopeCurrent();
+    }
+  } catch {
+    return { ok: false, error: 'parent_task_scope_unavailable' };
   }
 
   const wiring = await import('./p3394_bridge/app-wiring');
@@ -239,8 +302,9 @@ export async function sendDelegation(
   if (!hub) return { ok: false, error: 'bridge_unavailable' };
   const { buildP3394OutboundEnvelope } = await import('./cogseed_backend/p3394-host-adapter');
   const envelope = buildP3394OutboundEnvelope(peerId, message, `pbdeleg:${parentTaskId}`, {
+    scopeKey: JSON.stringify(['personal-bot', userId, parent.conversationId]),
     ...(input.purpose ? { goal: input.purpose.slice(0, 200) } : {}),
-    ...(input.workingDir ? { workingDir: input.workingDir } : {}),
+    ...(parent.workingDir ? { workingDir: parent.workingDir } : {}),
   });
 
   const bound = await bindDelegation(userId, {
@@ -248,6 +312,9 @@ export async function sendDelegation(
     peerId,
     protocolTaskId: envelope.task_id,
     purpose: input.purpose || '',
+    isCurrent: () => { assertScopeCurrent(); return true; },
+    association: { conversationId: parent.conversationId, ownerAgentId: parent.agentId,
+      protocolSessionId: envelope.session_id, protocolMessageId: envelope.message_id, protocolSenderId: envelope.sender.agent_id },
   });
   if (bound.ok === false) {
     // 同一父任务同一协议任务号 = 同一次委派的重试尝试；换号才是冲突。
@@ -258,17 +325,19 @@ export async function sendDelegation(
   }
 
   try {
-    await hub.sendOnce(peerId, envelope);
+    assertScopeCurrent();
+    await hub.sendOnce(peerId, envelope, undefined, { delegationBinding: { uid: userId, cid: parent.conversationId!,
+      actorId: parent.agentId!, parentTaskId }, authorize: assertScopeCurrent });
     return { ok: true, delegation: bound.delegation };
   } catch (error) {
     const messageText = error instanceof Error ? error.message : String(error);
     log.warn('personal bot delegation send failed', { peer: peerId, reason: messageText.slice(0, 120) });
     if (messageText.includes('p3394_peer_not_registered')) {
       // 对端不在注册表：确定没发出，绑定可安全作废。
-      const failed = await updateDelegationState(userId, parentTaskId, 'failed', 'peer_unavailable');
+      const failed = await updateDelegationState(userId, parentTaskId, 'failed', 'peer_unavailable', () => { account(); return true; });
       return { ok: false, error: 'peer_unavailable', ...(failed ? { delegation: failed } : {}) };
     }
-    const parked = await markDelegationAwaitingReconciliation(userId, parentTaskId, 'send_unconfirmed');
+    const parked = await markDelegationAwaitingReconciliation(userId, parentTaskId, 'send_unconfirmed', () => { account(); return true; });
     return { ok: false, error: 'send_unconfirmed', ...(parked ? { delegation: parked } : {}) };
   }
 }
@@ -354,6 +423,8 @@ export interface ApplyDelegationReceiptInput {
 export async function applyDelegationReceipt(
   userId: string,
   input: ApplyDelegationReceiptInput,
+  wire?: P3394Envelope,
+  isCurrent?: () => boolean,
 ): Promise<{ ok: true; applied: boolean; reason?: 'duplicate' | 'terminal_locked'; delegation?: PersonalBotDelegation } | { ok: false; reason: 'not_found' | 'mismatch' | 'invalid' }> {
   const parentTaskId = typeof input.parentTaskId === 'string' ? input.parentTaskId.trim() : '';
   const eventId = typeof input.eventId === 'string' ? input.eventId.trim() : '';
@@ -362,6 +433,8 @@ export async function applyDelegationReceipt(
   return fileEditLock(file).runExclusive(async () => {
     const delegation = await readDelegation(userId, parentTaskId);
     if (!delegation) return { ok: false as const, reason: 'not_found' as const };
+    if (delegation.protocolMessageId && (!wire || !delegationWireMatches(delegation, wire)
+      || input.eventId !== wire.message_id || terminalOutcome(wire) !== input.outcome)) return { ok: false as const, reason: 'mismatch' as const };
     if (delegation.peerId !== input.peerId || delegation.protocolTaskId !== input.protocolTaskId) {
       log.warn(`delegation receipt mismatch parent=${parentTaskId}`);
       return { ok: false as const, reason: 'mismatch' as const };
@@ -380,7 +453,7 @@ export async function applyDelegationReceipt(
       appliedEventIds: [...delegation.appliedEventIds, eventId].slice(-200),
       ...(input.outcome === 'failed' && input.errorCode ? { errorCode: input.errorCode } : {}),
     };
-    await writeJson(file, next);
+    await writeJson(file, next, isCurrent);
     return { ok: true as const, applied: true, delegation: next };
   });
 }
@@ -390,19 +463,21 @@ async function updateDelegationState(
   parentTaskId: string,
   state: PersonalBotDelegationState,
   reason: string,
+  isCurrent?: () => boolean,
 ): Promise<PersonalBotDelegation | null> {
   if (!safeId(parentTaskId)) return null;
   const file = userPersonalBotDelegationFile(userId, parentTaskId);
   return fileEditLock(file).runExclusive(async () => {
     const delegation = await readDelegation(userId, parentTaskId);
     if (!delegation) return null;
+    if (['delivered', 'failed', 'cancelled'].includes(delegation.state)) return delegation;
     const next: PersonalBotDelegation = {
       ...delegation,
       state,
       updatedAt: nowIso(),
       ...(reason ? { errorCode: reason } : {}),
     };
-    await writeJson(file, next);
+    await writeJson(file, next, isCurrent);
     return next;
   });
 }
@@ -412,19 +487,68 @@ export async function markDelegationAwaitingReconciliation(
   userId: string,
   parentTaskId: string,
   reason: string,
+  isCurrent?: () => boolean,
 ): Promise<PersonalBotDelegation | null> {
   if (!safeId(parentTaskId)) return null;
   const file = userPersonalBotDelegationFile(userId, parentTaskId);
   return fileEditLock(file).runExclusive(async () => {
     const delegation = await readDelegation(userId, parentTaskId);
     if (!delegation) return null;
+    if (['delivered', 'failed', 'cancelled'].includes(delegation.state)) return delegation;
     const next: PersonalBotDelegation = {
       ...delegation,
       state: 'awaiting_reconciliation',
       updatedAt: nowIso(),
       ...(reason ? { errorCode: reason } : {}),
     };
-    await writeJson(file, next);
+    await writeJson(file, next, isCurrent);
     return next;
   });
+}
+
+
+/** Correlation is authorization only within the bridge's authenticated transport.
+ * It does not claim the shared app token proves an end-user/BOT principal. */
+function delegationWireMatches(binding: PersonalBotDelegation, envelope: P3394Envelope): boolean {
+  return validateP3394Envelope(envelope).ok && !!binding.protocolMessageId
+    && envelope.sender.agent_id === binding.peerId && envelope.task_id === binding.protocolTaskId
+    && envelope.session_id === binding.protocolSessionId && envelope.reply_to === binding.protocolMessageId
+    && envelope.recipients.length === 1 && envelope.recipients[0].agent_id === binding.protocolSenderId;
+}
+
+function terminalOutcome(envelope: P3394Envelope): DelegationReceiptOutcome | null {
+  if (envelope.kind === 'control' || envelope.extensions?.stream || envelope.payload.metadata?.stream_event !== undefined
+    || ['accept', 'negotiate', 'cancel'].includes(envelope.performative)) return null;
+  if (envelope.extensions?.background !== undefined) {
+    const phase = parseBackgroundPhase(envelope.extensions.background);
+    if (!phase || phase.phase !== 'finished' || phase.job_id !== backgroundJobId(envelope.sender.agent_id, envelope.task_id || '')
+      || phase.outcome === 'timeout' || phase.error?.code === 'p3394_execution_uncertain') return null;
+    return phase.outcome === 'completed' ? 'delivered' : 'failed';
+  }
+  if (envelope.kind === 'error' && envelope.performative === 'error') return 'failed';
+  return envelope.kind === 'message' && ['inform', 'response'].includes(envelope.performative)
+    && envelope.payload.parts.length > 0 && envelope.payload.parts.every(part => part.type === 'text')
+    && envelope.payload.parts.some(part => part.text?.trim()) ? 'delivered' : null;
+}
+
+/** Called only by the admitted bridge subscriber. True means the original
+ * delegation owns this frame (including progress); never start another chat. */
+export async function consumePersonalBotDelegationEnvelope(userId: string, envelope: P3394Envelope): Promise<boolean> {
+  if (!validateP3394Envelope(envelope).ok || !envelope.task_id) return false;
+  const account = captureSessionAccountGuard(userId);
+  const binding = await findDelegationByProtocolTask(userId, envelope.sender.agent_id, envelope.task_id);
+  account();
+  if (!binding || !delegationWireMatches(binding, envelope)) return false;
+  const outcome = terminalOutcome(envelope);
+  const background = parseBackgroundPhase(envelope.extensions?.background);
+  if (!outcome && background?.phase === 'finished' && background.job_id === backgroundJobId(binding.peerId, binding.protocolTaskId)
+    && (background.outcome === 'timeout' || background.error?.code === 'p3394_execution_uncertain')) {
+    await markDelegationAwaitingReconciliation(userId, binding.parentTaskId, 'remote_execution_uncertain', () => { account(); return true; });
+  }
+  if (outcome) {
+    const applied = await applyDelegationReceipt(userId, { parentTaskId: binding.parentTaskId, peerId: binding.peerId,
+      protocolTaskId: binding.protocolTaskId, eventId: envelope.message_id, outcome }, envelope, () => { account(); return true; });
+    if (!applied.ok) throw new Error('personal_bot_delegation_receipt_not_retained');
+  }
+  return true;
 }

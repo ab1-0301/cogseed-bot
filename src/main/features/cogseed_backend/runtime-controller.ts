@@ -1,3 +1,7 @@
+import { taskLearningMetadata, type TaskLearningMetadata } from './types';
+import { isServiceGuestConversationId, resolveServiceExecutionContext, resolveServiceExecutionTask,
+  serviceExecutionRuntimeContext, projectServiceExecutionEvent, bindServiceExecutionRunLease,
+  assertServiceExecutionRunLease } from '../a2a/service-execution-context';
 import { isToolExecutionUnconfirmed } from '../tool-execution-contract';
 import {
   cogseedAgentRuntime,
@@ -33,6 +37,7 @@ import {
   buildDispatchedRuntimeAssetContextAssembly,
   buildRuntimeAssetContextAssembly,
   buildRuntimeOntologyContext,
+  buildRuntimeRulePointerContext,
 } from './runtime-asset-context';
 import { cogSeedRequestFingerprint } from './request-fingerprint';
 import { readCogSeedSession } from './session-store';
@@ -50,6 +55,8 @@ import {
   reconcileCogSeedConversationResults,
   reconcileCogSeedExecutionResult,
 } from './result-delivery-reconciler';
+import { withAssistantLifecycleAdmission, withAssistantLifecycleAdmissions, assertAssistantLifecycleAvailable } from '../assistant_lifecycle/admission';
+import { captureSessionAccountGuard } from '../../model/core-agent/session-store';
 import { withCogSeedConversationAdmission } from './conversation-operation-guard';
 import { resolveCogSeedSessionIdentity } from './actor-session-facade';
 import { cogseedRecoveryStateFile } from './paths';
@@ -63,7 +70,16 @@ import {
 
 const log = createLogger('cogseed-backend:runtime-controller');
 
-export interface StartCogSeedTaskInput {
+export interface StartCogSeedTaskInput extends TaskLearningMetadata {
+  /** Host-only: reject an unrelated lineage under conversation admission. */
+  requireFreshRoot?: boolean;
+  /** Host-only admission, released after durable queued + event readback. */
+  isCurrent?: () => boolean;
+  onAccepted?: () => void;
+  nativeFormMessageId?: string;
+  groupChatSourceMessageId?: string;
+  groupChatTurnId?: string;
+  groupChatActorKind?: 'commander' | 'agent' | 'worker';
   requestId: string;
   task: string;
   /** Product Agent identity passed to Runtime tools; never use this as a model profile id. */
@@ -105,6 +121,11 @@ export interface StartCogSeedTaskInput {
 }
 
 export interface ResumeCogSeedTaskInput {
+  isCurrent?:()=>boolean;
+  /** Host continuation distinct from the original result recovery action. */
+  deferRetainedResultDelivery?: true;
+  onAccepted?:()=>void;
+  nativeFormMessageId?:string;
   requestId: string;
   groupChatRunId?: string;
   continuation: string;
@@ -168,6 +189,7 @@ function asRuntimeInput(
     capabilities?: string[];
     trace_id?: string;
     toolPolicy?: import('../cogseed_runtime/kernel/types').RuntimeToolPolicy;
+    serviceExecution?: true;
     executionRoute?: 'legacy' | 'joint-v1';
   },
 ): CogSeedAgentRuntimeInput {
@@ -187,7 +209,15 @@ function asRuntimeInput(
     ...(input.workingDir ? { working_dir: input.workingDir } : {}),
     ...(input.capabilities?.length ? { capabilities: input.capabilities } : {}),
     ...(input.toolPolicy ? { tool_policy: input.toolPolicy } : {}),
+    ...(input.serviceExecution ? { service_execution: true as const } : {}),
   };
+}
+
+/** Host-only source fence. Capture before the first await, preserving callers'
+ * current-source proof and switch-away/switch-back account generation. */
+function captureExecutionInput<T extends { isCurrent?: () => boolean }>(userId: string, input: T): T {
+  const account = captureSessionAccountGuard(userId), prior = input.isCurrent;
+  return { ...input, isCurrent: () => { account(); return !prior || prior(); } };
 }
 
 function terminal(task: CogSeedTaskRecord): boolean {
@@ -318,6 +348,11 @@ async function resolveConversationIdForTask(
   }
 }
 
+// Per-launch host callback only: a Symbol is never serialized into Runtime
+// context, task storage or caller/model schemas. No authorization is cached.
+const refreshNativeRulePointers = Symbol('refreshNativeRulePointers');
+type NativePointerLaunchInput = StartCogSeedTaskInput & { [refreshNativeRulePointers]?: () => Promise<void> };
+
 async function buildTaskExecutionContext(
   userId: string,
   task: CogSeedTaskRecord,
@@ -332,6 +367,8 @@ async function buildTaskExecutionContext(
    */
   deferKstarContext = false,
 ): Promise<unknown[] | undefined> {
+  const service = await resolveServiceExecutionTask(userId, task);
+  if (service) return serviceExecutionRuntimeContext(service, userId);
   const context = [...(input.context ?? [])];
   const conversation = conversationId ? await (await import('../chats')).getConversation(userId, conversationId).catch(() => undefined) : undefined;
   const assetScope = { ...(task.agentId ? { agentId: task.agentId } : {}), taskText: input.task, purpose: input.task,
@@ -378,10 +415,65 @@ async function buildTaskExecutionContext(
     });
     if (ontologyItems.length) context.push(...ontologyItems);
   }
+  if (conversationId && !childTask && !receptionTask && deferKstarContext
+    && task.executionKind === 'cogseed-native' && task.executionRoute === 'joint-v1') {
+    const account = captureSessionAccountGuard(userId);
+    const assertCurrent = () => { account(); if (input.isCurrent && !input.isCurrent()) throw new Error('native admission changed'); };
+    const resolveScope = async (): Promise<import('../cognition/ontology/source-admission').OntologySourceContext | undefined> => {
+      assertCurrent();
+      const { deriveRuntimeTaskScope } = await import('./cognition-query-host-adapter');
+      const derived = await deriveRuntimeTaskScope({ userId, requestId: input.requestId,
+        runtimeSessionId: task.runtimeSessionId, readOnlyRoots: [], writableRoots: [] });
+      assertCurrent();
+      if ('error' in derived || derived.taskId !== task.taskId || derived.agentId !== task.agentId
+        || derived.conversationId !== conversationId || derived.childTask || derived.resolvedWorkspaceId === undefined) return undefined;
+      const reception = await (await import('./runtime-tool-policy'))
+        .isA2AReceptionRequest(userId, input.requestId, task.runtimeSessionId).catch(() => true);
+      assertCurrent();
+      if (reception) return undefined;
+      return { agentId: derived.agentId, workspaceId: derived.workspaceId, projectId: derived.projectId,
+        resolvedWorkspaceId: derived.resolvedWorkspaceId, conversationKind: derived.conversationKind,
+        taskText: input.task, purpose: ontologyGoal || input.task };
+    };
+    const sameScope = (left: Awaited<ReturnType<typeof resolveScope>>, right: Awaited<ReturnType<typeof resolveScope>>) =>
+      !!left && !!right && left.agentId === right.agentId && left.workspaceId === right.workspaceId
+      && left.resolvedWorkspaceId === right.resolvedWorkspaceId && left.projectId === right.projectId
+      && left.conversationKind === right.conversationKind;
+    const scope = await resolveScope();
+    if (scope) {
+      let selection: Awaited<ReturnType<typeof buildRuntimeRulePointerContext>> | undefined;
+      try { selection = await buildRuntimeRulePointerContext(userId, input.task, scope); }
+      catch (error) { log.warn('native rule pointer context unavailable', { error: logErrorRef(error) }); }
+      assertCurrent(); // account invalidation is dispatch failure, never omission
+      const baseLength = context.length;
+      const unavailable = (): import('../cogseed_runtime/protocol').RuntimeContextItem[] => [{ type: 'text',
+        label: 'Stored rule pointers',
+        content: 'Stored rule pointer coverage is unavailable. Do not infer absence or claim a complete rule check. Use ontology_task_query only within the current task scope; no rule was read or applied by this projection.' }];
+      const refresh = async () => {
+        assertCurrent();
+        const before = await resolveScope();
+        let items: import('../cogseed_runtime/protocol').RuntimeContextItem[] = selection ? [] : unavailable();
+        if (selection && sameScope(scope, before)) {
+          try { items = await selection.refresh(); }
+          catch (error) { items = unavailable(); log.warn('native rule pointer admission unavailable', { error: logErrorRef(error) }); }
+        }
+        assertCurrent();
+        const after = await resolveScope();
+        assertCurrent();
+        if (!sameScope(scope, after)) items = [];
+        // Preserve the original context array identity used by asRuntimeInput.
+        // Only this host-added tail is replaceable, never caller-owned items.
+        context.splice(baseLength, context.length - baseLength, ...items);
+      };
+      await refresh();
+      Object.defineProperty(input, refreshNativeRulePointers, { value: refresh, configurable: true });
+    }
+  }
   return context.length ? context : undefined;
 }
 
 async function readKstarGoal(userId: string, conversationId: string | undefined): Promise<string> {
+  if (isServiceGuestConversationId(conversationId)) return '';
   if (!conversationId) return '';
   try {
     const lifecycle = await (await import('../kstar/lifecycle-adapter')).readKstarTaskLifecycle(userId, conversationId);
@@ -392,6 +484,7 @@ async function readKstarGoal(userId: string, conversationId: string | undefined)
 }
 
 async function linkKstarTask(userId: string, conversationId: string | undefined, cogseedTaskId: string): Promise<string> {
+  if (isServiceGuestConversationId(conversationId)) return '';
   if (!conversationId) return '';
   try {
     const lifecycle = await (await import('../kstar/lifecycle-adapter')).readKstarTaskLifecycle(userId, conversationId);
@@ -426,6 +519,7 @@ async function projectTaskEventBestEffort(
   if (!task.conversationId || !task.agentId) return 'not-applicable';
   try {
     const result = await projectTaskEvent({
+      ...taskLearningMetadata(task),
       userId,
       conversationId: task.conversationId,
       agentId: task.agentId,
@@ -472,10 +566,12 @@ function projectTaskEventDetached(
   task: CogSeedTaskRecord,
   event: CogSeedProjectionEvent,
   projectTaskEvent: (input: CogSeedGroupChatProjectionInput) => Promise<unknown>,
-): void {
-  void projectTaskEventBounded(userId, task, event, projectTaskEvent).catch((error) => {
-    log.warn('CogSeed Runtime detached projection failed', { error: logErrorRef(error) });
-  });
+): Promise<void> {
+  return projectTaskEventBounded(userId, task, event, projectTaskEvent)
+    .then(() => undefined)
+    .catch((error) => {
+      log.warn('CogSeed Runtime detached projection failed', { error: logErrorRef(error) });
+    });
 }
 
 function hasTerminalDeliveryBinding(task: CogSeedTaskRecord): task is CogSeedTaskRecord & {
@@ -496,6 +592,7 @@ async function finishRuntimeTask(
   resultDeliveryStore: CogSeedResultDeliveryStore,
   isCurrentRun: () => boolean,
 ): Promise<CogSeedTaskRecord> {
+  event={...event,payload:{...event.payload,...(task.lastResumeRequestId?{continuationRequestId:task.lastResumeRequestId}:{})}};
   const outcome = await withCogSeedTaskOperation(userId, task.taskId, async () => {
     const latest = await readCogSeedTask(userId, task.taskId);
     if (!latest) throw new Error('CogSeed task not found');
@@ -580,9 +677,32 @@ async function mapRuntimeEvent(
     return promotedTask;
   }
   if (event.type === 'result' && event.status === 'completed') {
-    const { extractActorResultFromFinal, extractPlanInteractionFromFinal } = await import('../group_chat/router');
+    const { extractActorResultFromFinal, extractPlanInteractionFromFinal, extractFormFromFinal } = await import('../group_chat/router');
     const actorResult = extractActorResultFromFinal(String(event.text || ''));
     const interaction = extractPlanInteractionFromFinal(actorResult.cleanText);
+    const parsedForm = extractFormFromFinal(interaction.cleanText, task.agentId);
+    if (parsedForm.error) {
+      return finishRuntimeTask(userId, latest ?? task, 'failed', { errorCode: parsedForm.error }, {
+        eventId: `cogseed-event-terminal-${task.taskId}${task.lastResumeRequestId ? '-' + task.lastResumeRequestId : ''}`,
+        type: 'task.failed', payload: { code: parsedForm.error, error: parsedForm.error },
+      }, projectTaskEvent, resultDeliveryStore, isCurrentRun);
+    }
+    if (parsedForm.form && parsedForm.form.agent_id === task.agentId && task.executionKind === 'cogseed-native'
+      && task.conversationId && task.groupChatRunId && task.groupChatSourceMessageId) {
+      const { makeDirectNativeFormWait } = await import('./native-form-record');
+      const { updateCogSeedTaskWithEvent } = await import('./task-store');
+      const wait = makeDirectNativeFormWait(latest ?? task, parsedForm.form.fields, parsedForm.cleanText);
+      const waiting = await updateCogSeedTaskWithEvent(userId, task.taskId, current => {
+        if (current.status !== 'running' || current.executionId !== wait.executionId
+          || (current.lastResumeRequestId || current.requestId) !== wait.requestId) throw new Error('native form turn changed');
+        return { ...current, status: 'waiting_user', nativeFormWait: wait, updatedAt: nowIso() };
+      }, { type: 'task.waiting_user', payload: { nativeFormMessageId: wait.messageId, ...(task.lastResumeRequestId ? {continuationRequestId:task.lastResumeRequestId} : {}) } });
+      await projectTaskEventBestEffort(userId, waiting, {
+        eventId: `native-form-wait-${wait.messageId}`, type: 'task.waiting_user',
+        payload: { nativeFormMessageId: wait.messageId, text: wait.cleanText },
+      }, projectTaskEvent);
+      return waiting;
+    }
     event = { ...event, text: interaction.cleanText };
     if (actorResult.status === 'waiting_input' || interaction.status === 'open') {
       const waiting = await transitionCogSeedTask(userId, task.taskId, 'waiting_user', {});
@@ -641,7 +761,8 @@ async function mapRuntimeEvent(
       resultDeliveryStore,
       isCurrentRun,
     );
-    if ((!finished.executionKind || finished.executionKind === 'cogseed-native') && finished.status === 'completed') {
+    if (!isServiceGuestConversationId(finished.conversationId)
+      && (!finished.executionKind || finished.executionKind === 'cogseed-native') && finished.status === 'completed') {
       try {
         const { checkPersistedRuntimeCognitionOutput } = await import('../recall/cognition-output-check');
         await checkPersistedRuntimeCognitionOutput(userId, finished.taskId, signal);
@@ -803,6 +924,11 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
   const runtime = options.runtime ?? cogseedAgentRuntime;
   const activeRuns = new Map<string, AbortController>();
   const activeRunPromises = new Map<string, Promise<void>>();
+  const detachedProjections = new Set<Promise<void>>();
+  function trackDetachedProjection(work: Promise<void>): void {
+    detachedProjections.add(work);
+    void work.finally(() => { detachedProjections.delete(work); });
+  }
   let pendingStarts = 0;
   const launchClaims = new Map<string, Promise<CogSeedTaskRecord>>();
   const sourceOperationClaims = new Map<string, {
@@ -817,10 +943,12 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
   let runtimeRestart: Promise<void> | null = null;
   let runtimeShutdown: Promise<void> | null = null;
   const runtimeWorkerId = 'cogseed-worker-' + genId12();
-  const projectTaskEvent = options.projectTaskEvent ?? (async (input) => {
+  const ordinaryProjectTaskEvent = options.projectTaskEvent ?? (async (input: CogSeedGroupChatProjectionInput) => {
     const { cogseedGroupChatProjection } = await import('./group-chat-projection');
     return cogseedGroupChatProjection.project(input);
   });
+  const projectTaskEvent = (input: CogSeedGroupChatProjectionInput) => isServiceGuestConversationId(input.conversationId)
+    ? projectServiceExecutionEvent(input) : ordinaryProjectTaskEvent(input);
   const resultDeliveryStore = options.resultDeliveryStore ?? cogseedResultDeliveryStore;
   let defaultLocalCliAdapter: CogSeedLocalCliExecutionAdapter | null = null;
   const localCliAdapter = async (): Promise<CogSeedLocalCliExecutionAdapter> => {
@@ -899,9 +1027,67 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
     runtimeHealthWatchdog?.watchUser(userId);
   }
 
-  async function consumeRuntime(userId: string, task: CogSeedTaskRecord, input: StartCogSeedTaskInput & { runtimeSessionId?: string }, controller: AbortController): Promise<void> {
+  /** Start the iterator while admission is held, then release before awaiting
+   * its first event. Creating an async generator alone does not start Runtime. */
+  async function* admittedRuntimeEvents(
+    userId: string, task: CogSeedTaskRecord, input: StartCogSeedTaskInput,
+    controller: AbortController, create: () => AsyncIterable<RuntimeEventEnvelope>,
+  ): AsyncGenerator<RuntimeEventEnvelope> {
+    const { iterator, first } = await withAssistantLifecycleAdmission(userId, task.agentId, () =>
+      withCogSeedTaskOperation(userId, task.taskId, async () => {
+        if (input.isCurrent && !input.isCurrent()) throw new Error('native admission changed');
+        const persisted = await readCogSeedTask(userId, task.taskId);
+        if (!persisted || persisted.status !== 'running' || persisted.agentId !== task.agentId
+          || persisted.runtimeSessionId !== task.runtimeSessionId || persisted.executionId !== task.executionId
+          || (persisted.lastResumeRequestId || persisted.requestId) !== input.requestId
+          || controller.signal.aborted) throw new Error('runtime source changed before start');
+        // The task read is an async boundary: reuse the captured source/account
+        // fence after it, immediately before the synchronous transport kickoff.
+        if (input.isCurrent && !input.isCurrent()) throw new Error('native admission changed');
+        // The pointer-only host tail must survive current source/scope checks
+        // at the real transport boundary, not just while context was assembled.
+        const refreshPointers = (input as NativePointerLaunchInput)[refreshNativeRulePointers];
+        if (refreshPointers) {
+          await refreshPointers();
+          if (input.isCurrent && !input.isCurrent()) throw new Error('native admission changed');
+        }
+        // Do not await next(): model/tool/executor waits stay outside admission.
+        const iterator = create()[Symbol.asyncIterator]();
+        return { iterator, first: iterator.next() };
+      }),
+    );
+    try {
+      let event = await first;
+      while (!event.done) {
+        yield event.value;
+        event = await iterator.next();
+      }
+    } finally {
+      await iterator.return?.();
+    }
+  }
+
+  async function consumeRuntime(userId: string, task: CogSeedTaskRecord, input: StartCogSeedTaskInput & { runtimeSessionId?: string }, controller: AbortController, preparePlannedContext = false): Promise<void> {
     let current = task;
     try {
+      // Acceptance and the deferred consumer are separate boundaries. A gate
+      // may close after start returns; reject through the original recovery
+      // and active-run cleanup instead of starting the transport.
+      await withAssistantLifecycleAdmission(userId, task.agentId, async () => {
+        if (input.isCurrent && !input.isCurrent()) throw new Error('native admission changed');
+        const persisted = await readCogSeedTask(userId, task.taskId);
+        if (!persisted || persisted.agentId !== task.agentId || persisted.status !== 'running'
+          || controller.signal.aborted) throw new Error('runtime launch is no longer current');
+      });
+      // Planned roots gain their real active session binding only at admission.
+      // Assemble here under the existing consumer failure/cleanup path, using
+      // the same strict host scope resolver and transport refresh as direct runs.
+      if (preparePlannedContext) {
+        const conversationId = await resolveConversationIdForTask(userId, task, input);
+        const ontologyGoal = await readKstarGoal(userId, conversationId);
+        input.context = await buildTaskExecutionContext(userId, task, input, conversationId, ontologyGoal, true);
+      }
+      if (isServiceGuestConversationId(task.conversationId)) assertServiceExecutionRunLease(userId, task);
       if (task.executionKind === 'local-cli' && !task.conversationId) {
         throw new Error('CogSeed local CLI task requires a conversation');
       }
@@ -913,8 +1099,19 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
           async () => undefined,
         );
       }
+      const service = await resolveServiceExecutionTask(userId, task, () => {
+        if (input.isCurrent && !input.isCurrent()) throw new Error('native admission changed');
+        assertServiceExecutionRunLease(userId, task);
+      });
+      if (service) {
+        if (input.workingDir && input.workingDir !== service.grant.execution.workspaceRoot) throw new Error('service_execution_workspace_mismatch');
+        input = { ...input, workingDir: service.grant.execution.workspaceRoot,
+          context: await serviceExecutionRuntimeContext(service, userId), attachments: [], allowedSkillIds: [], skillVersionPins: [],
+          abilityAssetIds: [], capabilities: [], executionRoute: 'legacy', acceptance: [], milestones: [] };
+        service.assertCurrent();
+      }
       const runWorkingDir = input.workingDir ?? task.workingDir;
-      const runtimeAllowedRoots = [
+      const runtimeAllowedRoots = service ? [service.grant.execution.workspaceRoot] : [
         runWorkingDir,
         ...(Array.isArray(input.attachments) ? input.attachments : [])
           .map((attachment) => (attachment && typeof attachment === 'object'
@@ -946,8 +1143,18 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
             error: logErrorRef(error),
           }));
       }
-      const stream = task.executionKind === 'local-cli'
-        ? (await localCliAdapter()).run({
+      const cliAdapter = task.executionKind === 'local-cli' ? await localCliAdapter() : undefined;
+      const preparedRuntimeInput = cliAdapter ? undefined : asRuntimeInput({
+        ...input,
+        task: service ? input.task : (await import('./library-staging')).stageLibraryReferences(
+          userId, input.task, runWorkingDir).task,
+        runtimeSessionId: task.runtimeSessionId,
+        ...(task.traceId ? { trace_id: task.traceId } : {}),
+        toolPolicy: await resolveRuntimeToolPolicyForRun(userId, task.conversationId, runWorkingDir),
+        ...(service ? { serviceExecution: true as const } : {}),
+      });
+      const createStream = () => cliAdapter
+        ? cliAdapter.run({
             userId,
             conversationId: task.conversationId || task.sessionId,
             agentId: task.agentId!,
@@ -963,37 +1170,13 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
             workingDir: input.workingDir,
             abilityAssetIds: task.abilityAssetIds,
             localCli: task.localCli!,
-          }, { signal: controller.signal })
-        : runtime.run(
-            userId,
-            asRuntimeInput({
-              ...input,
-              // Library paths the Commander cites in prose are unreadable to
-              // the Agent; copy them into its workspace first.
-              task: (await import('./library-staging')).stageLibraryReferences(
-                userId, input.task, runWorkingDir).task,
-              // The persisted task owns the session for initial runs, retries
-              // and resumes. Omitting it makes normalization mint a different
-              // session, which correctly fails every scoped host-tool check.
-              runtimeSessionId: task.runtimeSessionId,
-              ...(task.traceId ? { trace_id: task.traceId } : {}),
-              // 工具策略由主进程从持久化会话（权限模式）+ 工作区推导，随请求下发；
-              // worker/模型不得自述。推导不出来时不带字段，kernel 落回 deny-all。
-              toolPolicy: await resolveRuntimeToolPolicyForRun(
-                userId,
-                task.conversationId,
-                runWorkingDir,
-              ),
-            }),
-            {
-              signal: controller.signal,
-              // The selected Run Center workspace and the conversation's
-              // attachment/context files are main-derived and must extend the
-              // runtime sandbox; otherwise normalization rejects them before
-              // the worker starts.
-              ...(runtimeAllowedRoots.length ? { allowedRoots: runtimeAllowedRoots } : {}),
-            },
-          );
+          }, { signal: controller.signal, beforeDispatch: () => { if (input.isCurrent && !input.isCurrent()) throw new Error('native admission changed'); } })
+        : runtime.run(userId, preparedRuntimeInput!, {
+            beforeDispatch: () => { if (input.isCurrent && !input.isCurrent()) throw new Error('native admission changed'); },
+            signal: controller.signal,
+            ...(runtimeAllowedRoots.length ? { allowedRoots: runtimeAllowedRoots } : {}),
+          });
+      service?.assertCurrent();
       // joint-v1: the host owns the run's execution instance and its
       // append-only observation log. A legacy run keeps exactly today's
       // behaviour and writes none of this.
@@ -1038,7 +1221,13 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
       // until the stream ends: replay must never certify a newer file version.
       // null also fences an unpaired result; the first call's arguments win.
       const milestoneWrites = new Map<string, { name: string; path: string } | null>();
-      for await (const event of stream) {
+      for await (const event of admittedRuntimeEvents(userId, task, input, controller, createStream)) {
+        if (service) {
+          const live = await resolveServiceExecutionTask(userId, (await readCogSeedTask(userId, task.taskId))!,
+            () => assertServiceExecutionRunLease(userId, task));
+          if (!live) throw new Error('service_execution_context_missing');
+          live.assertCurrent(); service.assertCurrent();
+        }
         // One host-owned event scope gate precedes every consumer, including
         // runtimeRunId persistence, terminal transitions and tool evidence.
         // Resumes use the current launch request while keeping the real session.
@@ -1249,13 +1438,84 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
     }
   }
 
+  async function assertPersonalBotExecution(userId: string, task: { conversationId?: string; agentId?: string }): Promise<void> {
+    if (task.agentId) await assertAssistantLifecycleAvailable(userId, task.agentId);
+    if (!task.conversationId) return;
+    const { getPersonalBotBinding } = await import('../personal_bot');
+    const binding = await getPersonalBotBinding(userId, task.conversationId);
+    if (!binding) return;
+    if (!binding.availability.canSend) throw new Error(`personal bot execution unavailable: ${binding.availability.reason}`);
+  }
+
   async function performLaunchTask(userId: string, initial: CogSeedTaskRecord, input: StartCogSeedTaskInput & { runtimeSessionId?: string }): Promise<CogSeedTaskRecord> {
     while (runtimeRestart) await runtimeRestart;
-    const admission = await withCogSeedLaunchRecoveryOperation(userId, initial.taskId, async () => {
+    input = { ...input, agentId: initial.agentId };
+    const current = () => { if(input.isCurrent && !input.isCurrent())throw new Error('native admission changed'); } ;
+    current();
+    let releaseServiceLease: (() => void) | undefined;
+    const admission = await withAssistantLifecycleAdmission(userId, initial.agentId, () =>
+      withTaskConversationAdmission(userId, initial.conversationId, initial.executionKind, () =>
+        withCogSeedUserLaunchRecoveryAdmission(userId, () =>
+          performLaunchTaskAdmitted(userId, initial, input, current, lease => { releaseServiceLease = lease; }),
+        ),
+      ),
+    );
+    const { task, controller } = admission;
+    if (controller) {
+      await projectTaskEventBounded(userId, task, {
+        eventId: `cogseed-event-started-${task.taskId}${task.lastResumeRequestId ? '-' + task.lastResumeRequestId : ''}`,
+        type: 'task.started',
+        payload: {},
+      }, projectTaskEvent);
+      const latest = await readCogSeedTask(userId, task.taskId);
+      if (!latest) throw new Error('CogSeed task not found');
+      if (latest.status !== 'running' || controller.signal.aborted) {
+        releaseServiceLease?.();
+        if (latest.status === 'running' && controller.signal.aborted) {
+          const recoverable = await markCogSeedTaskRecoverable(userId, task.taskId, 'runtime_launch_aborted');
+          if (activeRuns.get(task.taskId) === controller) activeRuns.delete(task.taskId);
+          return recoverable;
+        }
+        if (activeRuns.get(task.taskId) === controller) activeRuns.delete(task.taskId);
+        return latest;
+      }
+      const runPromise = new Promise<void>((resolve) => {
+        setImmediate(() => {
+          void consumeRuntime(userId, latest, input, controller, initial.status === 'planned'
+            && latest.executionKind === 'cogseed-native' && latest.executionRoute === 'joint-v1')
+            .catch((error) => log.error('CogSeed Runtime consumer failed', { error: logErrorRef(error) }))
+            .then(() => { releaseServiceLease?.(); resolve(); });
+        });
+      });
+      activeRunPromises.set(task.taskId, runPromise);
+      const clearRun = () => {
+        if (activeRunPromises.get(task.taskId) === runPromise) activeRunPromises.delete(task.taskId);
+      };
+      void runPromise.then(clearRun, clearRun);
+      return latest;
+    }
+    return task;
+  }
+
+  /** Caller owns lifecycle -> conversation -> user admission. No preparation,
+   * old executor wait, result projection, or iterator consumption lives here. */
+  function performLaunchTaskAdmitted(
+    userId: string, initial: CogSeedTaskRecord, input: StartCogSeedTaskInput,
+    current: () => void, retainServiceLease: (release: () => void) => void,
+  ): Promise<{ task: CogSeedTaskRecord; controller?: AbortController }> {
+    return withCogSeedLaunchRecoveryOperation(userId, initial.taskId, async () => {
+      current();
       const persisted = await readCogSeedTask(userId, initial.taskId);
       if (!persisted) throw new Error('CogSeed task not found');
+      if (persisted.agentId !== initial.agentId || persisted.runtimeSessionId !== initial.runtimeSessionId
+        || persisted.executionId !== initial.executionId) throw new Error('CogSeed launch source changed');
+      const service = await resolveServiceExecutionTask(userId, persisted);
+      if (service && input.workingDir && input.workingDir !== service.grant.execution.workspaceRoot)
+        throw new Error('service_execution_workspace_mismatch');
+      service?.assertCurrent();
       if (activeRuns.has(initial.taskId)) return { task: persisted };
       if (persisted.status !== initial.status) return { task: persisted };
+      await assertPersonalBotExecution(userId, persisted);
       let task = persisted;
       if (task.status === 'planned') {
         task = await admitPlannedCogSeedTask(userId, task.taskId, {
@@ -1269,47 +1529,24 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
         task = await updateCogSeedTask(userId, task.taskId, (current) => ({ ...current, runtimeWorkerId }));
       }
       if (task.status === 'created' || task.status === 'recoverable' || task.status === 'waiting_user') {
-        task = await transitionCogSeedTask(userId, task.taskId, 'queued');
+        current();
+        task = await transitionCogSeedTask(userId, task.taskId, 'queued', {
+          ...(task.lastResumeRequestId ? {continuationRequestId:task.lastResumeRequestId} : {}),
+          ...(input.nativeFormMessageId ? {nativeFormMessageId:input.nativeFormMessageId} : {}),
+        }, input.isCurrent);
+        input.onAccepted?.();
       }
       if (task.status !== 'queued') return { task };
+      service?.assertCurrent();
       task = await transitionCogSeedTask(userId, task.taskId, 'running');
+      if (service) {
+        if (!input.isCurrent) throw new Error('service_execution_original_lease_required');
+        retainServiceLease(bindServiceExecutionRunLease(userId, task, current));
+      }
       const controller = new AbortController();
       activeRuns.set(task.taskId, controller);
       return { task, controller };
     });
-    const { task, controller } = admission;
-    if (controller) {
-      await projectTaskEventBounded(userId, task, {
-        eventId: `cogseed-event-started-${task.taskId}${task.lastResumeRequestId ? '-' + task.lastResumeRequestId : ''}`,
-        type: 'task.started',
-        payload: {},
-      }, projectTaskEvent);
-      const latest = await readCogSeedTask(userId, task.taskId);
-      if (!latest) throw new Error('CogSeed task not found');
-      if (latest.status !== 'running' || controller.signal.aborted) {
-        if (latest.status === 'running' && controller.signal.aborted) {
-          const recoverable = await markCogSeedTaskRecoverable(userId, task.taskId, 'runtime_launch_aborted');
-          if (activeRuns.get(task.taskId) === controller) activeRuns.delete(task.taskId);
-          return recoverable;
-        }
-        if (activeRuns.get(task.taskId) === controller) activeRuns.delete(task.taskId);
-        return latest;
-      }
-      const runPromise = new Promise<void>((resolve) => {
-        setImmediate(() => {
-          void consumeRuntime(userId, latest, input, controller)
-            .catch((error) => log.error('CogSeed Runtime consumer failed', { error: logErrorRef(error) }))
-            .then(resolve);
-        });
-      });
-      activeRunPromises.set(task.taskId, runPromise);
-      const clearRun = () => {
-        if (activeRunPromises.get(task.taskId) === runPromise) activeRunPromises.delete(task.taskId);
-      };
-      void runPromise.then(clearRun, clearRun);
-      return latest;
-    }
-    return task;
   }
 
   function launchTask(userId: string, initial: CogSeedTaskRecord, input: StartCogSeedTaskInput & { runtimeSessionId?: string }): Promise<CogSeedTaskRecord> {
@@ -1365,11 +1602,11 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
       });
       activeRuns.get(taskId)?.abort('user_cancelled');
       if (!outcome.cancelled) return outcome.task;
-      projectTaskEventDetached(userId, outcome.task, {
+      trackDetachedProjection(projectTaskEventDetached(userId, outcome.task, {
         eventId: `cogseed-event-terminal-${taskId}`,
         type: 'task.cancelled',
         payload: {},
-      }, projectTaskEvent);
+      }, projectTaskEvent));
       try { await options.cancelChildrenForParent?.(userId, taskId); }
       catch (error) { log.warn('CogSeed child cancellation cleanup failed', { error: logErrorRef(error) }); }
       return outcome.task;
@@ -1438,12 +1675,12 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
     return reserved;
   }
 
-  function performReplacementOperation(
+  function performReplacementOperation<T>(
     userId: string,
     sourceTaskId: string,
     requestId: string,
-    operation: () => Promise<CogSeedTaskRecord>,
-  ): Promise<CogSeedTaskRecord> {
+    operation: () => Promise<T>,
+  ): Promise<T> {
     return withCogSeedTaskOperation(userId, sourceTaskId, async () => {
       const source = await readCogSeedTask(userId, sourceTaskId);
       if (!source) throw new Error('CogSeed task not found');
@@ -1461,6 +1698,28 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
   }
 
   async function performStartTaskUnlocked(userId: string, input: StartCogSeedTaskInput): Promise<CogSeedTaskRecord> {
+    if(input.isCurrent && !input.isCurrent())throw new Error('native admission changed');
+    await assertPersonalBotExecution(userId, input);
+    if(input.isCurrent && !input.isCurrent())throw new Error('native admission changed');
+    const service = await resolveServiceExecutionContext(userId, input.conversationId);
+    if (service) {
+      if (input.agentId !== service.record.targetBotId || input.parentTaskId || input.executionKind === 'local-cli'
+        || input.workingDir && input.workingDir !== service.grant.execution.workspaceRoot
+        || input.requestId !== service.record.requestId) throw new Error('service_execution_launch_mismatch');
+      const sources = (await (await import('../chats')).getMessages(userId, service.record.conversationId, 100_000))
+        .filter(row => row.id === service.record.sourceMessageId);
+      if (sources.length !== 1 || sources[0].from !== service.record.sourceActorId || sources[0].text !== input.task
+        || sources[0].to.length !== 1 || sources[0].to[0] !== service.record.targetBotId || sources[0].deleted_at)
+        throw new Error('service_execution_source_mismatch');
+      const priorCurrent = input.isCurrent;
+      input = { ...input, sessionId: undefined, workingDir: service.grant.execution.workspaceRoot,
+        executionKind: 'cogseed-native', executionRoute: 'legacy', context: await serviceExecutionRuntimeContext(service, userId),
+        attachments: [], allowedSkillIds: [], skillVersionPins: [], abilityAssetIds: [], capabilities: [], acceptance: [], milestones: [],
+        groupChatSourceMessageId: service.record.sourceMessageId, groupChatTurnId: service.record.dispatchTurnId,
+        groupChatActorKind: 'agent', coordinationId: undefined, coordinationDepth: undefined,
+        isCurrent: () => { service.assertCurrent(); return !priorCurrent || priorCurrent(); } };
+      service.assertCurrent();
+    }
     // D10: the run route is resolved once, before the task record exists. A
     // conflicting/hold resolution never opens the new loop implicitly.
     const { resolveRunRoute } = await import('../kstar/legacy-bridge');
@@ -1477,14 +1736,33 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
         code: routeResolution.ok === false ? routeResolution.code : undefined,
       });
     }
-    const created = await createCogSeedTask(userId, {
-      ...input,
-      executionRoute: resolvedRoute,
-    });
+    const admissionConversationId = await resolveInputConversationId(userId, input);
+    const source = input.retryOfTaskId ? await readCogSeedTask(userId, input.retryOfTaskId) : undefined;
+    const create = async () => {
+      if(input.isCurrent && !input.isCurrent())throw new Error('native admission changed');
+      if (input.requireFreshRoot && (!input.conversationId || !input.agentId || input.parentTaskId
+        || (await listCogSeedTasks(userId)).some(task => task.conversationId === input.conversationId)))
+        throw new Error('routine_fresh_root_conflict');
+      await assertPersonalBotExecution(userId, input);
+      if(input.isCurrent && !input.isCurrent())throw new Error('native admission changed');
+      return createCogSeedTask(userId, { ...input, executionRoute: resolvedRoute });
+    };
+    const created = await withAssistantLifecycleAdmissions(userId, [input.agentId, source?.agentId].filter((id): id is string => !!id), () =>
+      withTaskConversationAdmission(userId, admissionConversationId, input.executionKind, () =>
+        withCogSeedUserLaunchRecoveryAdmission(userId, () => input.retryOfTaskId
+          ? performReplacementOperation(userId, input.retryOfTaskId, input.requestId, async () => {
+              const latest = await readCogSeedTask(userId, input.retryOfTaskId!);
+              if (latest?.agentId !== source?.agentId) throw new Error('CogSeed replacement source changed');
+              return create();
+            })
+          : create()),
+      ),
+    );
     if (!created.created && (created.task.status !== 'created' || created.task.runtimeWorkerId)) return created.task;
     const capabilities = await resolveRuntimeCapabilities(userId, created.task.requestId, created.task.runtimeSessionId);
     const launchInput: StartCogSeedTaskInput & { runtimeSessionId?: string } = {
       ...input,
+      ...taskLearningMetadata(created.task),
       ...(created.task.abilityAssetIds ? { abilityAssetIds: created.task.abilityAssetIds } : {}),
       ...(created.task.workingDir ? { workingDir: created.task.workingDir } : {}),
       // The persisted task owns the route; an initializing caller cannot reopen
@@ -1507,17 +1785,11 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
   }
 
   function performStartTask(userId: string, input: StartCogSeedTaskInput): Promise<CogSeedTaskRecord> {
-    return withCogSeedUserLaunchRecoveryAdmission(userId, () => performStartTaskUnlocked(userId, input));
+    return performStartTaskUnlocked(userId, input);
   }
 
   async function startTask(userId: string, input: StartCogSeedTaskInput): Promise<CogSeedTaskRecord> {
-    const conversationId = await resolveInputConversationId(userId, input);
-    return withTaskConversationAdmission(
-      userId,
-      conversationId,
-      input.executionKind,
-      () => performStartTask(userId, input),
-    );
+    return performStartTask(userId, input);
   }
 
   async function trackStart(start: () => Promise<CogSeedTaskRecord>): Promise<CogSeedTaskRecord> {
@@ -1537,32 +1809,56 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
     const planned = await readCogSeedTask(userId, taskId);
     if (!planned) throw new Error('CogSeed task not found');
     if (planned.status !== 'planned') return planned;
+    const executionKind = planned.executionKind;
+    if (executionKind === 'group-chat') throw new CogSeedGroupChatTaskAdmissionError(planned.taskId);
+    // Fast refusal before capability/context reads; the final admission below
+    // still runs under the lifecycle lock.
+    if (planned.agentId) await assertAssistantLifecycleAvailable(userId, planned.agentId);
     const capabilities = await resolveRuntimeCapabilities(userId, input.requestId, planned.runtimeSessionId);
     const launchInput: StartCogSeedTaskInput & { runtimeSessionId?: string } = {
       ...input,
+      agentId: planned.agentId,
+      ...(executionKind ? { executionKind } : {}),
+      ...(planned.executionRoute ? { executionRoute: planned.executionRoute } : {}),
       ...(planned.abilityAssetIds ? { abilityAssetIds: planned.abilityAssetIds } : {}),
       ...(input.workingDir || planned.workingDir ? { workingDir: input.workingDir || planned.workingDir } : {}),
       capabilities,
     };
-    const conversationId = await resolveConversationIdForTask(userId, planned, launchInput);
-    const ontologyGoal = await readKstarGoal(userId, conversationId);
-    launchInput.context = await buildTaskExecutionContext(userId, planned, launchInput, conversationId, ontologyGoal);
-    return withTaskConversationAdmission(
-      userId,
-      conversationId,
-      launchInput.executionKind,
-      () => withCogSeedUserLaunchRecoveryAdmission(userId, () => launchTask(userId, planned, launchInput)),
-    );
+    // Native joint-v1 planned tasks resolve source scope only after the original
+    // admission installs activeTaskId. Legacy/CLI preparation stays unchanged.
+    if (launchInput.executionKind !== 'cogseed-native' || launchInput.executionRoute !== 'joint-v1') {
+      const conversationId = await resolveConversationIdForTask(userId, planned, launchInput);
+      const ontologyGoal = await readKstarGoal(userId, conversationId);
+      launchInput.context = await buildTaskExecutionContext(userId, planned, launchInput, conversationId, ontologyGoal, launchInput.executionRoute === 'joint-v1');
+    }
+    return launchTask(userId, planned, launchInput);
   }
 
-  async function retryTaskUnlocked(userId: string, taskId: string, requestId: string): Promise<CogSeedTaskRecord> {
+  async function retryTaskUnlocked(userId: string, taskId: string, requestId: string, isCurrent: () => boolean): Promise<CogSeedTaskRecord> {
     const operation = async (): Promise<CogSeedTaskRecord> => {
-      const retried = await retryStoredCogSeedTask(userId, taskId, requestId);
+      const source = await readCogSeedTask(userId, taskId);
+      if (!source) throw new Error('CogSeed task not found');
+      const retried = await withAssistantLifecycleAdmission(userId, source.agentId, () =>
+        withTaskConversationAdmission(userId, source.conversationId, source.executionKind, () =>
+          withCogSeedUserLaunchRecoveryAdmission(userId, () =>
+            performReplacementOperation(userId, taskId, requestId, async () => {
+              if (!isCurrent()) throw new Error('native admission changed');
+              const latest = await readCogSeedTask(userId, taskId);
+              if (!latest || latest.agentId !== source.agentId || latest.runtimeSessionId !== source.runtimeSessionId)
+                throw new Error('CogSeed retry source changed');
+              await assertPersonalBotExecution(userId, latest);
+              if (!isCurrent()) throw new Error('native admission changed');
+              return retryStoredCogSeedTask(userId, taskId, requestId);
+            }),
+          ),
+        ),
+      );
       if (retried.executionKind === 'group-chat') throw new CogSeedGroupChatTaskAdmissionError(retried.taskId);
       if (retried.status !== 'created') return retried;
       const capabilities = await resolveRuntimeCapabilities(userId, retried.requestId, retried.runtimeSessionId);
       const retryInput: StartCogSeedTaskInput & { runtimeSessionId?: string } = {
         requestId,
+        isCurrent,
         task: retried.task,
         ...(retried.agentId ? { agentId: retried.agentId } : {}),
         ...(retried.conversationId ? { conversationId: retried.conversationId } : {}),
@@ -1593,11 +1889,8 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
     return operation();
   }
 
-  function retryTask(userId: string, taskId: string, requestId: string): Promise<CogSeedTaskRecord> {
-    return withCogSeedUserLaunchRecoveryAdmission(
-      userId,
-      () => retryTaskUnlocked(userId, taskId, requestId),
-    );
+  function retryTask(userId: string, taskId: string, requestId: string, isCurrent: () => boolean): Promise<CogSeedTaskRecord> {
+    return retryTaskUnlocked(userId, taskId, requestId, isCurrent);
   }
 
   function recoverResultDelivery(
@@ -1677,10 +1970,11 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
 
   return {
     async startCogSeedTask(userId, input) {
+      input = captureExecutionInput(userId, input);
       watchUser(userId);
       if (!input.retryOfTaskId) return trackStart(() => startTask(userId, input));
       const requestFingerprint = cogSeedRequestFingerprint('create', input);
-      return reserveSourceOperation(
+      const replacement = () => reserveSourceOperation(
         userId,
         input.retryOfTaskId,
         'replacement',
@@ -1689,29 +1983,27 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
         async () => {
           const source = await settleReplacementSource(userId, input.retryOfTaskId!);
           if (source.recoveredResult) return source.task;
-          const conversationId = await resolveInputConversationId(userId, input);
-          return withTaskConversationAdmission(
-            userId,
-            conversationId,
-            input.executionKind,
-            () => performReplacementOperation(
-              userId,
-              input.retryOfTaskId!,
-              input.requestId,
-              () => performStartTask(userId, input),
-            ),
-          );
+          if (input.isCurrent && !input.isCurrent()) throw new Error('native admission changed');
+          return performStartTask(userId, input);
         },
       );
+      return replacement();
     },
 
     async startPlannedCogSeedTask(userId, taskId, input) {
+      input = captureExecutionInput(userId, input);
       watchUser(userId);
       return trackStart(() => startPlannedTask(userId, taskId, input));
     },
 
     async retryCogSeedTask(userId, taskId, requestId) {
+      const isCurrent = captureExecutionInput<{ isCurrent?: () => boolean }>(userId, {}).isCurrent!;
       watchUser(userId);
+      const original = await readCogSeedTask(userId, taskId);
+      if (isServiceGuestConversationId(original?.conversationId)) {
+        await resolveServiceExecutionTask(userId, original!);
+        throw new Error('service_execution_retry_requires_new_verified_call');
+      }
       const requestFingerprint = cogSeedRequestFingerprint('retry', { taskId });
       return reserveSourceOperation(
         userId,
@@ -1722,17 +2014,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
         async () => {
           const source = await settleReplacementSource(userId, taskId);
           if (source.recoveredResult) return source.task;
-          return withTaskConversationAdmission(
-            userId,
-            source.task.conversationId,
-            source.task.executionKind,
-            () => performReplacementOperation(
-              userId,
-              taskId,
-              requestId,
-              () => retryTask(userId, taskId, requestId),
-            ),
-          );
+          return retryTask(userId, taskId, requestId, isCurrent);
         },
       );
     },
@@ -1743,13 +2025,28 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
     },
 
     async resumeCogSeedTask(userId, taskId, input) {
+      input = captureExecutionInput(userId, input);
+      const serviceTask = await readCogSeedTask(userId, taskId);
+      // Fast refusal before the source reservation; the final launch below is
+      // checked under the lifecycle lock as well.
+      if (serviceTask?.agentId) await assertAssistantLifecycleAvailable(userId, serviceTask.agentId);
+      if (isServiceGuestConversationId(serviceTask?.conversationId)) {
+        await resolveServiceExecutionTask(userId, serviceTask!);
+        // This first text-summary contract has no authenticated continuation
+        // admission yet. Preserve the original waiting task; never resume it
+        // from generic UI/worker input under ordinary authority.
+        throw new Error('service_execution_resume_requires_verified_continuation');
+      }
       watchUser(userId);
+      const resumeCurrent=()=>{if(input.isCurrent&&!input.isCurrent())throw new Error('native admission changed');};
+      resumeCurrent();
       const continuation = input.continuation.trim();
       if (!continuation) throw new Error('CogSeed continuation is required');
       const requestFingerprint = cogSeedRequestFingerprint('resume', {
         taskId,
         groupChatRunId: input.groupChatRunId,
         continuation,
+        ...(input.nativeFormMessageId ? {nativeFormMessageId:input.nativeFormMessageId} : {}),
         profileId: input.profileId,
         context: input.context,
         attachments: input.attachments,
@@ -1768,6 +2065,12 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
           const current = await readCogSeedTask(userId, taskId);
           if (!current) throw new Error('CogSeed task not found');
           if (current.executionKind === 'group-chat') throw new CogSeedGroupChatTaskAdmissionError(current.taskId);
+          if(input.nativeFormMessageId){
+            const accepted=await (await import('./event-store')).findCogSeedTaskEvent(userId,taskId,e=>e.type==='task.queued'&&e.taskId===taskId&&e.sessionId===current.sessionId&&e.conversationId===current.conversationId
+              &&e.agentId===current.agentId&&e.runId===current.groupChatRunId&&e.payload.continuationRequestId===input.requestId&&e.payload.nativeFormMessageId===input.nativeFormMessageId);
+            if(accepted){input.onAccepted?.();return current;}
+          }
+          resumeCurrent();
           if (current.lastResumeRequestId === input.requestId
             && current.lastResumeRequestFingerprint
             && current.lastResumeRequestFingerprint !== requestFingerprint) {
@@ -1793,11 +2096,14 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
           if (settled.lastResumeRequestId === input.requestId && !['recoverable', 'waiting_user'].includes(settled.status)) return settled;
           if (settled.status === 'completed' || settled.status === 'cancelled') return settled;
           if (settled.executionId && await resultDeliveryStore.read(userId, settled.executionId)) {
+            if (input.deferRetainedResultDelivery) { resumeCurrent(); return settled; }
             return recoverResultDelivery(userId, settled, true);
           }
           const performResume = async (): Promise<CogSeedTaskRecord> => {
             const latest = await readCogSeedTask(userId, taskId);
             if (!latest) throw new Error('CogSeed task not found');
+            if (latest.agentId !== settled.agentId || latest.runtimeSessionId !== settled.runtimeSessionId)
+              throw new Error('CogSeed resume source changed');
             if (latest.lastResumeRequestId === input.requestId
               && latest.lastResumeRequestFingerprint
               && latest.lastResumeRequestFingerprint !== requestFingerprint) {
@@ -1806,11 +2112,14 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
             if (latest.lastResumeRequestId === input.requestId && !['recoverable', 'waiting_user'].includes(latest.status)) return latest;
             if (latest.status === 'completed' || latest.status === 'cancelled') return latest;
             if (!['recoverable', 'waiting_user'].includes(latest.status)) throw new Error('CogSeed task is not resumable');
+            resumeCurrent();
+            await assertPersonalBotExecution(userId, latest);
             const replacement = (await listCogSeedTasks(userId)).find((candidate) => (
               candidate.retryOfTaskId === taskId && candidate.status !== 'cancelled'
             ));
             if (replacement) throw new Error('CogSeed task already has a replacement');
-            const reserved = await updateCogSeedTask(userId, taskId, (task) => {
+            return updateCogSeedTask(userId, taskId, (task) => {
+              resumeCurrent();
               if (!['recoverable', 'waiting_user'].includes(task.status)) throw new Error('CogSeed task is not resumable');
               if (task.lastResumeRequestId === input.requestId) {
                 if (task.lastResumeRequestFingerprint && task.lastResumeRequestFingerprint !== requestFingerprint) {
@@ -1818,10 +2127,29 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
                 }
                 return task;
               }
-              return { ...task, ...(input.groupChatRunId ? { groupChatRunId: input.groupChatRunId } : {}), lastResumeRequestId: input.requestId, lastResumeRequestFingerprint: requestFingerprint };
-            });
+              const resumeRequestIds = new Set(task.resumeRequestIds);
+              if (task.lastResumeRequestId) resumeRequestIds.add(task.lastResumeRequestId);
+              resumeRequestIds.add(input.requestId);
+              return {
+                ...task,
+                ...(input.groupChatRunId ? { groupChatRunId: input.groupChatRunId } : {}),
+                lastResumeRequestId: input.requestId,
+                lastResumeRequestFingerprint: requestFingerprint,
+                resumeRequestIds: [...resumeRequestIds],
+              };
+            }, input.isCurrent);
+          };
+          const reserved = await withAssistantLifecycleAdmission(userId, settled.agentId, () =>
+            withTaskConversationAdmission(userId, settled.conversationId, settled.executionKind, () =>
+              withCogSeedTaskOperation(userId, taskId, performResume)),
+          );
+          if (!['recoverable', 'waiting_user'].includes(reserved.status)) return reserved;
             if (reserved.executionKind === 'group-chat') throw new CogSeedGroupChatTaskAdmissionError(reserved.taskId);
             const resumeInput: StartCogSeedTaskInput & { runtimeSessionId?: string } = {
+              ...taskLearningMetadata(reserved),
+              ...(input.isCurrent ? {isCurrent:input.isCurrent} : {}),
+              ...(input.onAccepted ? {onAccepted:input.onAccepted} : {}),
+              ...(input.nativeFormMessageId ? {nativeFormMessageId:input.nativeFormMessageId} : {}),
               requestId: input.requestId,
               task: continuation,
               runtimeSessionId: reserved.runtimeSessionId,
@@ -1850,14 +2178,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
               ontologyGoal,
               resumeInput.executionRoute === 'joint-v1',
             );
-            return launchTask(userId, reserved, resumeInput);
-          };
-          return withTaskConversationAdmission(
-            userId,
-            settled.conversationId,
-            settled.executionKind,
-            () => withCogSeedTaskOperation(userId, taskId, performResume),
-          );
+          return launchTask(userId, reserved, resumeInput);
         },
       );
     },
@@ -1990,7 +2311,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
         await Promise.allSettled(launching);
         for (const signal of activeRuns.values()) signal.abort('runtime_restart');
         await runtime.shutdown();
-        await Promise.allSettled([...activeRunPromises.values()]);
+        await Promise.allSettled([...activeRunPromises.values(), ...detachedProjections]);
       } finally {
         const restart = runtimeRestart;
         runtimeRestart = null;
@@ -2009,7 +2330,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
         await Promise.allSettled(launching);
         for (const signal of activeRuns.values()) signal.abort('runtime_shutdown');
         await runtime.shutdown();
-        await Promise.allSettled([...activeRunPromises.values()]);
+        await Promise.allSettled([...activeRunPromises.values(), ...detachedProjections]);
       })();
       return runtimeShutdown;
     },

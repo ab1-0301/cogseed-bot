@@ -1,0 +1,15 @@
+{
+  "capturedAt": "2026-12-03T16:07:09.871110+00:00",
+  "files": [
+    {
+      "path": "src/main/features/chats.ts",
+      "bytes": 182438,
+      "sha256": "8fc4e89fdc14ab17d27b8872380080b72f78d1dd026380075d97db7188cc0b53"
+    },
+    {
+      "path": "src/main/features/personal_bot_thread.ts",
+      "bytes": 11305,
+      "sha256": "2fd43b3daf09861cd8ca2805b31fa0605f7f95b8fae73164bb0749b33d91d95e"
+    }
+  ]
+}

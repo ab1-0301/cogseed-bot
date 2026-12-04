@@ -1,0 +1,23 @@
+{
+  "capturedAt": "2026-12-03T17:34:34.148687+00:00",
+  "files": [
+    {
+      "path": "src/main/features/chats.ts",
+      "bytes": 187767,
+      "sha256": "3303dd1ebd118f9315568728c058fa19f01fc4cab2f2c4ccca8d4b481d7d29a8",
+      "changed": true
+    },
+    {
+      "path": "src/main/features/personal_bot_thread.ts",
+      "bytes": 11305,
+      "sha256": "2fd43b3daf09861cd8ca2805b31fa0605f7f95b8fae73164bb0749b33d91d95e",
+      "changed": false
+    },
+    {
+      "path": "test/main/features/personal_bot_thread.test.ts",
+      "bytes": 25539,
+      "sha256": "d24bd005e7e3e1b9fdce4ae648844e1434fd8ef13ec6354c0731bd0c74d3a9a7",
+      "changed": true
+    }
+  ]
+}

@@ -47,7 +47,7 @@ registerPersistentAdapter(createOpencodeAdapter({
 const opencodeOneShotBackend: LocalBackend = {
   async run(opts: BackendRunOptions): Promise<void> {
     const args = buildOpencodeArgs(opts);
-    const child = spawnCli(opts.binPath, args, opts.cwd);
+    const child = spawnCli(opts.binPath, args, opts.cwd, undefined, undefined, undefined, opts.beforeDispatch);
     const detachAbort = bindAbort(child, opts.signal);
     const tail = new StderrTail();
     const startedAt = Date.now();

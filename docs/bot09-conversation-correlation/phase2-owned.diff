@@ -1,0 +1,430 @@
+--- phase2-before/src/main/features/p3394_bridge/executor.ts
++++ src/main/features/p3394_bridge/executor.ts
+@@ -480,8 +480,12 @@
+   /** Resumes forwarding persisted runtime events without re-admitting the task. */
+   async resumeForward(taskId: string, sessionId: string, afterSequence = 0): Promise<void> {
+     const resume = (async () => {
+-      this.sessions.activate(sessionId);
++      // Rehydrate exact native associations before consuming persisted events.
++      // A failed recovery leaves the original task parked; never re-admit it.
++      await this.runtime.resume(sessionId);
+       for await (const event of this.runtime.stream(taskId, afterSequence)) {
++        // An empty replay after an acknowledged wait is still waiting.
++        this.sessions.activate(sessionId);
+         try {
+           await this.onEvent?.(sessionId, event);
+         } catch (error) {
+@@ -491,6 +495,13 @@
+         }
+         if (event.kind === 'started') {
+           this.tasks.start(taskId);
++        } else if (event.kind === 'input_required') {
++          if (['recoverable', 'submitted'].includes(this.tasks.get(taskId)?.state)) this.tasks.start(taskId);
++          this.tasks.awaitInput(taskId);
++          this.sessions.toWaiting(sessionId);
++        } else if (this.tasks.get(taskId)?.state === 'input-required') {
++          this.tasks.start(taskId);
++          this.sessions.activate(sessionId);
+         }
+         if (event.kind === 'completed' || event.kind === 'failed' || event.kind === 'cancelled') {
+           this.tasks.settle(taskId, event.kind);
+--- phase2-before/src/main/features/p3394_bridge/p3394-gateway-turn.ts
++++ src/main/features/p3394_bridge/p3394-gateway-turn.ts
+@@ -359,7 +359,13 @@
+         // The background phase-2 sink must land in this turn's conversation,
+         // not a second P3394-derived one. Bind before sending; the hub also
+         // persists the mapping with the job so replay survives a restart.
+-        try { getP3394BridgeHandle()?.bindSessionCid?.(envelope.session_id, input.cid); } catch { /* best-effort */ }
++        try { await getP3394BridgeHandle()?.bindSessionCid?.(envelope.session_id, input.cid); }
++        catch {
++          // Binding persistence is a pre-wire admission barrier. Neither a
++          // synchronous failure nor a rejected Promise authorizes a send/retry.
++          throw Object.assign(new Error('p3394_session_binding_failed'), { deliveryPhase: 'pre_send' as const });
++        }
++        if (input.signal?.aborted) throw Object.assign(new Error('p3394_aborted'), { deliveryPhase: 'pre_send' as const });
+         const reservation = workspaceReservation;
+         const onStream = (event: import('./outbound-hub').P3394OutboundStreamEvent) => {
+           if (input.signal?.aborted) return;
+@@ -482,7 +488,7 @@
+   } catch (error) {
+     const message = error instanceof Error ? error.message : String(error);
+     log.warn('P3394 gateway turn failed', { cli: input.cli, nodeId, error: message });
+-    if (message === 'p3394_parent_invocation_invalid') return {
++    if (message === 'p3394_parent_invocation_invalid' || message === 'p3394_session_binding_failed') return {
+       text: '', error: message, failureKind: 'config', failureCode: message, deliveryPhase: 'pre_send',
+     };
+     if (input.signal?.aborted) {
+--- phase2-before/src/main/features/p3394_bridge/conversation-runtime.ts
++++ src/main/features/p3394_bridge/conversation-runtime.ts
+@@ -63,6 +63,8 @@
+ 
+ export interface P3394ConversationRuntimeDeps {
+   userId?: () => string;
++  /** Host-only account-generation authority, never accepted from the model/wire. */
++  assertCurrent?: (uid: string) => void;
+   associationStore?: P3394ConversationAssociationStore;
+   /** Read native evidence using these existing ids. Never enqueue/retry here.
+    * Completed evidence is validated with the same matcher as live events. */
+@@ -174,6 +176,7 @@
+ export class P3394ConversationRuntimeAdapter implements P3394RuntimeAdapter {
+   private readonly store: P3394ConversationAssociationStore;
+   private readonly recoverRequest: P3394ConversationRuntimeDeps['recoverRequest'];
++  private readonly hostAssertCurrent: (uid: string) => void;
+   private readonly userId: () => string;
+   private readonly bus: P3394ConversationBus;
+   private readonly conversationForSession: (sessionId: string) => string;
+@@ -196,7 +199,8 @@
+ 
+   constructor(deps: P3394ConversationRuntimeDeps = {}) {
+     this.userId = deps.userId ?? (() => '');
+-    this.store = deps.associationStore ?? new P3394ConversationAssociationStore();
++    this.hostAssertCurrent = deps.assertCurrent ?? (() => {});
++    this.store = deps.associationStore ?? new P3394ConversationAssociationStore({ assertCurrent: uid => this.assertActive(uid) });
+     this.recoverRequest = deps.recoverRequest;
+     if (!deps.bus) throw new Error('p3394_conversation_bus_unavailable');
+     this.bus = deps.bus;
+@@ -222,10 +226,12 @@
+   private activeUser(): string {
+     const uid = this.userId();
+     if (!uid) throw new Error('p3394_user_not_active');
++    this.assertActive(uid);
+     return uid;
+   }
+   private assertActive(uid: string): void {
+     if (this.userId() !== uid) throw new Error('p3394_user_changed');
++    this.hostAssertCurrent(uid);
+   }
+   private async bindingBarrier(uid: string, sessionId: string): Promise<void> {
+     const id = key(uid, sessionId);
+@@ -286,6 +292,7 @@
+     waiter.resolve(row);
+   }
+   private async onBusEvent(uid: string, cid: string, ev: P3394ConversationMessageEvent): Promise<void> {
++    this.assertActive(uid);
+     if (ev.type !== 'message' && ev.type !== 'turn_silent') return;
+     if (!ev.source_msg_id || !(ev.turn_id ?? ev.msg?.turn_id) || (ev.type === 'message' && ev.turn_end !== true)) return;
+     // Avoid rewriting the ledger for unrelated traffic.
+@@ -293,13 +300,14 @@
+     const found = ledger.requests.find(r => matches(r, cid, ev));
+     if (!found || terminal(found)) return;
+     const row = await this.store.update(uid, current => {
++      this.assertActive(uid);
+       const request = current.requests.find(r => r.protocolTaskId === found.protocolTaskId)!;
+       if (terminal(request)) return request;
+       if (ev.type === 'turn_silent') {
+         request.state = 'unknown'; request.error = ev.error ? 'p3394_turn_failed_without_receipt' : 'p3394_turn_silent';
+       } else if (ev.msg?.terminal_status === 'cancelled') {
+         request.state = 'stopped'; request.error = 'p3394_task_cancelled';
+-      } else if (ev.msg?.failure_kind) {
++      } else if (ev.msg?.failure_kind || ev.msg?.terminal_status === 'failed') {
+         request.state = 'failed'; request.error = ev.msg.failure_code || 'p3394_root_turn_failed';
+       } else {
+         const text = ev.msg?.text?.trim();
+@@ -319,6 +327,7 @@
+     const promise = new Promise<ConversationRequestAssociation>(r => { resolve = r; });
+     const timer = setTimeout(() => {
+       void this.store.update(uid, ledger => {
++        this.assertActive(uid);
+         const request = ledger.requests.find(r => r.protocolTaskId === row.protocolTaskId)!;
+         if (!terminal(request) && request.state !== 'waiting') { request.state = 'unknown'; request.error = 'p3394_reply_timeout'; }
+         return request;
+@@ -424,6 +433,7 @@
+       });
+     }
+ 
++    this.assertActive(uid);
+     // Give the peer its own conversation actor identity (agent kind, named
+     // after the peer). Its messages must render under the peer's identity —
+     // never the user's. Idempotent; failure must not block inbound delivery.
+@@ -441,6 +451,7 @@
+     // microtask cycle as enqueue returns, and must not be missed.
+     this.ensureSubscribed(uid, cid);
+ 
++    this.assertActive(uid);
+     // Inline artifact parts → conversation attachment dir (digest-verified),
+     // so the Commander's read tools and the UI can both reach the files.
+     // p3394-object parts are pulled from the sender's resource endpoint (§12)
+@@ -489,7 +500,10 @@
+       await this.bus.enqueue({
+         messageId: row.messageId,
+         dispatchTurnId: row.dispatchTurnId,
+-        isCurrent: () => this.userId() === uid && !this.revoked.has(key(uid, taskId)),
++        isCurrent: () => {
++          try { this.assertActive(uid); return !this.revoked.has(key(uid, taskId)); }
++          catch { return false; }
++        },
+         uid,
+         cid,
+         // The peer speaks under its own agent identity — this is what makes
+@@ -511,6 +525,7 @@
+       });
+ 
+       await this.store.update(uid, ledger => {
++        this.assertActive(uid);
+         const current = ledger.requests.find(r => r.protocolTaskId === taskId)!;
+         if (current.state === 'prepared') current.state = 'dispatched';
+       });
+@@ -518,6 +533,7 @@
+       // enqueue may already have persisted/scheduled the turn. Retain the
+       // same ids and uncertainty; neither retry nor fabricate failure proof.
+       const current = await this.store.update(uid, ledger => {
++        this.assertActive(uid);
+         const request = ledger.requests.find(r => r.protocolTaskId === taskId)!;
+         if (!terminal(request)) { request.state = 'unknown'; request.error = 'p3394_enqueue_uncertain'; }
+         return request;
+@@ -537,6 +553,7 @@
+     this.assertActive(uid);
+     if (!exact(row) && !terminal(row)) {
+       row = await this.store.update(uid, ledger => {
++        this.assertActive(uid);
+         const current = ledger.requests.find(r => r.protocolTaskId === taskId)!;
+         if (!terminal(current)) current.state = 'unknown';
+         return current;
+@@ -549,7 +566,7 @@
+     if (pending) row = await pending;
+     this.assertActive(uid);
+     for (const event of conversationRequestEvents(row)) {
+-      if (event.sequence > Math.max(1, after)) yield event;
++      if (event.sequence > Math.max(1, after)) { this.assertActive(uid); yield event; }
+     }
+   }
+ 
+@@ -573,11 +590,12 @@
+       this.assertActive(uid);
+       if (evidence.state === 'completed' && evidence.event.type === 'message'
+         && matches(original, original.cid, evidence.event)
+-        && (evidence.event.msg?.text?.trim() || evidence.event.msg?.failure_kind || evidence.event.msg?.terminal_status === 'cancelled')) {
++        && (evidence.event.msg?.text?.trim() || evidence.event.msg?.failure_kind || ['cancelled', 'failed'].includes(evidence.event.msg?.terminal_status))) {
+         await this.onBusEvent(uid, original.cid, evidence.event);
+       } else {
+         const state = evidence.state === 'completed' ? 'unknown' : evidence.state;
+         const current = await this.store.update(uid, currentLedger => {
++          this.assertActive(uid);
+           const row = currentLedger.requests.find(r => r.protocolTaskId === original.protocolTaskId)!;
+           if (!terminal(row)) {
+             // A durable stop/wait must not silently become a running retry.
+@@ -593,6 +611,7 @@
+     const uid = this.activeUser();
+     this.revoked.add(key(uid, taskId));
+     const row = await this.store.update(uid, ledger => {
++      this.assertActive(uid);
+       const request = ledger.requests.find(r => r.protocolTaskId === taskId);
+       if (!request) throw new Error('p3394_task_not_found');
+       if (!terminal(request)) { request.state = 'stopped'; request.error = 'p3394_task_cancelled'; }
+@@ -616,6 +635,7 @@
+     const uid = this.activeUser();
+     await this.bindingBarrier(uid, sessionId);
+     const result = await this.store.update(uid, ledger => {
++      this.assertActive(uid);
+       const session = ledger.sessions.find(s => s.protocolSessionId === sessionId);
+       if (!session) throw new Error('p3394_session_not_found');
+       session.closed = true;
+--- phase2-before/src/main/features/p3394_bridge/conversation-association-store.ts
++++ src/main/features/p3394_bridge/conversation-association-store.ts
+@@ -124,9 +124,11 @@
+   }
+ }
+ export class P3394ConversationAssociationStore {
++  private readonly assertCurrent: (uid: string) => void;
+   private readonly fileFor: (uid: string) => string;
+-  constructor(deps: { fileFor?: (uid: string) => string } = {}) {
++  constructor(deps: { fileFor?: (uid: string) => string; assertCurrent?: (uid: string) => void } = {}) {
+     this.fileFor = deps.fileFor ?? conversationAssociationFile;
++    this.assertCurrent = deps.assertCurrent ?? (() => {});
+   }
+   private async load(uid: string, file: string): Promise<ConversationAssociationLedger> {
+     try { await fs.stat(file); }
+@@ -141,13 +143,22 @@
+   async read(uid: string): Promise<ConversationAssociationLedger> {
+     assertUser(uid);
+     const file = this.fileFor(uid);
+-    return fileEditLock(file).runExclusive(() => this.load(uid, file));
++    this.assertCurrent(uid);
++    return fileEditLock(file).runExclusive(async () => {
++      this.assertCurrent(uid);
++      const ledger = await this.load(uid, file);
++      this.assertCurrent(uid);
++      return ledger;
++    });
+   }
+   async update<T>(uid: string, change: (ledger: ConversationAssociationLedger) => T): Promise<T> {
+     assertUser(uid);
+     const file = this.fileFor(uid);
++    this.assertCurrent(uid);
+     return fileEditLock(file).runExclusive(async () => {
++      this.assertCurrent(uid);
+       const ledger = await this.load(uid, file);
++      this.assertCurrent(uid);
+       const prior = new Map(ledger.requests.map(row => [row.protocolTaskId, {
+         state: row.state, error: row.error, events: conversationRequestEvents(row),
+       }]));
+@@ -162,7 +173,9 @@
+         }
+       }
+       validate(ledger, uid);
+-      await writeJson(file, ledger);
++      // Same captured host generation is rechecked inside writeJson both
++      // before temporary IO and immediately before its atomic rename.
++      await writeJson(file, ledger, () => { this.assertCurrent(uid); return true; });
+       return result;
+     });
+   }
+--- phase2-before/test/main/features/p3394_bridge/p3394-gateway-turn.test.ts
++++ test/main/features/p3394_bridge/p3394-gateway-turn.test.ts
+@@ -12,6 +12,8 @@
+ // vi.hoisted to avoid TDZ ("Cannot access 'x' before initialization").
+ const mocks = vi.hoisted(() => ({
+   detectOne: vi.fn(),
++  bindSessionCid: vi.fn(),
++  getP3394BridgeHandle: vi.fn(),
+   getP3394OutboundHub: vi.fn(),
+   listP3394Peers: vi.fn(),
+   buildP3394OutboundEnvelope: vi.fn(),
+@@ -23,6 +25,7 @@
+ vi.mock('../../../../src/main/features/local_agents/registry.js', () => ({ detectOne: mocks.detectOne }));
+ vi.mock('../../../../src/main/features/p3394_bridge/app-wiring', () => ({
+   getP3394OutboundHub: mocks.getP3394OutboundHub,
++  getP3394BridgeHandle: mocks.getP3394BridgeHandle,
+   listP3394Peers: mocks.listP3394Peers,
+ }));
+ vi.mock('../../../../src/main/features/cogseed_backend/p3394-host-adapter', () => ({ buildP3394OutboundEnvelope: mocks.buildP3394OutboundEnvelope }));
+@@ -52,6 +55,8 @@
+ 
+ describe('P3394 gateway turn runner', () => {
+   beforeEach(() => {
++    mocks.bindSessionCid.mockReset().mockResolvedValue(undefined);
++    mocks.getP3394BridgeHandle.mockReset().mockReturnValue({ bindSessionCid: mocks.bindSessionCid });
+     mocks.detectOne.mockReset();
+     mocks.getP3394OutboundHub.mockReset();
+     mocks.listP3394Peers.mockReset();
+@@ -92,6 +97,46 @@
+     hub.waitForSessionFree.mockResolvedValue(true);
+   });
+ 
++  it('awaits durable session binding before any outbound send', async () => {
++    mocks.listP3394Peers.mockResolvedValue([{ agent_id: 'hermes', endpoints: ['http://unused'] }]);
++    let release!: () => void, entered!: () => void;
++    const binding = new Promise<void>(r => { release = r; });
++    const started = new Promise<void>(r => { entered = r; });
++    mocks.bindSessionCid.mockImplementation(() => { entered(); return binding; });
++    const turn = runP3394GatewayTurn(baseInput);
++    await started;
++    try { expect(hub.sendAndWait).not.toHaveBeenCalled(); }
++    finally { release(); await turn; }
++    expect(mocks.bindSessionCid).toHaveBeenCalledWith('ses-1', 'cid-1');
++    expect(hub.sendAndWait).toHaveBeenCalledTimes(1);
++  });
++
++  it.each(['sync', 'async'])('parks a %s binding failure before send without self-heal', async mode => {
++    mocks.listP3394Peers.mockResolvedValue([{ agent_id: 'hermes', endpoints: ['http://unused'] }]);
++    mocks.bindSessionCid.mockImplementation(() => {
++      if (mode === 'sync') throw new Error('private binding failure');
++      const rejected = Promise.reject(new Error('private binding failure'));
++      void rejected.catch(() => {}); return rejected;
++    });
++    const result = await runP3394GatewayTurn(baseInput);
++    expect(result).toMatchObject({ text: '', failureCode: 'p3394_session_binding_failed', failureKind: 'config', deliveryPhase: 'pre_send' });
++    expect(hub.sendAndWait).not.toHaveBeenCalled();
++    expect(mocks.startExternalGateway).not.toHaveBeenCalled();
++  });
++
++  it('does not send after abort while durable binding is pending', async () => {
++    mocks.listP3394Peers.mockResolvedValue([{ agent_id: 'hermes', endpoints: ['http://unused'] }]);
++    let release!: () => void, entered!: () => void;
++    const binding = new Promise<void>(r => { release = r; });
++    const started = new Promise<void>(r => { entered = r; });
++    mocks.bindSessionCid.mockImplementation(() => { entered(); return binding; });
++    const controller = new AbortController();
++    const turn = runP3394GatewayTurn({ ...baseInput, signal: controller.signal });
++    await started; controller.abort(); release();
++    expect(await turn).toMatchObject({ aborted: true, deliveryPhase: 'pre_send' });
++    expect(hub.sendAndWait).not.toHaveBeenCalled();
++  });
++
+   describe('W3a WorkBuddy fatal auth', () => {
+     it('maps the actual shim/runtime/admitted handler error receipt to infrastructure/runtime failure with empty body', async () => {
+       const { runW3a, parseShimFrames, gatewayHarness } = require('../fixtures/shim-cancel-driver.cjs');
+--- phase2-before/test/main/features/p3394_bridge/conversation-runtime.test.ts
++++ test/main/features/p3394_bridge/conversation-runtime.test.ts
+@@ -350,11 +350,13 @@
+     expect(a.dispatchTurnId).not.toBe(b.dispatchTurnId);
+     bus.emit('owner-b', b.cid, replyEvent(a, { msg: { from: 'commander', text: 'wrong owner' } }));
+     bus.emit('owner-b', c.cid, replyEvent(c, { msg: { from: 'commander', text: 'session two' } }));
+-    bus.emit('owner-a', a.cid, replyEvent(a, { msg: { from: 'commander', text: 'owner a' } }));
++    bus.emit('owner-a', a.cid, replyEvent(a, { msg: { from: 'commander', text: 'inactive owner must not settle' } }));
+     bus.emit('owner-b', b.cid, replyEvent(b, { msg: { from: 'commander', text: 'owner b' } }));
+     expect((await collect(adapter, 'tsk-conv-1')).texts).toEqual(['owner b']);
+     expect((await collect(adapter, 'task-two')).texts).toEqual(['session two']);
++    expect((await store.read('owner-a')).requests[0].state).toBe('dispatched');
+     uid = 'owner-a';
++    bus.emit('owner-a', a.cid, replyEvent(a, { msg: { from: 'commander', text: 'owner a' } }));
+     expect((await collect(adapter, 'tsk-conv-1')).texts).toEqual(['owner a']);
+   });
+ 
+@@ -521,4 +523,16 @@
+     expect((await collect(adapter, 'tsk-conv-1')).texts).toEqual(['hello, i am cogseed']);
+   });
+ 
++  it('uses the captured host generation even when the active uid remains the same', async () => {
++    let generation = 1;
++    const captured = generation;
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus, associationStore: undefined,
++      assertCurrent: () => { if (generation !== captured) throw new Error('old account generation'); },
++      ensureConversation: async () => { generation += 2; } });
++    await expect(adapter.deliver(envelope())).rejects.toThrow('old account generation');
++    expect(bus.calls).toHaveLength(0);
++    await expect(adapter.snapshot('ses-conv-1')).rejects.toThrow('old account generation');
++  });
++
+ });
+--- phase2-before/test/main/features/p3394_bridge/conversation-association-store.test.ts
++++ test/main/features/p3394_bridge/conversation-association-store.test.ts
+@@ -1,5 +1,7 @@
+ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+ import * as fs from 'node:fs/promises';
++import * as fsSync from 'node:fs';
++import { fileEditLock } from '../../../../src/main/util/locks';
+ import * as os from 'node:os';
+ import * as path from 'node:path';
+ import { P3394ConversationAssociationStore, conversationAssociationFile } from '../../../../src/main/features/p3394_bridge/conversation-association-store';
+@@ -66,4 +68,39 @@
+     expect(await fs.readFile(fileFor('owner'), 'utf8')).toBe(badBytes);
+   });
+ 
++  it('revokes an old generation after a real file-lock wait even when uid returns unchanged', async () => {
++    let generation = 1;
++    const captured = generation;
++    const guarded = new P3394ConversationAssociationStore({ fileFor, assertCurrent: uid => {
++      expect(uid).toBe('owner'); if (generation !== captured) throw new Error('generation revoked');
++    } });
++    await guarded.update('owner', () => {});
++    const before = await fs.readFile(fileFor('owner'), 'utf8');
++    const release = await fileEditLock(fileFor('owner')).acquire();
++    let changed = false;
++    const pending = guarded.update('owner', () => { changed = true; });
++    generation += 2; // switch away then back to the exact same uid
++    release();
++    await expect(pending).rejects.toThrow('generation revoked');
++    expect(changed).toBe(false);
++    expect(await fs.readFile(fileFor('owner'), 'utf8')).toBe(before);
++  });
++
++  it('checks generation again at actual atomic commit after the temporary bytes were written', async () => {
++    let generation = 1, revokeAtCommit = false, sawTemporaryBytes = false;
++    const guarded = new P3394ConversationAssociationStore({ fileFor, assertCurrent: () => {
++      if (revokeAtCommit && fsSync.readdirSync(path.dirname(fileFor('owner'))).some(name => name.endsWith('.tmp'))) {
++        sawTemporaryBytes = true; generation += 2;
++      }
++      if (generation !== 1) throw new Error('generation revoked');
++    } });
++    await guarded.update('owner', () => {});
++    const before = await fs.readFile(fileFor('owner'), 'utf8');
++    revokeAtCommit = true;
++    await expect(guarded.update('owner', ledger => { ledger.sessions.push({ protocolSessionId: 'stale', cid: 'stale', direction: 'inbound' }); }))
++      .rejects.toThrow('generation revoked');
++    expect(sawTemporaryBytes).toBe(true);
++    expect(await fs.readFile(fileFor('owner'), 'utf8')).toBe(before);
++  });
++
+ });

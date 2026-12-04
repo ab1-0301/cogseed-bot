@@ -379,6 +379,13 @@ export type LocalCliEntry = {
 const CACHE_TTL_MS = 5 * 60_000;
 let cache: { at: number; entries: LocalCliEntry[] } | null = null;
 
+/** Pure cache peek: no probe, no spawn, no TTL refresh. A cold cache is
+ *  `null` so display queries can report `unknown` instead of spawning every
+ *  CLI just to answer an availability question. */
+export function readCachedDetection(): LocalCliEntry[] | null {
+  return cache ? cache.entries : null;
+}
+
 /**
  * Detect all known CLIs (parallel). Returns one entry per type, including
  * unavailable ones — UI filters to `available === true` for the picker.

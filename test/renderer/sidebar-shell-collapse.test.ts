@@ -26,7 +26,7 @@ class FakeClassList {
 // (#sidebar-collapse-btn); expand lives in every page header's shell slot.
 // Both are wired by delegation on data-shell-action.
 function loadSidebar(savedCollapsed = false) {
-  const body = { classList: new FakeClassList() };
+  const body = { classList: new FakeClassList(), dataset: {} };
   const documentHandlers: Record<string, (event: any) => void> = {};
   const collapseButton = { focus: vi.fn() };
   const headerExpand = { focus: vi.fn(), getClientRects: () => [1] };
@@ -63,6 +63,7 @@ function loadSidebar(savedCollapsed = false) {
     cancelAnimationFrame: vi.fn(),
     t: (key: string) => key,
   };
+  sandbox.matchMedia = () => ({ matches: false, addEventListener: vi.fn() });
   sandbox.window = sandbox;
   sandbox.window.addEventListener = (type: string, handler: () => void) => {
     windowHandlers[type] = handler;

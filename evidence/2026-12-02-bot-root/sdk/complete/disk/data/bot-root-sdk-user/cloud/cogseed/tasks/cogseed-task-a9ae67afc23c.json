@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "taskId": "cogseed-task-a9ae67afc23c",
+  "traceId": "cogseed-task-a9ae67afc23c",
+  "sessionId": "cogseed-session-gconv-f96ef604a284",
+  "runtimeSessionId": "mruntime-f75b257b8239",
+  "executionId": "cogseed-exec-bf149a93b76d",
+  "requestId": "req-groupchat-run-run_1d3654814e993bdb13136a2f",
+  "requestFingerprint": "2fa7a59932f522babd82ffd50a929d1fc47fc37b8e491571ae6fd5a716d64ce8",
+  "ownerId": "bot-root-sdk-user",
+  "status": "failed",
+  "task": "Conversation task",
+  "conversationId": "f96ef604a284",
+  "deviceId": "de99447a-516e-4976-aa3d-7c3a3ff047a3",
+  "executionKind": "group-chat",
+  "groupChatRunId": "run_1d3654814e993bdb13136a2f",
+  "groupChatSourceMessageId": "msg_5a6f59694436193ccc19afa7",
+  "createdAt": "2026-12-02T01:37:29",
+  "updatedAt": "2026-12-02T01:37:29",
+  "executionStartedAt": "2026-12-02T01:37:29",
+  "groupChatMessageId": "2f3d0056bb60",
+  "errorCode": "group_chat_run_failed"
+}

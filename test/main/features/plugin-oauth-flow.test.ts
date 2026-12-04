@@ -13,6 +13,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import Module, { createRequire } from 'node:module';
 
 const mocks = vi.hoisted(() => ({
   hubSession: null as null | { access_token: string },
@@ -1007,5 +1008,94 @@ describe('后台续期', () => {
   it('后台续期不抛错（单包失败不影响其它包与调用方）', async () => {
     const { refreshAllPluginCredentials } = await import('../../../src/main/features/plugin_oauth_flow');
     await expect(refreshAllPluginCredentials('nonexistent-uid-for-bg')).resolves.toEqual([]);
+  });
+});
+
+
+// This is the actual lazy CJS IPC boundary; vi.mock alone does not intercept
+// require(). Resolving/caching the owning module never initializes IPC/app.
+describe('plugin OAuth terminal notification contract', () => {
+  const ipcRequire = createRequire(import.meta.url);
+  const ipcFile = ipcRequire.resolve('../../../src/main/ipc');
+  let previousIpc: NodeJS.Module | undefined;
+  const broadcasts = vi.fn<(channel: string, payload: unknown) => void>();
+  let publishedStates: Array<{ tokens: boolean; pending: boolean; error?: string; runtime: boolean }>;
+
+  beforeEach(async () => {
+    previousIpc = ipcRequire.cache[ipcFile];
+    const stub = new Module(ipcFile);
+    stub.filename = ipcFile;
+    stub.loaded = true;
+    stub.exports = { broadcastToRenderer: broadcasts };
+    ipcRequire.cache[ipcFile] = stub;
+    publishedStates = [];
+    const { clearRuntimeCredential, pluginRuntimeCredentialFile } = await import('../../../src/main/features/plugin_oauth_store');
+    clearRuntimeCredential(UID, NAME);
+    broadcasts.mockReset();
+    broadcasts.mockImplementation(() => {
+      const record = readPluginOAuth(UID, NAME).record;
+      publishedStates.push({ tokens: !!record.tokens, pending: !!record.pending,
+        error: record.last_error?.code, runtime: fs.existsSync(pluginRuntimeCredentialFile(UID, NAME)) });
+    });
+  });
+
+  afterEach(async () => {
+    if (previousIpc) ipcRequire.cache[ipcFile] = previousIpc;
+    else delete ipcRequire.cache[ipcFile];
+    (await import('../../../src/main/features/plugin_oauth_store')).clearRuntimeCredential(UID, NAME);
+  });
+
+  async function authorizeSuccessfully() {
+    const { state } = await seedPending();
+    fetchStub = async (url) => {
+      if (url.endsWith('/api/oauth/token')) return json(200, { ok: true, data: {
+        access_token: 'synthetic_notification_access', refresh_token: 'synthetic_notification_refresh',
+        expires_in: 3600, refresh_expires_in: 86400,
+      } });
+      if (url.endsWith('/api/oauth/binding')) return json(200, { ok: true, data: { bound: true, person_id: 'synthetic-person', role: 'student' } });
+      throw new Error('unexpected synthetic notification request');
+    };
+    expect(broadcasts).not.toHaveBeenCalled();
+    const result = await handlePluginAuthorizeCallbackUrl(`cogseed://plugin/authorize/callback?code=synthetic-code&state=${state}`, { uid: UID, now });
+    expect(result).toMatchObject({ ok: true, name: NAME });
+    expect(fetchCalls.map(call => new URL(call.url).pathname)).toEqual(['/edu/api/oauth/token', '/edu/api/oauth/binding']);
+  }
+
+  it('publishes callback success only after OAuth and runtime credentials are durable', async () => {
+    await authorizeSuccessfully();
+    expect(readPluginOAuth(UID, NAME).record.tokens).toBeDefined();
+    expect(broadcasts).toHaveBeenCalledExactlyOnceWith('packages:auth-changed', { result: 'success', name: NAME });
+    expect(publishedStates).toEqual([{ tokens: true, pending: false, error: undefined, runtime: true }]);
+  });
+
+  it('publishes the actual failed exchange after persisting its terminal disposition', async () => {
+    const { state } = await seedPending();
+    fetchStub = async () => json(401, { ok: false, error: 'synthetic code rejected', code: 'INVALID_GRANT' });
+    const result = await handlePluginAuthorizeCallbackUrl(`cogseed://plugin/authorize/callback?code=synthetic-rejected-code&state=${state}`, { uid: UID, now });
+    expect(result).toMatchObject({ ok: false, error: 'INVALID_GRANT' });
+    const record = readPluginOAuth(UID, NAME).record;
+    expect(record.pending).toBeUndefined();
+    expect(record.last_error?.code).toBe('INVALID_GRANT');
+    expect(fetchCalls).toHaveLength(1);
+    expect(broadcasts).toHaveBeenCalledExactlyOnceWith('packages:auth-changed', { result: 'failure', code: 'INVALID_GRANT' });
+    expect(publishedStates).toEqual([{ tokens: false, pending: false, error: 'INVALID_GRANT', runtime: false }]);
+  });
+
+  it('publishes disconnect after local cleanup even when platform revocation fails', async () => {
+    await authorizeSuccessfully();
+    broadcasts.mockClear();
+    publishedStates = [];
+    const { pluginRuntimeCredentialFile } = await import('../../../src/main/features/plugin_oauth_store');
+    fetchStub = async (url) => {
+      expect(url).toBe(BASE + '/api/oauth/revoke');
+      expect(readPluginOAuth(UID, NAME).record.tokens).toBeUndefined();
+      expect(fs.existsSync(pluginRuntimeCredentialFile(UID, NAME))).toBe(false);
+      return json(500, { ok: false, error: 'synthetic revoke failure', code: 'INTERNAL' });
+    };
+    const result = await disconnectPluginAuthorization(UID, NAME);
+    expect(result).toMatchObject({ ok: true, serverRevoked: false });
+    expect(fetchCalls).toHaveLength(3);
+    expect(broadcasts).toHaveBeenCalledExactlyOnceWith('packages:auth-changed', { result: 'disconnected', name: NAME });
+    expect(publishedStates).toEqual([{ tokens: false, pending: false, error: undefined, runtime: false }]);
   });
 });

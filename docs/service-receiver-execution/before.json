@@ -1,0 +1,12 @@
+[
+  {
+    "path": "src/main/features/p3394_bridge/app-wiring.ts",
+    "bytes": 79193,
+    "sha256": "8172185ed6d1c4ead1bfeff9985a5a619d8d83a8b0d534b09c7004e619e39f70"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/service-admission.ts",
+    "bytes": 8218,
+    "sha256": "b49948404d239b2810c4ef04b7cd4d0d96cda4b64b0aec76a4e3deba5b604711"
+  }
+]

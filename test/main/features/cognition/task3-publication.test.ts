@@ -163,14 +163,57 @@ it('recovers SKILL through the existing candidate recovery entry without minting
   expect(recovered?.candidate).toMatchObject({ status: 'confirmed', promotedAssetId: f.writer.skillIdForCandidate(f.c) });
   expect(recovered?.receipt.version).toBe('1'); expect(fs.readFileSync(f.skillFile, 'utf8')).toBe('Edit before generic recovery\n');
 });
-it('refuses to certify changed authored bytes during post-swap admission and preserves recovery artifacts', async () => {
-  const f = await draft(); scan.hook = async () => { scan.hook = async () => fs.writeFileSync(f.skillFile, 'User edit during admission\n'); };
-  await expect(f.publish()).rejects.toThrow(/changed|edited/);
-  expect((await f.service.readRecallCandidate(UID, f.c.id)).status).not.toBe('confirmed');
-  expect(fs.readFileSync(f.skillFile, 'utf8')).toBe('User edit during admission\n');
+interface PostSwapObservation {
+  userId: string; skillId: string; finalDir?: string; journalPhase?: string;
+  body: string; receiptProduced?: boolean;
+}
+async function postSwapFixture(f: Awaited<ReturnType<typeof draft>>) {
   const mutation = await import('../../../../src/main/features/skills/version-mutation-service');
-  expect(fs.existsSync(mutation.skillMutationJournalFile(UID, f.writer.skillIdForCandidate(f.c)))).toBe(true);
-  await expect(f.publish()).rejects.toThrow(/edited/); expect(fs.readFileSync(f.skillFile, 'utf8')).toBe('User edit during admission\n');
+  const skillId = f.writer.skillIdForCandidate(f.c);
+  const journalFile = mutation.skillMutationJournalFile(UID, skillId);
+  const observations: PostSwapObservation[] = [];
+  const observe = (userId: string, observedId: string, finalDir?: string, receiptProduced?: boolean) => {
+    const journal = fs.existsSync(journalFile) ? JSON.parse(fs.readFileSync(journalFile, 'utf8')) : undefined;
+    observations.push({ userId, skillId: observedId, finalDir, journalPhase: journal?.phase,
+      body: fs.readFileSync(f.skillFile, 'utf8'), ...(receiptProduced !== undefined ? { receiptProduced } : {}) });
+  };
+  return { mutation, skillId, journalFile, observations, observe,
+    assertHit(receiptProduced?: boolean) {
+      expect(observations, 'fault must reach the actual target once after canonical swap').toHaveLength(1);
+      expect(observations[0]).toMatchObject({ userId: UID, skillId, finalDir: path.dirname(f.skillFile),
+        journalPhase: 'swapped', body: expect.stringContaining(f.c.judgment),
+        ...(receiptProduced !== undefined ? { receiptProduced } : {}) });
+    },
+  };
+}
+async function injectAfterSwap(f: Awaited<ReturnType<typeof draft>>, boundary: Awaited<ReturnType<typeof postSwapFixture>>,
+  inject: () => Promise<void>) {
+  const real = boundary.mutation.applySkillTreeVersion;
+  return vi.spyOn(boundary.mutation, 'applySkillTreeVersion').mockImplementation(input => real({ ...input,
+    beforeMutation: async phase => {
+      if (phase === 'after_swap' && input.userId === UID && input.skillId === boundary.skillId) {
+        boundary.observe(input.userId, input.skillId, path.dirname(f.skillFile));
+        await inject();
+      }
+      await input.beforeMutation?.(phase);
+    },
+  }));
+}
+it('refuses to certify changed authored bytes during post-swap admission and preserves recovery artifacts', async () => {
+  const f = await draft(); const boundary = await postSwapFixture(f);
+  const edited = 'User edit during admission\n';
+  const injection = await injectAfterSwap(f, boundary, async () => { fs.writeFileSync(f.skillFile, edited); });
+  const outcome = await f.publish().then(value => ({ kind: 'published' as const, value }), error => ({ kind: 'rejected' as const, error }));
+  boundary.assertHit(); // Never count an unrelated setup rejection as fault evidence.
+  injection.mockRestore();
+  expect(outcome.kind).toBe('rejected');
+  if (outcome.kind !== 'rejected') throw new Error('changed post-swap authored bytes were certified');
+  expect(outcome.error).toMatchObject({ message: 'skill authored content changed during admission; recovery artifacts preserved' });
+  expect((await f.service.readRecallCandidate(UID, f.c.id)).status).not.toBe('confirmed');
+  expect(fs.readFileSync(f.skillFile, 'utf8')).toBe(edited);
+  expect(fs.existsSync(boundary.journalFile)).toBe(true);
+  await expect(f.publish()).rejects.toThrow(/edited/);
+  expect(fs.readFileSync(f.skillFile, 'utf8')).toBe(edited);
 });
 it('refuses terminal recovery before writing a missing reference after a partial commit', async () => {
   const f = await draft(); const home = await import('../../../../src/main/features/cognition/skill-home');
@@ -185,22 +228,180 @@ it('refuses terminal recovery before writing a missing reference after a partial
   expect(fs.readFileSync(f.skillFile, 'utf8')).toBe(body);
 });
 
-it.each(['pause', 'unknown', 'blocked', 'exception'] as const)('SPEC S1 preserves exact live edit when post-swap admission %s bypasses late body validation', async failure => {
-  const f = await draft(); const edited = 'User edit while admission is awaited\n';
-  scan.hook = async () => { scan.hook = async () => {
-    fs.writeFileSync(f.skillFile, edited);
-    if (failure === 'pause') await (await import('../../../../src/main/features/recall/source-control')).pauseCognitionSource(UID, f.source);
-    if (failure === 'exception') throw new Error('admission scan exception');
-    if (failure === 'unknown' || failure === 'blocked') return failure;
-  }; };
-  await expect(f.publish()).rejects.toThrow();
+it.each(['source-pause', 'receipt-missing', 'receipt-exception', 'after-swap-exception'] as const)(
+  'SPEC S1 preserves exact live edit when post-swap %s bypasses late body validation', async failure => {
+  const f = await draft(); const boundary = await postSwapFixture(f);
+  const edited = 'User edit while commit admission is checked\n';
+  let paused = false;
+  let injectedFailure: string | undefined;
+  let restore: () => void;
+  if (failure === 'source-pause' || failure === 'after-swap-exception') {
+    const injection = await injectAfterSwap(f, boundary, async () => {
+      fs.writeFileSync(f.skillFile, edited);
+      if (failure === 'source-pause') {
+        const control = await (await import('../../../../src/main/features/recall/source-control')).pauseCognitionSource(UID, f.source);
+        paused = control.availability === 'paused';
+        injectedFailure = 'source-pause';
+      } else {
+        injectedFailure = 'after-swap-exception';
+        throw new Error('injected final source admission exception');
+      }
+    });
+    restore = () => injection.mockRestore();
+  } else {
+    const admission = await import('../../../../src/main/features/security/custom-skill-admission');
+    const real = admission.writeAdmissionReceipt;
+    const injection = vi.spyOn(admission, 'writeAdmissionReceipt').mockImplementation((...args) => {
+      const receipt = real(...args);
+      if (args[0] !== UID || args[1] !== boundary.skillId || args[3] !== path.dirname(f.skillFile)) return receipt;
+      boundary.observe(args[0], args[1], args[3], Boolean(receipt));
+      fs.writeFileSync(f.skillFile, edited);
+      injectedFailure = failure;
+      if (failure === 'receipt-exception') throw new Error('injected final receipt exception');
+      return null;
+    });
+    restore = () => injection.mockRestore();
+  }
+  const outcome = await f.publish().then(value => ({ kind: 'published' as const, value }), error => ({ kind: 'rejected' as const, error }));
+  // These assertions precede ALL business assertions and establish the real
+  // final-directory/phase/body checkpoint. No second scanner call is assumed.
+  boundary.assertHit(failure.startsWith('receipt-') ? true : undefined);
+  expect(injectedFailure).toBe(failure);
+  if (failure === 'source-pause') expect(paused).toBe(true);
+  restore();
+  expect(outcome.kind).toBe('rejected');
+  if (outcome.kind !== 'rejected') throw new Error('post-swap owner failure was silently certified');
+  expect(outcome.error).toMatchObject({ message: 'skill edited or ownership unknown; recovery artifacts preserved' });
   expect(fs.readFileSync(f.skillFile, 'utf8')).toBe(edited);
   expect((await f.service.readRecallCandidate(UID, f.c.id)).status).not.toBe('confirmed');
   const versions = await import('../../../../src/main/features/skills/version-store');
-  expect(await versions.listSkillVersions(UID, f.writer.skillIdForCandidate(f.c))).toHaveLength(0);
-  const mutation = await import('../../../../src/main/features/skills/version-mutation-service');
-  const journal = mutation.skillMutationJournalFile(UID, f.writer.skillIdForCandidate(f.c));
-  const journalBytes = fs.readFileSync(journal);
-  await expect(mutation.recoverSkillVersionMutations(UID, f.writer.skillIdForCandidate(f.c))).rejects.toThrow();
-  expect(fs.readFileSync(journal)).toEqual(journalBytes); expect(fs.readFileSync(f.skillFile, 'utf8')).toBe(edited);
+  expect(await versions.listSkillVersions(UID, boundary.skillId)).toHaveLength(0);
+  const journalBytes = fs.readFileSync(boundary.journalFile);
+  await expect(boundary.mutation.recoverSkillVersionMutations(UID, boundary.skillId)).rejects.toThrow(/edited/);
+  expect(fs.readFileSync(boundary.journalFile)).toEqual(journalBytes);
+  expect(fs.readFileSync(f.skillFile, 'utf8')).toBe(edited);
+});
+
+// Temporary containment for newly source-bound automatic experience. This
+// exercises the original publication guard/writer, not a new scope registry.
+// Every negative first proves the genuine fixture can reach publication.
+async function containmentDraft() {
+  const f = await draft();
+  expect(f.c.kstarProvenance).toBeDefined();
+  expect(f.c.kstarProvenance?.sourceOrigin).toBeUndefined();
+  await expect(f.service.assertSkillCandidatePublication(UID, f.c, { actor: 'user' })).resolves.toBeUndefined();
+  return f;
+}
+function containmentOrigin(f: Awaited<ReturnType<typeof containmentDraft>>) {
+  return {
+    version: 1 as const, kind: 'task' as const, assistantId: 'source-assistant', workspaceId: null,
+    conversationId: f.conversation.conversation_id, taskId: f.task.id,
+    requirementId: f.requirement.id, episodeIds: [f.episode.id],
+  };
+}
+async function expectContainmentRefusal(f: Awaited<ReturnType<typeof containmentDraft>>,
+  next: typeof f.c) {
+  const store = await import('../../../../src/main/features/recall/store');
+  await store.updateRecallJsonRecord(UID, 'candidates', f.c.id, current => ({ ...current!, ...next }));
+  const persisted = await f.service.readRecallCandidate(UID, f.c.id);
+  // Verify actual formation/source/learning owners separately. A setup failure
+  // here is an error, never accepted as the intended scope refusal below.
+  const provenance = await import('../../../../src/main/features/recall/kstar-formation-provenance');
+  await expect(provenance.verifyKstarFormationCandidate(UID, persisted, { publication: true })).resolves.toBeDefined();
+  const learning = await import('../../../../src/main/features/recall/task-learning-boundary');
+  const sourceGuard = await learning.prepareCandidateLearningGuard(UID, persisted);
+  await expect(sourceGuard.assertCurrent()).resolves.toBeUndefined();
+  const scanner = await import('../../../../src/main/features/security/sentry-adapter');
+  const beforeScans = vi.mocked(scanner.scanSkillDir).mock.calls.length;
+  const outcome = await f.writer.writeSkillFromCandidate(UID, persisted, { actor: 'user' })
+    .then(value => ({ kind: 'published' as const, value }), error => ({ kind: 'rejected' as const, error }));
+  // Successful publication is a semantic RED, not a missing file/fixture error.
+  expect(outcome.kind).toBe('rejected');
+  if (outcome.kind !== 'rejected') throw new Error('source-bound automatic experience was published globally');
+  expect(outcome.error).toMatchObject({ message: 'SKILL scope is not enforced by runtime; publication refused' });
+  expect(vi.mocked(scanner.scanSkillDir).mock.calls.length).toBe(beforeScans);
+  expect(fs.existsSync(f.skillFile)).toBe(false);
+  const versions = await import('../../../../src/main/features/skills/version-store');
+  expect(await versions.listSkillVersions(UID, f.writer.skillIdForCandidate(persisted))).toHaveLength(0);
+  expect((await f.service.readRecallCandidate(UID, f.c.id)).status).toBe('pending_review');
+}
+
+it.each(['kstar', 'manual'] as const)('B containment refuses default-space sourceOrigin null despite %s label and later user confirmation', async origin => {
+  const f = await containmentDraft();
+  const normalize = await import('../../../../src/main/features/recall/learning-source-origin');
+  const sourceOrigin = containmentOrigin(f);
+  expect(normalize.normalizeLearningSourceOrigin(sourceOrigin)).toEqual(sourceOrigin);
+  expect(sourceOrigin).toMatchObject({ assistantId: 'source-assistant', workspaceId: null });
+  expect(f.c.spaceId).toBeUndefined();
+  expect(f.c.scopePolicy?.workspaceIds).toBeUndefined();
+  await expectContainmentRefusal(f, { ...f.c, origin,
+    kstarProvenance: { ...f.c.kstarProvenance!, sourceOrigin } });
+});
+
+it('B containment refuses a source-assistant-only agentIds scope instead of silently publishing an unrestricted skill', async () => {
+  const f = await containmentDraft();
+  // No workspace/project list or sourceOrigin can accidentally trip the older
+  // guard: this isolates the existing agent-only restriction that it omitted.
+  const scoped = { ...f.c, scopePolicy: { agentIds: ['source-assistant'] } };
+  expect(scoped.kstarProvenance?.sourceOrigin).toBeUndefined();
+  expect(scoped.scopePolicy).not.toHaveProperty('workspaceIds');
+  await expectContainmentRefusal(f, scoped);
+});
+
+it('B containment keeps manual labels without real formation proof unable to mint new publication authority', async () => {
+  const f = await containmentDraft();
+  const manual = { ...f.c, origin: 'manual' as const, kstarProvenance: undefined, captureKey: undefined };
+  // The old owner still requires genuine formation; the containment must not
+  // introduce an origin/manual bypass while preserving original scope behavior.
+  await expect(f.service.assertSkillCandidatePublication(UID, manual, { actor: 'user' }))
+    .rejects.toMatchObject({ message: 'nightly capture formation evidence is required' });
+  expect(fs.existsSync(f.skillFile)).toBe(false);
+});
+
+it('B containment preserves a real human_instruction creation and its original general scope', async () => {
+  const f = await direct();
+  const result = await f.create();
+  const service = await import('../../../../src/main/features/recall/candidate-service');
+  const saved = await service.readRecallCandidate(UID, result.candidateId!);
+  expect(saved).toMatchObject({ origin: 'human_instruction', suggestedScope: 'general', status: 'confirmed',
+    humanInstructionProvenance: { pipeline: 'human_instruction', ownerId: UID }, promotedAssetId: result.skillId });
+  expect(saved.kstarProvenance).toBeUndefined();
+  expect(saved.captureProvenance).toBeUndefined();
+  expect(fs.existsSync(path.join(root, UID, 'cloud', 'skills', result.skillId!, 'SKILL.md'))).toBe(true);
+});
+
+it('B containment preserves genuinely sourceOrigin-free legacy proof and rejects its original explicit workspace restriction', async () => {
+  const f = await containmentDraft();
+  expect(f.c.kstarProvenance?.sourceOrigin).toBeUndefined();
+  // Keep the old scope control positive and negative, without requiring every
+  // legacy proof to acquire a new sourceOrigin or relabeling it as manual.
+  await expect(f.service.assertSkillCandidatePublication(UID, { ...f.c, scopePolicy: { workspaceIds: ['source-space'] } }, { actor: 'user' }))
+    .rejects.toMatchObject({ message: 'SKILL scope is not enforced by runtime; publication refused' });
+  const published = await f.publish();
+  expect(published.candidate.status).toBe('confirmed');
+  expect(fs.existsSync(f.skillFile)).toBe(true);
+  const versions = await import('../../../../src/main/features/skills/version-store');
+  expect(await versions.listSkillVersions(UID, published.skillId)).toHaveLength(1);
+});
+
+it('B containment keeps committed legacy recovery metadata-only despite newly scoped candidate metadata', async () => {
+  const f = await containmentDraft();
+  const first = await f.publish();
+  const versions = await import('../../../../src/main/features/skills/version-store');
+  const beforeVersions = await versions.listSkillVersions(UID, first.skillId);
+  const beforeBody = fs.readFileSync(f.skillFile);
+  const store = await import('../../../../src/main/features/recall/store');
+  await store.updateRecallJsonRecord(UID, 'candidates', f.c.id, current => ({ ...current!,
+    kstarProvenance: { ...f.c.kstarProvenance!, sourceOrigin: containmentOrigin(f) },
+  }));
+  const updated = await f.service.readRecallCandidate(UID, f.c.id);
+  expect(updated.kstarProvenance?.sourceOrigin).toMatchObject({ workspaceId: null, assistantId: 'source-assistant' });
+  const scanner = await import('../../../../src/main/features/security/sentry-adapter');
+  const beforeScans = vi.mocked(scanner.scanSkillDir).mock.calls.length;
+  const recovered = await f.writer.writeSkillFromCandidate(UID, updated, { actor: 'user' });
+  expect(recovered.revisionId).toBe(first.revisionId);
+  expect(recovered.version).toBe(first.version);
+  expect(vi.mocked(scanner.scanSkillDir).mock.calls.length).toBe(beforeScans);
+  expect(await versions.listSkillVersions(UID, first.skillId)).toEqual(beforeVersions);
+  expect(fs.readFileSync(f.skillFile)).toEqual(beforeBody);
 });

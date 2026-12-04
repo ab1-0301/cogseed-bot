@@ -1,0 +1,39 @@
+{
+  "ok": true,
+  "value": {
+    "ok": true,
+    "msg": {
+      "id": "msg_d7930f08d4c906da615bf060",
+      "ts": "2026-12-02T01:37:30",
+      "from": "user",
+      "to": [
+        "owner"
+      ],
+      "p3394": {
+        "recipient_epochs": {
+          "owner": 1
+        }
+      },
+      "text": "Review the synthetic expense policy and deliver the result.",
+      "action_request_id": "root-sdk-once",
+      "member_snapshot": {
+        "member_agent_ids": [
+          "owner",
+          "policy"
+        ],
+        "personal_bot_owner_id": "owner",
+        "personal_bot_root": true,
+        "mention_agent_ids": [
+          "owner"
+        ],
+        "mention_order": [
+          "owner"
+        ]
+      },
+      "run_id": "run_bbcf01e8c8f1920a4136dad6"
+    },
+    "accepted": true,
+    "cid": "db28893f686d",
+    "submit_request_id": "root-sdk-once"
+  }
+}

@@ -82,6 +82,7 @@ export async function transitionCogSeedTask(
   taskId: string,
   nextStatus: CogSeedTaskStatus,
   payload: Record<string, unknown> = {},
+  isCurrent?: () => boolean,
 ): Promise<CogSeedTaskRecord> {
   assertCogSeedUserId(userId);
   assertCogSeedTaskId(taskId);
@@ -100,10 +101,17 @@ export async function transitionCogSeedTask(
       ...(nextStatus === 'completed' && task.executionRoute === 'joint-v1'
         ? { formationCapture: { requestId: task.lastResumeRequestId ?? task.requestId, status: 'pending' as const, reasons: [] } } : {}),
     };
+    if(nextStatus==='queued' && payload.nativeFormMessageId){
+      if(!task.nativeFormWait || task.nativeFormWait.messageId!==payload.nativeFormMessageId || task.nativeFormWait.closedByRequestId
+        || task.lastResumeRequestId!==payload.continuationRequestId)throw new Error('native form queued owner mismatch');
+      next.nativeFormWait={...task.nativeFormWait,closedByRequestId:task.lastResumeRequestId};
+    }
     delete next.errorCode;
     if (errorCode && (nextStatus === 'failed' || nextStatus === 'recoverable')) next.errorCode = errorCode;
     return next;
-  }, { type: eventType(nextStatus), payload });
+  }, { type: eventType(nextStatus), payload }, isCurrent ? async () => {
+    if (!isCurrent()) throw new Error('native admission changed');
+  } : undefined, isCurrent);
 }
 
 export async function markCogSeedTaskRecoverable(userId: string, taskId: string, errorCode: string): Promise<CogSeedTaskRecord> {

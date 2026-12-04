@@ -1,0 +1,1 @@
+{"id":"sig_849c9f0b-a285-4c74-ba70-eb13c2b3665f","ts":"2026-12-01T17:37:29.348Z","type":"tool_failure","source":"event","cid":"f96ef604a284","aid":"owner","turn_id":"2f3d0056bb60","context_ref":{"msg_ids":["2f3d0056bb60"]},"extractor_version":"event@1.0","metadata":{"tool_name":"unknown","error_excerpt":"Model stream failed unexpectedly."}}

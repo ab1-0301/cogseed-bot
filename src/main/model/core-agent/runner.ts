@@ -17,7 +17,7 @@
  * to the SDK's default-provider + env-var auth path.
  */
 
-import type { AgentTool, HistoryResource, LLMProvider, ToolContext, ToolResult } from '#core-agent';
+import type { AgentTool, HistoryResource, LLMProvider, ToolContext, ToolResult, RetainedToolResult } from '#core-agent';
 import type { SkillInvokeTrigger, SkillSystem } from '../../features/expert_signals/types';
 import type { SkillBodyReadEvidence } from '../../features/expert_signals';
 import * as fs from 'node:fs';
@@ -49,7 +49,7 @@ import { t } from '../../i18n';
 // tool-catalog.ts: TOOL_CATALOG kept as the source of truth for the drift
 // test (tool-catalog.test.ts asserts injected names ⊆ catalog) and for any
 // future targeted use; runtime no longer renders the prompt block from it.
-import { getSession, memoryScopeForSession, sessionKindOf, toolResultsDirForSession } from './session-store';
+import { captureSessionAccountGuard, resolveSessionPath, verifyStoredToolInvocation, getSession, memoryScopeForSession, sessionKindOf, toolResultsDirForSession } from './session-store';
 import {
   listEntries,
   listSpaceEntriesWithProjectFallback,
@@ -71,6 +71,7 @@ import {
   isAgentChatDispatchable,
 } from '../../features/agent-dispatch-policy';
 import { appendAgentSkill, getAgentForChatDispatch, listAgentSummaries, listAgentSummariesForUser } from '../../features/agents';
+import { withAssistantLifecycleAdmission } from '../../features/assistant_lifecycle/admission';
 const log = createLogger('model/runner');
 import { createLocalTools, createFileTools } from './local-tools';
 import type { ShellApprovalInput, ShellApprovalDecision } from '../client';
@@ -95,6 +96,7 @@ import { createImageGenTool } from './image-gen-tool';
 import { createResearchRerankTool } from './research-rerank-tool';
 import { isToolVisibleToAgent } from './tool-catalog';
 import { createToolFailureGuard, createToolFailureBreaker } from './tool-failure-guard';
+import { createCompletionPolicyController, type CompletionPolicyCallbacks } from './completion-policy';
 import { createWebSearchOverrideTool } from './search-tools';
 import { createA2AConsultationTools } from './consultation-tools';
 import {
@@ -103,7 +105,8 @@ import {
   userMarketplaceAgentSkillsDir,
   userSystemSkillsDir,
 } from '../../paths';
-import { artifactDirForConversation } from '../../util/project-layout';
+import { artifactDirForConversation, chatAttachmentDirForConversation } from '../../util/project-layout';
+import { isPathAllowed } from '../../util/path-sandbox';
 import {
   capToolResult,
   DEFAULT_INLINE_RESULT_TOKENS,
@@ -221,6 +224,12 @@ function _intersectRenderAllowlist(
 
 export interface BuildRunnerParams {
   sessionId: string;
+  /** HOST-prevalidated results; uncached persistent INITIAL load only, under the caller's existing sessionLock. */
+  retainedToolResults?: readonly RetainedToolResult[];
+  /** Generic HOST initial-load proof; returns its synchronous final input fence. */
+  authorizeInitialLoad?: () => Promise<() => void>;
+  /** Opt-in whole-cluster proof; caller MUST install returned completionPolicy observer. */
+  completionPolicy?: CompletionPolicyCallbacks;
   systemPrompt?: string;
   userId?: string;
   /** Per-task model override from the unified execution entry. Resolved via
@@ -235,6 +244,8 @@ export interface BuildRunnerParams {
   maxOutputTokens?: number;
   /** Budgeted utility jobs reserve quota before each provider request, including retries. */
   onModelDispatch?: () => Promise<void>;
+  /** Host-only synchronous source/account fence, never sent to a provider. */
+  beforeModelDispatch?: () => void;
   /** Use an in-memory Session so utility model calls leave no resumable transcript. */
   ephemeralSession?: boolean;
   /** Immutable trusted-reception ceiling, frozen by the host for a trusted
@@ -292,6 +303,8 @@ export interface BuildRunnerParams {
   fileKinds?: string[];
   /** Agent id bound to the conversation. Empty/undefined = default scope. */
   agentId?: string;
+  /** Does not grant a role by itself; verified against host Run/binding/turn. */
+  rootCognition?: { runId: string; turnId: string };
   /** Optimistic-lock baseline (file mtimeMs per metacognition target)
    *  captured when the reflection orchestrator read COMPETENCE/STRATEGIES to
    *  build its prompt. The injected metacognition tool falls back
@@ -584,6 +597,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
    *  breaker ends the turn itself (`endTurn: true`); this accessor is the
    *  reporting half, consulted after `runner.run()` so the turn carries a real
    *  failure kind/code instead of an internal maintenance state. */
+  completionPolicy?: ReturnType<typeof createCompletionPolicyController>;
   toolFailure: () => {
     kind: string;
     code: string;
@@ -594,6 +608,28 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   /** Per-turn ontology evidence gate. It remains inactive until a tool reads
    *  governed asset content or returns a persisted ontology relation. */
 }> {
+  // Reject options that would otherwise be silently ignored by an in-memory
+  // reception/ephemeral session, before auth, tools, or default session healing.
+  if (params.retainedToolResults !== undefined) {
+    params = { ...params, retainedToolResults: structuredClone(params.retainedToolResults) };
+  }
+  params = { ...params, ...(params.completionPolicy ? { completionPolicy: { ...params.completionPolicy } } : {}) };
+  const policyAccountGuard = params.completionPolicy ? (() => {
+    if (!params.userId || !params.sessionId || params.ephemeralSession || params.receptionScope
+      || params.disableTools || typeof params.completionPolicy.beforeInvocation !== 'function'
+      || typeof params.completionPolicy.onCompletion !== 'function') throw new Error('completion policy requires persistent account scope and both callbacks');
+    return captureSessionAccountGuard(params.userId);
+  })() : undefined;
+  const retainedToolResults = params.retainedToolResults;
+  if (retainedToolResults !== undefined && (!Array.isArray(retainedToolResults)
+    || !params.userId
+    || params.ephemeralSession || params.receptionScope)) {
+    throw new Error('retained session options require the active account and a persistent initial load');
+  }
+  if (params.authorizeInitialLoad !== undefined && (retainedToolResults === undefined
+    || typeof params.authorizeInitialLoad !== 'function')) throw new Error('initial-load authority requires retained session options');
+  // Capture before auth awaits, including switch-away/switch-back to the same uid.
+  const retainedAccountGuard = retainedToolResults !== undefined ? captureSessionAccountGuard(params.userId!) : undefined;
   assertUtilityResponseFormat(params);
   if (params.maxOutputTokens !== undefined
     && (!Number.isSafeInteger(params.maxOutputTokens) || params.maxOutputTokens <= 0)) {
@@ -605,6 +641,8 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   const receptionMode = !!params.receptionScope;
   const receptionRoot = receptionMode ? assertTrustedReceptionRoot(params.receptionScope!) : '';
   const earlyUid = params.userId || _safeActiveUserId();
+  // Capture before dispatch/auth/tool preparation awaits, never at a later write.
+  const privateWriteAccountGuard = earlyUid ? captureSessionAccountGuard(earlyUid) : undefined;
   let creatorExecution: ReturnType<typeof creatorRuntimeExecutionOptions> | null = null;
   if (params.agentId) await assertAgentChatDispatchable(
     earlyUid || '',
@@ -619,6 +657,31 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       creatorExecution = creatorRuntimeExecutionOptions(dispatchPolicy.creator_runtime);
     }
   }
+
+  // Capture once through the feature owner. Activity/queue writes must not
+  // renew this lease; neither renderer cwd nor caller roots grant authority.
+  // Reception/creator keep their existing independent contracts.
+  let capturedWorkspace: { root: string; assertCurrent(): void } | null = null;
+  if (earlyUid && params.cid && !receptionMode && !creatorExecution) {
+    privateWriteAccountGuard?.();
+    const { capturePersonalBotExecutionWorkspaceScope } = await import('../../features/personal_bot_file_scope');
+    privateWriteAccountGuard?.();
+    capturedWorkspace = await capturePersonalBotExecutionWorkspaceScope(earlyUid, params.cid, {
+      ...(params.agentId ? { actorId: params.agentId } : {}),
+      ...(params.spaceId !== undefined ? { spaceId: params.spaceId } : {}),
+      ...(params.projectId !== undefined ? { projectId: params.projectId } : {}),
+      // This host-only role is independently verified by rootCognitionFence
+      // below. Its absence never overrides the feature's personal detection.
+      requirePersonal: params.rootCognition !== undefined,
+    });
+  }
+  const scopedWorkspace = capturedWorkspace;
+  // Keep the runner's earlier account epoch as well as the SAME feature lease
+  // through final model/tool use, including approval and extraction awaits.
+  const assertScopedWorkspaceCurrent = scopedWorkspace ? () => {
+    privateWriteAccountGuard?.(); scopedWorkspace.assertCurrent();
+  } : undefined;
+  assertScopedWorkspaceCurrent?.();
 
   const outputCaps = [params.maxOutputTokens, creatorExecution?.maxOutputTokens]
     .filter((value): value is number => typeof value === 'number');
@@ -692,6 +755,22 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   const systemSkillsVisible = systemSkillsExposureFromSessionId(params.sessionId);
   const agentBuiltinNames = openBuiltinNamesOf(params.skillList);
   const openSkillSourcesVisible = openSkillSourcesExposureFromSessionId(params.sessionId);
+  // Derive logical source scope from the actual conversation owner. Missing
+  // or conflicting context withholds scoped learned skills, while ordinary
+  // manual/legacy listings retain their existing behavior.
+  let skillUseContext: import('../../features/skills/learning-source-admission').SkillVersionUseContext | undefined;
+  if (earlyUid && params.cid) {
+    try {
+      skillUseContext = await (await import('../../features/skills/learning-source-admission'))
+        .captureSkillUseContext(earlyUid, params.cid, params.agentId);
+      const contextCurrent = skillUseContext.assertCurrent;
+      skillUseContext.assertCurrent = () => { privateWriteAccountGuard?.(); contextCurrent?.(); };
+      skillUseContext.assertCurrent();
+      if (params.spaceId !== undefined && params.spaceId !== skillUseContext.resolvedWorkspaceId
+        || params.projectId !== undefined && params.projectId !== skillUseContext.projectId)
+        skillUseContext = undefined;
+    } catch { skillUseContext = undefined; }
+  }
   const modPromise = ca();
   const sessionPromise = params.receptionScope
     // Trusted external reception: never open the local resumable session (it
@@ -709,7 +788,14 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       })()
     : params.ephemeralSession
       ? modPromise.then((loaded) => new loaded.Session())
-      : getSession(params.sessionId);
+      : getSession(params.sessionId, retainedToolResults !== undefined
+        ? { userId: earlyUid!, retainedToolResults, authorizeInitialLoad: async () => {
+          retainedAccountGuard!();
+          const fence = params.authorizeInitialLoad ? await params.authorizeInitialLoad() : undefined;
+          if (params.authorizeInitialLoad && typeof fence !== 'function') throw new Error('initial-load authority must return a synchronous fence');
+          retainedAccountGuard!();
+          return () => { retainedAccountGuard!(); fence?.(); };
+        } } : undefined);
   const [mod, session, systemSkillsBlock, skillsBlock] = await Promise.all([
     modPromise,
     sessionPromise,
@@ -721,6 +807,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
         ? getSystemSkillsPromptBlock(earlyUid || undefined, { only: agentBuiltinNames })
         : Promise.resolve(''),
     getSystemPromptBlock({
+      ...(skillUseContext ? { skillUseContext } : {}),
       ...(earlyUid ? { userId: earlyUid } : {}),
       ...(renderAllowlist === undefined ? {} : { allowlist: [...renderAllowlist] }),
       disabledIds: disabledSkillIds,
@@ -742,6 +829,16 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // above the system-prompt build because finalToolNames is still snapshotted
   // for the dev archive after this section.
   const uid = earlyUid;
+  // Reuse the original capture after lock/SDK awaits; A → B → A stays stale.
+  const privateWriteAccountChanged = (): boolean => {
+    try { privateWriteAccountGuard?.(); return false; }
+    catch { return true; }
+  };
+  const assertPrivateWriteAccount = (): void => {
+    if (privateWriteAccountChanged()) {
+      throw new Error('active user changed since this session started; private skill write rejected');
+    }
+  };
   const agentId = params.agentId || '';
   // Cross-session memory eligibility + per-agent scope (null = not eligible →
   // no tool, no injection). See memoryScopeForSession for the per-kind rule.
@@ -761,6 +858,14 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // (gmember / gworker / cli) get read-only access to both. Derived from the
   // immutable session id, so it can't drift mid-session.
   const isCommander = sessionKindOf(params.sessionId) === 'gconv';
+  let rootCognitionFence: (() => void) | undefined;
+  if (params.rootCognition) {
+    if (!uid || !params.cid || !agentId || !params.turnId || params.turnId !== params.rootCognition.turnId || params.receptionScope || params.ephemeralSession) throw new Error('root cognition invocation unavailable');
+    rootCognitionFence = await (await import('../../features/personal_bot_collaboration')).capturePersonalBotRootCognition(uid, params.cid, {
+      ...params.rootCognition, actorId: agentId, sessionId: params.sessionId,
+    });
+  }
+
   const agentDisplayNameById = new Map<string, string>();
   if (uid) {
     try {
@@ -885,11 +990,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     // The store path resolves through the *global* active user, so
     // a user switch after this runner was built would read/write another
     // user's self-assessment. Refuse both sides when they disagree.
-    const activeUserSwitched = (): boolean => {
-      if (!uid) return false;
-      const active = _safeActiveUserId();
-      return active !== null && active !== uid;
-    };
+    const activeUserSwitched = privateWriteAccountChanged;
     const metaHandler: MetacognitionToolHandler = {
       read: (target) => {
         if (activeUserSwitched()) {
@@ -920,10 +1021,16 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       },
     };
     const { createMetacognitionTool } = await import('../../../core-agent/src/tools/metacognition-tool');
-    injectedTools.push(createMetacognitionTool(metaHandler, {
+    const metaTool = createMetacognitionTool(metaHandler, {
       competence: metacognition.COMPETENCE_CHAR_LIMIT,
       strategies: metacognition.STRATEGIES_CHAR_LIMIT,
-    }));
+    });
+    injectedTools.push({
+      ...metaTool,
+      execute: (input, ctx) => input.action === 'write' && uid
+        ? withAssistantLifecycleAdmission(uid, agentId, () => metaTool.execute(input, ctx))
+        : metaTool.execute(input, ctx),
+    });
   }
 
   // Local-machine tools: bash / write_file overrides (permission-gated) +
@@ -985,7 +1092,17 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     }
   } : undefined;
 
+  const writableExtraRoots = scopedWorkspace
+    ? (params.extraRoots || []).filter(root => isPathAllowed(root, [scopedWorkspace!.root,
+      chatAttachmentDirForConversation(earlyUid!, params.cid!)]))
+    : params.extraRoots;
+  const scopedToolOptions = scopedWorkspace ? {
+    scopedWorkspaceRoot: scopedWorkspace.root, workspaceOnly: true,
+    assertScopedWorkspaceCurrent,
+  } : {};
   const localTools = params.disableTools ? [] : createLocalTools({
+    ...scopedToolOptions,
+    ...(scopedWorkspace ? { readOnlyExtraRoots: localReadOnlyDenyRoots } : {}),
     ...(uid ? { userId: uid } : {}),
     ...(ontologyActionPreflight ? { beforeUnverifiedAction: ontologyActionPreflight } : {}),
     ...(uid ? { beforeMarkdownWrite: async input => {
@@ -1010,11 +1127,10 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...(agentId ? { agentId } : {}),
     ...(agentName ? { agentName } : {}),
     ...(params.projectId ? { projectId: params.projectId } : {}),
-    ...(!receptionMode && !creatorExecution && params.extraRoots?.length ? { extraRoots: params.extraRoots } : {}),
-    // Read-only roots intentionally stay out of localTools. `delete_file`,
-    // `write_file`, PDF tools, and bash-adjacent local execution only get the
-    // writable lane (`extraRoots`), while read-only roots are visible through
-    // fileTools below.
+    ...(!receptionMode && !creatorExecution && writableExtraRoots?.length ? { extraRoots: writableExtraRoots } : {}),
+    // Read-only roots grant reads through fileTools only. The scoped route
+    // additionally gives localTools a deny-only copy, so an overlapping
+    // writable root cannot turn a reference/skill root into write authority.
     ...(params.onFileWritten ? { onFileWritten: params.onFileWritten } : {}),
     ...(params.onOutputsPublished ? { onOutputsPublished: params.onOutputsPublished } : {}),
     ...(params.hasProducedPath ? { hasProducedPath: params.hasProducedPath } : {}),
@@ -1034,6 +1150,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   const fileTools = uid && !params.disableTools
     ? createFileTools({
         userId: uid,
+        ...scopedToolOptions,
         ...(creatorExecution ? { workspaceOnly: true } : {}),
         ...(params.cid ? { cid: params.cid } : {}),
         ...(receptionMode ? { receptionRoot } : {}),
@@ -1041,7 +1158,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
         ...(agentId ? { agentId } : {}),
         ...(agentName ? { agentName } : {}),
         ...(params.projectId ? { projectId: params.projectId } : {}),
-        ...(!receptionMode && !creatorExecution && params.extraRoots?.length ? { extraRoots: params.extraRoots } : {}),
+        ...(!receptionMode && !creatorExecution && writableExtraRoots?.length ? { extraRoots: writableExtraRoots } : {}),
         ...(!receptionMode && (fileReadOnlyExtraRoots.length || toolResultsDir)
           ? { readOnlyExtraRoots: [...fileReadOnlyExtraRoots, ...(toolResultsDir ? [toolResultsDir] : [])] }
           : {}),
@@ -1111,11 +1228,18 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   const cognitionKernelTools = uid && !params.disableTools && !receptionMode ? createCognitionKernelTools({
     userId: uid,
     sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage,
-    allowTranscriptRead: isCommander,
+    allowTranscriptRead: isCommander || !!rootCognitionFence,
     turnId: params.turnId, cid: params.cid, spaceId: params.spaceId,
     ...(params.taskRunId ? { taskRunId: params.taskRunId } : {}),
     context: { agentId, workspaceId: params.spaceId, projectId: params.projectId, taskText: params.userMessage },
   }) : [];
+
+  if (rootCognitionFence) {
+    for (const tool of cognitionKernelTools) {
+      const execute = tool.execute.bind(tool);
+      tool.execute = async (input, context) => { rootCognitionFence!(); const result = await execute(input, context); rootCognitionFence!(); return result; };
+    }
+  }
 
   // Meeting ontology tools (ontology_graph_read / ontology_projection_apply).
   // Same names and behaviour as the Runtime host tools: an Agent's follow-up
@@ -1379,7 +1503,8 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
     ...(uid && !params.disableTools && !receptionMode ? createCognitionSkillEditTools({ userId: uid, cid: params.cid, turnId: params.turnId,
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
-    ...(uid && !params.disableTools && !receptionMode ? createCognitionSkillProposalTools({ userId: uid, cid: params.cid,
+    ...(uid && !params.disableTools && !receptionMode ? createCognitionSkillProposalTools({ userId: uid, cid: params.cid, turnId:params.turnId,
+      sourceMessageId:params.sourceMessageId,sourceMessageFromUser:params.sourceMessageFromUser,taskText:params.userMessage,
       ...(params.projectId ? { projectId: params.projectId } : {}) }) : []),
     ...personalOntologyTools,
     ...cognitionKernelTools,
@@ -1543,20 +1668,36 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // step ledger through ctx.state and shrinks it when context headroom is low.
   // `uid` can be empty in ad-hoc tests; without a session Result Store we leave
   // outputs untouched.
+  const completionPolicy = params.completionPolicy ? createCompletionPolicyController({
+    scope: { accountId: uid!, sessionId: params.sessionId, toolResultsDir },
+    callbacks: params.completionPolicy, guard: toolFailureGuard, breaker: toolFailureBreaker,
+    maxInlineTokens: DEFAULT_INLINE_RESULT_TOKENS, assertAccount: policyAccountGuard!,
+    normalizeUnknown: mod.normalizeToolExecutionUnconfirmed, isUnknown: mod.isToolExecutionUnconfirmed,
+    readCluster(invocation) {
+      policyAccountGuard!(); verifyStoredToolInvocation(uid!, invocation);
+      const rows = fs.readFileSync(resolveSessionPath(uid!, params.sessionId), 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l));
+      const matches = rows.map((row, messageIndex) => ({ row, messageIndex })).filter(({ row }) => row.role === 'assistant'
+        && row.turnId === invocation.turnId && row.content.some((b: any) => b.type === 'tool_use' && b.id === invocation.toolUseId));
+      if (matches.length !== 1) throw new Error('completion policy requires exact durable assistant cluster');
+      const { row, messageIndex } = matches[0];
+      return { row, messageIndex, turnId: row.turnId, calls: row.content.filter((b: any) => b.type === 'tool_use') };
+    },
+  }) : undefined;
   const transformToolResult = uid
-    ? (toolName: string, result: ToolResult, ctx: ToolContext): ToolResult => {
-        const capped = capToolResult(toolName, result, ctx, {
-          maxInlineTokens: DEFAULT_INLINE_RESULT_TOKENS,
-          toolResultsDir,
-        });
-        const reportDelivery = toolName === 'read_file' ? skillReadDeliveries.get(result) : undefined;
-        if (reportDelivery) {
-          skillReadDeliveries.delete(result);
-          // capToolResult returns the same object only for intact inline
-          // output. Persisted and failed previews are never range evidence.
-          reportDelivery(capped === result && !capped.isError && !capped.persistedOutput && !capped.streamedOutput);
-        }
-        return capped;
+    ? (toolName: string, result: ToolResult, ctx: ToolContext): ToolResult | Promise<ToolResult> => {
+        const applyCap = (proofOptions: { persistence?: 'required' } = {}) => {
+          const capped = capToolResult(toolName, result, ctx, {
+            maxInlineTokens: DEFAULT_INLINE_RESULT_TOKENS, toolResultsDir, ...proofOptions,
+          });
+          const reportDelivery = toolName === 'read_file' ? skillReadDeliveries.get(result) : undefined;
+          if (reportDelivery) {
+            skillReadDeliveries.delete(result);
+            // Preserve actual full-range delivery tracking on both policy paths.
+            reportDelivery(capped === result && !capped.isError && !capped.persistedOutput && !capped.streamedOutput);
+          }
+          return capped;
+        };
+        return completionPolicy ? completionPolicy.transform(toolName, result, ctx, applyCap) : applyCap();
       }
     : undefined;
 
@@ -1643,7 +1784,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ? formatSpaceInstructionsForSystemPrompt(uid, params.spaceId)
     : '';
   if (projectInstructionsBlock) parts.push(projectInstructionsBlock);
-  if (isCommander && params.cid) parts.push('Read existing ontology and confirmed transcript corrections when they help the current task. User answers and current document corrections do not directly create long-term cognition. Durable formation requires the source-bound creation or nightly extraction workflow and user confirmation.');
+  if ((isCommander || rootCognitionFence) && params.cid) parts.push('Read existing ontology and confirmed transcript corrections when they help the current task. User answers and current document corrections do not directly create long-term cognition. Durable formation requires the source-bound creation or nightly extraction workflow and user confirmation.');
   // Cross-session memory (read side): the user's stored profile + notes as
   // background context. It is more turn-volatile than resource indexes, so
   // it sits after connectors / skills / agents but before per-turn state.
@@ -1808,6 +1949,9 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   });
 
   const providers = new mod.ProviderRegistry(config);
+  const beforeModelDispatch = params.beforeModelDispatch || scopedWorkspace ? () => {
+    privateWriteAccountGuard?.(); rootCognitionFence?.(); assertScopedWorkspaceCurrent?.(); params.beforeModelDispatch?.();
+  } : undefined;
 
   if (primary) {
     // Build a rotating provider covering the whole primary group. Even
@@ -1821,7 +1965,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       params.onNativeSearchInjected,
       params.onCandidateChosen,
       params.providerFirstEventTimeoutMs,
-      { ...params, toolAllowlist: runnerToolAllowlist },
+      { ...params, beforeModelDispatch, toolAllowlist: runnerToolAllowlist },
       maxOutputTokensCeiling,
     );
     // Inject the rotating provider into BOTH the factory slot AND the
@@ -1831,6 +1975,25 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     // pre-warms the default implementation.
     providers.registerFactory(providerId, () => rotating);
     (providers as any).providers?.set?.(providerId, rotating);
+  } else if (beforeModelDispatch) {
+    // Environment-key compatibility keeps its original provider selection.
+    // Wrap only that existing provider; no fallback route or alternate auth.
+    const original = providers.get(providerId);
+    if (!original) throw new Error('model source dispatch provider unavailable');
+    const guarded: LLMProvider = {
+      id: original.id, name: original.name,
+      validateAuth: () => original.validateAuth(),
+      async complete(request) {
+        await params.onModelDispatch?.(); beforeModelDispatch();
+        return original.complete(request);
+      },
+      async *stream(request) {
+        await params.onModelDispatch?.(); beforeModelDispatch();
+        yield* original.stream(request);
+      },
+    };
+    providers.registerFactory(providerId, () => guarded);
+    (providers as any).providers?.set?.(providerId, guarded);
   }
 
   // When a skill is learned via skill_manage(create), append it to the bound
@@ -1839,14 +2002,16 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   // filter, which would drop the new id — System B (SkillStore) skills aren't
   // in System A's SkillLoader spec list. No-op when agentId is empty or when
   // the agent has no explicit dependency list.
+  // File creation and metadata admission are separate short transactions.
+  // The SDK awaits this callback only after its store guard has released.
+  // Propagate failure so the tool can report the already-committed file and
+  // failed metadata explicitly; never erase that file as a pseudo-rollback.
   const onSkillCreated = agentId && uid
-    ? (skillId: string) => {
-        appendAgentSkill(uid, agentId, skillId)
-          .catch((err) => log.warn('skill_list sync failed', {
-            agent_id: maskId(agentId),
-            skill_id: maskId(skillId),
-            error: logErrorSummary(err),
-          }));
+    ? async (skillId: string) => {
+        if (privateWriteAccountChanged()) {
+          throw new Error('active user changed since this session started; metadata update rejected');
+        }
+        await appendAgentSkill(uid, agentId, skillId, privateWriteAccountGuard);
       }
     : undefined;
 
@@ -1863,10 +2028,11 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
   let foregroundWorkspace: string | null = null;
   try { if (uid) foregroundWorkspace = getWorkspacePathReadOnly(uid, params.projectId); }
   catch { /* Unavailable scopes never reuse a previous resolved workspace. */ }
+  rootCognitionFence?.();
   const foregroundScopeKey = createHash('sha256').update(JSON.stringify({
     uid, sessionId: params.sessionId, cid: params.cid, agentId,
     projectId: params.projectId, spaceId: params.spaceId,
-    workspace: foregroundWorkspace, receptionRoot, creatorExecution,
+    workspace: scopedWorkspace?.root ?? foregroundWorkspace, receptionRoot, creatorExecution,
     permissionMode: params.permissionMode || getLocalExecMode(),
     extraRoots: [...(params.extraRoots || [])].sort(),
     readRoots: [...fileReadOnlyExtraRoots].sort(), exposure, connectorBlock,
@@ -1880,14 +2046,47 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     session,
     ...(params.disableTools ? { disableTools: true } : {}),
     beforeToolExecute: async (toolName: string, input: Record<string, unknown>, ctx) => {
+      assertScopedWorkspaceCurrent?.();
+      rootCognitionFence?.();
+      await completionPolicy?.beforeExecute(toolName, input, ctx);
       const source = toolProvenance.get(toolName);
       const denial = await ontologyActionPreflight?.(toolName, input, source?.localMarkdownAdapter ?? false, source?.trustedImplementation ?? true);
+      rootCognitionFence?.();
       if (ctx.signal?.aborted) return undefined;
-      return denial || toolFailureBreaker.beforeExecute(toolName, input);
+      const result = denial || toolFailureBreaker.beforeExecute(toolName, input);
+      completionPolicy?.denial(ctx, result);
+      return result;
     },
-    afterToolExecute: toolFailureBreaker.afterExecute,
+    afterToolExecute: completionPolicy?.afterExecute ?? toolFailureBreaker.afterExecute,
     ...(runnerToolAllowlist ? { toolAllowlist: runnerToolAllowlist } : {}),
-    ...(visibleTools.length ? { tools: visibleTools } : {}),    ...(transformToolResult ? { transformToolResult } : {}),
+    ...(visibleTools.length ? { tools: visibleTools } : {}),
+    ...(completionPolicy || scopedWorkspace ? { instrumentTools: (tools: readonly AgentTool[]) => {
+      // The SDK adds plan/evolution tools after host assembly. Capture its
+      // actual final allowlisted implementations, never an incomplete prefix.
+      toolDefs.splice(0, toolDefs.length, ...tools.map(tool => snapshotTool(tool,
+        toolDefMap.get(tool.name)?.source ?? 'core-agent')).sort((a, b) => a.name.localeCompare(b.name)));
+      const instrumented = completionPolicy ? completionPolicy.wrapTools(tools) : tools;
+      if (!scopedWorkspace) return instrumented;
+      // Independent generators still use inherited roots; never silently claim
+      // their writes are scoped. The original adapters remain on legacy routes.
+      const unsupported = new Set([...officeTools, ...imageGenTools].map(tool => tool.name));
+      const filesystemNames = new Set(['read_file', 'stat_file', 'ocr_file', 'search_files', 'grep_files', 'list_files',
+        'write_file', 'edit_file', 'delete_file', 'bash', 'markdown_to_pdf', 'html_to_pdf']);
+      return instrumented.map(tool => ({ ...tool, execute: async (input, ctx) => {
+        try { assertScopedWorkspaceCurrent!(); }
+        catch { return { content: 'E_PERSONAL_BOT_WORKSPACE_UNAVAILABLE: original account/source/root authority changed.', isError: true }; }
+        const original = [...visibleTools].reverse().find(candidate => candidate.name === tool.name);
+        if (unsupported.has(tool.name) || filesystemNames.has(tool.name)
+          && (!original || !fileTools.includes(original) && !localTools.includes(original))) return {
+          content: `E_PERSONAL_BOT_SCOPED_TOOL_UNSUPPORTED: ${tool.name} has no enforced scoped filesystem adapter.`, isError: true,
+        };
+        const result = await tool.execute(input, ctx);
+        try { assertScopedWorkspaceCurrent!(); }
+        catch { return { content: 'E_PERSONAL_BOT_WORKSPACE_UNAVAILABLE: original account/source/root authority changed.', isError: true }; }
+        return result;
+      } }));
+    } } : {}),
+    ...(transformToolResult ? { transformToolResult } : {}),
     // `approvalContext` 让宿主侧工具能定位"这次调用属于哪个会话"。用途之一是把写操作接到
     // `features/action_approval.ts` 的人工审批闸上（该闸要求 runtimeSessionId /
     // runtimeRequestId 才能广播确认弹窗与写审计）。
@@ -1910,6 +2109,26 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
         }
       : {}),
     ...(params.skillList !== undefined ? { skillAllowlist: params.skillList } : {}),
+    // Inject policy into the store itself: SDK writes (including read-touch and
+    // capacity eviction) must enter final admission beyond tool preflight.
+    ...(agentId && uid && config.evolution.enabled ? {
+      skillStore: new mod.SkillStore(config.evolution.skillsDir, {
+        // createConfig has applied schema defaults; copy its resolved values
+        // explicitly because Main's non-strict Zod inference marks them optional.
+        enabled: config.evolution.enabled ?? true,
+        skillsDir: config.evolution.skillsDir,
+        maxSkills: config.evolution.maxSkills,
+        maxSkillContentLength: config.evolution.maxSkillContentLength,
+        metacognition: {
+          enabled: config.evolution.metacognition.enabled,
+          competenceCharLimit: config.evolution.metacognition.competenceCharLimit,
+        },
+      },
+        write => withAssistantLifecycleAdmission(uid, agentId, async () => {
+          assertPrivateWriteAccount();
+          return write();
+        }), assertPrivateWriteAccount),
+    } : {}),
     ...(onSkillCreated ? { onSkillCreated } : {}),
     ...(onLearnedSkillAdvertised ? { onLearnedSkillAdvertised } : {}),
   });
@@ -1933,6 +2152,7 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
      * half of the same signal.
      */
     toolFailure: () => lastToolFailure,
+    ...(completionPolicy ? { completionPolicy } : {}),
   };
 }
 
@@ -2097,7 +2317,7 @@ async function buildRotatingProvider(
   onNativeSearchInjected?: (info: NativeSearchInjectedInfo) => void,
   onCandidateChosen?: (info: { profileId: string; providerId: string; modelId: string; entryId?: string }) => void,
   firstEventTimeoutMs?: number,
-  utilityOptions: UtilityResponseFormatOptions & { toolAllowlist?: readonly string[]; onModelDispatch?: () => Promise<void> } = {},
+  utilityOptions: UtilityResponseFormatOptions & { toolAllowlist?: readonly string[]; onModelDispatch?: () => Promise<void>; beforeModelDispatch?: () => void } = {},
   maxOutputTokensCeiling?: number,
 ): Promise<LLMProvider> {
   const candidates: RotatingCandidate[] = group.map((choice) => {
@@ -2151,6 +2371,7 @@ async function buildRotatingProvider(
 
   return createRotatingProvider({
     ...(utilityOptions.onModelDispatch ? { beforeDispatch: utilityOptions.onModelDispatch } : {}),
+    ...(utilityOptions.beforeModelDispatch ? { beforeModelDispatch: utilityOptions.beforeModelDispatch } : {}),
     ...(userId ? { userId } : {}),
     providerId,
     candidates,

@@ -227,7 +227,7 @@ describe('KSTAR review inference', () => {
 
     expect(runModel).toHaveBeenCalledTimes(1);
     const message = JSON.parse(runModel.mock.calls[0][0].message);
-    expect(message.delta).toMatchObject({ deltaA: expect.any(Number) });
+    expect(message.delta).toMatchObject({ deltaA: 'unknown' });
     expect(message.forecast.predictedResult.acceptanceSignals).toEqual(['tests pass']);
     expect(result).toMatchObject({
       reviewState: 'inferred',
@@ -318,7 +318,7 @@ describe('KSTAR review inference', () => {
     });
 
     expect(result.inferenceMethod).toBe('deterministic');
-    expect(result.review).toMatchObject({ deltaR: 0, deltaA: 0, outcome: 'met_expected' });
+    expect(result.review).toMatchObject({ deltaR: 0, deltaA: 'unknown', outcome: 'met_expected', confidence: 0.5 });
   });
 
   it('classifies failed terminal status deterministically and never needs model self-judgment', async () => {
@@ -429,4 +429,26 @@ describe('KSTAR review inference', () => {
     expect(runModel.mock.calls[0][0].systemPrompt).toContain('Known cognition-reuse turns are a subset of the aggregate');
   });
 
+});
+
+
+describe('PR314 calibration review context', () => {
+  it.each([false, true])('distinguishes missing and recorded checks in the real forecast review input (recorded=%s)', async recorded => {
+    const inference = await import('../../../../src/main/features/kstar/review-inference');
+    const runModel = vi.fn(async (_input: { systemPrompt: string; message: string }) => JSON.stringify({
+      outcome: 'unclear', attribution: 'unclear', deltaR: 'unknown', deltaA: 'unknown',
+      reason: 'Keep the acceptance coverage unverified.', confidence: 0.4, needsConfirmation: false,
+    }));
+    const current = episode({ r: { ...episode().r, verification: { source: 'host_close', status: 'unknown',
+      ...(recorded ? { forecastCheck: { verdict: 'unknown', items: [{ signal: 'tests pass', verdict: 'unknown' }] } } : {}) } } });
+    await inference.inferKstarReview('user-a', current, { runModel,
+      forecast: { aHat: { plan: [], expectedTools: ['read_file'], expectedActors: [] },
+        rHat: { summary: 'Login fixed', acceptanceSignals: ['tests pass'], predictedFiles: ['auth.ts'] },
+        predictedRisks: [], selectedCandidateId: 'cand-calibration' } });
+    expect(runModel).toHaveBeenCalledOnce();
+    const message = JSON.parse(runModel.mock.calls[0][0].message);
+    expect(message.closingCalibration).toBe(recorded ? 'recorded' : 'missing');
+    expect(message.evidenceRefIds).toEqual(current.evidenceRefs.map(ref => `${ref.kind}:${ref.id}`));
+    expect(runModel.mock.calls[0][0].systemPrompt).toContain('closingCalibration');
+  });
 });

@@ -1,3 +1,4 @@
+import { taskLearningMetadata, type TaskLearningMetadata } from '../cogseed_backend/types';
 /**
  * MessageBus — the actor / message-passing core of group chat.
  *
@@ -19,7 +20,8 @@
  * is the human; UI is the only consumer).
  */
 
-import type { AgentTool, HistoryResource } from "#core-agent";
+import type { AgentTool, HistoryResource, ToolContext } from "#core-agent";
+import { validateParentInvocationBinding, type P3394ParentInvocationBinding } from '../p3394_bridge/outbound-outbox';
 import type { ChatResolvedRuntime, CognitionSaveReceipt } from "../../model/client";
 import { validateReasoningEffort } from "../../model/reasoning_effort";
 import { buildKstarForecastTool } from "./kstar-forecast-tool";
@@ -32,7 +34,7 @@ import {
 
 import { createLogger } from "../../logger";
 import { logErrorRef, logPathRef, maskId } from "../../util/log-redact";
-import { dispatchSlots, fileEditLock } from "../../util/locks";
+import { dispatchSlots, fileEditLock, sessionLock } from "../../util/locks";
 import {
   canonicalizePath,
   isFileSystemCaseSensitive,
@@ -48,6 +50,7 @@ import {
   safeId,
 } from "../../storage";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from 'node:util';
 import * as path from "node:path";
 import * as fs from "node:fs";
 
@@ -103,7 +106,7 @@ import {
 } from "./visibility";
 import type { ConversationSpaceMove } from "./conversation-space-change";
 import { formatImportedBackground, parseSeedModelText } from "../session_import/task-context";
-import type { RunRecord } from "./run_store";
+import type { RunRecord, RunKstarProvenanceResolutionV1 } from "./run_store";
 import {
   applyActiveContextPatches,
   buildSharedContextSummaryFromContext,
@@ -173,6 +176,7 @@ import { getThinkingLevel } from "../config";
 import {
   groupChatTaskBridge,
   type GroupChatTaskBridge,
+  type GroupChatFormTaskOwner,
 } from "../cogseed_backend/group-chat-task-bridge";
 import { shouldUseRuntimeFollowup } from "../cogseed_backend/followup-routing";
 import { isCogSeedFollowupNotRuntimeOwnedError } from "../cogseed_backend/followup-errors";
@@ -347,6 +351,9 @@ import {
 } from "../chat_events/process-persist";
 import type { AssetRuntimeContext } from "../cognition/runtime-eligibility";
 import { recordRecallUsage } from "../recall/usage-service";
+import { withAssistantLifecycleAdmission } from '../assistant_lifecycle/admission';
+import { captureSessionAccountGuard } from '../../model/core-agent/session-store';
+import type { AssistantDeleteImpact } from '../assistant_lifecycle/types';
 
 const log = createLogger("group_chat.bus");
 
@@ -1358,6 +1365,11 @@ export interface ActiveTurn {
 // ── Per-cid state ────────────────────────────────────────────────────────
 
 interface QueueItem {
+  groupFormTaskOwner?: GroupChatFormTaskOwner;
+  /** Captured account and original host-source proof, never serialized. */
+  executionFence?: () => void;
+  /** Original host account/grant lease carried across queue waits. */
+  serviceExecutionFence?: () => void;
   /** Target actor of this turn — who runs it. Top-level turns funnel
    * through one per-conversation runtime (not a per-actor worker map), so the
    * target rides on the item and the runtime sets its `actor` per turn before
@@ -1402,6 +1414,8 @@ interface QueueItem {
   forecastId?: string;
   /** Preserve the target persistent session's active durable turn. */
   resumeActiveTurn?: boolean;
+  continuationClaim?: import('./execution-receipts').RunContinuationClaim;
+  retainedToolResults?: readonly import('#core-agent').RetainedToolResult[];
   /** Shadow-tap marker: this turn was triggered NOT because the actor was
    * a declared recipient (`to` includes them), but because the bus woke
    * them as an observer (e.g. commander wakes on every agent → user reply
@@ -1426,6 +1440,14 @@ interface QueueItem {
    *  host renders them as the ONLY asset context for non-commander turns. */
   dispatchedAssetIds?: string[];
   workflow_step_id?: string;
+  /** LOCAL exact original invocation; never the synthetic nested msgId. */
+  parentInvocation?: P3394ParentInvocationBinding;
+  parentToolProgress?: NonNullable<import('#core-agent').ToolContext['emitProgress']>;
+  executionReceiptOwner?: import('./execution-receipts').ExecutionOwner;
+  nativeFormTurn?: {owner:import('./execution-receipts').ExecutionOwner;form:import('./execution-receipts').NativeFormContinuation};
+  executionReceiptProducer?: import('./execution-receipts').RunExecutionProducer;
+  workflowRunId?: string;
+  workflowAttempt?: number;
   /** Sender-assigned epoch persisted on the source GroupMessage. */
   incomingEpoch?: number;
   /** Per-task execution config (unified execution entry) captured on the
@@ -1445,6 +1467,7 @@ type TurnAbortSource =
   | { kind: "coordinator"; reason: "tool_idle" | "agent_idle" };
 
 interface WorkerState {
+  executionFence?: () => void;
   uid: string;
   cid: string;
   actor: Actor;
@@ -1549,8 +1572,30 @@ interface CidState {
   finalizingMemberRuns: Set<string>;
 }
 
+type KstarProvenanceReason = Extract<RunKstarProvenanceResolutionV1, { resolution: 'unverifiable' }>['reason'];
+interface OriginalKstarSource {
+  runId: string; sourceMessageId: string; actorId: string; turnId: string;
+  resolution: 'none' | 'bound' | 'unverifiable';
+  rawStateRead: 'succeeded' | 'failed' | 'not_observed';
+  controlBindingAttempted: boolean;
+  reason?: KstarProvenanceReason;
+  taskId?: string; requirementId?: string; projectionId?: string; forecastId?: string; wakeRequestId?: string;
+  rawRefs: { raw_task_id?: string; raw_requirement_id?: string; raw_projection_id?: string; raw_forecast_id?: string; raw_wake_request_id?: string };
+}
+
 interface TaskRunState {
     runId: string;
+    freshPersonalRootSource?: true;
+    /** Local pending-adoption fence, not a task identity or permission epoch. */
+    kstarSourceVersion?: number;
+    terminalRevoked?: true;
+    terminalPublishing?: true;
+    terminalPublished?: true;
+    kstarSourceAmbiguous?: true;
+    kstarSource?: OriginalKstarSource;
+    /** Adopted only from this source's successfully persisted final Run. */
+    kstarProvenanceResolution?: RunKstarProvenanceResolutionV1;
+    personalBotRun?: true;
     startedAtMs: number;
     status: TaskTerminalStatus | null;
     anchorMessageId?: string;
@@ -1576,6 +1621,7 @@ export type TaskTerminalStatus =
   "completed" | "failed" | "cancelled" | "waiting_input";
 
 export interface TaskTerminalEvent {
+  kstar_provenance_resolution?: RunKstarProvenanceResolutionV1;
   run_id: string;
   user_id: string;
   conversation_id: string;
@@ -1630,7 +1676,7 @@ let _actorTurnPreBodyHookForTest:
   null;
 let _finishNestedDispatchStepForTest: typeof finishNestedDispatchStep | null =
   null;
-type InteractiveFollowupStarter = (input: {
+type InteractiveFollowupStarter = (input: TaskLearningMetadata & {
   userId: string;
   conversationId: string;
   agentId: string;
@@ -1638,6 +1684,10 @@ type InteractiveFollowupStarter = (input: {
   task: string;
   visibleContext?: string;
   groupChatRunId?: string;
+  groupChatSourceMessageId?: string;
+  requireFreshRoot?: boolean;
+  isCurrent?: () => boolean;
+  onAccepted?: () => void;
   attachments?: unknown[];
 }) => Promise<{ taskId: string; status: string }>;
 let _interactiveFollowupStarterForTest: InteractiveFollowupStarter | null = null;
@@ -1732,6 +1782,12 @@ function trackBackgroundWrite(
   state.backgroundWrites.add(tracked);
 }
 
+/** Publish an already-committed routing change through the existing bus only.
+ * This does not enqueue work or change running/idle status. */
+export async function notifyConversationRoutingChanged(uid: string, cid: string): Promise<void> {
+  await emitStateChanged(getOrInitCid(uid, cid));
+}
+
 export function subscribe(
   uid: string,
   cid: string,
@@ -1788,6 +1844,136 @@ function _recordTaskRunReuseTurn(state: CidState, turnId: string): void {
   if (run.reuseTurnIdsTruncated || retained.truncated) run.reuseTurnIdsTruncated = true;
 }
 
+function invalidateOriginalKstarSource(run: TaskRunState, reason: KstarProvenanceReason): void {
+  run.kstarSourceVersion = (run.kstarSourceVersion || 0) + 1;
+  delete run.kstarProvenanceResolution;
+  if (reason === 'ambiguous_source') run.kstarSourceAmbiguous = true;
+  if (run.kstarSource) {
+    run.kstarSource.resolution = 'unverifiable';
+    run.kstarSource.reason = reason;
+  }
+}
+
+/** Strict ORIGINAL source preparation. No latest-lifecycle fallback and no
+ * recover/reconcile/write. A missing referent is not a genuine empty source. */
+async function prepareOriginalKstarSource(state: CidState, actor: Actor, item: QueueItem): Promise<void> {
+  const run = state.taskRun;
+  if (!run || !item.runId || run.runId !== item.runId) return;
+  if (run.kstarSource) {
+    if (run.kstarSource.turnId !== item.turnId || run.kstarSource.sourceMessageId !== item.msgId) {
+      invalidateOriginalKstarSource(run, 'ambiguous_source');
+    }
+    return;
+  }
+  const source: OriginalKstarSource = { runId: item.runId, sourceMessageId: item.msgId, actorId: actor.id, turnId: item.turnId,
+    resolution: 'unverifiable', rawStateRead: 'not_observed', controlBindingAttempted: false, reason: 'legacy_unverified', rawRefs: {} };
+  run.kstarSource = source;
+  if (!run.freshPersonalRootSource || run.kstarSourceAmbiguous || run.anchorMessageId !== item.msgId
+    || item.fromActorId !== USER_ID || item.internalControl || item.nested || item.nativeFormTurn) {
+    if (run.kstarSourceAmbiguous) source.reason = 'ambiguous_source';
+    return;
+  }
+  const account = captureSessionAccountGuard(state.uid);
+  try {
+    const original = await (await import('./run_store')).readRun(state.uid, state.cid, item.runId);
+    account();
+    const owner = original?.actors.find(candidate => candidate.agent_id === actor.id);
+    // Reopened/retried dispatches cannot inherit a previous source's none.
+    if (!original || !original.input_snapshot.personal_bot_root || original.input_snapshot.personal_bot_owner_id !== actor.id
+      || !owner || owner.attempts !== 1 || owner.retry_operation_id || owner.dispatched.length !== 1 || owner.dispatched[0] !== item.turnId) return;
+    const store = await import('../kstar/requirement-store');
+    const paths = await import('../kstar/paths');
+    const proof = (await import('../../util/read-input-proof')).createReadInputProof();
+    const statePath = paths.kstarConversationTaskStatePath(state.uid, state.cid);
+    proof.file(statePath);
+    const raw = await store.readConversationTaskState(state.uid, state.cid);
+    // The owning reader historically returns null for both ENOENT and a JSON
+    // null file. Only actual absence may prove this original source unbound;
+    // preserve shared reader semantics for every other caller.
+    if (raw === null) {
+      let absent = false;
+      try { fs.lstatSync(statePath); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        absent = true;
+      }
+      if (!absent) throw new Error('invalid existing KSTAR source state');
+    }
+    proof.assertCurrent(); account();
+    source.rawStateRead = 'succeeded';
+    if (raw?.currentTaskId) source.rawRefs.raw_task_id = raw.currentTaskId;
+    if (raw?.currentRequirementId || raw?.requirementJustClosed) source.rawRefs.raw_requirement_id = raw.currentRequirementId || raw.requirementJustClosed;
+    if (!raw?.currentTaskId && !raw?.currentRequirementId && !raw?.requirementJustClosed) {
+      proof.assertCurrent(); account();
+      if (run.kstarSourceAmbiguous || state.taskRun !== run) return;
+      if (run.taskId || run.requirementId || run.projectionId || run.forecastId || run.wakeRequestId) {
+        source.reason = 'partial_binding';
+      } else { source.resolution = 'none'; delete source.reason; }
+      return;
+    }
+    if (!raw?.currentTaskId || !raw.currentRequirementId) { source.reason = 'partial_binding'; return; }
+    proof.file(paths.kstarTaskPath(state.uid, raw.currentTaskId));
+    proof.file(paths.kstarRequirementPath(state.uid, raw.currentRequirementId));
+    const [task, requirement] = await Promise.all([
+      store.readKstarTask(state.uid, raw.currentTaskId), store.readKstarRequirement(state.uid, raw.currentRequirementId),
+    ]);
+    account(); proof.assertCurrent();
+    if (requirement?.projectionId) source.rawRefs.raw_projection_id = requirement.projectionId;
+    if (requirement?.forecastId) source.rawRefs.raw_forecast_id = requirement.forecastId;
+    if (requirement?.wakeRequestId) source.rawRefs.raw_wake_request_id = requirement.wakeRequestId;
+    if (run.kstarSourceAmbiguous || state.taskRun !== run) return;
+    if (!task || !requirement) { source.reason = 'partial_binding'; return; }
+    if (task.conversationId !== state.cid || requirement.conversationId !== state.cid || requirement.taskId !== task.id
+      || task.currentRequirementId !== requirement.id || !task.requirementIds.includes(requirement.id)
+      || !requirement.userMessageIds.includes(item.msgId)) { source.reason = 'ambiguous_source'; return; }
+    source.resolution = 'bound'; delete source.reason;
+    source.taskId = task.id; source.requirementId = requirement.id;
+    source.projectionId = requirement.projectionId; source.forecastId = requirement.forecastId; source.wakeRequestId = requirement.wakeRequestId;
+  } catch (error) {
+    // Account revocation still escapes this read-only degradation boundary.
+    account();
+    source.resolution = 'unverifiable'; source.reason = 'read_failed';
+    if (source.rawStateRead !== 'succeeded') source.rawStateRead = 'failed';
+    log.warn('original KSTAR source preparation unverifiable', { cid: maskId(state.cid), error: logErrorRef(error) });
+  }
+}
+
+function latchOriginalKstarControlAttempt(state: CidState, actor: Actor, item: QueueItem): void {
+  const run = state.taskRun, source = run?.kstarSource;
+  if (!run || !source || source.runId !== item.runId || source.sourceMessageId !== item.msgId
+    || source.actorId !== actor.id || source.turnId !== item.turnId) return;
+  source.controlBindingAttempted = true;
+  run.kstarSourceVersion = (run.kstarSourceVersion || 0) + 1;
+  delete run.kstarProvenanceResolution;
+  source.resolution = 'unverifiable';
+  if (!source.reason || source.reason === 'control_failed') source.reason = 'control_failed';
+}
+
+/** Called only by the existing formal message owner, after its exact result
+ * row and actor settlement. Freeze scalar facts, never aggregate lastMessageId. */
+function originalKstarFinalResolution(state: CidState, actor: Actor, item: QueueItem, finalMessageId: string): RunKstarProvenanceResolutionV1 {
+  const run = state.taskRun, source = run?.runId === item.runId ? run.kstarSource : undefined;
+  const identity = { version: 1 as const, run_id: item.runId!, conversation_id: state.cid,
+    source_message_id: item.msgId, actor_id: actor.id, turn_id: item.turnId, owner_final_delivery_step_id: finalMessageId };
+  if (!source || source.runId !== item.runId || source.sourceMessageId !== item.msgId || source.actorId !== actor.id
+    || source.turnId !== item.turnId || run?.kstarSourceAmbiguous) {
+    return Object.freeze({ ...identity, resolution: 'unverifiable' as const, raw_state_read: source?.rawStateRead || 'not_observed',
+      ...(source ? { control_binding_attempted: source.controlBindingAttempted, ...source.rawRefs } : {}),
+      reason: run?.kstarSourceAmbiguous ? 'ambiguous_source' as const : 'legacy_unverified' as const });
+  }
+  if (source.resolution === 'none' && source.rawStateRead === 'succeeded' && !source.controlBindingAttempted) {
+    return Object.freeze({ ...identity, resolution: 'none' as const, raw_state_read: 'succeeded' as const, control_binding_attempted: false as const });
+  }
+  if (source.resolution === 'bound' && source.rawStateRead === 'succeeded' && source.taskId && source.requirementId) {
+    return Object.freeze({ ...identity, resolution: 'bound' as const, raw_state_read: 'succeeded' as const,
+      control_binding_attempted: source.controlBindingAttempted, task_id: source.taskId, requirement_id: source.requirementId,
+      ...(source.projectionId ? { projection_id: source.projectionId } : {}), ...(source.forecastId ? { forecast_id: source.forecastId } : {}),
+      ...(source.wakeRequestId ? { wake_request_id: source.wakeRequestId } : {}) });
+  }
+  return Object.freeze({ ...identity, resolution: 'unverifiable' as const, raw_state_read: source.rawStateRead,
+    control_binding_attempted: source.controlBindingAttempted, reason: source.reason || 'legacy_unverified', ...source.rawRefs });
+}
+
 function _recordTaskRunKstarProvenance(
   state: CidState,
   provenance: {
@@ -1798,7 +1984,7 @@ function _recordTaskRunKstarProvenance(
     wakeRequestId?: string;
     executionId?: string;
   },
-  options: { fillIfAbsent?: boolean } = {},
+  options: { fillIfAbsent?: boolean; source?: KstarTaskSource } = {},
 ): void {
   const run = state.taskRun;
   if (!run) return;
@@ -1840,6 +2026,17 @@ function _recordTaskRunKstarProvenance(
   if (provenance.executionId && (fillIfAbsent ? run.executionId === undefined : true)) {
     run.executionId = provenance.executionId;
   }
+  const original = run.kstarSource, host = options.source;
+  if (!fillIfAbsent && original) {
+    if (host && host.runId === original.runId && host.actorId === original.actorId && host.turnId === original.turnId
+      && host.messages.length === 1 && host.messages[0].messageId === original.sourceMessageId
+      && !run.kstarSourceAmbiguous && original.rawStateRead === 'succeeded' && original.controlBindingAttempted
+      && (!original.reason || original.reason === 'control_failed') && provenance.taskId && provenance.requirementId) {
+      original.resolution = 'bound'; delete original.reason;
+      original.taskId = provenance.taskId; original.requirementId = provenance.requirementId;
+      original.projectionId = provenance.projectionId; original.forecastId = provenance.forecastId; original.wakeRequestId = provenance.wakeRequestId;
+    } else invalidateOriginalKstarSource(run, 'ambiguous_source');
+  }
 }
 
 async function rewriteRunSummaryRecord(
@@ -1869,6 +2066,7 @@ async function projectRunSummaryMessage(
   runId: string,
   messageId: string,
   runSummary: NonNullable<GroupMessage['run_summary']>,
+  sourceActorId = COMMANDER_ID,
 ): Promise<void> {
   const layout = conversationLayout(state.uid, state.cid);
   let projected!: GroupMessage;
@@ -1886,7 +2084,7 @@ async function projectRunSummaryMessage(
     projected = existing
       ? {
           ...existing,
-          from: COMMANDER_ID,
+          from: sourceActorId,
           to: [USER_ID],
           text: '',
           run_id: runId,
@@ -1895,7 +2093,7 @@ async function projectRunSummaryMessage(
       : {
           id: messageId,
           ts: nowIso(),
-          from: COMMANDER_ID,
+          from: sourceActorId,
           to: [USER_ID],
           text: '',
           run_id: runId,
@@ -1903,9 +2101,9 @@ async function projectRunSummaryMessage(
         };
     if (!existing) {
       await appendMain(state.uid, state.cid, projected, {
-        senderKind: 'commander',
-        senderId: COMMANDER_ID,
-        agentIds: [],
+        senderKind: sourceActorId === COMMANDER_ID ? 'commander' : 'agent',
+        senderId: sourceActorId,
+        agentIds: sourceActorId === COMMANDER_ID ? [] : [sourceActorId],
       });
       created = true;
     } else if (JSON.stringify(existing) !== JSON.stringify(projected)) {
@@ -1957,14 +2155,14 @@ async function projectRunSummaryMessage(
             uid: state.uid,
             cid: state.cid,
             msgId: messageId,
-            from: COMMANDER_ID,
+            from: sourceActorId,
             turnEnd: false,
           }
         : {
             uid: state.uid,
             cid: state.cid,
             revisionOf: messageId,
-            from: COMMANDER_ID,
+            from: sourceActorId,
             turnEnd: false,
           });
     } catch {
@@ -1977,9 +2175,30 @@ async function projectRunSummaryMessage(
   }
 }
 
+async function _reconcileRootWorkflowWithoutBlockingRun(state: CidState, runId?: string): Promise<void> {
+  const { captureSessionAccountGuard } = await import('../../model/core-agent/session-store');
+  const account = captureSessionAccountGuard(state.uid);
+  try {
+    await (await import('./collaboration')).reconcileCompletedRootWorkflow(state.uid, state.cid, runId);
+  } catch (error) {
+    // Workflow repair is independently retryable. It must not strand an
+    // otherwise valid Run summary/terminal, but an account switch still fences
+    // all subsequent settlement for the old account.
+    account();
+    log.warn('root workflow reconciliation deferred', {
+      cid: maskId(state.cid),
+      ...(runId ? { runId: maskId(runId) } : {}),
+      error: logErrorRef(error),
+    });
+  }
+  account();
+}
+
 async function _finalizeOneMemberRunIfQuiescent(state: CidState, runId: string): Promise<void> {
   if (!isQuiescent(state.uid, state.cid) || state.finalizingMemberRuns.has(runId)) return;
   state.finalizingMemberRuns.add(runId);
+  const originalAggregate = state.taskRun;
+  const originalSourceVersion = originalAggregate?.kstarSourceVersion || 0;
   try {
     const {
       readRun,
@@ -1989,6 +2208,18 @@ async function _finalizeOneMemberRunIfQuiescent(state: CidState, runId: string):
     } = await import('./run_store');
     let before = await readRun(state.uid, state.cid, runId);
     if (!before) return;
+    if(before.status==='running') {
+      const protectedOriginal=await(await import('../p3394_bridge/background-recovery')).readOriginalBackgroundProtection(state.uid,state.cid,runId);
+      protectedOriginal.isCurrent();
+      if(protectedOriginal.taskIds.length||protectedOriginal.actorIds.length||protectedOriginal.claimIds.length)return;
+    }
+    if (before.status === 'running' && !before.summary
+      && await (await import('./form-continuation')).hasPendingFormContinuation(state.uid, state.cid, runId)) {
+      // Confirmed input can be durable before its queue admission. Quiescence
+      // is not a terminal here; only an explicit replay may complete the claim.
+      if (state.taskRun?.runId === runId) state.taskRun.status = 'waiting_input';
+      return;
+    }
     if (before.status === 'running' && !before.summary) {
       const wakes = await listWakeRequests(state.uid, state.cid).catch(() => []);
       const runWakes = wakes.filter((request) => request.dispatch_payload.run_id === runId);
@@ -2010,7 +2241,24 @@ async function _finalizeOneMemberRunIfQuiescent(state: CidState, runId: string):
     const final = before.summary_publication
       ? before
       : await finalizeRun(state.uid, state.cid, runId);
+    if (final?.input_snapshot.personal_bot_owner_id && state.taskRun?.runId === runId && !state.taskRun.terminalRevoked && final.status !== 'running') {
+      state.taskRun.status = final.status === 'completed' ? 'completed'
+        : final.status === 'stopped' ? 'cancelled'
+        : final.actors.some(actor => actor.terminal === 'blocked' && actor.reason === 'waiting_user') ? 'waiting_input' : 'failed';
+    }
+    const aggregate = state.taskRun, resolution = final?.kstar_provenance_resolution;
+    if (aggregate?.runId === runId) {
+      delete aggregate.kstarProvenanceResolution;
+      if (resolution && aggregate === originalAggregate && !aggregate.terminalRevoked
+        && (aggregate.kstarSourceVersion || 0) === originalSourceVersion
+        && aggregate.freshPersonalRootSource && !aggregate.kstarSourceAmbiguous
+        && aggregate.kstarSource?.turnId === resolution.turn_id
+        && aggregate.anchorMessageId === resolution.source_message_id) {
+        aggregate.kstarProvenanceResolution = Object.freeze({ ...resolution });
+      }
+    }
     if (!final?.summary || final.status === 'running' || !final.summary_publication) return;
+    await _reconcileRootWorkflowWithoutBlockingRun(state, runId);
     if (final.summary_publication.status === 'published') {
       state.memberRunIds.delete(runId);
       if (state.memberRunId === runId) state.memberRunId = undefined;
@@ -2048,7 +2296,7 @@ async function _finalizeOneMemberRunIfQuiescent(state: CidState, runId: string):
               : {}),
           })),
         };
-        await projectRunSummaryMessage(state, runId, messageId, runSummary);
+        await projectRunSummaryMessage(state, runId, messageId, runSummary, current.input_snapshot.personal_bot_root ? current.input_snapshot.personal_bot_owner_id! : COMMANDER_ID);
       },
     );
     if (published?.summary_publication?.status !== 'published') return;
@@ -2062,6 +2310,13 @@ async function _finalizeOneMemberRunIfQuiescent(state: CidState, runId: string):
 }
 
 async function _finalizeMemberRunsIfQuiescent(state: CidState): Promise<void> {
+  const { captureSessionAccountGuard } = await import('../../model/core-agent/session-store');
+  const account = captureSessionAccountGuard(state.uid);
+  // Published Runs no longer enter the summary outbox below. Reopen still
+  // repairs their exact owned workflow after a prior final-delivery crash.
+  if (isQuiescent(state.uid, state.cid)) {
+    await _reconcileRootWorkflowWithoutBlockingRun(state);
+  }
   const { listRunIds, readRun } = await import('./run_store');
   const discovered = await listRunIds(state.uid, state.cid);
   for (const runId of discovered) {
@@ -2077,7 +2332,14 @@ async function _finalizeMemberRunsIfQuiescent(state: CidState): Promise<void> {
     }
   }
   const runIds = Array.from(state.memberRunIds);
-  for (const runId of runIds) await _finalizeOneMemberRunIfQuiescent(state, runId);
+  for (const runId of runIds) {
+    account();
+    await _finalizeOneMemberRunIfQuiescent(state, runId);
+    // Per-run recovery errors are logged inside that finalizer. Keep the
+    // account fence outside its catch so no old-account terminal is emitted.
+    account();
+  }
+  account();
 }
 
 async function _captureCurrentTaskRunKstarProvenance(state: CidState): Promise<void> {
@@ -2106,66 +2368,106 @@ function _emitTaskRunTerminalIfQuiescent(
   stateFile?: StateFile,
 ): void {
   const run = state.taskRun;
-  if (!run || !isQuiescent(state.uid, state.cid)) return;
-  const waitingForUser =
-    stateFile?.orchestration_ledger?.status === "waiting_for_form" ||
-    stateFile?.orchestration_ledger?.status === "waiting_for_agent";
-  const status: TaskTerminalStatus =
-    stateFile?.status === "aborted"
-      ? "cancelled"
-      : waitingForUser
-        ? "waiting_input"
-        : run.status || "failed";
-  const terminalSnapshot = buildTaskTerminalAuditSnapshot({
-    runId: run.runId,
-    startedAtMs: run.startedAtMs,
-    finishedAtMs: Date.now(),
-    status,
-    ...(run.anchorMessageId ? { anchorMessageId: run.anchorMessageId } : {}),
-    ...(run.lastMessageId ? { lastMessageId: run.lastMessageId } : {}),
-    ...(run.logicalRunId ? { logicalRunId: run.logicalRunId } : {}),
-    ...(run.taskId ? { taskId: run.taskId } : {}),
-    ...(run.requirementId ? { requirementId: run.requirementId } : {}),
-    ...(run.executionId ? { executionId: run.executionId } : {}),
-    ...(run.projectionId ? { projectionId: run.projectionId } : {}),
-    ...(run.forecastId ? { forecastId: run.forecastId } : {}),
-    ...(run.wakeRequestId ? { wakeRequestId: run.wakeRequestId } : {}),
-    ...(run.cogseedTaskId ? { cogseedTaskId: run.cogseedTaskId } : {}),
-    ...(run.reuseTurnIds !== undefined ? { reuseTurnIds: run.reuseTurnIds } : {}),
-    ...(run.reuseTurnIdsTruncated ? { reuseTurnIdsTruncated: true } : {}),
-  });
-  const event = buildTaskTerminalAuditEvent(terminalSnapshot, {
-    userId: state.uid,
-    conversationId: state.cid,
-  }) as unknown as TaskTerminalEvent;
-  // The event projector copies the snapshot's frozen receipt list. Freeze
-  // that emitted copy too, before releasing the run or notifying any listener.
-  if (event.reuse_turn_ids !== undefined) Object.freeze(event.reuse_turn_ids);
-  // Freeze every terminal-owned fact before release. Later runs may now start,
-  // but background consumers only see this detached immutable snapshot.
-  state.taskRun = undefined;
+  if (!run || run.terminalPublishing || run.terminalPublished || !isQuiescent(state.uid, state.cid)) return;
+  const account = captureSessionAccountGuard(state.uid);
+  const sourceVersion = run.kstarSourceVersion || 0;
+  const adopted = run.kstarProvenanceResolution;
   const listeners = [..._taskTerminalListeners];
-  trackBackgroundWrite(state, (async () => {
-    if (terminalSnapshot.cogseedTaskId) {
-      await observedTaskBridge().finishTask({
-        userId: state.uid,
-        taskId: terminalSnapshot.cogseedTaskId,
-        status: terminalSnapshot.status,
-        ...(event.finished_message_id ? { messageId: event.finished_message_id } : {}),
-        ...(terminalSnapshot.status === 'failed' ? { errorCode: 'group_chat_run_failed' } : {}),
-      });
-    }
+  const statusFor = (durable?: RunRecord): TaskTerminalStatus => {
+    if (run.status === 'cancelled' || stateFile?.status === 'aborted' || durable?.status === 'stopped') return 'cancelled';
+    if (durable) return durable.status === 'completed' ? 'completed'
+      : durable.actors.some(actor => actor.terminal === 'blocked' && actor.reason === 'waiting_user') ? 'waiting_input' : 'failed';
+    const waitingForUser = stateFile?.orchestration_ledger?.status === 'waiting_for_form'
+      || stateFile?.orchestration_ledger?.status === 'waiting_for_agent';
+    return run.personalBotRun ? run.status || 'failed' : waitingForUser ? 'waiting_input' : run.status || 'failed';
+  };
+  // The original aggregate remains revocable while projection awaits. It is
+  // released only at synchronous publication, never before a backend await.
+  run.terminalPublishing = true;
+  const publish = (durable?: RunRecord): boolean => {
+    account();
+    if (state.taskRun !== run || run.terminalPublished || !isQuiescent(state.uid, state.cid)) return false;
+    // Reopen is not a terminal. Its original dispatcher must settle the new
+    // attempt; never publish the previous snapshot over a running Run.
+    if (durable?.status === 'running') return false;
+    const candidate = durable?.kstar_provenance_resolution;
+    const provenance = !run.terminalRevoked && !run.kstarSourceAmbiguous
+      && sourceVersion === (run.kstarSourceVersion || 0)
+      && adopted && candidate && isDeepStrictEqual(candidate, adopted)
+      && durable?.status === 'completed' && candidate.run_id === run.runId
+      && candidate.conversation_id === state.cid && candidate.source_message_id === run.anchorMessageId
+      && candidate.turn_id === run.kstarSource?.turnId
+      && candidate.owner_final_delivery_step_id === durable.owner_final_delivery_step_id
+      ? candidate : undefined;
+    const terminalSnapshot = buildTaskTerminalAuditSnapshot({
+      runId: run.runId, startedAtMs: run.startedAtMs, finishedAtMs: Date.now(), status: statusFor(durable),
+      ...(run.anchorMessageId ? { anchorMessageId: run.anchorMessageId } : {}),
+      ...(run.lastMessageId ? { lastMessageId: run.lastMessageId } : {}),
+      ...(run.logicalRunId ? { logicalRunId: run.logicalRunId } : {}),
+      ...(run.taskId ? { taskId: run.taskId } : {}),
+      ...(run.requirementId ? { requirementId: run.requirementId } : {}),
+      ...(run.executionId ? { executionId: run.executionId } : {}),
+      ...(run.projectionId ? { projectionId: run.projectionId } : {}),
+      ...(run.forecastId ? { forecastId: run.forecastId } : {}),
+      ...(run.wakeRequestId ? { wakeRequestId: run.wakeRequestId } : {}),
+      ...(run.reuseTurnIds !== undefined ? { reuseTurnIds: run.reuseTurnIds } : {}),
+      ...(run.reuseTurnIdsTruncated ? { reuseTurnIdsTruncated: true } : {}),
+      ...(provenance ? { kstarProvenanceResolution: provenance } : {}),
+    });
+    const event = buildTaskTerminalAuditEvent(terminalSnapshot, {
+      userId: state.uid, conversationId: state.cid,
+    }) as unknown as TaskTerminalEvent;
+    if (event.reuse_turn_ids !== undefined) Object.freeze(event.reuse_turn_ids);
+    run.terminalPublished = true;
+    state.taskRun = undefined;
+    // No await after the final owner read/check: freeze, release and notify
+    // synchronously under that original Run lock. Subscriber work is not awaited.
     for (const listener of listeners) {
-      try {
-        listener(event);
-      } catch (err) {
-        log.warn(`task terminal listener threw: ${(err as Error).message}`);
-      }
+      try { listener(event); }
+      catch (err) { log.warn(`task terminal listener threw: ${(err as Error).message}`); }
     }
-  })(), "task terminal projection");
+    return true;
+  };
+  trackBackgroundWrite(state, (async () => {
+    try {
+      if (run.cogseedTaskId) {
+        await observedTaskBridge().finishTask({
+          userId: state.uid, taskId: run.cogseedTaskId, status: statusFor(),
+          ...(run.lastMessageId ? { messageId: run.lastMessageId } : {}),
+          ...(statusFor() === 'failed' ? { errorCode: 'group_chat_run_failed' } : {}),
+        });
+      }
+      account();
+      if (run.personalBotRun) {
+        const { updateRun } = await import('./run_store');
+        // Existing no-op owner read: no write/updated_at bump. verifyPersisted
+        // runs after its fresh disk read under the same lock as Stop/retry.
+        await updateRun(state.uid, state.cid, run.runId, () => null, undefined, (_expected, durable) => {
+          if (durable) publish(durable);
+        });
+      } else publish();
+    } catch (error) {
+      log.warn('task terminal final publication withheld', { cid: maskId(state.cid), error: logErrorRef(error) });
+    } finally {
+      delete run.terminalPublishing;
+    }
+  })(), 'task terminal projection');
 }
 
+// Host QueueItem provenance is scoped to the exact executing actor turn. Never
+// adopt a conversation's latest message or infer a source from an association.
+const actorTurnResultSources = new WeakMap<CidState, Map<string, { actorId: string; messageId: string }>>();
+
 function emit(state: CidState, ev: GroupEvent): void {
+  if ((ev.type === 'message' || ev.type === 'turn_silent') && ev.cid === state.cid) {
+    const turnId = ev.turn_id ?? (ev.type === 'message' ? ev.msg.turn_id : undefined);
+    const source = turnId ? actorTurnResultSources.get(state)?.get(turnId) : undefined;
+    const actorId = ev.type === 'message' ? ev.msg.from : ev.actor;
+    if (source?.actorId === actorId
+      && (ev.type !== 'message' || ev.msg.turn_id === undefined || ev.msg.turn_id === turnId)) {
+      ev = { ...ev, source_msg_id: source.messageId };
+    }
+  }
   for (const l of state.listeners) {
     try {
       l(ev);
@@ -2250,6 +2552,28 @@ export function isQuiescent(uid: string, cid: string): boolean {
   return true;
 }
 
+/** Snapshot only: no initialization, disk reads, reconciliation or recovery.
+ * An enqueue's target is not authoritative until routing finishes, so its gap
+ * is explicitly unknown for any assistant in this user, rather than zero. */
+export function readAssistantBusActivity(uid: string, agentId: string): AssistantDeleteImpact['activity'] {
+  const active = new Set<string>(), unknown = new Set<string>();
+  for (const state of _cids.values()) {
+    if (state.uid !== uid) continue;
+    if (state.pendingEnqueues > 0) unknown.add(`bus:${state.cid}:enqueue`);
+    for (const w of state.workers.values()) {
+      if (w.running && w.actor.id === agentId) active.add(`bus:${state.cid}:turn:${w.currentTurnId || 'running'}`);
+      for (const item of w.queue) if (item.actor.id === agentId) active.add(`bus:${state.cid}:turn:${item.turnId}`);
+    }
+    for (const [turnId, nested] of state.nestedWorkers) {
+      if (nested.agentId === agentId) active.add(`bus:${state.cid}:turn:${turnId}`);
+    }
+    for (const [turnId, turn] of state.backendTurns) {
+      if (turn.actor === agentId) active.add(`bus:${state.cid}:turn:${turnId}`);
+    }
+  }
+  return { activeTaskIds: [...active].sort(), waitingTaskIds: [], recoverableTaskIds: [], unknownTaskIds: [...unknown].sort() };
+}
+
 /** Main-process background admission signal. This is an in-memory O(active
  * conversation runtimes) check and performs no disk reads. */
 export function hasActiveWork(uid?: string): boolean {
@@ -2321,6 +2645,10 @@ async function _syncStateStatus(
 
 // ── Main jsonl helpers ───────────────────────────────────────────────────
 
+function messageForVisibility(msg:GroupMessage):GroupMessage {
+  if(!msg.process)return msg;const {process:_drop,...rest}=msg;return rest;
+}
+
 async function appendMain(
   uid: string,
   cid: string,
@@ -2329,7 +2657,15 @@ async function appendMain(
   skipConversationActivityBump = false,
   stableId = false,
   isCurrent?: () => boolean,
+  authorize?: () => Promise<void | (()=>void)>,
 ): Promise<GroupMessage | null> {
+  if (msg.run_id) {
+    const run = await (await import('./run_store')).readRun(uid,cid,msg.run_id);
+    const inherited=taskLearningMetadata(run?.input_snapshot);
+    const own=taskLearningMetadata(msg);
+    if(inherited.task_learning_deny_refs || inherited.task_learning_unresolved)Object.assign(msg,inherited);
+    else if(!run && (own.task_learning_deny_refs || own.task_learning_unresolved))msg.task_learning_unresolved=true;
+  }
   const layout = conversationLayout(uid, cid);
   const file = layout.messageFile;
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -2339,8 +2675,25 @@ async function appendMain(
       && current.model_text === incoming.model_text
       && JSON.stringify(current.to) === JSON.stringify(incoming.to)
       && JSON.stringify(current.attachments) === JSON.stringify(incoming.attachments)
-    ), isCurrent);
+    ), isCurrent, authorize);
     if (!result.inserted) return result.record;
+  } else if (authorize) {
+    // A native form result is source-owned before publication, not just when
+    // its later receipt settles. Refresh after the line-lock wait and retain
+    // a synchronous fence through append and exact locked readback.
+    let fence: void | (()=>void);
+    const authorizeWrite=async()=>{fence=await authorize();if(typeof fence==='function')fence();};
+    const current=()=>{if(isCurrent&&!isCurrent())throw new Error('inbound lifecycle changed');if(typeof fence==='function')fence();return true;};
+    const record:GroupMessage=JSON.parse(JSON.stringify(msg));
+    await appendJsonlAtomic<GroupMessage>(file,record,{
+      authorize:authorizeWrite,isCurrent:current,
+      findExisting(rows){
+        const matches:number[]=[];
+        rows.forEach((row,index)=>{if(row&&typeof row==='object'&&'id' in row&&row.id===record.id)matches.push(index);});
+        if(matches.length>1 || matches.length===1&&!isDeepStrictEqual(rows[matches[0]],record))throw new Error('native form result append identity/content conflict');
+        return matches[0];
+      },
+    });
   } else {
     await appendJsonlAtomic<GroupMessage>(file, msg, { isCurrent });
   }
@@ -2430,7 +2783,10 @@ export async function appendProjectedProcessEvent(input: ProjectedGroupProcessIn
   }
 }
 
-export interface ProjectedAgentMessageInput {
+export interface ProjectedAgentMessageInput extends TaskLearningMetadata {
+  /** Exact host-owned source, supplied only by the producing execution. */
+  sourceMessageId?: string;
+  nativeFormWait?: import('../cogseed_backend/native-form-record').DirectNativeFormWait;
   uid: string;
   cid: string;
   agentId: string;
@@ -2446,6 +2802,8 @@ export interface ProjectedAgentMessageInput {
   failureKind?: GroupMessageFailureKind;
   failureCode?: string;
   terminalStatus?: 'completed' | 'failed' | 'waiting_input';
+  /** LOCAL projection authorizer; ordinary projections retain their path. */
+  authorize?:()=>Promise<void | (()=>void)>;
 }
 
 export interface ProjectedUserTaskMessageInput {
@@ -2656,6 +3014,7 @@ export async function appendProjectedAgentMessage(input: ProjectedAgentMessageIn
   if (!safeId(input.cid) || !safeId(input.agentId) || !safeId(input.turnId)) {
     throw new Error('invalid CogSeed Group Chat message projection');
   }
+  if(input.authorize){const fence=await input.authorize();if(typeof fence==='function')fence();}
   const text = String(input.text || '').trim();
   const chats = await import('../chats');
   const conversation = await chats.getConversation(input.uid, input.cid);
@@ -2665,7 +3024,7 @@ export async function appendProjectedAgentMessage(input: ProjectedAgentMessageIn
     state.memberRunId = input.runId;
     state.memberRunIds.add(input.runId);
   }
-  if (!text) {
+  if (!text && !input.nativeFormWait) {
     // A successful Runtime may legitimately produce no visible text. The
     // terminal projection still owns lifecycle cleanup, but must not create an
     // empty Agent bubble or leave the IPC stream waiting forever.
@@ -2708,7 +3067,10 @@ export async function appendProjectedAgentMessage(input: ProjectedAgentMessageIn
   const members = await readMembers(input.uid, input.cid, conversation.project_id || null);
   const produced = projectedProducedFiles(input.process);
   const msg: GroupMessage = existing ?? {
-    id: genId12(),
+    ...taskLearningMetadata(input),
+    id: input.nativeFormWait?.messageId || genId12(),
+    ...(input.nativeFormWait ? { form: { form_id: input.nativeFormWait.formId, agent_id: input.agentId, fields: input.nativeFormWait.fields, submitted: false },
+      native_form_owner: { taskId: input.nativeFormWait.taskId, executionId: input.nativeFormWait.executionId, requestId: input.nativeFormWait.requestId } } : {}),
     ts: nowIso(),
     from: input.agentId,
     to: [USER_ID],
@@ -2740,7 +3102,7 @@ export async function appendProjectedAgentMessage(input: ProjectedAgentMessageIn
       senderKind: 'agent',
       senderId: input.agentId,
       agentIds: [input.agentId],
-    });
+    },false,true,undefined,input.authorize);
   }
   const allActorIds = Array.from(new Set([
     input.agentId,
@@ -2768,6 +3130,7 @@ export async function appendProjectedAgentMessage(input: ProjectedAgentMessageIn
       msg,
       turn_end: true,
       turn_id: input.turnId,
+      ...(input.sourceMessageId ? { source_msg_id: input.sourceMessageId } : {}),
     });
   }
   state.backendTurns.delete(input.turnId);
@@ -2783,6 +3146,7 @@ export async function appendProjectedAgentMessage(input: ProjectedAgentMessageIn
     input.agentId,
     await reportActorName(input.uid, input.cid, input.runId, input.agentId),
   );
+  if(input.authorize){const fence=await input.authorize();if(typeof fence==='function')fence();}
   return msg;
 }
 
@@ -2802,7 +3166,15 @@ export interface TurnExecutionConfig {
   effort?: 'off' | 'low' | 'high';
 }
 
-export interface EnqueueParams {
+export interface EnqueueParams extends TaskLearningMetadata {
+  groupFormTaskOwner?: GroupChatFormTaskOwner;
+  /** Opaque host-created per-call admission; JSON copies have no authority. */
+  serviceExecutionAdmission?: import('../a2a/service-execution-context').ServiceExecutionAdmission;
+  skipKstarRouting?: boolean;
+  /** Explicit host routine admission; never inferred from a generic fence. */
+  requireFreshRoot?: boolean;
+  /** Host callback only; native queued admission, never a model/IPC field. */
+  onNativeAccepted?: () => void;
   /** Captured normal-login ceiling for host-owned inbound persistence. */
   isCurrent?: () => boolean;
   uid: string;
@@ -3164,9 +3536,128 @@ function assertEnqueueCurrent(params: EnqueueParams): void {
   if (params.isCurrent && !params.isCurrent()) throw new Error('inbound lifecycle changed');
 }
 
+// An ordinary EnqueueParams object cannot request durable-claim repair. Only
+// the host recovery helper below creates this in-process capability.
+const nativeFormResumeAdmissions = new WeakMap<EnqueueParams,()=>Promise<()=>void>>();
+// Only the live owning native continuation can grant final-result publication.
+const nativeFormResultAdmissions = new WeakMap<EnqueueParams,()=>Promise<()=>void>>();
+const continuationAdmissions = new WeakMap<EnqueueParams, {
+  claim: import('./execution-receipts').RunContinuationClaim;
+  retainedToolResults: readonly import('#core-agent').RetainedToolResult[];
+  validateAdmission?:()=>Promise<()=>void>;
+}>();
+
+/** Existing FIFO support refuses other current coordinator writers/queued user
+ * turns. No eviction, force-idle or wait under a run lock. */
+function assertPolicyContinuationIdle(uid:string,cid:string,claim:import('./execution-receipts').RunContinuationClaim):void {
+  const state=getOrInitCid(uid,cid);
+  if(state.terminating || state.pendingEnqueues>1 || sessionLock(claim.parent.sessionId).isLocked()
+    || [...state.workers.values()].some(w=>w.running||w.queue.some(q=>q.turnId!==claim.dispatchTurnId)))throw new Error('original policy session writer/queue still live');
+}
+
+/** Explicit support API for B/C. No boot/history hook calls this. It repairs
+ * only one already-owed original continuation through the existing FIFO. */
+export async function recoverOwedRunContinuation(uid: string, cid: string, runId: string, claimId: string): Promise<'admitted'|'active'|'settled'|'consumed'> {
+  const sessions = await import('../../model/core-agent/session-store');
+  const accountGuard = sessions.captureSessionAccountGuard(uid);
+  if (!safeId(claimId)) throw new Error('invalid continuation claim id');
+  const lock = fileEditLock(path.join(conversationLayout(uid,cid).groupDir,`claim-${claimId}`));
+  return lock.runExclusive(async () => {
+    accountGuard();
+    const { readRun } = await import('./run_store');
+    const run = await readRun(uid,cid,runId);
+    const existing = run?.execution_ledger?.continuations.find(c => c.id === claimId);
+    if (!existing || !safeId(claimId)) throw new Error('owed continuation claim unavailable');
+    const { prepareRunContinuation,settleRunContinuation } = await import('./execution-receipts');
+    if (existing.state === 'settled') {
+      if (!existing.receipt) throw new Error('continuation receipt unavailable');
+      await settleRunContinuation(uid,cid,runId,claimId,existing.receipt.taskId,existing.receipt.messageId); return 'settled';
+    }
+    if(existing.state==='consumed'){
+      const verified=await prepareRunContinuation(uid,cid,runId,existing.parent);
+      if(verified.claim.id!==claimId||verified.claim.state!=='consumed')throw new Error('consumed continuation changed');return 'consumed';
+    }
+    if(existing.policy){
+      const original=await (await import('../cogseed_backend/task-store')).readCogSeedTask(uid,existing.parent.observedTaskId);
+      if(original?.status==='completed'){await settleRunContinuation(uid,cid,runId,claimId,original.taskId,original.groupChatMessageId);return 'settled';}
+    }
+    const { readCogSeedTaskByRequestId } = await import('../cogseed_backend/task-store');
+    const priorTurn = await readCogSeedTaskByRequestId(uid,`req-groupchat-turn-${existing.dispatchTurnId}`);
+    if (priorTurn?.status === 'completed') {
+      await settleRunContinuation(uid,cid,runId,claimId,priorTurn.taskId,priorTurn.groupChatMessageId); return 'settled';
+    }
+    const prepared = await prepareRunContinuation(uid,cid,runId,existing.parent);
+    if (prepared.claim.id !== claimId) throw new Error('continuation identity changed');
+    if (prepared.claim.state === 'settled') return 'settled';
+    if (prepared.claim.state === 'consumed') return 'consumed';
+    const state = getOrInitCid(uid,cid);
+    const active = [...state.workers.values()].some(w => w.currentTurnId === existing.dispatchTurnId
+      || w.queue.some(q => q.turnId === existing.dispatchTurnId));
+    if (active) return 'active';
+    if (state.terminating || [...state.workers.values()].some(w => w.running && w.currentTurnId === existing.parent.uiTurnId)
+      || [...state.nestedWorkers.values()].some(n => n.runId === runId)
+      || (await import('../../model/core-agent/client')).hasActiveSession(existing.parent.sessionId)) throw new Error('original execution still live');
+    if (priorTurn && priorTurn.status !== 'running') throw new Error('continuation outcome not automatically resumable');
+    if(existing.policy)assertPolicyContinuationIdle(uid,cid,existing);
+    sessions.assertSessionInitialLoadAvailable(uid,existing.parent.sessionId);
+    const snap = prepared.claim.inputSnapshot;
+    const params:EnqueueParams = { uid,cid,fromActorId:existing.parent.actorId,internalControl:true,
+      text:'Continue the original task using its retained tool results.',forceTo:prepared.claim.audience.slice(),
+      messageId:existing.messageId,dispatchTurnId:existing.dispatchTurnId,actionRequestId:claimId,
+      runId,resumeActiveTurn:true,dispatch:true,
+      member_snapshot:{ member_agent_ids:snap.member_agent_ids,mention_agent_ids:snap.mention_agent_ids,
+        mention_order:snap.mention_order,external_agent_ids:snap.external_agent_ids,requires_sequential:snap.requires_sequential,
+        ...(snap.personal_bot_owner_id ? { personal_bot_owner_id:snap.personal_bot_owner_id } : {}),
+        ...(snap.personal_bot_root ? { personal_bot_root:true as const } : {}),
+        ...(snap.source_configs ? { execution_configs:snap.source_configs } : {}) },
+      ...(snap.source_configs ? { memberConfigs:snap.source_configs,memberConfigScope:{ external_ids:snap.external_agent_ids } } : {}),
+      isCurrent:() => { try { accountGuard(); return true; } catch { return false; } },
+    };
+    const validateAdmission=existing.policy?async()=>{
+      accountGuard();assertPolicyContinuationIdle(uid,cid,existing);sessions.assertSessionInitialLoadAvailable(uid,existing.parent.sessionId);
+      const current=await prepareRunContinuation(uid,cid,runId,existing.parent);accountGuard();
+      if(current.claim.id!==claimId||current.claim.state!=='owed'||!isDeepStrictEqual(current.retainedToolResults,prepared.retainedToolResults))throw new Error('original continuation frontier changed');
+      const proof=await (await import('./execution-receipts')).captureRunContinuationAdmission(uid,cid,runId,current.claim,current.retainedToolResults);
+      const fence=()=>{accountGuard();proof();assertPolicyContinuationIdle(uid,cid,existing);sessions.assertSessionInitialLoadAvailable(uid,existing.parent.sessionId);};
+      fence();return fence;
+    }:undefined;
+    continuationAdmissions.set(params,{...prepared,validateAdmission});
+    try { await enqueue(params); } finally { continuationAdmissions.delete(params); }
+    accountGuard();
+    if (![...state.workers.values()].some(w => w.currentTurnId === existing.dispatchTurnId || w.queue.some(q => q.turnId === existing.dispatchTurnId))) {
+      const persisted = await readRun(uid,cid,runId);
+      if (persisted?.execution_ledger?.continuations.find(c => c.id === claimId)?.state === 'settled') return 'settled';
+      throw new Error('continuation FIFO admission not confirmed');
+    }
+    return 'admitted';
+  });
+}
+
 export async function enqueue(params: EnqueueParams): Promise<GroupMessage> {
+  return enqueueHostMessage(params);
+}
+
+/** Private producer seam: source scope is not an EnqueueParams/IPC/model field.
+ * Only the original terminal owner can pass its prepared host snapshot. */
+async function enqueueHostMessage(
+  params: EnqueueParams,
+  sourceScope?: GroupMessage['source_scope'],
+): Promise<GroupMessage> {
   assertEnqueueCurrent(params);
   const { uid, cid, fromActorId, text } = params;
+  // A historical actor reply may still settle after account switch. Capture
+  // here only for new user work; routed actor work captures at queue admission.
+  const accountFence = fromActorId === USER_ID ? captureSessionAccountGuard(uid) : undefined;
+  const serviceFeature = await import('../a2a/service-execution-context');
+  const serviceGuest = serviceFeature.isServiceGuestConversationId(cid);
+  if (serviceGuest || params.serviceExecutionAdmission) {
+    const service = await serviceFeature.admitServiceExecutionEnqueue(uid, params);
+    if (!serviceGuest || params.internalControl || params.runId || params.dispatchTurnIds || params.attachments?.length
+      || params.references?.length || params.use_selections?.length || params.member_snapshot)
+      throw new Error('service_execution_enqueue_scope_denied');
+    const previous = params.isCurrent;
+    params.isCurrent = () => { service.assertCurrent(); return !previous || previous(); };
+  }
   if (params.dispatchTurnId && !safeId(params.dispatchTurnId)) {
     throw new Error('invalid dispatch turn id');
   }
@@ -3190,10 +3681,12 @@ export async function enqueue(params: EnqueueParams): Promise<GroupMessage> {
       code: "E_CONVERSATION_TERMINATING",
     });
   }
-  if (!params.internalControl && !state.taskRun && (fromActorId === USER_ID || params.externalInbound === true || params.kstarTerminalProvenance)) {
+  if (!serviceGuest && !params.internalControl && !state.taskRun && (fromActorId === USER_ID || params.externalInbound === true || params.kstarTerminalProvenance)) {
     const provenance = params.kstarTerminalProvenance;
     state.taskRun = {
-      runId: genId12(),
+      runId: params.runId && params.member_snapshot?.personal_bot_owner_id ? params.runId : genId12(),
+      ...(params.runId && params.member_snapshot?.personal_bot_owner_id ? { personalBotRun: true as const } : {}),
+      ...(fromActorId === USER_ID && params.runId && params.member_snapshot?.personal_bot_root ? { freshPersonalRootSource: true as const } : {}),
       startedAtMs: Date.now(),
       status: null,
       // reuseTurnIds: [] here is AUTHORITATIVE-EMPTY, not "no receipts were
@@ -3225,7 +3718,7 @@ export async function enqueue(params: EnqueueParams): Promise<GroupMessage> {
   try {
     if (_enqueueAdmissionGateForTest) await _enqueueAdmissionGateForTest();
     assertEnqueueCurrent(params);
-    return await _enqueueBody(params, state);
+    return await _enqueueBody(params, state, accountFence, sourceScope);
   } finally {
     state.pendingEnqueues -= 1;
     if (state.pendingEnqueues === 0 && state.pendingEnqueueWaiters.size > 0) {
@@ -3246,8 +3739,14 @@ export async function enqueue(params: EnqueueParams): Promise<GroupMessage> {
 async function _enqueueBody(
   params: EnqueueParams,
   state: CidState,
+  accountFence?: () => void,
+  sourceScope?: GroupMessage['source_scope'],
 ): Promise<GroupMessage> {
   const { uid, cid, fromActorId, text } = params;
+  const continuation = continuationAdmissions.get(params);
+  const nativeFormResume = nativeFormResumeAdmissions.get(params);
+  const nativeFormResult = nativeFormResultAdmissions.get(params);
+  await continuation?.validateAdmission?.();
   assertEnqueueCurrent(params);
 
   // Reset the sticky `aborted` flag ONLY when the human (user) sends
@@ -3452,6 +3951,9 @@ async function _enqueueBody(
     log.warn(`space-scope filter cid=${cid}: ${(err as Error).message}`);
   }
 
+  const directFormSource = fromKind==='user' && decodeSubmission(text)
+    ? (await readJsonl<GroupMessage>(conversationLayout(uid,cid).messageFile,100_000)).find(m=>m.native_form_owner && m.form?.submitted && m.form.submission_text===text && m.form.submit_request_id===params.actionRequestId) : undefined;
+  if(directFormSource)await (await import('../cogseed_backend/direct-native-form')).resolveDirectNativeForm(uid,cid,directFormSource);
   let backendFollowupAgentId = '';
   let followupAgentId = '';
   let followupTaskId = '';
@@ -3459,7 +3961,9 @@ async function _enqueueBody(
   // a runtime-owned task continues in the CogSeed Runtime, while a Group Chat
   // projection task stays with the Group Chat executor that produced it.
   // First contact still passes the wake gate below.
-  if (fromKind === 'user' && !allowLegacyGroupChatFormalAgentExecutorForTest()
+  const enqueueRun = params.runId ? await (await import('./run_store')).readRun(uid, cid, params.runId) : null;
+  const boundRootTarget = enqueueRun?.input_snapshot.personal_bot_root ? enqueueRun.input_snapshot.personal_bot_owner_id : undefined;
+  if (fromKind === 'user' && !boundRootTarget && !allowLegacyGroupChatFormalAgentExecutorForTest()
     && to.length === 1 && !RESERVED_IDS.has(to[0])) {
     const target = to[0];
     try {
@@ -3475,7 +3979,9 @@ async function _enqueueBody(
         followupAgentId = target;
         followupTaskId = prior?.taskId || '';
         const priorIsRuntimeOwned = !!prior && isRuntimeOwnedCogSeedTask(prior);
-        if (shouldUseRuntimeFollowup({
+        // A fresh routine must reject old lineage in the native owning seam,
+        // before ordinary group-owned fallback can select another executor.
+        if (directFormSource || params.requireFreshRoot || shouldUseRuntimeFollowup({
           hasPriorTask: !!prior,
           priorIsRuntimeOwned,
           implicitFloor,
@@ -3506,6 +4012,11 @@ async function _enqueueBody(
     }
   }
 
+  if (params.messageId && !safeId(params.messageId)) throw new Error('invalid stable message id');
+  const msgId = params.messageId || genId12();
+  const userRecipientIntent = fromKind === 'user' && !params.internalControl
+    ? { messageId: msgId, ...(to.length === 1 && !RESERVED_IDS.has(to[0]) ? { targetId: to[0] } : {}) } : undefined;
+
   // P3394 Wake Gate: a human mention is a dispatch intent, not implicit
   // permission to join the roster or start an Agent. Preserve the visible user
   // message, but route it to the human-only sink until an explicit approval
@@ -3524,7 +4035,8 @@ async function _enqueueBody(
         admitted.push(recipientId);
         continue;
       }
-      if (recipientId === backendFollowupAgentId
+      if (recipientId === boundRootTarget
+        || recipientId === backendFollowupAgentId
         // An Agent that already owns a turn/task in this conversation has
         // joined it: a user follow-up (e.g. a submitted input form) continues
         // that turn instead of asking for a new wake approval. This mirrors
@@ -3543,6 +4055,7 @@ async function _enqueueBody(
           ...(agent.name ? { agentName: agent.name } : {}),
           source: enqueueWakeSource,
           sourceActorId: fromActorId,
+          sourceMessageId: msgId,
           objective: text,
           dispatchPayload: {
             text,
@@ -3602,33 +4115,6 @@ async function _enqueueBody(
     recipientId !== USER_ID && !params.dispatchTurnIds?.[recipientId]
   ))) {
     throw new Error('stable dispatch turn ids do not cover every executable recipient');
-  }
-
-  // Floor update: a user-visible recipient choice is the conversation floor.
-  // Manual @ / chip selection should stick until the user switches again, the
-  // agent hands back, or the commander performs a new hand_off_to.
-  if (fromKind === "user") {
-    const agentRecipients = to.filter((id) => !RESERVED_IDS.has(id));
-    if (to.includes(COMMANDER_ID)) {
-      if (floorRecipient) {
-        try {
-          await setActiveRecipient(uid, cid, COMMANDER_ID);
-          await markOrchestrationInterrupted(uid, cid, text, floorRecipient);
-        } catch (err) {
-          log.warn(`floor reset failed cid=${cid}: ${(err as Error).message}`);
-        }
-      }
-    } else if (agentRecipients.length === 1) {
-      const nextFloor = agentRecipients[0];
-      try {
-        await setActiveRecipient(uid, cid, nextFloor);
-        if (floorRecipient && floorRecipient !== nextFloor) {
-          await markOrchestrationInterrupted(uid, cid, text, floorRecipient);
-        }
-      } catch (err) {
-        log.warn(`floor switch failed cid=${cid}: ${(err as Error).message}`);
-      }
-    }
   }
 
   // Auto-add any non-reserved recipient that isn't already a member.
@@ -3721,10 +4207,6 @@ async function _enqueueBody(
     rewrittenText = rewrittenText.trim();
   }
 
-  if (params.messageId && !safeId(params.messageId)) {
-    throw new Error('invalid stable message id');
-  }
-  const msgId = params.messageId || genId12();
   const ts = nowIso();
   const mentions = parseMentions(rewrittenText);
   const useSelections = _normalizeUseSelections(params.use_selections);
@@ -3760,7 +4242,8 @@ async function _enqueueBody(
     }
   }
 
-  const msg: GroupMessage = {
+  let msg: GroupMessage = {
+    ...taskLearningMetadata(params),
     id: msgId,
     ts,
     from: fromActorId,
@@ -3784,6 +4267,7 @@ async function _enqueueBody(
     ...(params.failure_kind ? { failure_kind: params.failure_kind } : {}),
     ...(params.failure_code ? { failure_code: params.failure_code } : {}),
     ...(params.terminal_status ? { terminal_status: params.terminal_status } : {}),
+    ...(sourceScope ? { source_scope: sourceScope } : {}),
     ...(params.actionRequestId ? { action_request_id: params.actionRequestId } : {}),
     ...(params.model_text && params.model_text.trim()
       ? { model_text: params.model_text }
@@ -3846,12 +4330,7 @@ async function _enqueueBody(
   // Resolve every server-owned privacy boundary before the first transcript
   // write. A missing run ledger or unreadable recipient spec must leave no
   // unprojected main row that a later recovery could accidentally expose.
-  const sliceMsg: GroupMessage = msg.process
-    ? (() => {
-        const { process: _drop, ...rest } = msg;
-        return rest as GroupMessage;
-      })()
-    : msg;
+  const sliceMsg: GroupMessage = messageForVisibility(msg);
   const allActorIds = new Set<string>([
     fromActorId,
     ...to,
@@ -3918,15 +4397,38 @@ async function _enqueueBody(
   // when re-loading). Visibility module filters by isVisibleTo so passing
   // the union covers both groups.
   assertEnqueueCurrent(params);
-  const duplicate = await appendMain(uid, cid, msg, {
+  const append = () => appendMain(uid, cid, msg, {
     senderKind: fromKind,
     senderId: fromActorId,
     agentIds: to.filter((id) => !RESERVED_IDS.has(id)),
-  }, params.skipConversationActivityBump === true, !!params.messageId, params.isCurrent);
+  }, params.skipConversationActivityBump === true, !!params.messageId, params.isCurrent, continuation?.validateAdmission || nativeFormResult);
+  const agentRecipients = to.filter(id => !RESERVED_IDS.has(id));
+  const nextUserFloor = to.includes(COMMANDER_ID) ? COMMANDER_ID
+    : agentRecipients.length === 1 ? agentRecipients[0] : undefined;
+  const persistence = userRecipientIntent
+    ? await (await import('./state')).recordUserRecipientIntent(uid, cid, userRecipientIntent, append, nextUserFloor, params.isCurrent)
+    : { duplicate: await append(), previousFloor: undefined };
+  const duplicate = persistence.duplicate;
   assertEnqueueCurrent(params);
   // A persisted stable ID is a receipt, not permission to replay model/tool
   // work. A crash after this insertion remains uncertain to its caller.
-  if (duplicate) return duplicate;
+  if (duplicate) {
+    if (!continuation && !nativeFormResume) return duplicate;
+    if (nativeFormResume) {
+      if(duplicate.deleted_at || duplicate.run_id!==params.runId || duplicate.action_request_id!==params.actionRequestId
+        || duplicate.from!==fromActorId || !isDeepStrictEqual(duplicate.to,params.forceTo) || duplicate.model_text!==params.model_text
+        || !isDeepStrictEqual(duplicate.member_snapshot,params.member_snapshot))throw new Error('native form resume message conflict');
+    } else if (continuation && (duplicate.deleted_at || duplicate.run_id !== params.runId || duplicate.action_request_id !== continuation.claim.id
+      || !isDeepStrictEqual(duplicate.member_snapshot,params.member_snapshot)
+      || duplicate.from !== continuation.claim.parent.actorId || !isDeepStrictEqual(duplicate.to,continuation.claim.audience))) {
+      throw new Error('internal continuation message conflict');
+    }
+    msg = duplicate;
+  }
+  if (!duplicate && userRecipientIntent && persistence.previousFloor && nextUserFloor !== undefined
+    && persistence.previousFloor !== nextUserFloor) {
+    await markOrchestrationInterrupted(uid, cid, text, persistence.previousFloor);
+  }
   // Only the official host-settled reply may bind a completed execution. The
   // helper rechecks actor/turn identity; no paths are accepted from model text.
   if (params.turn_end && params.turn_id && fromActorId !== USER_ID) {
@@ -3941,19 +4443,28 @@ async function _enqueueBody(
     if (fromActorId === USER_ID && !state.taskRun.anchorMessageId) {
       state.taskRun.anchorMessageId = msg.id;
     }
+    if (fromActorId === USER_ID && !params.internalControl
+      && (state.taskRun.anchorMessageId !== msg.id || params.runId !== state.taskRun.runId)) {
+      invalidateOriginalKstarSource(state.taskRun, 'ambiguous_source');
+    }
     state.taskRun.lastMessageId = msg.id;
     const opensObservedRun = !params.internalControl
       && !backendFollowupAgentId
       && !state.taskRun.cogseedTaskId
       && (fromActorId === USER_ID || params.externalInbound === true);
-    if (opensObservedRun) {
+    const personalSubmissionRunId = fromActorId === USER_ID && params.member_snapshot?.personal_bot_owner_id ? params.runId : undefined;
+    if (opensObservedRun || personalSubmissionRunId) {
       const observed = await observedTaskBridge().startRun({
         userId: uid,
         conversationId: cid,
-        runId: state.taskRun.runId,
+        runId: personalSubmissionRunId || state.taskRun.runId,
         sourceMessageId: msg.id,
+        ...(params.member_snapshot?.personal_bot_owner_id ? { resumeWaiting: true } : {}),
+        ...(params.member_snapshot?.personal_bot_owner_id && params.actionRequestId ? { continuationId: params.actionRequestId } : {}),
+        ...(params.groupFormTaskOwner ? { exactTaskId: params.groupFormTaskOwner.rootTaskId, isCurrent: params.isCurrent } : {}),
       });
-      if (observed) state.taskRun.cogseedTaskId = observed.taskId;
+      if (params.groupFormTaskOwner && !observed) throw new Error('original group form root unavailable');
+      if (observed && (!personalSubmissionRunId || state.taskRun.runId === personalSubmissionRunId)) state.taskRun.cogseedTaskId = observed.taskId;
     }
     if (!params.internalControl && (fromActorId === USER_ID || params.externalInbound === true)) {
       await _captureCurrentTaskRunKstarProvenance(state);
@@ -3963,6 +4474,15 @@ async function _enqueueBody(
   // facing main jsonl needs it for history reload. Agent workers replay
   // their slice into the LLM session (`buildReplayPrefix`); leaking the
   // process rail there would inflate prompts with noise the LLM doesn't use.
+  if (continuation) {
+    for (const id of allActorIds) {
+      if (id === USER_ID) continue;
+      const projected = projectMessageForActorSlice(id,msg,externalScope.externalIds,externalScope.sourceConfigs);
+      const prior = (await readSlice(uid,cid,id)).filter(m => m.id === msg.id);
+      if (prior.length > 1 || prior.length === 1 && !isDeepStrictEqual(prior[0],projected)) throw new Error('internal continuation visibility conflict');
+      if (!prior.length) await appendVisibleStrict(uid,cid,msg,[id],undefined,externalScope.externalIds,externalScope.sourceConfigs);
+    }
+  } else {
   await appendVisible(
     uid,
     cid,
@@ -3973,6 +4493,7 @@ async function _enqueueBody(
     externalScope.sourceConfigs,
     params.isCurrent,
   );
+  }
   assertEnqueueCurrent(params);
 
   // Desktop refresh rail: every persisted group-chat message (in-app sends,
@@ -4045,17 +4566,30 @@ async function _enqueueBody(
     const starter: InteractiveFollowupStarter = _interactiveFollowupStarterForTest ?? (async (input) => {
       const { startCogSeedInteractiveFollowup } = await import('../cogseed_backend/interactive-turn');
       return startCogSeedInteractiveFollowup(input.userId, {
+        ...taskLearningMetadata(input),
         conversationId: input.conversationId,
         agentId: input.agentId,
         requestId: input.requestId,
         task: input.task,
         ...(input.groupChatRunId ? { groupChatRunId: input.groupChatRunId } : {}),
+        ...(input.groupChatSourceMessageId ? {groupChatSourceMessageId:input.groupChatSourceMessageId} : {}),
+        ...(input.requireFreshRoot ? {requireFreshRoot:true} : {}),
+        ...(input.isCurrent ? {isCurrent:input.isCurrent} : {}),
+        ...(input.onAccepted ? {onAccepted:input.onAccepted} : {}),
         ...(input.visibleContext ? { visibleContext: input.visibleContext } : {}),
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       });
     });
     try {
-      await starter({
+      assertEnqueueCurrent(params);
+      if(directFormSource){
+        await (await import('../cogseed_backend/direct-native-form')).resumeDirectFormMessage(uid,cid,directFormSource,msg,params.onNativeAccepted,params.isCurrent);
+      } else await starter({
+        ...taskLearningMetadata(msg),
+        ...(params.requireFreshRoot ? {requireFreshRoot:true} : {}),
+        ...(params.isCurrent ? {isCurrent:params.isCurrent} : {}),
+        ...(params.onNativeAccepted ? {onAccepted:params.onNativeAccepted} : {}),
+        groupChatSourceMessageId:msg.id,
         userId: uid,
         conversationId: cid,
         agentId: backendFollowupAgentId,
@@ -4067,6 +4601,7 @@ async function _enqueueBody(
       });
       backendFollowupHandled = true;
     } catch (err) {
+      if(directFormSource)throw err;
       if (isCogSeedFollowupNotRuntimeOwnedError(err)) {
         // The Runtime declined ownership because the asking turn belongs to
         // the Group Chat executor. Do NOT consume the answer into a failure:
@@ -4098,6 +4633,7 @@ async function _enqueueBody(
   if (_beforeQueueDispatchForTest && to.some((recipientId) => recipientId !== USER_ID)) {
     await _beforeQueueDispatchForTest();
   }
+  const queueFence=await continuation?.validateAdmission?.() || await nativeFormResume?.();
   assertEnqueueCurrent(params);
   const refreshed = dispatchMembers;
   for (const recipientId of to) {
@@ -4146,6 +4682,8 @@ async function _enqueueBody(
           ledgerRunId,
           recipientId,
           dispatchTurnId,
+          undefined,
+          { ownerFinalDelivery: boundRootTarget === recipientId, isCurrent: params.groupFormTaskOwner ? params.isCurrent : undefined },
         );
         if (!recorded) {
           throw new Error(`collaboration run unavailable: ${ledgerRunId}`);
@@ -4166,15 +4704,21 @@ async function _enqueueBody(
         }
       }
     }
-    assertEnqueueCurrent(params);
     const conversationSpaceMove = fromActorId === USER_ID && recipientId === COMMANDER_ID
       && params.structuredUserSubmission && !params.internalControl && !params.externalInbound
       ? params.conversationSpaceMove : undefined;
-    w.queue.push({
+    const capturedAccount = accountFence || captureSessionAccountGuard(uid);
+    const queueItem = {
+      executionFence: () => { capturedAccount(); assertEnqueueCurrent(params); },
+      ...(params.groupFormTaskOwner ? { groupFormTaskOwner: params.groupFormTaskOwner } : {}),
+      ...(params.serviceExecutionAdmission && params.isCurrent ? { serviceExecutionFence: () => {
+        if (!params.isCurrent!()) throw new Error('service_execution_admission_changed');
+      } } : {}),
       actor,
       turnId: dispatchTurnId,
-      msgId,
+      msgId:continuation ? continuation.claim.parent.sourceMessageId : msgId,
       fromActorId,
+      ...(continuation ? { continuationClaim:structuredClone(continuation.claim),retainedToolResults:structuredClone(continuation.retainedToolResults) } : {}),
       ...(params.externalInbound && fromActorId.startsWith('a2a_')
         ? { receptionSourceActorId: fromActorId } : {}),
       ...(params.internalControl ? { internalControl: true } : {}),
@@ -4204,7 +4748,19 @@ async function _enqueueBody(
       ...(params.kstarDecision?.required
         ? { kstarDecision: params.kstarDecision }
         : {}),
-    });
+    };
+    // Final queue admission: the lifecycle lock is held across the queue
+    // insertion, so a concurrent deletion gate cannot slip between check and
+    // dispatch. Commander/user are not lifecycle targets.
+    await withAssistantLifecycleAdmission(
+      uid,
+      recipientId === COMMANDER_ID || recipientId === USER_ID ? undefined : recipientId,
+      async () => {
+        queueItem.executionFence();
+        queueFence?.();
+        w.queue.push(queueItem);
+      },
+    );
     const wake = w.wake;
     w.wake = null;
     wake?.();
@@ -4251,6 +4807,8 @@ async function _enqueueBody(
 
 export interface RecoverPersistedUserDispatchInput {
   conversationSpaceMove?: ConversationSpaceMove;
+  groupFormTaskOwner?: GroupChatFormTaskOwner;
+  isCurrent?: () => boolean;
   uid: string;
   cid: string;
   messageId: string;
@@ -4350,6 +4908,12 @@ async function recoverPersistedDispatchKstarProvenance(
 export async function recoverPersistedUserDispatch(
   input: RecoverPersistedUserDispatchInput,
 ): Promise<RecoverPersistedUserDispatchResult> {
+  const account = captureSessionAccountGuard(input.uid);
+  const accountFence = () => {
+    account();
+    if (input.isCurrent && !input.isCurrent()) throw new Error('persisted continuation authority changed');
+  };
+  accountFence();
   for (const id of [input.cid, input.messageId, input.actionRequestId, input.recipientId, input.turnId]) {
     if (!safeId(id)) throw new Error('invalid persisted dispatch identity');
   }
@@ -4461,6 +5025,9 @@ export async function recoverPersistedUserDispatch(
           ...msg,
           member_snapshot: {
             member_agent_ids: recoveredRun.input_snapshot.member_agent_ids,
+            ...(recoveredRun.input_snapshot.personal_bot_owner_id
+              ? { personal_bot_owner_id: recoveredRun.input_snapshot.personal_bot_owner_id } : {}),
+            ...(recoveredRun.input_snapshot.personal_bot_root ? { personal_bot_root:true as const } : {}),
             ...(recoveredRun.input_snapshot.mention_agent_ids.length
               ? {
                   mention_agent_ids: recoveredRun.input_snapshot.mention_agent_ids,
@@ -4501,7 +5068,8 @@ export async function recoverPersistedUserDispatch(
         recoverPersistedDispatchKstarProvenance(input.uid, input.cid, msg.id),
       ]);
       state.taskRun = {
-        runId: stableRecoveredTaskRunId(input),
+        runId: recoveredRun?.input_snapshot.personal_bot_owner_id && ledgerRunId ? ledgerRunId : stableRecoveredTaskRunId(input),
+        ...(recoveredRun?.input_snapshot.personal_bot_owner_id ? { personalBotRun: true as const } : {}),
         startedAtMs: Number.isFinite(persistedStartedAtMs)
           ? persistedStartedAtMs
           : Date.now(),
@@ -4511,6 +5079,14 @@ export async function recoverPersistedUserDispatch(
         ...(reuseTurnIds !== undefined ? { reuseTurnIds } : {}),
         ...kstarProvenance,
       };
+      if (recoveredRun?.input_snapshot.personal_bot_owner_id && recoveredRun.status === 'running' && ledgerRunId) {
+        const observed = await observedTaskBridge().startRun({ userId: input.uid, conversationId: input.cid,
+          runId: ledgerRunId, sourceMessageId: msg.id, resumeWaiting: true,
+          ...(input.groupFormTaskOwner ? { exactTaskId: input.groupFormTaskOwner.rootTaskId, isCurrent: input.isCurrent } : {}),
+          ...(msg.action_request_id ? { continuationId: msg.action_request_id } : {}) });
+        if (input.groupFormTaskOwner && !observed) throw new Error('original group form root unavailable');
+        if (observed) state.taskRun.cogseedTaskId = observed.taskId;
+      }
     }
     const sourceExecConfig = resolveSourceExecConfig(input.recipientId, {
       uid: input.uid,
@@ -4539,6 +5115,8 @@ export async function recoverPersistedUserDispatch(
           ledgerRunId,
           input.recipientId,
           input.turnId,
+          undefined,
+          { isCurrent: input.groupFormTaskOwner ? () => { accountFence(); return true; } : undefined },
         );
         const recordedActor = recorded?.actors.find((entry) => entry.agent_id === input.recipientId);
         if (recorded?.status !== 'running'
@@ -4549,7 +5127,9 @@ export async function recoverPersistedUserDispatch(
       }
       const conversationSpaceMove = input.recipientId === COMMANDER_ID ? input.conversationSpaceMove : undefined;
       const followUp = conversationSpaceMove?.followUp;
-      runtime.queue.push({
+      const recoveredQueueItem = {
+        executionFence: accountFence,
+        ...(input.groupFormTaskOwner ? { groupFormTaskOwner: input.groupFormTaskOwner } : {}),
         actor,
         turnId: input.turnId,
         msgId: msg.id,
@@ -4583,7 +5163,12 @@ export async function recoverPersistedUserDispatch(
         ...(input.resumeActiveTurn ? { resumeActiveTurn: true } : {}),
         ...(sourceExecConfig ? { execConfig: sourceExecConfig } : {}),
         ...(ledgerRunId ? { runId: ledgerRunId } : {}),
-      });
+      };
+      await withAssistantLifecycleAdmission(
+        input.uid,
+        input.recipientId === COMMANDER_ID || input.recipientId === USER_ID ? undefined : input.recipientId,
+        async () => { accountFence(); runtime.queue.push(recoveredQueueItem); },
+      );
       const wake = runtime.wake;
       runtime.wake = null;
       wake?.();
@@ -4725,6 +5310,7 @@ function composeLlmTurnPayload(
   const base = `${head}\n${_referenceContextForModel(uid, msg.references)}${msg.model_text || msg.text}\n${tail}`;
   // 协作范围：易变内容追加在末尾（保持前缀缓存稳定）；外接实例拿到的永远是空串。
   const scope = recipientId && memberScopeTemplate
+    && !(msg.member_snapshot?.personal_bot_root && msg.member_snapshot.personal_bot_owner_id === recipientId)
     ? buildMemberScopeBlock({
       template: memberScopeTemplate,
       msg,
@@ -4836,7 +5422,7 @@ function _buildOrchestrationResumeModelText(
     ),
     "</orchestration-resume>",
     "",
-    "Continue the suspended commander-owned task from this state. Do not re-ask for information already supplied by the agent or form. If the blocking outcome completed, run any remaining independent agent/tool work or synthesize the final answer. If the agent reported a blocker or out-of-scope result, decide whether to retry, route to a different owner, answer directly with caveats, or ask the user for the smallest missing input.",
+    "Continue the suspended original task from this state. Do not re-ask for information already supplied by the agent or form. If the blocking outcome completed, run any remaining independent agent/tool work or synthesize the final answer. If the agent reported a blocker or out-of-scope result, decide whether to retry, route to a different owner, answer directly with caveats, or ask the user for the smallest missing input.",
   ].join("\n");
 }
 
@@ -4880,17 +5466,71 @@ async function _setFormWaitLedgerFromWorkerResult(params: {
   return true;
 }
 
+/** Repairs only result->receipt->FIFO gaps for an already admitted native
+ * form. No new source/user message, SDK invocation, or model replay. */
+export async function recoverNativeFormResult(uid:string,cid:string,runId:string,requestId:string):Promise<boolean>{
+  const run=await (await import('./run_store')).readRun(uid,cid,runId);
+  const owned=run?.execution_ledger?.executions.filter(e=>e.nativeForm?.admission?.requestId===requestId);
+  if(!owned?.length)return false;
+  if(owned.length!==1)throw new Error('native form recovery owner ambiguous');
+  const e=owned[0], form=e.nativeForm!,rows=await readJsonl<GroupMessage>(conversationLayout(uid,cid).messageFile,0);
+  const results=rows.filter(m=>m.from===e.owner.actorId&&m.turn_id===form.admission!.turnId&&m.turn_end&&!m.deleted_at&&!m.form
+    && ['completed','failed'].includes(m.terminal_status||''));
+  if(!results.length)return false;
+  if(results.length!==1)throw new Error('native form recovery result ambiguous');
+  await completeNativeFormTurn(getOrInitCid(uid,cid),{owner:e.owner,form},results[0]);return true;
+}
+async function completeNativeFormTurn(state:CidState,binding:NonNullable<QueueItem['nativeFormTurn']>,message:GroupMessage):Promise<void>{
+  const {owner}=binding,a=binding.form.admission!;
+  // Serialize explicit duplicate sends and the live result using the existing
+  // claim-file lock. Never retain a Run lock across task/session/FIFO awaits.
+  await fileEditLock(conversationLayout(state.uid,state.cid).groupDir+'/submit-claims/'+a.requestId+'.json').runExclusive(async()=>{
+    const forms=await import('./form-continuation');
+    const current=await forms.readNativeFormTurn(state.uid,state.cid,owner.runId,a.turnId);
+    if(!current || !isDeepStrictEqual(current.owner,owner))throw new Error('native form continuation superseded');
+    let form=current.form;
+    if(!form.receipt){
+      const ledger=(await readState(state.uid,state.cid)).orchestration_ledger;
+      if(ledger?.status!=='waiting_for_form'||ledger.owner_agent_id!==owner.actorId||ledger.form_id!==form.formId)throw new Error('native form resume ledger changed');
+      form=await forms.settleNativeFormAnswer(state.uid,owner,form,message,_buildOrchestrationResumeModelText(ledger,message.text));
+    }else if(form.receipt.messageId!==message.id)throw new Error('native form duplicate result conflict');
+    const receipt=form.receipt!;
+    const fence=await forms.captureNativeFormProof(state.uid,owner,form);fence();
+    const runtime=state.workers.get(RUNTIME_KEY);
+    const task=await (await import('../cogseed_backend/task-store')).readCogSeedTaskByRequestId(state.uid,`req-groupchat-turn-${receipt.resumeTurnId}`);
+    if(task || runtime?.currentTurnId===receipt.resumeTurnId || runtime?.queue.some(q=>q.turnId===receipt.resumeTurnId))return;
+    const run=await (await import('./run_store')).readRun(state.uid,state.cid,owner.runId);
+    if(!run || run.status!=='running')return;
+    const snapshot=run.input_snapshot;
+    const params:EnqueueParams={uid:state.uid,cid:state.cid,fromActorId:owner.actorId,text:`Orchestration resume from @${owner.actorId}.`,model_text:receipt.resumeText,
+      forceTo:[snapshot.personal_bot_root ? snapshot.personal_bot_owner_id! : COMMANDER_ID],dispatch:true,runId:owner.runId,messageId:receipt.resumeMessageId,dispatchTurnId:receipt.resumeTurnId,actionRequestId:a.requestId,
+      member_snapshot:{member_agent_ids:snapshot.member_agent_ids,personal_bot_owner_id:snapshot.personal_bot_owner_id,
+        ...(snapshot.personal_bot_root ? {personal_bot_root:true as const}:{}),
+        mention_agent_ids:snapshot.mention_agent_ids,external_agent_ids:snapshot.external_agent_ids},
+      ...(snapshot.source_configs?{memberConfigs:snapshot.source_configs,memberConfigScope:{external_ids:snapshot.external_agent_ids}}:{}),
+      isCurrent:()=>{fence();return !state.terminating;}};
+    nativeFormResumeAdmissions.set(params,()=>forms.captureNativeFormProof(state.uid,owner,form));
+    try{await enqueue(params);}finally{nativeFormResumeAdmissions.delete(params);}
+    fence();
+    // Consume the existing wait only AFTER a durable, idempotent FIFO request.
+    await takeOrchestrationLedgerForForm(state.uid,state.cid,owner.actorId,form.formId);
+  });
+}
+
 async function _enqueueOrchestrationResumeFromAgent(params: {
   state: CidState;
   fromActorId: string;
   fromActorName?: string;
   ledger: NonNullable<StateFile["orchestration_ledger"]>;
   agentResult: string;
+  runId?: string;
 }): Promise<void> {
   const targetName =
     params.ledger.owner_agent_name ||
     params.fromActorName ||
     params.fromActorId;
+  const run = params.runId ? await (await import('./run_store')).readRun(params.state.uid, params.state.cid, params.runId) : null;
+  const snapshot = run?.input_snapshot.personal_bot_owner_id ? run.input_snapshot : null;
   await enqueue({
     uid: params.state.uid,
     cid: params.state.cid,
@@ -4900,8 +5540,16 @@ async function _enqueueOrchestrationResumeFromAgent(params: {
       params.ledger,
       params.agentResult,
     ),
-    forceTo: [COMMANDER_ID],
+    forceTo: [snapshot?.personal_bot_root ? snapshot.personal_bot_owner_id! : COMMANDER_ID],
     dispatch: true,
+    ...(snapshot && params.runId ? { runId: params.runId, member_snapshot: {
+      member_agent_ids: snapshot.member_agent_ids,
+      personal_bot_owner_id: snapshot.personal_bot_owner_id,
+      ...(snapshot.personal_bot_root ? {personal_bot_root:true as const}:{}),
+      mention_agent_ids: snapshot.mention_agent_ids,
+      external_agent_ids: snapshot.external_agent_ids,
+    }, ...(snapshot.source_configs ? { memberConfigs: snapshot.source_configs,
+      memberConfigScope: { external_ids: snapshot.external_agent_ids } } : {}) } : {}),
   });
 }
 
@@ -5050,35 +5698,29 @@ async function runWorkerLoop(state: CidState, w: WorkerState): Promise<void> {
       });
       continue;
     }
-    const item = w.queue.shift()!;
-    // Bind the runtime to THIS turn's target actor before flipping `running`,
-    // so quiescence/snapshot/activeTurns (which read `w.actor` only while
-    // running) always report the actor actually executing.
-    w.actor = item.actor;
-    // Claim `running=true` BEFORE the async hop into runTurn AND clear
-    // it AFTER runTurn fully returns (including its post-turn enqueue).
-    // Why not let runTurn's finally clear it: there's a sync window
-    // between the LLM stream's finally (where running=false would land)
-    // and the `await enqueue(...)` that fires the next message — during
-    // that window pendingEnqueues is also 0 → `isQuiescent` would
-    // briefly return true and upstream waiters (IPC handler, tests)
-    // would break out before the cascade finished. Owning running here
-    // means it spans the WHOLE turn lifecycle.
-    w.running = true;
-    w.currentTurnId = item.turnId;
-    w.currentRunId = item.runId || null;
-    w.currentMsgId = item.msgId;
-    w.currentTurnOrder = ++state.nextTurnOrder;
-    w.currentTurnStartedAtMs = Date.now();
-    // A receipt is turn-scoped. Without this reset a later turn on the same
-    // worker could inherit a stale projection receipt from the previous turn.
-    w.projectionReceipt = undefined;
+    const item = w.queue[0]!;
     try {
+      await admitActorExecution(state, w, item, () => {
+        if (w.terminated || w.queue[0] !== item) throw new Error('queued actor start cancelled');
+        w.queue.shift();
+        w.actor = item.actor;
+        w.executionFence = item.executionFence;
+        w.running = true;
+        w.abortController = null;
+        w.abortSource = null;
+        w.currentTurnId = item.turnId;
+        w.currentRunId = item.runId || null;
+        w.currentMsgId = item.msgId;
+        w.currentTurnOrder = ++state.nextTurnOrder;
+        w.currentTurnStartedAtMs = Date.now();
+        w.projectionReceipt = undefined;
+      });
       await runTurn(state, w, item);
     } catch (err) {
+      if (w.queue[0] === item) w.queue.shift();
       _recordTaskRunOutcome(state, "failed");
       log.error(
-        `worker turn failed cid=${w.cid} actor=${w.actor.id}: ${(err as Error).message}`,
+        `worker turn failed cid=${w.cid} actor=${item.actor.id}: ${(err as Error).message}`,
       );
       // Deterministic termination: an unexpected throw means runTurn skipped its
       // normal terminal emit (the persist `turn_end` message / `turn_silent`).
@@ -5135,6 +5777,8 @@ async function runWorkerLoop(state: CidState, w: WorkerState): Promise<void> {
       w.currentTurnOrder = null;
       w.currentTurnStartedAtMs = null;
       w.running = false;
+      w.executionFence = undefined;
+      if(item.runId)(await import('./execution-receipts')).signalOriginalReceipt(state.uid,state.cid,item.runId);
     }
     w.turnsThisActivation += 1;
     // After running flipped back to false, kick a fire-and-forget status
@@ -5235,6 +5879,36 @@ export function drainSteerInto(
   return folded;
 }
 
+/** Only the synchronous commit/kickoff is admitted. No promise for model,
+ * tools, slot acquisition or a full turn is awaited under the lifecycle lock. */
+function admitActorExecution<T>(state: CidState, w: WorkerState, item: QueueItem, commit: () => T): Promise<T> {
+  return withAssistantLifecycleAdmission(state.uid, item.actor.kind === 'agent' ? item.actor.id : undefined, async () => {
+    item.executionFence?.();
+    item.serviceExecutionFence?.();
+    if (w.terminated || w.running && w.abortController?.signal.aborted) throw new Error('actor start aborted');
+    return commit();
+  });
+}
+
+async function* admittedActorEvents<T>(
+  state: CidState, w: WorkerState, item: QueueItem, create: () => AsyncIterable<T>, beforeCreate?: () => void,
+): AsyncGenerator<T> {
+  const { iterator, first } = await admitActorExecution(state, w, item, () => {
+    beforeCreate?.();
+    const iterator = create()[Symbol.asyncIterator]();
+    return { iterator, first: iterator.next() };
+  });
+  try {
+    let event = await first;
+    while (!event.done) { yield event.value; event = await iterator.next(); }
+  } finally { await iterator.return?.(); }
+}
+
+async function startActorPromise<T>(state: CidState, w: WorkerState, item: QueueItem, start: () => Promise<T>): Promise<T> {
+  const { pending } = await admitActorExecution(state, w, item, () => ({ pending: start() }));
+  return pending;
+}
+
 async function runTurn(
   state: CidState,
   w: WorkerState,
@@ -5242,6 +5916,7 @@ async function runTurn(
 ): Promise<void> {
   const { uid, cid, actor } = w;
   const turnStartedAt = Date.now();
+  await admitActorExecution(state, w, item, () => undefined);
 
   // Loop bookkeeping (running flag, in-flight marker, turn-start log) is the
   // scheduler's; the reusable turn body lives in `runActorTurn`. The top-level
@@ -5287,6 +5962,10 @@ type ActorTurnResult =
       persistedMsg: GroupMessage | null;
       errText?: string;
       aborted?: boolean;
+      /** LOCAL progress only: actual Gateway accepted response on an A2-owned execution. */
+      backgroundAccepted?: true;
+      originalAcceptancePending?:true;
+      gatewayDeliveryPhase?: 'pre_send' | 'uncertain';
       infrastructureFailure?: boolean;
       terminalStatus: TaskTerminalStatus;
     };
@@ -5298,7 +5977,7 @@ async function recordMemberRunTurnResult(
   actor: Actor,
   result: ActorTurnResult,
 ): Promise<void> {
-  if (!item.runId || item.deferRunTerminal || actor.kind !== 'agent') return;
+  if (!item.runId || item.deferRunTerminal || item.nativeFormTurn || actor.kind !== 'agent') return;
   const { recordRunActorTerminal } = await import('./run_store');
   if (result.kind === 'early') {
     await recordRunActorTerminal(state.uid, state.cid, item.runId, actor.id, {
@@ -5341,7 +6020,14 @@ async function recordMemberRunTurnResult(
       artifacts,
     });
   }
-    // The commander waits for the actors it
+  const currentRun = await (await import('./run_store')).readRun(state.uid, state.cid, item.runId);
+  if (currentRun?.input_snapshot.personal_bot_root && currentRun.input_snapshot.personal_bot_owner_id === actor.id
+    && !item.nested && result.terminalStatus === 'completed' && result.persistedMsg?.turn_end) {
+    await (await import('../personal_bot_collaboration')).assertPersonalBotCollaborationDispatch(state.uid, state.cid, item.runId, actor.id, true);
+    await (await import('./run_store')).recordPersonalBotFinalDelivery(state.uid, state.cid, item.runId, actor.id, result.persistedMsg.id,
+      originalKstarFinalResolution(state, actor, item, result.persistedMsg.id));
+  }
+    // The coordinator waits for the actors it
     // dispatched and then reports. Shared with the worker-failure path so a failed
     // worker produces a degradation report instead of dying silently.
     await enqueueActorReportIfOwed(state.uid, state.cid, item.runId, actor.id, actor.name || "");
@@ -5363,6 +6049,80 @@ async function runActorTurn(
   item: QueueItem,
   turnStartedAt: number,
 ): Promise<ActorTurnResult> {
+  await admitActorExecution(state, w, item, () => undefined);
+  let sources = actorTurnResultSources.get(state);
+  if (!sources) actorTurnResultSources.set(state, sources = new Map());
+  const previous = sources.get(item.turnId);
+  sources.set(item.turnId, { actorId: item.actor.id, messageId: item.msgId });
+  try {
+    if ((await import('../a2a/service-execution-context')).isServiceGuestConversationId(state.cid))
+      return await runServiceActorTurn(state, w, item);
+    return await runActorTurnWithResultSource(state, w, item, turnStartedAt);
+  } finally {
+    if (previous) sources.set(item.turnId, previous);
+    else sources.delete(item.turnId);
+    if (!sources.size) actorTurnResultSources.delete(state);
+  }
+}
+
+/** Service-origin work uses the existing native Runtime controller, never a
+ * private SDK session or the ordinary Commander observation/learning path. */
+async function runServiceActorTurn(state: CidState, w: WorkerState, item: QueueItem): Promise<ActorTurnResult> {
+  if (!item.serviceExecutionFence) throw new Error('service_execution_host_admission_required');
+  item.serviceExecutionFence();
+  const feature = await import('../a2a/service-execution-context');
+  const scope = await feature.resolveServiceExecutionContext(state.uid, state.cid);
+  if (!scope || item.nested || item.runId || item.actor.kind !== 'agent' || item.actor.id !== scope.record.targetBotId
+    || item.turnId !== scope.record.dispatchTurnId || item.msgId !== scope.record.sourceMessageId
+    || item.fromActorId !== scope.record.sourceActorId) throw new Error('service_execution_turn_mismatch');
+  const rows = await (await import('../chats')).getMessages(state.uid, state.cid, 100_000);
+  const source = rows.find(row => row.id === scope.record.sourceMessageId);
+  scope.assertCurrent();
+  if (!source || source.from !== scope.record.sourceActorId || source.to.length !== 1 || source.to[0] !== item.actor.id)
+    throw new Error('service_execution_source_mismatch');
+  const controller = (await import('../cogseed_backend/runtime-controller')).cogseedRuntimeController;
+  const task = await controller.startCogSeedTask(state.uid, { requestId: scope.record.requestId, task: source.text,
+    conversationId: state.cid, agentId: item.actor.id, executionKind: 'cogseed-native',
+    workingDir: scope.grant.execution.workspaceRoot, allowedSkillIds: [], executionRoute: 'legacy',
+    groupChatSourceMessageId: item.msgId, groupChatTurnId: item.turnId, groupChatActorKind: 'agent',
+    isCurrent: () => { item.serviceExecutionFence!(); scope.assertCurrent(); return !w.abortController?.signal.aborted; },
+  });
+  const abort = () => { void controller.cancelCogSeedTask(state.uid, task.taskId).catch(() => {}); };
+  w.abortController?.signal.addEventListener('abort', abort, { once: true });
+  try {
+    if (w.abortController?.signal.aborted) abort();
+    await controller.waitForTaskTurn(state.uid, task.taskId);
+    const latest = await (await import('../cogseed_backend/task-store')).readCogSeedTask(state.uid, task.taskId);
+    const messages = await (await import('../chats')).getMessages(state.uid, state.cid, 100_000);
+    const output = messages.find(row => row.from === item.actor.id && row.turn_id === item.turnId && row.turn_end === true);
+    const status = latest?.status === 'completed' ? 'completed' : latest?.status === 'waiting_user' ? 'waiting_input'
+      : latest?.status === 'cancelled' ? 'cancelled' : 'failed';
+    if (!output) emit(state, { type: 'turn_silent', cid: state.cid, actor: item.actor.id, turn_id: item.turnId, source_msg_id: item.msgId });
+    return { kind: 'completed', text: output?.text || '', produced: [],
+      outcome: output ? { kind: 'persist', text: output.text } : { kind: 'silent' }, persistedMsg: output ?? null,
+      aborted: status === 'cancelled', terminalStatus: status };
+  } finally {
+    w.abortController?.signal.removeEventListener('abort', abort);
+    await markInFlight(state.uid, state.cid, item.actor.id, false);
+    await _syncStateStatus(state);
+  }
+}
+
+async function runActorTurnWithResultSource(
+  state: CidState,
+  w: WorkerState,
+  item: QueueItem,
+  turnStartedAt: number,
+): Promise<ActorTurnResult> {
+  if (!item.nested && item.runId && w.actor.kind === 'agent') {
+    try {
+      await (await import('../personal_bot_collaboration')).assertPersonalBotCollaborationDispatch(
+        state.uid, state.cid, item.runId, w.actor.id,
+      );
+    } catch {
+      return { kind: 'early', failureCode: 'personal_bot_scope_changed' };
+    }
+  }
   const stepId = item.workflow_step_id;
   const processItems: ProcessItem[] = [];
   // conv-core 存储补差：同一事件流并行产出 chat_events 结构化条目（含权威
@@ -5374,14 +6134,26 @@ async function runActorTurn(
     turnId: item.turnId,
     startedAtMs: turnStartedAt,
   });
-  const observedTurn = state.taskRun?.cogseedTaskId
+  const personalRun = item.runId ? await (await import('./run_store')).readRun(state.uid, state.cid, item.runId) : null;
+  let observedRootId = item.continuationClaim?.parent.rootTaskId || state.taskRun?.cogseedTaskId;
+  if (personalRun && !item.continuationClaim) {
+    const root = await observedTaskBridge().startRun({ userId: state.uid, conversationId: state.cid,
+      runId: personalRun.run_id, sourceMessageId: item.msgId, resumeWaiting: true, continuationId: item.msgId,
+      ...(item.groupFormTaskOwner ? { exactTaskId: item.groupFormTaskOwner.rootTaskId,
+        isCurrent: () => { item.executionFence?.(); return true; } } : {}) });
+    observedRootId = root?.taskId;
+  }
+  if(!item.nested && item.runId && decodeSubmission(item.llmPayload)) {
+    item.nativeFormTurn=await (await import('./form-continuation')).readNativeFormTurn(state.uid,state.cid,item.runId,item.turnId);
+  }
+  const observedTurn = observedRootId
     ? await observedTaskBridge().startTurn({
         userId: state.uid,
         conversationId: state.cid,
-        runId: state.taskRun.runId,
+        runId: item.continuationClaim ? item.runId! : personalRun ? personalRun.run_id : state.taskRun!.runId,
         turnId: item.turnId,
         sourceMessageId: item.msgId,
-        parentTaskId: state.taskRun.cogseedTaskId,
+        parentTaskId: observedRootId,
         actorId: w.actor.id,
         ...(w.actor.name ? { actorName: w.actor.name } : {}),
         actorKind: w.actor.kind === 'worker'
@@ -5390,8 +6162,19 @@ async function runActorTurn(
             ? 'agent'
             : 'commander',
         ...(stepId ? { workflowStepId: stepId } : {}),
+        ...(item.groupFormTaskOwner ? { formTaskOwner: item.groupFormTaskOwner,
+          isCurrent: () => { item.executionFence?.(); return true; } } : {}),
+        ...(item.runId && !item.nested && decodeSubmission(item.llmPayload)
+          && personalRun?.input_snapshot.personal_bot_owner_id
+          ? { resumeWaiting: true } : {}),
       })
     : null;
+  if (item.groupFormTaskOwner && observedTurn?.taskId !== item.groupFormTaskOwner.taskId) {
+    throw new Error('original group form task could not be resumed');
+  }
+  if(item.nativeFormTurn && observedTurn?.taskId!==item.nativeFormTurn.owner.observedTaskId) {
+    throw new Error('native form original task could not be resumed');
+  }
   let cliProcessPid: number | undefined;
   let inProcessSessionIsActive = () => false;
   const appendCoordinatorEvent = (event: ProcessEvent): void => {
@@ -5472,8 +6255,52 @@ async function runActorTurn(
     );
   };
   try {
-    if (stepId)
-      await startPreparedNestedDispatchStep(state.uid, state.cid, stepId);
+    if (stepId) {
+      const started = await startPreparedNestedDispatchStep(state.uid, state.cid, stepId);
+      // Read the ACTUAL persisted latest attempt after the existing start seam.
+      // Workflow run and group-chat run are different identity domains.
+      const latest = started.attempts?.[started.attempts.length - 1];
+      if (latest) {
+        const currentAttempt = started.id === stepId && started.status === 'running' && latest.status === 'running'
+          && Number.isSafeInteger(latest.attempt) && latest.attempt > 0
+          && latest.actor_id === (w.actor.kind === 'worker' ? null : w.actor.id)
+          && (!started.group_chat_run_id || !item.runId || started.group_chat_run_id === item.runId);
+        if (!currentAttempt && item.parentInvocation?.sessionId) throw new Error('p3394_workflow_attempt_conflict');
+        if (currentAttempt) {
+          item.workflowRunId = started.run_id;
+          item.workflowAttempt = latest.attempt;
+        }
+        // Legacy direct turns may carry earlier terminal attempts after retry
+        // preparation; do not relabel them or change their execution policy.
+      }
+    }
+    // Only complete actual parent/task/attempt evidence opts into A2. Legacy
+    // form/ordinary turns keep their established settlement route.
+    if (item.nested && item.runId && item.parentInvocation?.rootTaskId && item.parentInvocation.observedTaskId
+      && observedRootId && observedTurn && item.workflowRunId && item.workflowAttempt && w.actor.kind === 'agent') {
+      const { admitRunExecution } = await import('./execution-receipts');
+      const currentRun = await (await import('./run_store')).readRun(state.uid,state.cid,item.runId);
+      const retryOperationId = currentRun?.actors.find(a => a.agent_id === w.actor.id)?.retry_operation_id;
+      const owner = { uid:state.uid,cid:state.cid,actorId:w.actor.id,turnId:item.turnId,executionId:`turn-${item.turnId}`,
+        runId:item.runId,rootTaskId:observedRootId,observedTaskId:observedTurn.taskId,sourceMessageId:item.msgId,
+        workflowStepId:stepId!,workflowRunId:item.workflowRunId,workflowAttempt:item.workflowAttempt,
+        parentInvocation:item.parentInvocation as Required<P3394ParentInvocationBinding>,fromActorId:item.fromActorId,nested:true,
+        outputDelivery:item.outputDelivery || 'process' as const, ...(retryOperationId ? { retryOperationId } : {}),
+      };
+      const spec = await (await import('../agents')).getAgentRuntimeSpecForUser(state.uid,w.actor.id);
+      if (!spec) throw new Error('execution receipt actor unavailable');
+      const external=(await import('../agents')).isP3394GatewayAgent(spec);
+      const failureText=external?t('cli_agent.run_failed_detail',{name:w.actor.name||w.actor.id,cli:spec.runtime.kind==='p3394-gateway'?spec.runtime.cli:''}):undefined;
+      const failureOutcome=failureText?await planExecutor.onTurnFinished(state.uid,state.cid,{actor:{id:w.actor.id,kind:'agent'},finalText:'',errText:failureText,aborted:false,failureKind:'runtime',failureCode:'p3394_gateway_error',produced:[],activityEvents:0}):undefined;
+      const producer={workerName:w.actor.name || w.actor.id,workflowStepId:stepId!,outputDelivery:owner.outputDelivery,fromActorId:item.fromActorId,
+        ...(failureText && failureOutcome?.kind==='persist'?{failureText,failureMessageText:failureOutcome.text}:{}),};
+      await admitRunExecution(state.uid,owner,external ? 'external':'native',producer);
+      item.executionReceiptOwner = owner;
+      if(currentRun?.execution_ledger?.policyBatches?.some(b=>b.plan.scope.sessionId===owner.parentInvocation.sessionId
+        && b.plan.cluster.turnId===owner.parentInvocation.turnId && b.plan.cluster.calls.some(c=>c.toolUseId===owner.parentInvocation.toolUseId&&c.toolName===owner.parentInvocation.toolName))) {
+        item.executionReceiptProducer=producer;
+      }
+    }
     if (_actorTurnPreBodyHookForTest)
       await _actorTurnPreBodyHookForTest(state, w.actor, item);
     const result = await runActorTurnBody(
@@ -5483,8 +6310,21 @@ async function runActorTurn(
       turnStartedAt,
       coordinatorContext,
       chatCollector,
+      { ...(observedRootId ? { rootTaskId: observedRootId } : {}),
+        ...(observedTurn?.taskId ? { observedTaskId: observedTurn.taskId } : {}) },
     );
-    if (result.kind === "completed") {
+    // A further question retains the existing multi-form waiting route. It
+    // cannot manufacture a final receipt for the earlier confirmed input.
+    if(item.nativeFormTurn && result.kind==='completed' && result.terminalStatus==='waiting_input' && result.persistedMsg?.form) {
+      item.nativeFormTurn=undefined;
+    }
+    if(result.kind==='completed'&&result.originalAcceptancePending) {
+      settled=true; // genuine H1-backed acceptance remains a pending original attempt
+    } else if (result.kind==='completed' && result.terminalStatus==='waiting_input' && result.persistedMsg?.form && item.executionReceiptOwner
+      && personalRun?.input_snapshot.personal_bot_owner_id && !personalRun.input_snapshot.external_agent_ids.includes(w.actor.id)) {
+      await (await import('./form-continuation')).retainNativeFormWait(state.uid,item.executionReceiptOwner,result.persistedMsg.id);
+      settled=true;
+    } else if (result.kind === "completed") {
       await settle({
         result: result.text,
         ...(result.errText ? { error: result.errText } : {}),
@@ -5499,7 +6339,12 @@ async function runActorTurn(
         : result.kind === "completed" ? "completed" : "failed",
       result.kind === "completed" ? result.errText : undefined,
     );
-    if (observedTurn) {
+    if(item.nativeFormTurn && result.kind==='completed' && !result.aborted && result.persistedMsg && !result.persistedMsg.form
+      && ['completed','failed'].includes(result.terminalStatus)) {
+      if(observedTurn?.taskId!==item.nativeFormTurn.owner.observedTaskId)throw new Error('native form resumed task mismatch');
+      await completeNativeFormTurn(state,item.nativeFormTurn,result.persistedMsg);
+    }
+    if (observedTurn && !item.nativeFormTurn && !(result.kind==='completed'&&result.originalAcceptancePending)) {
       await observedTaskBridge().finishTask({
         userId: state.uid,
         taskId: observedTurn.taskId,
@@ -5512,6 +6357,16 @@ async function runActorTurn(
             : {}),
         process: mergeProcessTrail(processItems, chatCollector.entries),
       });
+    }
+    if ((w.actor.kind==='commander' || personalRun?.input_snapshot.personal_bot_root && personalRun.input_snapshot.personal_bot_owner_id===w.actor.id && !item.nested) && item.runId && observedTurn && result.kind==='completed' && result.terminalStatus==='completed') {
+      const receipts=await import('./execution-receipts');
+      const run=await (await import('./run_store')).readRun(state.uid,state.cid,item.runId);
+      for(const claim of run?.execution_ledger?.continuations.filter(c=>c.policy && c.state==='owed' && c.parent.observedTaskId===observedTurn.taskId)||[]) {
+        await receipts.settleRunContinuation(state.uid,state.cid,item.runId,claim.id,observedTurn.taskId,result.persistedMsg?.id);
+      }
+    }
+    if (item.continuationClaim && observedTurn && result.kind === 'completed' && result.terminalStatus === 'completed') {
+      await (await import('./execution-receipts')).settleRunContinuation(state.uid,state.cid,item.runId!,item.continuationClaim.id,observedTurn.taskId,result.persistedMsg?.id);
     }
     return result;
   } catch (err) {
@@ -5646,11 +6501,16 @@ async function runActorTurnBody(
   turnStartedAt: number,
   coordinator: CoordinatorTurnContext,
   chatCollector: ProcessCollector,
+  observedBinding: { rootTaskId?: string; observedTaskId?: string },
 ): Promise<ActorTurnResult> {
   const { uid, cid, actor } = w;
+  const rulePointerAccountFence = item.executionFence || w.executionFence || captureSessionAccountGuard(uid);
   const { processItems, lease: coordinatorLease } = coordinator;
   const sessionId = actorSessionId(cid, actor);
   const isCommander = actor.kind === "commander";
+  const isPersonalRoot = await (await import('../personal_bot_collaboration')).resolvePersonalBotRootRole(
+    uid, cid, item.runId, actor.id, !!item.nested,
+  );
   if (isCommander && item.conversationSpaceMove) {
     const result = await applyConversationSpaceMove(state, w, item, item.conversationSpaceMove);
     if (result) return result;
@@ -5670,6 +6530,7 @@ async function runActorTurnBody(
   // re-reading the conv index per tool call.
   let turnProjectId: string | undefined;
   let turnSpaceId: string | undefined;
+  let terminalSourceScope: GroupMessage['source_scope'];
   let turnConversationKind: string | undefined;
   let turnPermissionMode: 'full' | 'auto_approve' | 'ask' | undefined;
   let turnWriteApproval: ((input: { toolName: 'write_file' | 'edit_file'; path: string; content: string }) => Promise<string | null>) | null = null;
@@ -5686,6 +6547,13 @@ async function runActorTurnBody(
     if (typeof _pid === "string" && _pid) turnProjectId = _pid;
     const _sid = (_conv as any)?.space_id;
     if (typeof _sid === "string" && _sid) turnSpaceId = _sid;
+    // Capture once before model/transport awaits. A later conversation move
+    // changes current binding, not this turn's historical source authority.
+    // Unknown/unreadable conversation facts keep scope absent, never invented.
+    if (_conv) terminalSourceScope = Object.freeze({
+      version: 1 as const, assistant_id: actor.id, workspace_id: turnSpaceId ?? null,
+      ...(turnProjectId ? { project_id: turnProjectId } : {}),
+    });
     const _kind = (_conv as any)?.kind;
     if (typeof _kind === "string" && _kind) turnConversationKind = _kind;
     const _mode = (_conv as any)?.permission_mode;
@@ -6016,7 +6884,21 @@ async function runActorTurnBody(
   // removed from the system prompt (see the two prompt builders below). Derived
   // from the scope frozen earlier in this turn; local turns keep them.
   const receptionTurn = !!turnReceptionScope;
+  const rootCognitionFence = isPersonalRoot && !receptionTurn
+    ? await (await import('../personal_bot_collaboration')).capturePersonalBotRootCognition(uid, cid, {
+      runId: item.runId!, turnId: item.turnId, actorId: actor.id, sessionId, reception: receptionTurn, nested: !!item.nested,
+    }) : undefined;
+  let rootSkillInstructionsCurrent: (() => void) | undefined;
+  const rootTaskTracking = !!rootCognitionFence && item.fromActorId === USER_ID && !item.internalControl;
+  if (rootCognitionFence) { await prepareOriginalKstarSource(state, actor, item); rootCognitionFence(); }
+  if (rootTaskTracking) {
+    await (await import('../kstar/task-closure')).cancelAutoClose(uid, cid);
+    rootCognitionFence!();
+  }
+  const rootSource = () => { rootCognitionFence?.(); return kstarTaskSource.resolveSource(); };
   let systemPrompt: string;
+  let refreshRulePointerPrompt: (() => Promise<void>) | undefined;
+  let assertRulePointerDelivery: (() => void) | undefined;
   let extraTools: AgentTool[] = [];
   let skillList: string[] | undefined;
   let commanderResolvedRuntime: ChatResolvedRuntime | null = null;
@@ -6061,6 +6943,10 @@ async function runActorTurnBody(
     // 构建师不派活不写文件——零额外工具，数据全部走 Runtime injection 快照。
     const convKind = turnConversationKind || await getConversationKindSafe(uid, cid);
     turnConversationKind = convKind;
+    // One final Commander capability owns both tool mounting and lifecycle
+    // instructions. Child/reception/internal turns keep host-owned closure.
+    const taskTrackingMode: 'model' | 'host' = convKind !== 'space_builder'
+      && item.fromActorId === USER_ID && !item.internalControl && !receptionTurn ? 'model' : 'host';
     // 任务分量判定属于主回复——Commander 在自己的思考里决定，
     // 开/关任务经 kstar_task 工具在回合内执行。
     if (
@@ -6085,12 +6971,6 @@ async function runActorTurnBody(
       systemPrompt = await buildSpaceBuilderSystemPrompt(uid);
       extraTools = [];
     } else {
-      systemPrompt = await buildCommanderSystemPrompt(
-        uid,
-        cid,
-        turnSpaceScope?.agents ?? null,
-        { reception: receptionTurn },
-      );
       extraTools = await buildCommanderExtraTools(
         state,
         w,
@@ -6116,8 +6996,16 @@ async function runActorTurnBody(
           _terminalHandoffObserverForTest?.();
         },
         item.receptionSourceActorId,
-        item.fromActorId === USER_ID && !item.internalControl && !receptionTurn,
+        taskTrackingMode === 'model',
         kstarTaskSource.resolveSource,
+        { uiTurnId: item.turnId, sourceMessageId: item.msgId, actorId: actor.id, ...observedBinding },
+      );
+      systemPrompt = await buildCommanderSystemPrompt(
+        uid, cid, turnSpaceScope?.agents ?? null,
+        { reception: receptionTurn, taskTrackingMode,
+          // Keep the existing forecast mount conditions; describe the actual
+          // assembled capability rather than making every turn call it.
+          forecastAvailable: extraTools.some(tool => tool.name === 'kstar_forecast') },
       );
     }
     // skillList stays undefined for commander — every skill is globally
@@ -6214,13 +7102,30 @@ async function runActorTurnBody(
       systemPrompt = ""; // unused on CLI / P3394-gateway path
     } else {
       turnAgentSpec = agent;
-      systemPrompt = await buildAgentInGroupSystemPrompt(
-        uid,
-        cid,
-        agent,
-        workingDir,
-        { reception: receptionTurn },
-      );
+      if (isPersonalRoot) {
+        const rootPolicy = await import('../personal_bot_collaboration');
+        const native = await import('../cogseed_backend/agent-execution-context');
+        const context = await native.resolveCogSeedAgentExecutionContext(uid, actor.id, cid);
+        rootSkillInstructionsCurrent = context.assertSkillInstructionsCurrent;
+        const run = await (await import('./run_store')).readRun(uid, cid, item.runId!);
+        const { prompts } = await import('../../prompts/loader');
+        const lifecycle = await import('../kstar/commander-context');
+        const kstarFacts = rootCognitionFence ? await lifecycle.readCommanderKstarContext(uid, cid) : null;
+        rootCognitionFence?.();
+        systemPrompt = appendLanguageDirective([
+          rootPolicy.personalBotRootInstructions(),
+          ...native.buildCogSeedAgentRuntimeContext(context).map(block => block.content),
+          '## Runtime injection',
+          rootTaskTracking ? prompts.load('chat_commander_task_tracking', {}) : 'Tracking mode: host-managed. The host owns task lifecycle closure on this turn; no task-tool call is required.',
+          rootTaskTracking && item.runId ? prompts.load('chat_commander_forecast', {}) : '',
+          kstarFacts ? lifecycle.renderCommanderKstarContextBlock(kstarFacts, rootTaskTracking ? 'model' : 'host') : '',
+          await buildAgentsIndexBlock(uid, run!.input_snapshot.member_agent_ids.filter(id => id !== actor.id)),
+          `Required collaborators: ${JSON.stringify(run!.input_snapshot.mention_agent_ids.filter(id => id !== actor.id))}`,
+          run!.input_snapshot.requires_sequential ? 'Respect dependencies in the task text; mention order alone is not execution order.' : '',
+        ].filter(Boolean).join('\n\n'));
+      } else {
+        systemPrompt = await buildAgentInGroupSystemPrompt(uid, cid, agent, workingDir, { reception: receptionTurn });
+      }
       // Runtime skills start from the agent-authored skill_list and append
       // agent-owned private/self-evolved skills. User-explicit picker choices
       // are appended at the tail even if they are outside the authored list.
@@ -6229,18 +7134,50 @@ async function runActorTurnBody(
         ? authoredSkills
         : _appendSkillRefs(authoredSkills, selectedSkillRefs);
       extraTools = [buildSkillSearchTool(uid)];
-      if (item.runId) {
+      if (isPersonalRoot) {
+        const coordination = await buildCommanderExtraTools(state, w, item.llmPayload, item.fromActorId,
+          item.attachments, turnSpaceId ?? turnProjectId, item.msgId, item.runId,
+          () => commanderResolvedRuntime, item.sourceMessageText, {
+            ...(turnProjectId ? { projectId: turnProjectId } : {}),
+            ...(turnSpaceId ? { workspaceId: turnSpaceId } : {}),
+          }, () => segState.flush(), undefined,
+          item.receptionSourceActorId, rootTaskTracking, rootSource,
+          { uiTurnId: item.turnId, sourceMessageId: item.msgId, actorId: actor.id, ...observedBinding });
+        // Least privilege: no management/automation/anonymous worker or final handoff.
+        extraTools.push(...coordination.filter(tool => tool.name === 'dispatch_to' || rootTaskTracking && tool.name === 'kstar_task'));
+        rootCognitionFence?.();
+        if (!receptionTurn && !item.nested && item.runId && observedBinding.observedTaskId && observedBinding.rootTaskId) {
+          extraTools.push(...(await import('../p3394_bridge/service-root-outbound')).buildPersonalBotServiceTools({
+            uid, cid, actorId: actor.id, runId: item.runId, turnId: item.turnId, sourceMessageId: item.msgId,
+            observedTaskId: observedBinding.observedTaskId, rootTaskId: observedBinding.rootTaskId,
+          }));
+        }
+      }
+      if (item.runId && (!isPersonalRoot || rootTaskTracking)) {
         const provenance = await _kstarForecastProvenance(uid, cid, skillList);
         extraTools.push(buildKstarForecastTool({ uid, cid, runId: item.runId, actorId: agent.agent_id, turnId: item.turnId, ...provenance }));
       }
     }
   }
 
-  // Recall is host-owned model context. The Commander is the cognitive-asset
-  // center: ONLY the Commander receives automatic Recall injection. Delegated
-  // Agent/Worker turns receive NO automatic asset context — the Commander
-  // explicitly grants assets per dispatch via the tools' `ability_assets`
-  // field, and only those render here. CLI agents never consume this path.
+  rootCognitionFence?.();
+  if (rootCognitionFence) extraTools = extraTools.map(tool => ['kstar_task', 'dispatch_to', 'kstar_forecast'].includes(tool.name) ? {
+    ...tool, async execute(input, context) {
+      rootCognitionFence();
+      if (tool.name === 'kstar_task') latchOriginalKstarControlAttempt(state, actor, item);
+      else if (state.taskRun) invalidateOriginalKstarSource(state.taskRun, 'ambiguous_source');
+      const result = await tool.execute(input, context);
+      rootCognitionFence();
+      if (tool.name === 'kstar_task' && result.isError && state.taskRun?.kstarSource) {
+        state.taskRun.kstarSource.resolution = 'unverifiable'; state.taskRun.kstarSource.reason = 'control_failed';
+      }
+      return result;
+    },
+  } : tool);
+
+  // Automatic Recall belongs to the conversation root: legacy Commander or
+  // the live host-validated native BOT. Delegated turns receive only explicit
+  // ability_assets grants. CLI agents never consume this path.
   let recallCitations: RecallPromptCitation[] = [];
   // committed 基线回退到自动投影时，本轮最终回复要持久化的投影级事实。
   let recallFallback: RecallFallbackInfo | undefined;
@@ -6265,7 +7202,7 @@ async function runActorTurnBody(
     // context (authorized assets, profile assets, catalog, reuse receipts,
     // KStar lifecycle reads) is receiver-private host context
     // and must not be injected into a visitor-visible prompt.
-    if (isCommander && !receptionTurn) {
+    if ((isCommander || rootCognitionFence) && !receptionTurn) {
       try {
         // D10: one run pins one execution loop. joint-v1 defers the automatic
         // Recall prefetch so the first model dispatch is not blocked by it; the
@@ -6313,6 +7250,7 @@ async function runActorTurnBody(
           }
         }
         const taskText = String(item.sourceMessageText || item.llmPayload || '');
+        rootCognitionFence?.();
         const recallContext = await buildRecallTurnPromptContext(uid, {
           cid,
           taskRunId: item.turnId,
@@ -6327,6 +7265,7 @@ async function runActorTurnBody(
           ...(committedProjectionId ? { committedProjectionId } : {}),
           ...(item.forecastId ? { forecastId: item.forecastId } : {}),
         }, deferRecallPrefetch ? { deferAutomaticRetrieval: true } : {});
+        rootCognitionFence?.();
         // 回退事实与本轮是否带入资产无关：空回退也要让用户知道确认投影未生效。
         if (committedProjectionId && recallContext.committedFallbackReason) {
           recallFallback = { projectionId: committedProjectionId, reason: recallContext.committedFallbackReason };
@@ -6353,19 +7292,21 @@ async function runActorTurnBody(
           const receiptRefs = recallCitations.map((c) => c.assetId);
           try {
             const { prepareReceipt } = await import('../p3394/context-reuse-receipt');
+            rootCognitionFence?.();
             const prepared = await prepareReceipt(
               uid,
               {
                 executionId: `turn-${item.turnId}`,
-                targetSessionId: `gconv-${cid}`,
+                targetSessionId: sessionId,
                 reusedRefs: receiptRefs,
                 omittedRefs: [],
                 permissionMode: 'read-only',
                 allowedScopes: ['cognition:projection'],
                 boundary: 'real',
               },
-              { sessionId: `gconv-${cid}` },
+              { sessionId },
             ).catch(() => undefined);
+            rootCognitionFence?.();
             if (prepared) {
               turnReuseReceiptPrepared = true;
               _recordTaskRunReuseTurn(state, item.turnId);
@@ -6377,33 +7318,150 @@ async function runActorTurnBody(
         // 本体预注入已退役（判断 7）：检索走环内 cognition_ontology_query，
         // 读取回执由该工具在正文进入上下文时记录。
       } catch (error) {
+        rootCognitionFence?.(); // revocation is fatal, never a fallback to stale context
         log.warn(`Recall prompt injection failed cid=${cid}: ${(error as Error).message}`);
       }
 
       // 判断 7 的普通回合补充：只给本轮适用规则的指针，正文与读取回执仍由
       // cognition_ontology_query 产生；自动投影被 joint-v1 跳过时同样可用。
-      let rulePointerBlock = '';
-      if (item.fromActorId === USER_ID) {
+      let rulePointerBlock = '', semanticRulePointerBlock = '', rulePointerStatus = '';
+      let updateRulePointerContext = () => {};
+      if (item.fromActorId === USER_ID && !item.nested && !item.internalControl) {
+        const pointerFence = () => { rulePointerAccountFence(); rootCognitionFence?.(); };
+        assertRulePointerDelivery = pointerFence;
+        pointerFence();
+        const resolvePointerScope = async () => {
+          pointerFence();
+          const conversation = await (await import('../chats')).getConversation(uid, cid);
+          pointerFence();
+          if (!conversation || conversation.deleted_at) return undefined;
+          return { agentId: actor.id, taskText: String(item.sourceMessageText || item.llmPayload || ''),
+            workspaceId: conversation.space_id || undefined, resolvedWorkspaceId: conversation.space_id || null,
+            projectId: conversation.project_id || undefined, conversationKind: conversation.kind };
+        };
+        const unavailable = () => {
+          rulePointerBlock = ''; semanticRulePointerBlock = '';
+          rulePointerStatus = 'Stored rule pointer coverage is unavailable. Do not infer that no rules exist or claim a complete rule check.';
+        };
         try {
-          const { selectApplicableRulePointers, renderRulePointerLines } =
-            await import('../cognition/ontology/rule-pointers');
-          const selection = selectApplicableRulePointers(
-            uid,
-            String(item.sourceMessageText || item.llmPayload || ''),
-            {
-              ...(turnProjectId ? { projectId: turnProjectId } : {}),
-              ...(turnSpaceId ? { workspaceId: turnSpaceId } : {}),
-            },
-          );
-          rulePointerBlock = renderRulePointerLines(selection);
-          if (rulePointerBlock) {
-            log.debug('commander rule pointers injected', {
-              cid: maskId(cid), rules: selection.pointers.length, truncated: selection.truncated,
-            });
-          }
+          const [pointers, sources, ontology, kernel, controls, inputProof, layout] = await Promise.all([
+            import('../cognition/ontology/rule-pointers'), import('../cognition/ontology/source-admission'),
+            import('../cognition/ontology/service'), import('../cognition_kernel/store'),
+            import('../recall/source-control'), import('../../util/read-input-proof'), import('../../util/project-layout'),
+          ]);
+          pointerFence();
+          const scope = await resolvePointerScope();
+          if (!scope) throw new Error('rule pointer conversation unavailable');
+          const baseline = ontology.readOntologyDocument(uid);
+          const selection = await pointers.selectSourceAdmittedRulePointers(uid, scope.taskText, scope);
+          pointerFence();
+          if (!isDeepStrictEqual(scope, await resolvePointerScope())) throw new Error('rule pointer scope changed');
+          pointerFence();
+          const render = (value: typeof selection) => {
+            rulePointerBlock = pointers.renderRulePointerLines({ pointers: value.pointers });
+            semanticRulePointerBlock = pointers.renderRulePointerLines({ pointers: value.semanticPointers });
+            rulePointerStatus = [
+              !value.complete ? 'Rule pointer coverage is incomplete. Do not infer absence of stored rules.' : '',
+              value.truncated ? 'The bounded rule scan was truncated; these pointers are not a complete check.' : '',
+              value.semanticDegraded ? 'Semantic ranking was unavailable; missing candidates do not establish absence or inapplicability.' : '',
+            ].filter(Boolean).join('\n');
+          };
+          render(selection);
+          // Rank once. Recheck the admitted selection just before actual prompt
+          // delivery, with a synchronous read-set fence inside model admission.
+          refreshRulePointerPrompt = async () => {
+            pointerFence();
+            assertRulePointerDelivery = pointerFence;
+            try {
+              const proof = inputProof.createReadInputProof();
+              proof.file(kernel.cognitionStorePath(uid));
+              const readerFiles = layout.conversationLayout(uid, cid);
+              proof.file(readerFiles.metaFile); proof.file(readerFiles.indexFile);
+              const currentScope = await resolvePointerScope();
+              if (!isDeepStrictEqual(scope, currentScope)) throw new Error('rule pointer scope changed');
+              const current = ontology.readOntologyDocument(uid);
+              if (current.revision !== baseline.revision) throw new Error('rule pointer ontology changed');
+              const refs = new Map<string, import('../recall/source-service').CognitionSourceRef>();
+              const candidates = new Set<string>();
+              const assets = new Set<string>();
+              const addRefs = (values: readonly import('../recall/source-service').CognitionSourceRef[]) => {
+                for (const ref of values) {
+                  refs.set(JSON.stringify([ref.kind, ref.id, ref.locator]), ref);
+                }
+              };
+              for (const pointer of [...selection.pointers, ...selection.semanticPointers]) {
+                for (const id of [pointer.recordId, pointer.moduleId]) {
+                  const record = current.records[id];
+                  if (!record) continue;
+                  for (const ref of record.source.refs || []) {
+                    if (ref.kind === 'candidate') candidates.add(ref.id);
+                    if (ref.kind === 'asset') assets.add(ref.id);
+                  }
+                  if (record.source.kind === 'candidate' && record.source.recordId) candidates.add(record.source.recordId);
+                }
+              }
+              const master = kernel.loadCognitionStoreSync(uid).compatibility;
+              for (const id of assets) {
+                const asset = master?.records['ability-assets']?.[id];
+                if (!asset) continue;
+                if (typeof asset.candidateId === 'string') candidates.add(asset.candidateId);
+                if (Array.isArray(asset.sourceCandidateIds)) for (const cid of asset.sourceCandidateIds) if (typeof cid === 'string') candidates.add(cid);
+                if (Array.isArray(asset.evidenceRefs)) addRefs(asset.evidenceRefs as import('../recall/source-service').CognitionSourceRef[]);
+              }
+              const sourceGuards: Array<() => void> = [];
+              const [candidateOwner, journal] = await Promise.all([import('../recall/candidate-service'), import('../cognition/review-decision')]);
+              pointerFence();
+              for (const id of candidates) {
+                const candidate = await candidateOwner.readRecallCandidate(uid, id);
+                pointerFence();
+                addRefs([...candidate.sourceRefs, ...candidate.evidenceRefs]);
+                proof.file(journal.reviewDecisionLogPath(uid, `recall_candidate:${candidate.id}`));
+                if (candidate.humanInstructionProvenance)
+                  proof.file(journal.reviewDecisionLogPath(uid, `cognition_creation:${candidate.humanInstructionProvenance.requestId}`));
+                const guard = await candidateOwner.assertOntologyCandidateSourceContracts(uid, candidate);
+                pointerFence();
+                if (guard) sourceGuards.push(guard);
+              }
+              const snapshots = [...refs.values()].map(ref => {
+                const sourceCid = ref.locator?.conversationId || (ref.kind === 'conversation' && ref.subtype === 'session' ? ref.id : undefined);
+                if (sourceCid) {
+                  const files = layout.conversationLayout(uid, sourceCid);
+                  proof.file(files.metaFile); proof.file(files.indexFile);
+                  proof.file(files.messageFile); proof.file(layout.conversationMessageReadFile(uid, sourceCid));
+                }
+                return { ref, snapshot: controls.cognitionSourceControlSnapshot(uid, ref) };
+              });
+              const statuses = await sources.assessOntologySources(uid, current, scope);
+              pointerFence();
+              if (!isDeepStrictEqual(scope, await resolvePointerScope())) throw new Error('rule pointer scope changed');
+              pointerFence();
+              const guard = () => {
+                pointerFence(); proof.assertCurrent();
+                for (const current of sourceGuards) current();
+                if (snapshots.some(({ ref, snapshot }) => controls.cognitionSourceControlSnapshot(uid, ref) !== snapshot))
+                  throw new Error('rule pointer source changed before delivery');
+              };
+              guard();
+              const admitted = (pointer: typeof selection.pointers[number]) => statuses.get(pointer.recordId) === 'allowed'
+                && statuses.get(pointer.moduleId) === 'allowed';
+              render({ ...selection, pointers: selection.pointers.filter(admitted),
+                semanticPointers: selection.semanticPointers.filter(admitted),
+                complete: selection.complete && ![...statuses.values()].includes('unavailable') });
+              assertRulePointerDelivery = guard;
+            } catch (error) {
+              pointerFence(); // account/root revocation is fatal, not omission
+              unavailable();
+              log.warn('rule pointer delivery unavailable', { cid: maskId(cid), error: logErrorRef(error) });
+            }
+            updateRulePointerContext();
+            pointerFence();
+          };
         } catch (error) {
-          log.warn(`rule pointer injection failed cid=${cid}: ${(error as Error).message}`);
+          pointerFence();
+          unavailable();
+          log.warn('source-admitted rule pointer selection unavailable', { cid: maskId(cid), error: logErrorRef(error) });
         }
+        pointerFence();
       }
 
       // 判断 7：知识检索不预注入。授权资产只留指针（确认投影的 id/标题/版本），
@@ -6411,20 +7469,38 @@ async function runActorTurnBody(
       const knowledgePointers = recallCitations.length
         ? recallCitations.slice(0, 12).map((citation) => `- ${citation.title} (${citation.assetId} v${citation.version})`).join('\n')
         : '';
+      const pointerParts = () => ({
+        ...(rulePointerBlock ? { rulePointers: rulePointerBlock } : {}),
+        ...(semanticRulePointerBlock ? { semanticRulePointers: semanticRulePointerBlock } : {}),
+        ...(rulePointerStatus ? { rulePointerStatus } : {}),
+      });
+      let installedContext = '';
       try {
         const { composeAssetContextBlock } = await import('../recall/prompt-injection');
-        const assetContext = composeAssetContextBlock({
+        const compose = () => composeAssetContextBlock({
           ...(knowledgePointers ? { pointers: knowledgePointers } : {}),
-          ...(rulePointerBlock ? { rulePointers: rulePointerBlock } : {}),
-          ...(recallProfileBlock ? { profile: recallProfileBlock } : {}),
+          ...(recallProfileBlock ? { profile: recallProfileBlock } : {}), ...pointerParts(),
         });
-        if (assetContext) systemPrompt = `${systemPrompt}\n\n${assetContext}`;
+        updateRulePointerContext = () => {
+          const next = compose();
+          if (installedContext) systemPrompt = systemPrompt.replace(installedContext, () => next);
+          else if (next) systemPrompt = `${systemPrompt}\n\n${next}`;
+          installedContext = next;
+        };
+        updateRulePointerContext();
       } catch (error) {
-        // 合成失败时回退旧形态直接拼接，注入不丢。
         log.warn(`asset context compose failed cid=${cid}: ${(error as Error).message}`);
         if (recallProfileBlock) systemPrompt = `${systemPrompt}\n\n${recallProfileBlock}`;
         if (knowledgePointers) systemPrompt = `${systemPrompt}\n\n${knowledgePointers}`;
-        if (rulePointerBlock) systemPrompt = `${systemPrompt}\n\n${rulePointerBlock}`;
+        updateRulePointerContext = () => {
+          const next = [rulePointerBlock,
+            semanticRulePointerBlock ? `Stored rule candidates (applicability unknown/unconfirmed):\n${semanticRulePointerBlock}` : '',
+            rulePointerStatus].filter(Boolean).join('\n');
+          if (installedContext) systemPrompt = systemPrompt.replace(installedContext, () => next);
+          else if (next) systemPrompt = `${systemPrompt}\n\n${next}`;
+          installedContext = next;
+        };
+        updateRulePointerContext();
       }
 
       // 本体背景与经验清单预注入已退役（判断 7）：知识取数一律走环内工具，
@@ -6691,6 +7767,9 @@ async function runActorTurnBody(
   let turnInfrastructureFailure = false;
   let turnFailureKind: GroupMessageFailureKind | undefined;
   let turnFailureCode = "";
+  let gatewayDeliveryPhase: 'pre_send' | 'uncertain' | undefined;
+  let backgroundAccepted: true | undefined;
+  let originalAcceptancePending:true|undefined;
   const markTurnFailure = (kind: GroupMessageFailureKind, code: string) => {
     // Preserve the first causal failure. Later host-side validation warnings
     // must not overwrite an already-recorded provider/config/CLI failure.
@@ -7040,14 +8119,41 @@ async function runActorTurnBody(
       const sharedFormBlock = await _maybeBuildCliInputForm(uid, cid, cliAgent);
       // 不把逐条提问生成的 KStar 需求 id 注入 goal，避免每次提问都新建
       // P3394 会话。同一会话与同一对端保持上下文连续；goal 参数仍供显式话题隔离使用。
+      if (isP3394Gateway && item.parentInvocation?.sessionId) {
+        if (item.runId) {
+          const run = await (await import('./run_store')).readRun(uid, cid, item.runId);
+          const actorRun = run?.actors.find(entry => entry.agent_id === actor.id);
+          if (!run || run.status !== 'running' || actorRun?.terminal !== 'pending'
+            || !actorRun.dispatched.includes(item.turnId)) throw new Error('p3394_parent_run_conflict');
+        }
+        if (item.workflow_step_id) {
+          const step = await readLifecycleAttemptStep(uid, cid, item.workflow_step_id);
+          const latest = step?.attempts?.[step.attempts.length - 1];
+          if (!step || step.status !== 'running' || step.run_id !== item.workflowRunId
+            || latest?.status !== 'running' || latest.attempt !== item.workflowAttempt
+            || latest.actor_id !== actor.id) throw new Error('p3394_workflow_attempt_conflict');
+        }
+      }
+      const gatewayTurn = isP3394Gateway && !sharedFormBlock
+        ? await import("../p3394_bridge/p3394-gateway-turn") : undefined;
       const cliOut = sharedFormBlock
         ? { text: sharedFormBlock, produced: [] as string[] }
         : isP3394Gateway
-        ? await (
-            await import("../p3394_bridge/p3394-gateway-turn")
-          ).runP3394GatewayTurn({
+        ? await startActorPromise(state, w, item, () => gatewayTurn!.runP3394GatewayTurn({
             uid,
             cid,
+            executionId: `turn-${item.turnId}`,
+            turnId: item.turnId,
+            ...((item.runId || state.taskRun?.runId) ? { runId: item.runId || state.taskRun!.runId } : {}),
+            ...observedBinding,
+            ...(item.workflow_step_id ? { workflowStepId: item.workflow_step_id } : {}),
+            ...(item.workflowRunId ? { workflowRunId: item.workflowRunId } : {}),
+            ...(item.workflowAttempt !== undefined ? { workflowAttempt: item.workflowAttempt } : {}),
+            ...(item.parentInvocation ? { parentInvocation: item.parentInvocation } : {}),
+            sourceMessageId: item.msgId,
+            fromActorId: item.fromActorId,
+            nested: !!item.nested,
+            outputDelivery: item.outputDelivery || 'final',
             agent: {
               agent_id: cliAgent.agent_id,
               name: cliAgent.name || cliAgent.agent_id,
@@ -7094,6 +8200,7 @@ async function runActorTurnBody(
             ].filter(Boolean).join("\n\n"),
             workingDir: cliWorkingDir,
             signal: w.abortController.signal,
+            onBackgroundProgress:progress=>item.parentToolProgress?.(progress),
             onCoordinatorActivity: (event) => {
               coordinatorLease?.observe(event as never);
             },
@@ -7104,7 +8211,7 @@ async function runActorTurnBody(
               }
             },
             onProcess: forwardProcess,
-          })
+          }))
         // legacy `cli` runtime 读回即迁移为 p3394-gateway，此处不再支持直连执行。
         : await (async (): Promise<{ text: string; produced: string[]; error?: string; failureKind?: string; failureCode?: string; infrastructureFailure?: boolean; aborted?: boolean }> => {
             return {
@@ -7116,6 +8223,11 @@ async function runActorTurnBody(
               infrastructureFailure: true,
             };
           })();
+      if (!sharedFormBlock && isP3394Gateway && item.executionReceiptOwner
+        && 'background' in cliOut && cliOut.background) {
+        backgroundAccepted = true;
+        if(await (await import('./execution-receipts')).retainOriginalExternalAcceptance(uid,item.executionReceiptOwner,cliOut.text,cliOut.background.job_id))originalAcceptancePending=true;
+      }
       for (const p of cliOut.produced || []) await onFileWritten(p);
       // 外接智能体执行控制：模型随信封通用下发（网关按参数模板消费或忽略），
       // 网关 turn 的 exec_meta 记录实际下发值（任务级覆盖 > agent 默认
@@ -7160,7 +8272,8 @@ async function runActorTurnBody(
           (cliAgent.runtime.kind === "cli" || cliAgent.runtime.kind === "p3394-gateway")
           ? cliAgent.runtime.cli
           : "";
-        errText = t("cli_agent.run_failed_detail", {
+        errText = cliOut.failureCode==='p3394_gateway_error' && item.executionReceiptProducer?.failureText
+          ? item.executionReceiptProducer.failureText : t("cli_agent.run_failed_detail", {
           name: cliAgent.name || failedCli,
           cli: failedCli,
         });
@@ -7175,7 +8288,20 @@ async function runActorTurnBody(
           cliOut.failureCode || "cli_failed",
         );
       }
-      if (cliOut.aborted) aborted = true;
+      if (isP3394Gateway && 'deliveryPhase' in cliOut
+        && (cliOut.deliveryPhase === 'pre_send' || cliOut.deliveryPhase === 'uncertain')) gatewayDeliveryPhase = cliOut.deliveryPhase;
+      if (cliOut.aborted) {
+        aborted = true;
+        if (isP3394Gateway && 'deliveryPhase' in cliOut && cliOut.deliveryPhase === 'uncertain') {
+          // A local idle Stop/transport cancel receipt does not prove that the
+          // original remote execution terminated. Preserve the actual wire
+          // phase as non-retryable uncertainty through coordinator recovery.
+          errText ||= t('cli_agent.run_failed_detail', { name: cliAgent.name || cliRuntime, cli: cliRuntime });
+          turnFailureKind = 'runtime';
+          turnFailureCode = 'p3394_execution_uncertain';
+          turnInfrastructureFailure = true;
+        }
+      }
     } catch {
       errText = "CLI agent failed unexpectedly.";
       aborted = !!w.abortController?.signal.aborted;
@@ -7338,10 +8464,57 @@ async function runActorTurnBody(
           });
         }
       }
-      for await (const ev of streamChatWithModel({
+      // Original observed host context is captured before any child starts.
+      // Ordinary turns without the complete observed Run remain unchanged.
+      const originalCompletionPolicy = (isCommander || isPersonalRoot) && item.runId && observedBinding.rootTaskId && observedBinding.observedTaskId
+        ? (await import('./execution-receipts')).createRunCompletionPolicyCallbacks(uid,{
+          cid,runId:item.runId,sessionId,uiTurnId:item.turnId,sourceMessageId:item.msgId,
+          actorId:actor.id,rootTaskId:observedBinding.rootTaskId,observedTaskId:observedBinding.observedTaskId,
+          ...(workingDir?{workingDir}:{}),
+        }) : undefined;
+      const completionPolicy=originalCompletionPolicy ? {
+        beforeInvocation:originalCompletionPolicy.beforeInvocation,
+        onCompletion:async(value:import('../../model/core-agent/completion-policy').CompletionPolicyTransition)=>{
+          await originalCompletionPolicy.onCompletion(value);
+          const run=await (await import('./run_store')).readRun(uid,cid,item.runId!);
+          const batch=run?.execution_ledger?.policyBatches?.find(b=>b.plan.sha256===value.planHash);
+          const owned=run?.execution_ledger?.executions.filter(e=>e.policy?.planHash===value.planHash)||[];
+          if(batch && owned.length && owned.length===batch.dispatchTargets.length && owned.every(e=>e.settlement)
+            && batch.chain.length===batch.plan.cluster.calls.length && batch.chain.every(t=>t.stage==='returned'&&!t.canonical.isError&&!t.canonical.execution)) {
+            await (await import('./execution-receipts')).prepareRunContinuation(uid,cid,item.runId!,owned[0].owner.parentInvocation);
+          }
+        },
+      } : undefined;
+      const originalBackgroundLeases=await import('../p3394_bridge/background-recovery');
+      rootCognitionFence?.();
+      if (refreshRulePointerPrompt) await refreshRulePointerPrompt();
+      rulePointerAccountFence(); rootCognitionFence?.();
+      for await (const ev of admittedActorEvents(state, w, item, () => streamChatWithModel({
+        ...(rootSkillInstructionsCurrent ? { beforeModelDispatch: () => {
+          rulePointerAccountFence(); rootCognitionFence?.(); rootSkillInstructionsCurrent!();
+        } } : {}),
+        ...(rootCognitionFence ? { rootCognition: { runId: item.runId!, turnId: item.turnId } } : {}),
+        ...(completionPolicy?{completionPolicy,toolProgressLease:(id:string,data:unknown)=>originalBackgroundLeases.readOriginalBackgroundProgressLease(uid,sessionId,id,data)}:{}),
         userId: uid,
         message: messageText,
         sessionId,
+        ...(item.continuationClaim ? {
+          retainedToolResults:item.retainedToolResults,
+          requiredActiveTurnId:item.continuationClaim.parent.turnId,
+          ...(item.continuationClaim.policy ? { authorizeInitialLoad: async () =>
+            (await import('./execution-receipts')).captureRunContinuationAdmission(uid,cid,item.runId!,item.continuationClaim!,item.retainedToolResults!),
+          } : {}),
+          validateRetainedToolResults:async () => {
+            const prepared = await (await import('./execution-receipts')).prepareRunContinuation(uid,cid,item.runId!,item.continuationClaim!.parent);
+            if (prepared.claim.state !== 'owed' || !isDeepStrictEqual(prepared.retainedToolResults,item.retainedToolResults)) throw new Error('continuation changed before session load');
+          },
+        } : {}),
+        ...((isCommander || isPersonalRoot) && item.runId ? {
+          onCanonicalToolResult: async (receipt: import('../../model/client').CanonicalToolResultReceipt) => {
+            if (!['dispatch_to','hand_off_to'].includes(receipt.invocation.toolName)) return;
+            await (await import('./execution-receipts')).retainRunParentResult(uid,cid,item.runId!,receipt);
+          },
+        } : {}),
         systemPrompt,
         ...(recallAnswerEvidence ? { recallAnswerEvidence } : {}),
         workingDir,
@@ -7384,7 +8557,7 @@ async function runActorTurnBody(
         // process event so the renderer can show "actually running with X ·
         // effort Y" on the streaming bubble (unified execution entry).
         onResolvedRuntime: (runtime: ChatResolvedRuntime) => {
-          if (isCommander) {
+          if (isCommander || isPersonalRoot) {
             commanderResolvedRuntime = runtime;
           }
           turnExecMeta = {
@@ -7442,7 +8615,7 @@ async function runActorTurnBody(
         // synthetic queue is empty anyway.
         ...(item.nested ? {} : {
           drainSteer: () => drainSteerInto(w, actor, item.runId,
-            isCommander ? kstarTaskSource.retainSteer : undefined),
+            isCommander || rootTaskTracking ? kstarTaskSource.retainSteer : undefined),
         }),
         ...(turnToolExtraRoots.length
           ? { extraRoots: turnToolExtraRoots }
@@ -7463,7 +8636,7 @@ async function runActorTurnBody(
         ...(forceOpenSkillRefs.length ? { forceOpenSkillRefs } : {}),
         // Skills are NOT project-scoped this round; agent skillList still
         // gates in-process agents' rendered skills and SkillStore.
-      })) {
+      }), assertRulePointerDelivery)) {
         // Providers and local bridges are expected to stop after AbortSignal,
         // but a buffered/late final event can still arrive. Once the host has
         // stopped this turn, accepting any further stream item would resurrect
@@ -7488,6 +8661,9 @@ async function runActorTurnBody(
           const event = processEventForPersistence(
             (ev as { event?: unknown }).event,
           );
+          const progressData=event?.stream==='tool'&&event.data&&typeof event.data==='object'?event.data as Record<string,unknown>:undefined;
+          const lease=progressData?originalBackgroundLeases.readOriginalBackgroundProgressLease(uid,sessionId,String(progressData.id||progressData.callId||''),progressData.progress_data):null;
+          if(lease)coordinatorLease?.observe({kind:'background_wait',callId:String(progressData!.id||progressData!.callId),deadline:lease});
           coordinatorLease?.observe(
             event
               ? activityFromProcessEvent({
@@ -7539,6 +8715,10 @@ async function runActorTurnBody(
             });
           }
         } else if (ev.type === "error") {
+          if(terminalHandoffCompleted && ev.failureCode==='empty_response' && item.runId && observedBinding.observedTaskId) {
+            const fence=await (await import('./execution-receipts')).captureOriginalSilentDelivery(uid,cid,item.runId,observedBinding.observedTaskId);
+            fence();continue;
+          }
           // Capture so onTurnFinished can decide between surfacing a ⚠️
           // failure bubble vs treating 'empty response' as a tool-only turn.
           errText = ev.text || "unknown error";
@@ -7705,9 +8885,11 @@ async function runActorTurnBody(
     w.abortSource?.kind === "coordinator" ? w.abortSource : null;
   if (coordinatorAbort) {
     aborted = false;
-    errText = t(`coordinator.${coordinatorAbort.reason}`);
-    turnFailureKind = "runtime";
-    turnFailureCode = `coordinator_${coordinatorAbort.reason}`;
+    if (turnFailureCode !== 'p3394_execution_uncertain') {
+      errText = t(`coordinator.${coordinatorAbort.reason}`);
+      turnFailureKind = "runtime";
+      turnFailureCode = `coordinator_${coordinatorAbort.reason}`;
+    }
   }
 
   let workingText = finalText || "";
@@ -7830,13 +9012,13 @@ async function runActorTurnBody(
       workingText = hb.cleanText;
       try {
         const cur = (await readState(uid, cid)).active_recipient || "";
-        if (cur === actor.id) await setActiveRecipient(uid, cid, COMMANDER_ID);
+        if (cur === actor.id && !isPersonalRoot) await setActiveRecipient(uid, cid, COMMANDER_ID);
         const ledger = await takeOrchestrationLedgerForAgent(
           uid,
           cid,
           actor.id,
         );
-        if (ledger) resumeAfterHandback = { ledger, agentResult: workingText };
+        if (ledger && !isPersonalRoot) resumeAfterHandback = { ledger, agentResult: workingText };
       } catch (err) {
         log.warn(
           `handback floor reset failed cid=${cid}: ${(err as Error).message}`,
@@ -7844,6 +9026,7 @@ async function runActorTurnBody(
       }
     }
     const r = extractFormFromFinal(workingText, actor.id);
+    if (r.error) throw new Error(r.error);
     if (r.form) {
       workingText = r.cleanText;
       const msgId = genId12();
@@ -7855,7 +9038,7 @@ async function runActorTurnBody(
       };
     }
     const submittedForm = decodeSubmission(item.llmPayload);
-    if (submittedForm) {
+    if (submittedForm && (!item.nativeFormTurn || form)) {
       try {
         const cur = await readState(uid, cid);
         const ledger = cur.orchestration_ledger;
@@ -8224,6 +9407,9 @@ async function runActorTurnBody(
       activityEvents,
       ...(terminalHandoffCompleted ? { terminalDelivery: true } : {}),
     });
+    if(outcome.kind==='persist' && turnFailureCode==='p3394_gateway_error' && item.executionReceiptProducer?.failureMessageText) {
+      outcome={...outcome,text:item.executionReceiptProducer.failureMessageText};
+    }
   } catch (err) {
     log.warn(
       `plan_executor.onTurnFinished threw cid=${cid} actor=${actor.id}: ${(err as Error).message}`,
@@ -8493,17 +9679,19 @@ async function runActorTurnBody(
       // A dispatch may own the run even when the commander's item has no runId.
       // Fall back to the run this conversation is currently tracking.
       const gateRunId = item.runId || state.memberRunId;
-      if (gateRunId && actor.kind === 'commander') {
+      if (gateRunId && (isCommander || isPersonalRoot)) {
         try {
           const { readRun } = await import('./run_store');
           const run = await readRun(uid, cid, gateRunId);
           awaitingDispatchedActors = (run?.actors || [])
-            .filter((candidate) => candidate.terminal === 'pending')
+            .filter((candidate) => (!isPersonalRoot || candidate.agent_id !== actor.id)
+              && (candidate.terminal === 'pending' || isPersonalRoot && candidate.terminal === 'blocked' && candidate.reason === 'waiting_user'))
             .map((candidate) => candidate.agent_id);
         } catch (err) {
           // The gate is advisory: a read failure must not block the turn.
           log.warn(`awaiting-actor gate read failed cid=${cid}: ${(err as Error).message}`);
         }
+        if (isPersonalRoot && awaitingDispatchedActors.length) actorTerminalOverride = 'waiting_input';
         if (awaitingDispatchedActors.length) {
           log.warn('commander turn ending while dispatched actors still run', {
             cid,
@@ -8512,12 +9700,13 @@ async function runActorTurnBody(
           });
         }
       }
-    persistedMsg = await enqueue({
+    const resultParams:EnqueueParams = {
       uid,
       cid,
       fromActorId: actor.id,
       text: outcome.text,
-      ...(aborted ? { terminal_status: 'cancelled' as const } : {}),
+      ...(isPersonalRoot && !aborted && actorTerminalOverride === 'waiting_input' ? { terminal_status: 'waiting_input' as const } : aborted ? { terminal_status: 'cancelled' as const } : item.nativeFormTurn ? {terminal_status: form || planInteraction==='open' || actorTerminalOverride==='waiting_input' ? 'waiting_input' as const
+        : errText || actorRunStatus==='failure' || actorRunStatus==='error' || outcome.failureKind ? 'failed' as const : 'completed' as const} : {}),
       ...(outcome.failureKind ? { failure_kind: outcome.failureKind } : {}),
       ...(outcome.failureCode ? { failure_code: outcome.failureCode } : {}),
       ...(outcome.form ? { form: outcome.form } : {}),
@@ -8582,7 +9771,18 @@ async function runActorTurnBody(
       ...(actor.kind === "agent" && item.kstarDecision?.required
         ? { kstarOutcomeStatus: actorRunStatus }
         : {}),
-    });
+    };
+    const nativeResult=!aborted ? item.nativeFormTurn : undefined;
+    if(nativeResult){
+      const forms=await import('./form-continuation');
+      let fence=await forms.captureNativeFormProof(uid,nativeResult.owner,nativeResult.form);
+      resultParams.isCurrent=()=>{fence();return !state.terminating;};
+      nativeFormResultAdmissions.set(resultParams,async()=>{
+        fence=await forms.captureNativeFormProof(uid,nativeResult.owner,nativeResult.form);fence();return fence;
+      });
+    }
+    try{persistedMsg=await enqueueHostMessage(resultParams,resultParams.turn_end ? terminalSourceScope : undefined);}finally{nativeFormResultAdmissions.delete(resultParams);}
+
     if (persistedRecallCitations.length) {
       const usageWrites = await Promise.allSettled(persistedRecallCitations.map((citation) => recordRecallUsage(uid, {
         assetId: citation.asset_id,
@@ -8766,8 +9966,14 @@ async function runActorTurnBody(
   if (turnReuseReceiptPrepared) {
     try {
       const { completeReceipt } = await import("../p3394/context-reuse-receipt");
+      // The model await may outlive the authority that prepared this receipt.
+      // Preserve actual loading as degraded; never attest authorized completion
+      // after binding/account/run revocation. Actor settlement follows runActorTurn.
+      let rootRevoked = false;
+      try { rootCognitionFence?.(); } catch { rootRevoked = true; }
       await completeReceipt(uid, `turn-${item.turnId}`, {
-        status: aborted || errText ? "degraded" : "completed",
+        targetSessionId: sessionId,
+        status: aborted || errText || rootRevoked ? "degraded" : "completed",
       });
     } catch (err) {
       const message = (err as Error).message;
@@ -8808,7 +10014,7 @@ async function runActorTurnBody(
     });
   }
 
-  if (actor.kind === "agent" && !resumeAfterHandback && !resumeAfterForm) {
+  if (actor.kind === "agent" && !resumeAfterHandback && !resumeAfterForm && !item.nativeFormTurn) {
     try {
       const currentLedger = await readState(uid, cid);
       const sourceTool = currentLedger.orchestration_ledger?.source_tool;
@@ -8839,6 +10045,7 @@ async function runActorTurnBody(
       fromActorName: actor.name,
       ledger: resumeAfterForm.ledger,
       agentResult: resumeAfterForm.agentResult,
+      runId: item.runId,
     });
   }
   if (resumeAfterAgent && actor.kind === "agent") {
@@ -8848,6 +10055,7 @@ async function runActorTurnBody(
       fromActorName: actor.name,
       ledger: resumeAfterAgent.ledger,
       agentResult: resumeAfterAgent.agentResult,
+      runId: item.runId,
     });
   }
 
@@ -8916,7 +10124,7 @@ async function runActorTurnBody(
   // 开/收 KSTAR、也没有遗留开放环时，记录一条审计供任务复盘轨迹查看。
   // 只记录，不拦截回复、不改任务状态。
   if (
-    isCommander
+    (isCommander || rootTaskTracking)
     && item.fromActorId === USER_ID
     && !item.internalControl
     && !item.tap
@@ -8954,7 +10162,7 @@ async function runActorTurnBody(
     !form &&
     planInteraction !== "open" &&
     actorTerminalOverride === "waiting_input" &&
-    (await wakeDeclaredWaitAlreadyAnswered(state, item.runId));
+    !isPersonalRoot && (await wakeDeclaredWaitAlreadyAnswered(state, item.runId));
   const terminalStatus: TaskTerminalStatus = aborted
     ? "cancelled"
     : !declaredWaitIsStale &&
@@ -8983,6 +10191,9 @@ async function runActorTurnBody(
     persistedMsg,
     errText: errText || undefined,
     aborted,
+    ...(backgroundAccepted ? { backgroundAccepted } : {}),
+    ...(originalAcceptancePending?{originalAcceptancePending}:{}),
+    ...(gatewayDeliveryPhase ? { gatewayDeliveryPhase } : {}),
     ...(turnInfrastructureFailure ? { infrastructureFailure: true } : {}),
     terminalStatus,
   };
@@ -9160,7 +10371,7 @@ async function buildCommanderSystemPrompt(
   uid: string,
   cid: string,
   allowedAgentIds?: readonly string[] | null,
-  options: { reception?: boolean } = {},
+  options: { reception?: boolean; taskTrackingMode?: 'model' | 'host'; forecastAvailable?: boolean } = {},
 ): Promise<string> {
   // Trusted inbound A2A reception: the host's private orchestration ledger,
   // shared task context and KStar state must not enter the visitor's prompt.
@@ -9206,6 +10417,11 @@ async function buildCommanderSystemPrompt(
     "chat_commander",
     {
       agents_index: allAgentsList,
+      task_tracking_instructions: options.taskTrackingMode === 'model'
+        ? prompts.load('chat_commander_task_tracking', {})
+        : '### Task tracking capability\n\nTracking mode: host-managed. The task lifecycle tool is unavailable on this turn. Continue or return the assigned result through the existing host path; do not call open, finish or abandon. The host owns closure.',
+      forecast_instructions: options.forecastAvailable
+        ? prompts.load('chat_commander_forecast', {}) : '',
       orchestration_state: reception
         ? ""
         : _buildOrchestrationStateBlock(stateFile?.orchestration_ledger),
@@ -9240,7 +10456,7 @@ async function buildCommanderSystemPrompt(
 
 ---
 
-${renderCommanderKstarContextBlock(kstarContext)}`);
+${renderCommanderKstarContextBlock(kstarContext, options.taskTrackingMode ?? 'host')}`);
 }
 
 type SharedPromptTemplate =
@@ -10339,6 +11555,9 @@ export type NestedDispatchOutcome =
       text: string;
       produced: string[];
       form?: ChatFormPayload;
+      /** Trusted LOCAL progress marker, never inferred from returned text. */
+      backgroundAccepted?: true;
+      originalAcceptancePending?:true;
       payload: string;
     }
   | {
@@ -10350,6 +11569,8 @@ export type NestedDispatchOutcome =
       failureCode: string;
       retryable: boolean;
       abortSource?: TurnAbortSource["kind"];
+      executionTurnId?: string;
+      executionRetryOperationId?: string;
       infrastructureFailure?: boolean;
       payload: string;
     };
@@ -10667,6 +11888,40 @@ function extractBlockedFormFromWorkerResult(
  * already holds) and chains its abort to the caller's tool signal
  * so a group abort cascades into it. NOT registered in `state.workers`: it is a
  * transient sub-turn, not a scheduled roster worker. */
+/** Local machine boundary; never infer execution state from model prose. */
+function uncertainDispatchToolResult(content: string = JSON.stringify({
+  ok: false, failure_code: 'p3394_execution_uncertain', retryable: false,
+  instruction: 'Reconcile the original external execution before an explicit user retry.',
+})) {
+  return { content, isError: true as const, endTurn: true as const,
+    execution: { outcome: 'unknown' as const, reasonCode: 'connector_dispatch_unconfirmed' as const } };
+}
+
+function nestedDispatchToolResult(outcome: {ok:true;payload:string}|{ok:false;payload:string;failureCode:string}) {
+  return outcome.ok === false && outcome.failureCode === 'p3394_execution_uncertain'
+    ? uncertainDispatchToolResult(outcome.payload) : { content: outcome.payload };
+}
+
+async function hasUncertainSubmission(uid: string, cid: string, runId?: string): Promise<boolean> {
+  if (!runId) return false;
+  const { readRun, hasRunExecutionUncertainty } = await import('./run_store');
+  return hasRunExecutionUncertainty(await readRun(uid, cid, runId));
+}
+
+function uncertainNestedDispatchOutcome(actor: Actor, workflowStepId?: string,
+  executionAttempt?: { turnId: string; retryOperationId?: string }): NestedDispatchOutcome {
+  const failureCode = 'p3394_execution_uncertain';
+  return completeNestedDispatchOutcome({ ok: false, actor,
+    ...(workflowStepId ? { workflowStepId } : {}), text: '', produced: [],
+    failureCode, retryable: false, infrastructureFailure: true,
+    ...(executionAttempt ? { executionTurnId: executionAttempt.turnId,
+      ...(executionAttempt.retryOperationId ? { executionRetryOperationId: executionAttempt.retryOperationId } : {}) } : {}),
+    payload: buildWorkerErrorPayload(actor.name || actor.id,
+      'The original external execution is unconfirmed; reconcile it before an explicit user retry.',
+      { ...(workflowStepId ? { workflowStepId } : {}), aborted: false, failureCode, retryable: false }),
+  });
+}
+
 async function runNestedDispatch(
   state: CidState,
   parentSignal: AbortSignal | undefined,
@@ -10679,18 +11934,36 @@ async function runNestedDispatch(
   dispatchedAssetIds?: string[],
   runId?: string,
   receptionSourceActorId?: string,
+  parentInvocation?: P3394ParentInvocationBinding,
+  parentToolProgress?: NonNullable<import('#core-agent').ToolContext['emitProgress']>,
+  sourceFence?: () => void,
 ): Promise<NestedDispatchOutcome> {
+  const executionFence = sourceFence || captureSessionAccountGuard(state.uid);
+  executionFence();
+  if (await hasUncertainSubmission(state.uid, state.cid, runId)) {
+    return uncertainNestedDispatchOutcome(actor, workflowStepId);
+  }
+  if (actor.kind === 'agent' && runId) {
+    await (await import('../personal_bot_collaboration')).assertPersonalBotCollaborationDispatch(
+      state.uid, state.cid, runId, actor.id, outputDelivery === 'final',
+    );
+  }
   const dispatchTurnId = genId12();
+  let executionRetryOperationId: string | undefined;
   if (runId && actor.kind === 'agent') {
-    const { recordRunDispatch } = await import('./run_store');
+    const { recordRunDispatch, hasRunExecutionUncertainty } = await import('./run_store');
     const ledger = await recordRunDispatch(
       state.uid,
       state.cid,
       runId,
       actor.id,
       dispatchTurnId,
+      undefined,
+      { ownerFinalDelivery: outputDelivery === 'final' },
     );
+    if (hasRunExecutionUncertainty(ledger)) return uncertainNestedDispatchOutcome(actor, workflowStepId);
     const actorLedger = ledger?.actors.find((entry) => entry.agent_id === actor.id);
+    executionRetryOperationId = actorLedger?.retry_operation_id;
     if (!ledger
       || ledger.status !== 'running'
       || actorLedger?.terminal !== 'pending'
@@ -10770,6 +12043,7 @@ async function runNestedDispatch(
   // abortController off it on the worker path; it is never added to
   // state.workers, so quiescence / abort enumeration / the scheduler ignore it.
   const w: WorkerState = {
+    executionFence,
     uid: state.uid,
     cid: state.cid,
     actor,
@@ -10799,18 +12073,22 @@ async function runNestedDispatch(
     if (parentSignal.aborted) abortFromParent();
     else parentSignal.addEventListener("abort", abortFromParent, { once: true });
   }
-  const payload = composeLlmTurnPayload(state.uid, COMMANDER_ID, {
+  const sourceActorId = parentInvocation?.actorId || COMMANDER_ID;
+  const payload = composeLlmTurnPayload(state.uid, sourceActorId, {
     id: genId12(),
     ts: nowIso(),
-    from: COMMANDER_ID,
+    from: sourceActorId,
     to: [actor.id],
     text: task,
   });
   const item: QueueItem = {
+    executionFence,
     actor,
     turnId: dispatchTurnId,
     msgId: genId12(),
-    fromActorId: COMMANDER_ID,
+    fromActorId: sourceActorId,
+    ...(parentInvocation ? { parentInvocation } : {}),
+    ...(parentToolProgress?{parentToolProgress}:{}),
     ...(receptionSourceActorId ? { receptionSourceActorId } : {}),
     llmPayload: payload,
     nested: true,
@@ -10828,40 +12106,36 @@ async function runNestedDispatch(
   // the global slot these nested runs skip. Acquired only here
   // (the commander dispatches; workers/agents have no dispatch tools), so it is
   // never re-entrant → no deadlock.
-  const [, releaseDispatch] = await dispatchSlots.acquire();
-  const nestedTurnStartedAtMs = Date.now();
-  log.info(
-    `nested-dispatch start cid=${state.cid} worker=${actor.id} kind=${actor.kind}`,
-  );
-  // Surface a VISIBLE nested agent (dispatch_to / hand_off_to / named
-  // run_worker) as an active turn BEFORE its inference begins, so the renderer
-  // paints its "thinking" placeholder during the gap between the commander's
-  // narration and the agent's first token — instead of an empty pause. Anonymous
-  // workers (kind:'worker') stay silent (their stream is suppressed + handed
-  // back to the commander), so they are not surfaced. The bus already runs
-  // runActorTurn directly here (bypassing runTurn's markInFlight/emitStateChanged),
-  // which is exactly why no start-of-turn state_changed listed this actor before.
   const surfaced = actor.kind === "agent";
-  state.nestedWorkers.set(item.turnId, {
-    worker: w,
-    ...(runId ? { runId } : {}),
-    agentId: actor.id,
-  });
-  if (surfaced) {
-    state.nestedTurns.set(item.turnId, {
-      actor: actor.id,
-      turn_id: item.turnId,
-      msg_id: item.msgId,
-      started_at_ms: nestedTurnStartedAtMs,
-      order: ++state.nextTurnOrder,
-    });
-    await emitStateChanged(state);
-  }
-  const nestedAbortSource = () =>
-    abortSourceFromSignal(ac.signal) || w.abortSource;
+  const nestedAbortSource = () => abortSourceFromSignal(ac.signal) || w.abortSource;
+  // Record the real slot wait in the existing worker map for strict impact.
+  state.nestedWorkers.set(item.turnId, { worker: w, ...(runId ? { runId } : {}), agentId: actor.id });
+  let releaseDispatch: (() => void) | undefined;
   try {
+    const [, release] = await dispatchSlots.acquire();
+    releaseDispatch = release;
+    const nestedTurnStartedAtMs = Date.now();
+    if (surfaced) {
+      state.nestedTurns.set(item.turnId, { actor: actor.id, turn_id: item.turnId,
+        msg_id: item.msgId, started_at_ms: nestedTurnStartedAtMs, order: ++state.nextTurnOrder });
+      await emitStateChanged(state);
+    }
     let r: ActorTurnResult;
     try {
+      if (actor.kind === 'agent' && runId && outputDelivery === 'final') {
+        const policy = await import('../personal_bot_collaboration');
+        const context = await policy.buildPersonalBotFinalDeliveryContext(
+          state.uid, state.cid, runId, actor.id, dispatchTurnId,
+        );
+        // Recheck after async membership/slot preparation before the model sees
+        // any host facts; a late stop or changed binding must still fail closed.
+        await policy.assertPersonalBotCollaborationDispatch(state.uid, state.cid, runId, actor.id, true);
+        if (context) item.llmPayload = `${item.llmPayload}\n\n${context}`;
+      }
+      // Nested dispatch bypasses runTurn. Re-admit only after the slot and
+      // final host-context preparation; never hold this mutex while waiting
+      // for a slot, model, tools, or the nested outcome.
+      await admitActorExecution(state, w, item, () => undefined);
       r = await runActorTurn(state, w, item, nestedTurnStartedAtMs);
     } catch {
       const message = "Nested dispatch failed unexpectedly.";
@@ -10897,6 +12171,14 @@ async function runNestedDispatch(
         infrastructureFailure: true,
         payload,
       });
+    }
+    // Abort may have made the visible result silent. Its actual post-wire
+    // diagnosis still precedes generic user/group/parent abort conversion.
+    if (r.kind === 'completed' && (r.gatewayDeliveryPhase === 'uncertain'
+      || r.persistedMsg?.failure_code === 'p3394_execution_uncertain'
+      || (r.outcome.kind === 'persist' && r.outcome.failureCode === 'p3394_execution_uncertain'))) {
+      return uncertainNestedDispatchOutcome(actor, workflowStepId, { turnId: dispatchTurnId,
+        ...(executionRetryOperationId ? { retryOperationId: executionRetryOperationId } : {}) });
     }
     if (r.kind === "completed" && r.aborted) {
       const abortSource = nestedAbortSource();
@@ -10977,7 +12259,9 @@ async function runNestedDispatch(
       });
     }
     const completedAbortSource = nestedAbortSource();
-    if (completedAbortSource?.kind === "coordinator") {
+    const externalExecutionUncertain = r.persistedMsg?.failure_code === 'p3394_execution_uncertain'
+      || (r.outcome.kind === 'persist' && r.outcome.failureCode === 'p3394_execution_uncertain');
+    if (completedAbortSource?.kind === "coordinator" && !externalExecutionUncertain) {
       return completeNestedDispatchOutcome(
         buildNestedAbortOutcome({
           actor,
@@ -10989,7 +12273,8 @@ async function runNestedDispatch(
       );
     }
     if (r.errText) {
-      const failureCode = r.persistedMsg?.failure_code || "nested_worker_error";
+      const failureCode = externalExecutionUncertain ? "p3394_execution_uncertain"
+        : r.persistedMsg?.failure_code || "nested_worker_error";
       const partial =
         r.text && r.text.trim()
           ? `${r.errText}\n\nPartial result:\n${r.text}`
@@ -11033,13 +12318,15 @@ async function runNestedDispatch(
       text,
       produced,
       ...(form ? { form } : {}),
+      ...(r.backgroundAccepted ? { backgroundAccepted: true as const } : {}),
+      ...(r.originalAcceptancePending?{originalAcceptancePending:true as const}:{}),
       payload,
     });
   } finally {
     state.nestedWorkers.delete(item.turnId);
     if (parentSignal)
       parentSignal.removeEventListener("abort", abortFromParent);
-    if (surfaced) {
+    try { if (surfaced) {
       // Turn ended (its bubble was already emitted + consumed the placeholder
       // inside runActorTurn). Drop the mirror and re-emit so the commander
       // re-enters active_turns for its post-dispatch synthesis (dispatch_to), or
@@ -11047,7 +12334,7 @@ async function runNestedDispatch(
       state.nestedTurns.delete(item.turnId);
       await emitStateChanged(state);
     }
-    releaseDispatch();
+    } finally { releaseDispatch?.(); }
   }
 }
 
@@ -11332,6 +12619,7 @@ interface NestedDispatchAttemptLifecycleResult {
   outcome: NestedDispatchOutcome;
   finishedStep: WorkflowStep | null;
   settlement:
+    | "external_pending"
     | "terminal_confirmed"
     | "infrastructure_failure"
     | "unrecoverable";
@@ -11430,6 +12718,14 @@ async function runNestedDispatchAttemptLifecycle(input: {
   }
   infrastructureFailure ||=
     outcome.ok === false && outcome.infrastructureFailure === true;
+  if(outcome.ok && outcome.originalAcceptancePending)return {outcome,finishedStep:begunStep,settlement:'external_pending'};
+  if(outcome.ok && outcome.form) {
+    const formId=outcome.form.form_id;
+    const runId=begunStep.group_chat_run_id;
+    const run=runId ? await (await import('./run_store')).readRun(input.state.uid,input.state.cid,runId) : null;
+    if(run?.execution_ledger?.executions.some(e=>e.owner.workflowStepId===input.stepId && e.nativeForm?.formId===formId))
+      return {outcome,finishedStep:begunStep,settlement:'external_pending'};
+  }
   const finish = workflowAttemptFinishForOutcome(outcome);
   let finishedStep: WorkflowStep | null = null;
   try {
@@ -11472,6 +12768,7 @@ async function runNestedDispatchAttemptLifecycle(input: {
 }
 
 interface CoordinatedNestedDispatchInput {
+  executionFence?: () => void;
   state: CidState;
   parentSignal?: AbortSignal;
   initialActor: Actor;
@@ -11480,6 +12777,8 @@ interface CoordinatedNestedDispatchInput {
   outputDelivery: "final" | "process";
   kstarDecision?: KStarDecisionRecord;
   prepared: PreparedNestedDispatchStep;
+  parentInvocation?: P3394ParentInvocationBinding;
+  parentToolProgress?: NonNullable<import('#core-agent').ToolContext['emitProgress']>;
   requiredCapabilities: string[];
   dispatchedAssetIds?: string[];
   runId?: string;
@@ -11511,9 +12810,14 @@ async function settleNestedRunActor(
   outcome: NestedDispatchOutcome,
   accounting: Map<string, NestedRunActorAccounting>,
   settledActorIds: Set<string>,
+  parentInvocation?: P3394ParentInvocationBinding,
 ): Promise<void> {
   if (!runId || outcome.actor.kind !== "agent") return;
   if (settledActorIds.has(outcome.actor.id)) return;
+  // Only the actual Gateway-return path on an admitted A2 execution can set
+  // this marker. Phase-1 progress cannot reach neutral terminal/accounting.
+  // Foreground and unowned legacy routes retain their established behavior.
+  if (outcome.ok && outcome.backgroundAccepted) return;
   const produced = accounting.get(outcome.actor.id);
   let terminal: "done" | "blocked" | "stopped" | "failed";
   let reason: string | undefined;
@@ -11527,6 +12831,44 @@ async function settleNestedRunActor(
     terminal = outcome.form ? "blocked" : "done";
     reason = outcome.form ? "waiting_user" : undefined;
   }
+  if (parentInvocation?.sessionId && (outcome.ok ? !outcome.form
+    : 'failureCode' in outcome && terminal === 'failed' && outcome.failureCode === 'p3394_gateway_error')) {
+    const run = await (await import('./run_store')).readRun(state.uid,state.cid,runId);
+    const current = run?.actors.find(a => a.agent_id === outcome.actor.id);
+    const owned = run?.execution_ledger?.executions.filter(e => e.owner.actorId === outcome.actor.id
+      && e.owner.turnId === current?.dispatched.at(-1)
+      && e.owner.parentInvocation.toolUseId === parentInvocation.toolUseId
+      && e.owner.parentInvocation.sessionId === parentInvocation.sessionId
+      && e.owner.parentInvocation.turnId === parentInvocation.turnId);
+    if (outcome.ok && owned?.length === 1 && owned[0].kind === 'native') {
+      const task = await (await import('../cogseed_backend/task-store')).readCogSeedTask(state.uid,owned[0].owner.observedTaskId);
+      if (!task?.groupChatMessageId) throw new Error('native terminal message receipt unavailable');
+      await (await import('./execution-receipts')).settleRunExecution(state.uid,owned[0].owner,task.groupChatMessageId);
+    }
+    if(owned?.length===1 && owned[0].kind==='external' && owned[0].policy) {
+      const {retryOperationId:_retry,...binding}=owned[0].owner;
+      const wire=(await import('../p3394_bridge/outbound-outbox')).outboxFindHostExecution(binding);
+      const background=(await import('../p3394_bridge/background-job-store')).loadBackgroundJobs(state.uid)
+        .filter(job=>!job.hostBindingError && isDeepStrictEqual(job.hostBinding,binding) && job.result && ['finished','delivered'].includes(job.state));
+      if(background.length===1) {
+        const task=await (await import('../cogseed_backend/task-store')).readCogSeedTask(state.uid,owned[0].owner.observedTaskId);
+        if(!task?.groupChatMessageId)throw new Error('background original task message unavailable');
+        await (await import('./execution-receipts')).settleRunExecution(state.uid,owned[0].owner,task.groupChatMessageId,{backgroundJobId:background[0].job_id});
+        settledActorIds.add(outcome.actor.id);return;
+      }
+      if(wire?.foreground){
+        const task=await (await import('../cogseed_backend/task-store')).readCogSeedTask(state.uid,owned[0].owner.observedTaskId);
+        if(!task?.groupChatMessageId)throw new Error('foreground original task message unavailable');
+        await (await import('./execution-receipts')).settleRunExecution(state.uid,owned[0].owner,task.groupChatMessageId,{foregroundMessageId:wire.message_id});
+        // A2 already committed this exact receipt AND its once-only accounting.
+        // Ordinary failed-outcome accounting has no visible text and would
+        // overwrite that contribution with zero. Do not write it a second time.
+        settledActorIds.add(outcome.actor.id);
+        return;
+      }
+    }
+    // Phase-1 acceptance never acquires a terminal receipt.
+  }
   const { recordRunActorTerminal } = await import("./run_store");
   const recorded = await recordRunActorTerminal(
     state.uid,
@@ -11538,12 +12880,20 @@ async function settleNestedRunActor(
       ...(reason ? { reason } : {}),
       messages: produced?.messages || 0,
       artifacts: [...(produced?.artifacts || [])],
+      ...('executionTurnId' in outcome && outcome.executionTurnId ? { executionTurnId: outcome.executionTurnId,
+        ...(outcome.executionRetryOperationId ? { executionRetryOperationId: outcome.executionRetryOperationId } : {}) } : {}),
     },
   );
   const actor = recorded?.actors.find(
     (candidate) => candidate.agent_id === outcome.actor.id,
   );
-  if (actor?.terminal !== terminal) {
+  const stoppedDiagnosis = reason === 'p3394_execution_uncertain' && actor?.reason === reason
+    && (actor.terminal === 'stopped' || actor.terminal === 'removed');
+  const supersededAttempt = reason === 'p3394_execution_uncertain' && 'executionTurnId' in outcome
+    && !!outcome.executionTurnId && actor && (actor.dispatched[actor.dispatched.length - 1] !== outcome.executionTurnId
+      || actor.terminal === 'done'
+      || actor.retry_operation_id !== outcome.executionRetryOperationId);
+  if (actor?.terminal !== terminal && !stoppedDiagnosis && !supersededAttempt) {
     throw new Error(`collaboration terminal persistence failed: ${runId}`);
   }
   settledActorIds.add(outcome.actor.id);
@@ -11552,6 +12902,9 @@ async function settleNestedRunActor(
 async function runCoordinatedNestedDispatch(
   input: CoordinatedNestedDispatchInput,
 ): Promise<NestedDispatchOutcome> {
+  if (await hasUncertainSubmission(input.state.uid, input.state.cid, input.runId)) {
+    return uncertainNestedDispatchOutcome(input.initialActor, input.prepared.step.id);
+  }
   return runCoordinatedNestedDispatchAdmitted(input);
 }
 
@@ -11631,6 +12984,7 @@ async function runCoordinatedNestedDispatchAdmitted(
       outcome,
       runActorAccounting,
       settledRunActorIds,
+      input.parentInvocation,
     );
     return outcome;
   };
@@ -11732,6 +13086,9 @@ async function runCoordinatedNestedDispatchAdmitted(
           input.dispatchedAssetIds,
           input.runId,
           input.receptionSourceActorId,
+          input.parentInvocation,
+          input.parentToolProgress,
+          input.executionFence,
         ),
     });
     const { outcome, finishedStep } = lifecycle;
@@ -11746,6 +13103,7 @@ async function runCoordinatedNestedDispatchAdmitted(
         outcome,
         runActorAccounting,
         settledRunActorIds,
+        input.parentInvocation,
       );
       return outcome;
     }
@@ -11761,18 +13119,22 @@ async function runCoordinatedNestedDispatchAdmitted(
         outcome,
         runActorAccounting,
         settledRunActorIds,
+        input.parentInvocation,
       );
       return outcome;
     }
     lastFailure = failedOutcome;
     if (actor.kind === "agent") failedActorIds.add(actor.id);
-    if (cancelled) {
+    // An external wire attempt may still be running. Never turn transport
+    // uncertainty into coordinator retry/fallback execution under a new id.
+    if (cancelled || failedOutcome.failureCode === 'p3394_execution_uncertain') {
       await settleNestedRunActor(
         input.state,
         input.runId,
         outcome,
         runActorAccounting,
         settledRunActorIds,
+        input.parentInvocation,
       );
       return outcome;
     }
@@ -11790,6 +13152,7 @@ async function runCoordinatedNestedDispatchAdmitted(
         outcome,
         runActorAccounting,
         settledRunActorIds,
+        input.parentInvocation,
       );
       return outcome;
     }
@@ -11800,6 +13163,7 @@ async function runCoordinatedNestedDispatchAdmitted(
         outcome,
         runActorAccounting,
         settledRunActorIds,
+        input.parentInvocation,
       );
       break;
     }
@@ -11827,6 +13191,7 @@ async function runCoordinatedNestedDispatchAdmitted(
         outcome,
         runActorAccounting,
         settledRunActorIds,
+        input.parentInvocation,
       );
       const members = await readMembers(input.state.uid, input.state.cid);
       const agents = await agentsFeat.listChatDispatchableAgentsForUser(input.state.uid).catch(() => []);
@@ -11875,6 +13240,7 @@ async function runCoordinatedNestedDispatchAdmitted(
       outcome,
       runActorAccounting,
       settledRunActorIds,
+      input.parentInvocation,
     );
     actor = {
       kind: "worker",
@@ -12320,6 +13686,7 @@ async function blockedByCollaborationGateToolResult(
   cid: string,
   runId?: string,
 ): Promise<ReturnType<typeof _toolError> | null> {
+  if (await hasUncertainSubmission(uid, cid, runId)) return uncertainDispatchToolResult();
   try {
     const snapshot = await readCollaborationSnapshot(uid, cid);
     if (!snapshot || snapshot.status !== "blocked" || !snapshot.blocking_gate)
@@ -12401,8 +13768,24 @@ async function buildCommanderExtraTools(
   /** 用户消息轮挂载 kstar_task（模型自判任务分量）；其余轮不挂。 */
   mountKstarTaskTool?: boolean,
   resolveKstarTaskSource?: () => KstarTaskSource | undefined,
+  parentUiContext?: Pick<P3394ParentInvocationBinding, 'uiTurnId' | 'sourceMessageId' | 'actorId' | 'rootTaskId' | 'observedTaskId'>,
 ): Promise<AgentTool[]> {
   const { uid, cid } = w;
+  // Freeze this turn's proof: WorkerState is reused by subsequent FIFO turns.
+  const executionFence = w.executionFence || captureSessionAccountGuard(uid);
+  const parentUi = parentUiContext ? Object.freeze({ ...parentUiContext }) : undefined;
+  const expectedParentSessionId = actorSessionId(cid, w.actor);
+  const captureParentInvocation = (ctx: ToolContext | undefined, toolName: 'dispatch_to' | 'hand_off_to') => {
+    if (ctx?.invocation === undefined) return undefined; // legacy/direct caller, no invented identity
+    const parent = Object.freeze({ ...ctx.invocation, ...parentUi,
+      ...((currentRunId || state.taskRun?.runId) ? { runId: currentRunId || state.taskRun!.runId } : {}),
+    });
+    if (!validateParentInvocationBinding(parent) || parent.toolName !== toolName
+      || (parent.sessionId !== undefined && parent.sessionId !== expectedParentSessionId)) {
+      throw new Error('p3394_parent_invocation_invalid');
+    }
+    return parent;
+  };
   const { getConversationWorkspacePath } = await import("./conv_workspace");
   const coordinatorWorkingDir = await getConversationWorkspacePath(uid, cid);
   const tools: AgentTool[] = [];
@@ -12428,7 +13811,7 @@ async function buildCommanderExtraTools(
       ...(currentSourceMessageId ? { sourceMessageId: currentSourceMessageId } : {}),
       ...(currentSourceMessageText ? { sourceMessageText: currentSourceMessageText } : {}),
       ...(currentRecallScope.workspaceId ? { workspaceId: currentRecallScope.workspaceId } : {}),
-      onOpened: (provenance) => _recordTaskRunKstarProvenance(state, provenance),
+      onOpened: (provenance) => _recordTaskRunKstarProvenance(state, provenance, { source: resolveKstarTaskSource?.() }),
     }));
   }
   tools.push({
@@ -13069,6 +14452,7 @@ async function buildCommanderExtraTools(
       additionalProperties: false,
     },
     async execute(input, ctx) {
+      const parentInvocation = captureParentInvocation(ctx, "dispatch_to");
       const toRaw = String(input?.to || "").trim();
       const message = String(input?.message || "").trim();
       const resume = String(input?.resume || "").trim();
@@ -13126,6 +14510,13 @@ async function buildCommanderExtraTools(
           "dispatch_to target must be an agent (not commander / user)",
         );
       }
+      try {
+        const currentRun = currentRunId ? await (await import('./run_store')).readRun(uid, cid, currentRunId) : null;
+        if (currentRun?.input_snapshot.personal_bot_root && resolvedId === w.actor.id) return _toolError('The primary assistant must execute and deliver its own root; self delegation is forbidden.');
+        await (await import('../personal_bot_collaboration')).assertPersonalBotCollaborationDispatch(
+          uid, cid, currentRunId, resolvedId,
+        );
+      } catch (error) { return _toolError((error as Error).message); }
       // Run the agent's turn in-process and hand its FULL result back as this
       // tool's result; the agent also persists its own visible bubble and the
       // commander then synthesises (Option B). The commander stays in the loop.
@@ -13197,8 +14588,11 @@ async function buildCommanderExtraTools(
           await _beforeVisibleDispatchForTest?.();
           await onVisibleDispatch?.();
           return runCoordinatedNestedDispatch({
+            executionFence,
             state,
+            ...(parentInvocation ? { parentInvocation } : {}),
             parentSignal: ctx?.signal,
+            parentToolProgress:ctx?.emitProgress,
             initialActor: dispatchActor,
             receptionSourceActorId,
             task: message,
@@ -13239,7 +14633,7 @@ async function buildCommanderExtraTools(
           `dispatch_to form ledger set failed cid=${cid}: ${(err as Error).message}`,
         );
       }
-      return { content: dispatchResult.payload };
+      return nestedDispatchToolResult(dispatchResult);
     },
   });
 
@@ -13319,6 +14713,7 @@ async function buildCommanderExtraTools(
       additionalProperties: false,
     },
     async execute(input, ctx) {
+      const parentInvocation = captureParentInvocation(ctx, "hand_off_to");
       const toRaw = String(input?.to || "").trim();
       const message = String(input?.message || "").trim();
       const resume = String(input?.resume || "").trim();
@@ -13355,6 +14750,11 @@ async function buildCommanderExtraTools(
           "hand_off_to target must be an agent (not commander / user)",
         );
       }
+      try {
+        await (await import('../personal_bot_collaboration')).assertPersonalBotCollaborationDispatch(
+          uid, cid, currentRunId, resolvedId, true,
+        );
+      } catch (error) { return _toolError((error as Error).message); }
       const handoffAgent = await agentsFeat.getAgentForChatDispatch(uid, resolvedId);
       const externalDelegateRefused = receptionExternalDelegateRefusal(receptionSourceActorId, handoffAgent);
       if (externalDelegateRefused) return externalDelegateRefused;
@@ -13431,8 +14831,11 @@ async function buildCommanderExtraTools(
           await _beforeVisibleDispatchForTest?.();
           await onVisibleDispatch?.();
           const outcome = await runCoordinatedNestedDispatch({
+            executionFence,
             state,
+            ...(parentInvocation ? { parentInvocation } : {}),
             parentSignal: ctx?.signal,
+            parentToolProgress:ctx?.emitProgress,
             initialActor: handoffActor,
             receptionSourceActorId,
             task: message,
@@ -13444,7 +14847,7 @@ async function buildCommanderExtraTools(
             dispatchedAssetIds: grantedAssets.assetIds,
             runId: currentRunId,
           });
-          if (!outcome.ok) return { content: outcome.payload };
+          if (!outcome.ok) return nestedDispatchToolResult(outcome);
 
           const finalActor = outcome.actor;
           const finalAgent =
@@ -13612,6 +15015,11 @@ async function buildCommanderExtraTools(
             return _toolError(HANDOFF_STATE_ERROR);
           }
 
+          if (currentRunId) {
+            await (await import('./run_store')).recordPersonalBotFinalDelivery(
+              uid, cid, currentRunId, finalActorId, outcome.workflowStepId || prepared.step.id,
+            );
+          }
           onTerminalHandoff?.();
           return { content: outcome.payload, endTurn: true };
         },
@@ -13787,12 +15195,15 @@ async function buildCommanderExtraTools(
                   grantedAssets.assetIds,
                   currentRunId,
                   receptionSourceActorId,
+                  undefined,
+                  ctx?.emitProgress,
+                  executionFence,
                 ),
             }),
         });
         if (workerExecution.kind === "blocked")
           return workerExecution.blocked!;
-        return { content: workerExecution.value!.outcome.payload };
+        return nestedDispatchToolResult(workerExecution.value!.outcome);
       }
       const resolvedId = await resolveDispatchTarget(uid, cid, toRaw);
       if (!legacy) {
@@ -13876,8 +15287,10 @@ async function buildCommanderExtraTools(
           await _beforeVisibleDispatchForTest?.();
           await onVisibleDispatch?.();
           return runCoordinatedNestedDispatch({
+            executionFence,
             state,
             parentSignal: ctx?.signal,
+            parentToolProgress:ctx?.emitProgress,
             initialActor: namedActor,
             receptionSourceActorId,
             task,
@@ -13917,7 +15330,7 @@ async function buildCommanderExtraTools(
           `run_worker form ledger set failed cid=${cid}: ${(err as Error).message}`,
         );
       }
-      return { content: namedResult.payload };
+      return nestedDispatchToolResult(namedResult);
     },
   });
 
@@ -14116,6 +15529,15 @@ export async function abort(uid: string, cid: string, options?: AbortRunOptions)
     const agentIds = Array.from(new Set((options.agentIds || []).filter((id) => safeId(id))));
     const targets = new Set(agentIds);
     const targetsActor = (actorId: string) => targets.size === 0 || targets.has(actorId);
+    if (state?.taskRun?.runId === runId) {
+      const pending = state.taskRun;
+      pending.terminalRevoked = true;
+      invalidateOriginalKstarSource(pending, 'ambiguous_source');
+      if (!targets.size || pending.kstarSource && targets.has(pending.kstarSource.actorId)) {
+        _recordTaskRunOutcome(state, 'cancelled');
+      }
+    }
+    const deliverOriginalStop=await(await import('../p3394_bridge/background-recovery')).captureOriginalBackgroundStop(uid,cid,runId,targets);
     const { stopRun } = await import('./run_store');
     const stopReason = options.reason || (agentIds.length ? 'member_removed' : 'user_stopped');
     // 先拒 Wake、再停 run：唤醒对账会把「run 已终态 / actor 已终态」的请求判成
@@ -14133,6 +15555,7 @@ export async function abort(uid: string, cid: string, options?: AbortRunOptions)
       terminal: options.reason === 'member_removed' ? 'removed' : 'stopped',
     });
     if (!stopped) throw new Error(`collaboration durable stop persistence failed: ${runId}`);
+    await deliverOriginalStop();
 
     let cleared = 0;
     let aborted = 0;
@@ -14215,6 +15638,10 @@ export async function abort(uid: string, cid: string, options?: AbortRunOptions)
   let abortedModelSessions = 0;
   let backendCancelError: unknown;
   if (state) {
+    if (state.taskRun) {
+      state.taskRun.terminalRevoked = true;
+      invalidateOriginalKstarSource(state.taskRun, 'ambiguous_source');
+    }
     _recordTaskRunOutcome(state, "cancelled");
     state.backendTurns.clear();
     for (const [, w] of state.workers) {
@@ -14246,7 +15673,8 @@ export async function abort(uid: string, cid: string, options?: AbortRunOptions)
     const runIds = await listRunIds(uid, cid);
     for (const runId of runIds) {
       const record = await readRun(uid, cid, runId);
-      if (!record || record.status !== 'running') continue;
+      if (!record || !(record.status === 'running' || record.status === 'blocked'
+        && record.actors.some(actor => actor.terminal === 'blocked' && actor.reason === 'waiting_user'))) continue;
       // 与 run 作用域同一顺序：先拒 Wake（保住 user_stopped 这个用户决定理由），
       // 再停 run；否则「run 已终态」的自动判死会盖掉它。
       try {
@@ -14254,6 +15682,7 @@ export async function abort(uid: string, cid: string, options?: AbortRunOptions)
       } catch (err) {
         log.warn('session abort Wake rejection failed', { error: logErrorRef(err) });
       }
+      const deliverOriginalStop=await(await import('../p3394_bridge/background-recovery')).captureOriginalBackgroundStop(uid,cid,runId,new Set());
       const stopped = await stopRun(uid, cid, runId, {
         reason: 'user_stopped',
         terminal: 'stopped',
@@ -14262,10 +15691,12 @@ export async function abort(uid: string, cid: string, options?: AbortRunOptions)
         log.warn('session abort durable run stop failed', { run_id: maskId(runId) });
         continue;
       }
+      await deliverOriginalStop();
     }
   } catch (err) {
     log.warn('session abort durable run stop failed', { error: logErrorRef(err) });
   }
+  await(await import('../p3394_bridge/background-recovery')).stopOriginalFlatBackgroundsWithoutRun(uid,cid);
   // The worker map may no longer expose a live model controller. Also abort the
   // model client's active session registry for this conversation: gconv-<cid>
   // and every gmember-<cid>-<agent>.
@@ -15336,4 +16767,90 @@ export async function enqueueCommanderControlMessage(input: EnqueueCommanderCont
     forceTo: [COMMANDER_ID],
     dispatch: true,
   });
+}
+
+/** Read-only recognition through the SAME normal bus extraction boundaries.
+ * Historical plaintext cannot stand in for form/control/side-effect processing.
+ * Parser-rejected lookalikes and ordinary code fences remain ordinary text. */
+export function originalExternalOutputRequiresLiveProcessing(text:string,actorId:string):boolean {
+  return parseMentions(text).length > 0
+    || extractSyncConflictResults(text).length > 0
+    || extractActorResultFromFinal(text).cleanText !== text
+    || extractContextPatchBlocks(text,actorId).cleanText !== text
+    || extractPlanInteractionFromFinal(text).status !== undefined
+    || extractHandbackFromFinal(text).handback === true
+    || extractFormFromFinal(text,actorId).form !== undefined
+    || extractAgentFieldBlocks(text).blocks.length > 0
+    || extractSkillContainers(text).containers.length > 0
+    || autoTasksFeat.extractAutoTaskContainers(text).containers.length > 0;
+}
+
+/** Same original business producer used by actual nested dispatch. No current
+ * profile lookup, no model/SDK/tool execution, no artifact publication. */
+export async function materializeOriginalExternalProducer(producer:import('./execution-receipts').RunExecutionProducer, text:string) {
+  const mapped=(await import('../p3394_bridge/p3394-gateway-turn')).mapP3394ForegroundResult(text);
+  if(mapped.error && (!producer.failureText||!producer.failureMessageText))throw new (await import('../../model/core-agent/completion-policy')).CompletionPolicyError('unsupported','missing original failure producer/message');
+  const error=mapped.error?producer.failureText:undefined;
+  const payload=error ? buildWorkerErrorPayload(producer.workerName,error,{workflowStepId:producer.workflowStepId,aborted:false,failureCode:'p3394_gateway_error',retryable:false})
+    : buildWorkerResultPayload(producer.workerName,mapped.text,[],undefined,producer.workflowStepId);
+  // The actual result adapter uses only these fields. Historical payload
+  // materialization must not synthesize an Actor or a missing joined_at fact.
+  const outcome=mapped.error
+    ? {ok:false as const,failureCode:'p3394_gateway_error',payload}
+    : {ok:true as const,payload};
+  return {raw:nestedDispatchToolResult(outcome),text:mapped.text,messageText:error?producer.failureMessageText!:mapped.text||'(no reply)',...(error?{error}:{}),status:mapped.error?'failed' as const:'completed' as const};
+}
+
+/** Read-only live ownership ceiling; cache presence is checked by the feature
+ * entry under the existing session lock. No caller can force retirement. */
+export function assertOriginalExternalTurnInactive(uid:string,owner:import('./execution-receipts').ExecutionOwner):void {
+  const state=_cids.get(cidKey(uid,owner.cid));
+  if(state && (state.terminating || [...state.workers.values()].some(w=>w.running || w.queue.length)
+    || state.nestedWorkers.size || state.nestedTurns.size || state.pendingEnqueues)) throw new Error('original execution still live');
+}
+
+/** Passive support calls the NORMAL main-message and visibility choke points.
+ * It creates no inbound task/queue, does not synchronize/wake the coordinator,
+ * and never adds a standalone background-job projection. */
+export async function persistOriginalExternalTurn(uid:string,owner:import('./execution-receipts').ExecutionOwner,
+  terminal:{text:string;messageText:string;error?:string;status:'completed'|'failed'},authorize:()=>Promise<void>,acceptedText?:string):Promise<string> {
+  assertOriginalExternalTurnInactive(uid,owner);await authorize();
+  const file=conversationLayout(uid,owner.cid).messageFile;
+  const rows=await readJsonl<GroupMessage>(file,0);
+  const existing=rows.filter(m=>m.from===owner.actorId && m.run_id===owner.runId && m.turn_id===owner.turnId && m.turn_end);
+  if(existing.length>1 || existing[0]?.deleted_at)throw new Error('original result message unavailable');
+  const messageId=existing[0]?.id || 'settlement-'+createHash('sha256').update(JSON.stringify(owner)).digest('hex').slice(0,32);
+  let msg:GroupMessage=existing[0] || {id:messageId,ts:nowIso(),from:owner.actorId,to:[USER_ID],text:terminal.messageText,
+    run_id:owner.runId,turn_id:owner.turnId,turn_end:true,...(terminal.error?{failure_kind:'runtime',failure_code:'p3394_gateway_error'}:{})};
+  if(existing[0] && acceptedText!==undefined && msg.text===acceptedText && !msg.failure_kind&&!msg.failure_code&&!msg.form&&!msg.produced?.length&&!msg.artifacts?.length && isDeepStrictEqual(msg.to,[USER_ID])) {
+    const replacement={...msg,text:terminal.messageText,...(terminal.error?{failure_kind:'runtime' as const,failure_code:'p3394_gateway_error'}:{})};
+    const changed=await rewriteJsonlRecords<GroupMessage>(file,rows=>rows.map(row=>row.id===msg.id?(isDeepStrictEqual(row,msg)?replacement:(()=>{throw new Error('original acceptance changed');})()):row),authorize);
+    if(!changed.ok)throw new Error('original acceptance revision failed');msg=replacement;
+  }
+  if(msg.text!==terminal.messageText || msg.form || msg.produced?.length || msg.artifacts?.length
+    || !isDeepStrictEqual(msg.to,[USER_ID]) || msg.failure_code!==(terminal.error?'p3394_gateway_error':undefined)) throw new Error('original message content/routing conflict');
+  await appendMain(uid,owner.cid,msg,{senderKind:'agent',senderId:owner.actorId,agentIds:[]},false,true,undefined,authorize);
+  const run=await (await import('./run_store')).readRun(uid,owner.cid,owner.runId);
+  if(!run)throw new Error('original run unavailable');
+  const externalIds=await resolveSliceOnlyExternalScope(uid,[COMMANDER_ID,owner.actorId],run.input_snapshot.external_agent_ids);
+  for(const id of [COMMANDER_ID,owner.actorId]) {
+    if(id===USER_ID)continue;
+    const projected=projectMessageForActorSlice(id,messageForVisibility(msg),externalIds,run.input_snapshot.source_configs);
+    const sliceFile=conversationLayout(uid,owner.cid).visibilityFile(id);
+    if(acceptedText!==undefined && fs.existsSync(sliceFile)) {
+      const old={...msg,text:acceptedText};delete old.failure_kind;delete old.failure_code;
+      const oldProjected=projectMessageForActorSlice(id,messageForVisibility(old),externalIds,run.input_snapshot.source_configs);
+      const revision=await rewriteJsonlRecords<GroupMessage>(sliceFile,rows=>rows.map(row=>row.id===msg.id && isDeepStrictEqual(row,oldProjected)?projected:row),authorize);
+      if(!revision.ok)throw new Error('original visibility revision failed');
+    }
+    await appendJsonlByIdIdempotent(sliceFile,projected,
+      (a,b)=>isDeepStrictEqual(a,b),undefined,authorize);
+  }
+  await authorize();return messageId;
+}
+
+/** Exact original live producer check; no cache/lock is force-retired. */
+export function isOriginalExternalTurnLive(uid:string,owner:import('./execution-receipts').ExecutionOwner):boolean {
+  const state=_cids.get(cidKey(uid,owner.cid));
+  return !!state && [...state.workers.values()].some(w=>w.running && w.currentTurnId===owner.parentInvocation.uiTurnId);
 }

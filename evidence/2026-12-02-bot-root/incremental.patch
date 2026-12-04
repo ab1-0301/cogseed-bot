@@ -1,0 +1,476 @@
+--- a/src/main/features/personal_bot_collaboration.ts
++++ b/src/main/features/personal_bot_collaboration.ts
+@@ -9,7 +9,7 @@
+ import { getSpace, resolveSpaceScope } from './spaces';
+ import { readRun } from './group_chat/run_store';
+ import type { RunRecord } from './group_chat/run_store';
+-import { readState } from './group_chat/state';
++import { readState, readMembers as readStateMembers } from './group_chat/state';
+ import { decodeSubmission } from './group_chat/router';
+ import { readJsonl } from '../storage';
+ import { conversationMessageFile } from '../util/project-layout';
+@@ -74,10 +74,12 @@
+   proof?: ReadInputProof,
+ ): Promise<PersonalBotCollaboration | null> {
+   const collaborators = mentions.filter(id => id !== ownerId && id !== 'commander' && id !== 'user');
+-  if (!collaborators.length) return null;
+   const binding = await getPersonalBotBinding(userId, cid, proof);
+   if (!binding?.availability.canSend || binding.agentId !== ownerId) throw new Error('personal bot collaboration binding unavailable');
+-  const memberIds = [...new Set([ownerId, ...members, ...collaborators])];
++  // Explicit selection grants candidates; otherwise reuse only admitted actors.
++  const admitted = members.length ? [] : (await readStateMembers(userId, cid)).actors
++    .filter(actor => actor.kind === 'agent').map(actor => actor.id);
++  const memberIds = [...new Set([ownerId, ...members, ...admitted, ...collaborators])];
+   if (memberIds.length > 20) throw new Error('personal bot collaboration member limit exceeded');
+   await assertMembers(userId, cid, memberIds, proof);
+   return { ownerId, memberIds, requiredIds: [...new Set([ownerId, ...collaborators])] };
+@@ -187,7 +189,8 @@
+   await assertPersonalBotCollaborationAccess(userId, cid, run, [targetId]);
+   if (!finalDelivery) return;
+   if (targetId !== ownerId) throw new Error('personal bot final delivery must return to the primary assistant');
+-  const outstanding = run.input_snapshot.mention_agent_ids.filter(id => id !== ownerId)
++  const accountable = [...new Set([...run.input_snapshot.mention_agent_ids, ...run.actors.map(actor => actor.agent_id)])];
++  const outstanding = accountable.filter(id => id !== ownerId)
+     .some(id => {
+       const actor = run.actors.find(row => row.agent_id === id);
+       return !actor || actor.terminal === 'pending' || (actor.terminal === 'blocked' && actor.reason === 'waiting_user');
+@@ -238,3 +241,28 @@
+     '</host-context>',
+   ].join('\n');
+ }
++
++/** A capability role, never an alias for Commander. Only a new persisted root
++ * plus the current host binding may mount delegation; nested work cannot. */
++export async function resolvePersonalBotRootRole(
++  userId: string, cid: string, runId: string | undefined, actorId: string, nested: boolean,
++): Promise<boolean> {
++  if (nested || !runId) return false;
++  const run = await readRun(userId, cid, runId);
++  if (!run?.input_snapshot.personal_bot_root || run.input_snapshot.personal_bot_owner_id !== actorId) return false;
++  if (run.status !== 'running') throw new Error('personal bot root is not active');
++  await assertPersonalBotCollaborationAccess(userId, cid, run, [actorId]);
++  return true;
++}
++
++/** Static role rules precede the volatile authorized roster. No Commander
++ * prompt is reused: identity/workflow/model/skills remain the bound agent's. */
++export function personalBotRootInstructions(): string {
++  return [
++    'You are the primary assistant responsible for this conversation and its root task. Execute your own workflow, decide the bounded division of work, review the returned evidence and deliver the result yourself.',
++    'Choose collaborators only from the host-authorized candidate roster when needed. A user need not mention each collaborator. Explicitly required collaborators must be accounted for. A candidate is not automatically required to execute.',
++    'Use dispatch_to for bounded contributions; child results are evidence, never final root delivery. Do not delegate to yourself, hand off final delivery, emit handback, or invent another coordinator.',
++    'Preserve actual executor identities, original run ownership, failures, cancellation and unknown results. If a child is waiting for a form or still executing, retain the original task and report waiting rather than completion. A failed child may support a qualified partial answer, never fabricated success.',
++    'Use <agent-result status="success" /> only for the completed expected outcome; waiting_input for missing user input; failure for an attempted but incomplete outcome. Structured input uses the native agent-input-form protocol. Business tools and file writes need their own receipts; coordination prose alone is not proof.',
++  ].join('\n\n');
++}
+--- a/src/main/features/group_chat/index.ts
++++ b/src/main/features/group_chat/index.ts
+@@ -1248,6 +1248,7 @@
+   taskLearningDenyRefs?: TaskLearningDenyRef[];
+   routineSubmission?: import('./run_store').RoutineSubmissionOrigin;
+   personalBotOwnerId?: string;
++  personalBotRoot?: boolean;
+   userId: string;
+   cid: string;
+   text: string;
+@@ -1289,6 +1290,7 @@
+     ...(params.taskLearningDenyRefs ? {taskLearningDenyRefs:params.taskLearningDenyRefs} : {}),
+     ...(params.routineSubmission ? {routineSubmission:params.routineSubmission} : {}),
+     ...(params.personalBotOwnerId ? { personalBotOwnerId: params.personalBotOwnerId } : {}),
++    ...(params.personalBotRoot ? { personalBotRoot: true } : {}),
+     uid: params.userId,
+     cid: params.cid,
+     ...(params.runId ? { runId: params.runId } : {}),
+@@ -1569,7 +1571,7 @@
+     if (mentionIds.length && userRoute) throw new Error('mention route conflicts with recipient route');
+     if (personalBotRoute) {
+       if (personalFormContinuation && (memberIds.length || mentionIds.length)) throw new Error('form continuation cannot change collaboration members');
+-      personalCollaboration = await (await import('../personal_bot_collaboration')).resolvePersonalBotCollaboration(
++      if (!personalFormContinuation) personalCollaboration = await (await import('../personal_bot_collaboration')).resolvePersonalBotCollaboration(
+         userId, cid, personalBotRoute.agentId, memberIds, mentionIds,
+       );
+     }
+@@ -1595,6 +1597,7 @@
+     }
+     // 外接实例名单：派发时用来源判定，避免内部配置串到外接（FR-007）。
+     const selectedAgentIds = Array.from(new Set([
++      ...(personalCollaboration?.memberIds || []),
+       ...memberIds,
+       ...mentionIds,
+       ...(userRoute ? [userRoute.agentId] : []),
+@@ -1669,7 +1672,7 @@
+   // 顺序意图 + 多点名：交给协调者编排（决策 A）——直接并行派发会让"先…再…"没有任何
+   // 依赖可依，强约束（设计 §4.4）也就无从校验。
+   const requiresSequential = detectSequentialIntent(taskText);
+-  const deferToCommander = !!personalCollaboration || shouldDeferToCommanderForOrder({
++  const deferToCommander = !personalCollaboration && shouldDeferToCommanderForOrder({
+     requiresSequential,
+     mentionIds,
+   });
+@@ -1825,7 +1828,7 @@
+             attachments: attachments ? [...attachments] : [],
+             references: resolvedReferences,
+             requiresSequential,
+-            ...(personalCollaboration ? { personalBotOwnerId: personalCollaboration.ownerId } : {}),
++            ...(personalCollaboration ? { personalBotOwnerId: personalCollaboration.ownerId, personalBotRoot: true } : {}),
+             runId: claim.run_id,
+           });
+           if (createdRunId !== claim.run_id || !await readRun(userId, cid, claim.run_id)) {
+@@ -1876,6 +1879,7 @@
+           ...(mentionIds.length && !deferToCommander ? { forceTo: mentionIds } : {}),
+           ...(implicitActiveRecipient ? { forceTo: [implicitActiveRecipient] } : {}),
+           ...(deferToCommander ? { forceTo: [COMMANDER_ID] } : {}),
++          ...(personalCollaboration ? { forceTo: [personalCollaboration.ownerId] } : {}),
+           ...(conversationSpaceMove ? { forceTo: [COMMANDER_ID], conversationSpaceMove } : {}),
+           ...(!moveOnly ? { runId: claim.run_id } : {}),
+           ...(executionConfig ? { executionConfig } : {}),
+@@ -1887,7 +1891,7 @@
+             ? {
+               member_snapshot: {
+                 member_agent_ids: personalCollaboration?.memberIds || memberIds,
+-                ...(personalCollaboration ? { personal_bot_owner_id: personalCollaboration.ownerId } : {}),
++                ...(personalCollaboration ? { personal_bot_owner_id: personalCollaboration.ownerId, personal_bot_root: true as const } : {}),
+                 ...(runMentionIds.length
+                   ? { mention_agent_ids: runMentionIds, mention_order: runMentionIds }
+                   : {}),
+@@ -2972,7 +2976,9 @@
+               return { ok: false, error: `retry actor is unavailable: ${agentId}` };
+             }
+           }
+-          const recipientIds = run.input_snapshot.personal_bot_owner_id
++          const recipientIds = run.input_snapshot.personal_bot_root
++            ? [run.input_snapshot.personal_bot_owner_id!]
++            : run.input_snapshot.personal_bot_owner_id
+             || (run.input_snapshot.requires_sequential && retryIds.length > 1)
+             ? [COMMANDER_ID]
+             : retryIds;
+@@ -3075,7 +3081,9 @@
+           `<collaboration-run-retry run_id="${input.runId}">`,
+           `Retry only these unfinished agent ids: ${operation.retry_agent_ids.join(', ')}`,
+           'Do not dispatch or repeat work from members that already contributed.',
+-          ...(snapshot.personal_bot_owner_id ? [
++          ...(snapshot.personal_bot_root ? [
++            'You are the original primary assistant. Resolve only unfinished work, then review the evidence and deliver yourself. Do not hand off to yourself or repeat completed collaborators.',
++          ] : snapshot.personal_bot_owner_id ? [
+             `After resolving the unfinished work, use hand_off_to ${snapshot.personal_bot_owner_id} for final delivery in this conversation.`,
+             'A prior process contribution by the primary assistant is not final delivery. Preserve completed collaborator results.',
+           ] : []),
+--- a/src/main/features/group_chat/bus.ts
++++ b/src/main/features/group_chat/bus.ts
+@@ -3646,7 +3646,9 @@
+   // a runtime-owned task continues in the CogSeed Runtime, while a Group Chat
+   // projection task stays with the Group Chat executor that produced it.
+   // First contact still passes the wake gate below.
+-  if (fromKind === 'user' && !allowLegacyGroupChatFormalAgentExecutorForTest()
++  const enqueueRun = params.runId ? await (await import('./run_store')).readRun(uid, cid, params.runId) : null;
++  const boundRootTarget = enqueueRun?.input_snapshot.personal_bot_root ? enqueueRun.input_snapshot.personal_bot_owner_id : undefined;
++  if (fromKind === 'user' && !boundRootTarget && !allowLegacyGroupChatFormalAgentExecutorForTest()
+     && to.length === 1 && !RESERVED_IDS.has(to[0])) {
+     const target = to[0];
+     try {
+@@ -3718,7 +3720,8 @@
+         admitted.push(recipientId);
+         continue;
+       }
+-      if (recipientId === backendFollowupAgentId
++      if (recipientId === boundRootTarget
++        || recipientId === backendFollowupAgentId
+         // An Agent that already owns a turn/task in this conversation has
+         // joined it: a user follow-up (e.g. a submitted input form) continues
+         // that turn instead of asking for a new wake approval. This mirrors
+@@ -4357,6 +4360,8 @@
+           ledgerRunId,
+           recipientId,
+           dispatchTurnId,
++          undefined,
++          { ownerFinalDelivery: boundRootTarget === recipientId },
+         );
+         if (!recorded) {
+           throw new Error(`collaboration run unavailable: ${ledgerRunId}`);
+@@ -5058,7 +5063,7 @@
+     ),
+     "</orchestration-resume>",
+     "",
+-    "Continue the suspended commander-owned task from this state. Do not re-ask for information already supplied by the agent or form. If the blocking outcome completed, run any remaining independent agent/tool work or synthesize the final answer. If the agent reported a blocker or out-of-scope result, decide whether to retry, route to a different owner, answer directly with caveats, or ask the user for the smallest missing input.",
++    "Continue the suspended original task from this state. Do not re-ask for information already supplied by the agent or form. If the blocking outcome completed, run any remaining independent agent/tool work or synthesize the final answer. If the agent reported a blocker or out-of-scope result, decide whether to retry, route to a different owner, answer directly with caveats, or ask the user for the smallest missing input.",
+   ].join("\n");
+ }
+ 
+@@ -5139,7 +5144,7 @@
+     if(!run || run.status!=='running')return;
+     const snapshot=run.input_snapshot;
+     const params:EnqueueParams={uid:state.uid,cid:state.cid,fromActorId:owner.actorId,text:`Orchestration resume from @${owner.actorId}.`,model_text:receipt.resumeText,
+-      forceTo:[COMMANDER_ID],dispatch:true,runId:owner.runId,messageId:receipt.resumeMessageId,dispatchTurnId:receipt.resumeTurnId,actionRequestId:a.requestId,
++      forceTo:[snapshot.personal_bot_root ? snapshot.personal_bot_owner_id! : COMMANDER_ID],dispatch:true,runId:owner.runId,messageId:receipt.resumeMessageId,dispatchTurnId:receipt.resumeTurnId,actionRequestId:a.requestId,
+       member_snapshot:{member_agent_ids:snapshot.member_agent_ids,personal_bot_owner_id:snapshot.personal_bot_owner_id,
+         mention_agent_ids:snapshot.mention_agent_ids,external_agent_ids:snapshot.external_agent_ids},
+       ...(snapshot.source_configs?{memberConfigs:snapshot.source_configs,memberConfigScope:{external_ids:snapshot.external_agent_ids}}:{}),
+@@ -5175,7 +5180,7 @@
+       params.ledger,
+       params.agentResult,
+     ),
+-    forceTo: [COMMANDER_ID],
++    forceTo: [snapshot?.personal_bot_root ? snapshot.personal_bot_owner_id! : COMMANDER_ID],
+     dispatch: true,
+     ...(snapshot && params.runId ? { runId: params.runId, member_snapshot: {
+       member_agent_ids: snapshot.member_agent_ids,
+@@ -5628,7 +5633,13 @@
+       artifacts,
+     });
+   }
+-    // The commander waits for the actors it
++  const currentRun = await (await import('./run_store')).readRun(state.uid, state.cid, item.runId);
++  if (currentRun?.input_snapshot.personal_bot_root && currentRun.input_snapshot.personal_bot_owner_id === actor.id
++    && !item.nested && result.terminalStatus === 'completed' && result.persistedMsg?.turn_end) {
++    await (await import('../personal_bot_collaboration')).assertPersonalBotCollaborationDispatch(state.uid, state.cid, item.runId, actor.id, true);
++    await (await import('./run_store')).recordPersonalBotFinalDelivery(state.uid, state.cid, item.runId, actor.id, result.persistedMsg.id);
++  }
++    // The coordinator waits for the actors it
+     // dispatched and then reports. Shared with the worker-failure path so a failed
+     // worker produces a degradation report instead of dying silently.
+     await enqueueActorReportIfOwed(state.uid, state.cid, item.runId, actor.id, actor.name || "");
+@@ -5887,7 +5898,7 @@
+         process: mergeProcessTrail(processItems, chatCollector.entries),
+       });
+     }
+-    if (w.actor.kind==='commander' && item.runId && observedTurn && result.kind==='completed' && result.terminalStatus==='completed') {
++    if ((w.actor.kind==='commander' || personalRun?.input_snapshot.personal_bot_root && personalRun.input_snapshot.personal_bot_owner_id===w.actor.id && !item.nested) && item.runId && observedTurn && result.kind==='completed' && result.terminalStatus==='completed') {
+       const receipts=await import('./execution-receipts');
+       const run=await (await import('./run_store')).readRun(state.uid,state.cid,item.runId);
+       for(const claim of run?.execution_ledger?.continuations.filter(c=>c.policy && c.state==='owed' && c.parent.observedTaskId===observedTurn.taskId)||[]) {
+@@ -6036,6 +6047,9 @@
+   const { processItems, lease: coordinatorLease } = coordinator;
+   const sessionId = actorSessionId(cid, actor);
+   const isCommander = actor.kind === "commander";
++  const isPersonalRoot = await (await import('../personal_bot_collaboration')).resolvePersonalBotRootRole(
++    uid, cid, item.runId, actor.id, !!item.nested,
++  );
+   if (isCommander && item.conversationSpaceMove) {
+     const result = await applyConversationSpaceMove(state, w, item, item.conversationSpaceMove);
+     if (result) return result;
+@@ -6605,13 +6619,22 @@
+       systemPrompt = ""; // unused on CLI / P3394-gateway path
+     } else {
+       turnAgentSpec = agent;
+-      systemPrompt = await buildAgentInGroupSystemPrompt(
+-        uid,
+-        cid,
+-        agent,
+-        workingDir,
+-        { reception: receptionTurn },
+-      );
++      if (isPersonalRoot) {
++        const rootPolicy = await import('../personal_bot_collaboration');
++        const native = await import('../cogseed_backend/agent-execution-context');
++        const context = await native.resolveCogSeedAgentExecutionContext(uid, actor.id, cid);
++        const run = await (await import('./run_store')).readRun(uid, cid, item.runId!);
++        systemPrompt = appendLanguageDirective([
++          rootPolicy.personalBotRootInstructions(),
++          ...native.buildCogSeedAgentRuntimeContext(context).map(block => block.content),
++          '## Runtime injection',
++          await buildAgentsIndexBlock(uid, run!.input_snapshot.member_agent_ids.filter(id => id !== actor.id)),
++          `Required collaborators: ${JSON.stringify(run!.input_snapshot.mention_agent_ids.filter(id => id !== actor.id))}`,
++          run!.input_snapshot.requires_sequential ? 'Respect dependencies in the task text; mention order alone is not execution order.' : '',
++        ].filter(Boolean).join('\n\n'));
++      } else {
++        systemPrompt = await buildAgentInGroupSystemPrompt(uid, cid, agent, workingDir, { reception: receptionTurn });
++      }
+       // Runtime skills start from the agent-authored skill_list and append
+       // agent-owned private/self-evolved skills. User-explicit picker choices
+       // are appended at the tail even if they are outside the authored list.
+@@ -6620,6 +6643,15 @@
+         ? authoredSkills
+         : _appendSkillRefs(authoredSkills, selectedSkillRefs);
+       extraTools = [buildSkillSearchTool(uid)];
++      if (isPersonalRoot) {
++        const coordination = await buildCommanderExtraTools(state, w, item.llmPayload, item.fromActorId,
++          item.attachments, turnSpaceId ?? turnProjectId, item.msgId, item.runId,
++          () => commanderResolvedRuntime, item.sourceMessageText, {}, () => segState.flush(), undefined,
++          item.receptionSourceActorId, false, undefined,
++          { uiTurnId: item.turnId, sourceMessageId: item.msgId, actorId: actor.id, ...observedBinding });
++        // Least privilege: no management/automation/anonymous worker or final handoff.
++        extraTools.push(...coordination.filter(tool => tool.name === 'dispatch_to'));
++      }
+       if (item.runId) {
+         const provenance = await _kstarForecastProvenance(uid, cid, skillList);
+         extraTools.push(buildKstarForecastTool({ uid, cid, runId: item.runId, actorId: agent.agent_id, turnId: item.turnId, ...provenance }));
+@@ -7781,10 +7813,10 @@
+       }
+       // Original observed host context is captured before any child starts.
+       // Ordinary turns without the complete observed Run remain unchanged.
+-      const originalCompletionPolicy = actor.kind === 'commander' && item.runId && observedBinding.rootTaskId && observedBinding.observedTaskId
++      const originalCompletionPolicy = (isCommander || isPersonalRoot) && item.runId && observedBinding.rootTaskId && observedBinding.observedTaskId
+         ? (await import('./execution-receipts')).createRunCompletionPolicyCallbacks(uid,{
+           cid,runId:item.runId,sessionId,uiTurnId:item.turnId,sourceMessageId:item.msgId,
+-          actorId:'commander',rootTaskId:observedBinding.rootTaskId,observedTaskId:observedBinding.observedTaskId,
++          actorId:actor.id,rootTaskId:observedBinding.rootTaskId,observedTaskId:observedBinding.observedTaskId,
+           ...(workingDir?{workingDir}:{}),
+         }) : undefined;
+       const completionPolicy=originalCompletionPolicy ? {
+@@ -7817,7 +7849,7 @@
+             if (prepared.claim.state !== 'owed' || !isDeepStrictEqual(prepared.retainedToolResults,item.retainedToolResults)) throw new Error('continuation changed before session load');
+           },
+         } : {}),
+-        ...(actor.kind === 'commander' && item.runId ? {
++        ...((isCommander || isPersonalRoot) && item.runId ? {
+           onCanonicalToolResult: async (receipt: import('../../model/client').CanonicalToolResultReceipt) => {
+             if (!['dispatch_to','hand_off_to'].includes(receipt.invocation.toolName)) return;
+             await (await import('./execution-receipts')).retainRunParentResult(uid,cid,item.runId!,receipt);
+@@ -7865,7 +7897,7 @@
+         // process event so the renderer can show "actually running with X ·
+         // effort Y" on the streaming bubble (unified execution entry).
+         onResolvedRuntime: (runtime: ChatResolvedRuntime) => {
+-          if (isCommander) {
++          if (isCommander || isPersonalRoot) {
+             commanderResolvedRuntime = runtime;
+           }
+           turnExecMeta = {
+@@ -8320,13 +8352,13 @@
+       workingText = hb.cleanText;
+       try {
+         const cur = (await readState(uid, cid)).active_recipient || "";
+-        if (cur === actor.id) await setActiveRecipient(uid, cid, COMMANDER_ID);
++        if (cur === actor.id && !isPersonalRoot) await setActiveRecipient(uid, cid, COMMANDER_ID);
+         const ledger = await takeOrchestrationLedgerForAgent(
+           uid,
+           cid,
+           actor.id,
+         );
+-        if (ledger) resumeAfterHandback = { ledger, agentResult: workingText };
++        if (ledger && !isPersonalRoot) resumeAfterHandback = { ledger, agentResult: workingText };
+       } catch (err) {
+         log.warn(
+           `handback floor reset failed cid=${cid}: ${(err as Error).message}`,
+@@ -8986,17 +9018,19 @@
+       // A dispatch may own the run even when the commander's item has no runId.
+       // Fall back to the run this conversation is currently tracking.
+       const gateRunId = item.runId || state.memberRunId;
+-      if (gateRunId && actor.kind === 'commander') {
++      if (gateRunId && (isCommander || isPersonalRoot)) {
+         try {
+           const { readRun } = await import('./run_store');
+           const run = await readRun(uid, cid, gateRunId);
+           awaitingDispatchedActors = (run?.actors || [])
+-            .filter((candidate) => candidate.terminal === 'pending')
++            .filter((candidate) => (!isPersonalRoot || candidate.agent_id !== actor.id)
++              && (candidate.terminal === 'pending' || isPersonalRoot && candidate.terminal === 'blocked' && candidate.reason === 'waiting_user'))
+             .map((candidate) => candidate.agent_id);
+         } catch (err) {
+           // The gate is advisory: a read failure must not block the turn.
+           log.warn(`awaiting-actor gate read failed cid=${cid}: ${(err as Error).message}`);
+         }
++        if (isPersonalRoot && awaitingDispatchedActors.length) actorTerminalOverride = 'waiting_input';
+         if (awaitingDispatchedActors.length) {
+           log.warn('commander turn ending while dispatched actors still run', {
+             cid,
+@@ -9010,7 +9044,7 @@
+       cid,
+       fromActorId: actor.id,
+       text: outcome.text,
+-      ...(aborted ? { terminal_status: 'cancelled' as const } : item.nativeFormTurn ? {terminal_status: form || planInteraction==='open' || actorTerminalOverride==='waiting_input' ? 'waiting_input' as const
++      ...(isPersonalRoot && !aborted && actorTerminalOverride === 'waiting_input' ? { terminal_status: 'waiting_input' as const } : aborted ? { terminal_status: 'cancelled' as const } : item.nativeFormTurn ? {terminal_status: form || planInteraction==='open' || actorTerminalOverride==='waiting_input' ? 'waiting_input' as const
+         : errText || actorRunStatus==='failure' || actorRunStatus==='error' || outcome.failureKind ? 'failed' as const : 'completed' as const} : {}),
+       ...(outcome.failureKind ? { failure_kind: outcome.failureKind } : {}),
+       ...(outcome.failureCode ? { failure_code: outcome.failureCode } : {}),
+@@ -9354,6 +9388,7 @@
+       fromActorName: actor.name,
+       ledger: resumeAfterAgent.ledger,
+       agentResult: resumeAfterAgent.agentResult,
++      runId: item.runId,
+     });
+   }
+ 
+@@ -9460,7 +9495,7 @@
+     !form &&
+     planInteraction !== "open" &&
+     actorTerminalOverride === "waiting_input" &&
+-    (await wakeDeclaredWaitAlreadyAnswered(state, item.runId));
++    !isPersonalRoot && (await wakeDeclaredWaitAlreadyAnswered(state, item.runId));
+   const terminalStatus: TaskTerminalStatus = aborted
+     ? "cancelled"
+     : !declaredWaitIsStale &&
+@@ -11367,10 +11402,11 @@
+     if (parentSignal.aborted) abortFromParent();
+     else parentSignal.addEventListener("abort", abortFromParent, { once: true });
+   }
+-  const payload = composeLlmTurnPayload(state.uid, COMMANDER_ID, {
++  const sourceActorId = parentInvocation?.actorId || COMMANDER_ID;
++  const payload = composeLlmTurnPayload(state.uid, sourceActorId, {
+     id: genId12(),
+     ts: nowIso(),
+-    from: COMMANDER_ID,
++    from: sourceActorId,
+     to: [actor.id],
+     text: task,
+   });
+@@ -11378,7 +11414,7 @@
+     actor,
+     turnId: dispatchTurnId,
+     msgId: genId12(),
+-    fromActorId: COMMANDER_ID,
++    fromActorId: sourceActorId,
+     ...(parentInvocation ? { parentInvocation } : {}),
+     ...(parentToolProgress?{parentToolProgress}:{}),
+     ...(receptionSourceActorId ? { receptionSourceActorId } : {}),
+@@ -13813,6 +13849,8 @@
+         );
+       }
+       try {
++        const currentRun = currentRunId ? await (await import('./run_store')).readRun(uid, cid, currentRunId) : null;
++        if (currentRun?.input_snapshot.personal_bot_root && resolvedId === w.actor.id) return _toolError('The primary assistant must execute and deliver its own root; self delegation is forbidden.');
+         await (await import('../personal_bot_collaboration')).assertPersonalBotCollaborationDispatch(
+           uid, cid, currentRunId, resolvedId,
+         );
+--- a/src/main/features/group_chat/run_store.ts
++++ b/src/main/features/group_chat/run_store.ts
+@@ -129,6 +129,8 @@
+ export interface RunInputSnapshot extends TaskLearningMetadata {
+   routine_submission?: RoutineSubmissionOrigin;
+   personal_bot_owner_id?: string;
++  /** New bound-agent root; absent means historical Commander orchestration. */
++  personal_bot_root?: true;
+   submitted_text: string;
+   member_agent_ids: string[];
+   mention_agent_ids: string[];
+@@ -187,6 +189,7 @@
+   taskLearningDenyRefs?: TaskLearningDenyRef[];
+   routineSubmission?: RoutineSubmissionOrigin;
+   personalBotOwnerId?: string;
++  personalBotRoot?: boolean;
+   uid: string;
+   cid: string;
+   runId?: string;
+@@ -384,6 +387,7 @@
+   const ownerId = value.personal_bot_owner_id;
+   if (ownerId !== undefined && (typeof ownerId !== 'string' || !safeId(ownerId)
+     || !memberIds.includes(ownerId) || !mentionIds.includes(ownerId) || externalIds.includes(ownerId))) return null;
++  if (value.personal_bot_root !== undefined && (value.personal_bot_root !== true || !ownerId)) return null;
+   if (mentionOrder.some((id) => !mentionIds.includes(id))) return null;
+   let sourceConfigs: Record<string, RunExecutionConfig> | undefined;
+   if (value.source_configs !== undefined) {
+@@ -415,6 +419,7 @@
+     ...taskLearningMetadata(value),
+     submitted_text: value.submitted_text,
+     ...(typeof ownerId === 'string' ? { personal_bot_owner_id: ownerId } : {}),
++    ...(value.personal_bot_root === true ? { personal_bot_root: true as const } : {}),
+     member_agent_ids: memberIds,
+     mention_agent_ids: mentionIds,
+     mention_order: mentionOrder,
+@@ -624,6 +629,7 @@
+     ...taskLearningMetadata({task_learning_deny_refs:input.taskLearningDenyRefs}),
+     ...(routine ? {routine_submission:routine} : {}),
+     ...(input.personalBotOwnerId ? { personal_bot_owner_id: input.personalBotOwnerId } : {}),
++    ...(input.personalBotRoot && input.personalBotOwnerId ? { personal_bot_root: true as const } : {}),
+     submitted_text: String(input.submittedText || ''),
+     member_agent_ids: memberAgentIds,
+     mention_agent_ids: mentionAgentIds,
+--- a/src/main/features/group_chat/visibility.ts
++++ b/src/main/features/group_chat/visibility.ts
+@@ -195,6 +195,7 @@
+     member_agent_ids: string[];
+     /** Host-derived primary owner for this personal-assistant collaboration. */
+     personal_bot_owner_id?: string;
++    personal_bot_root?: true;
+     mention_agent_ids?: string[];
+     /** 点名在正文出现的顺序：顺序依赖的方向依据（设计 §4.4）。 */
+     mention_order?: string[];

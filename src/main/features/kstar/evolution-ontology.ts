@@ -55,6 +55,8 @@ export interface OntologyEvolutionOptions {
   modelCandidates?: readonly { provider: string; model: string }[];
   /** Task-time evolution commits immediately; nightly drafts stay manual. */
   approvalMode?: 'auto' | 'manual';
+  /** Bounded automatic terminal-task draft, retaining human publication. */
+  taskOwnedDraft?: true;
   /** 只读效果证据（资产版本使用与结果计数），只作模型输入与卡片留痕。 */
   effectEvidence?: string;
 }
@@ -103,6 +105,7 @@ export async function evolveOntologyFromReview(
   }, {
     ...(input.draftPendingReviewConfirmation === true ? { draftPendingReviewConfirmation: true as const } : {}),
     ...(options.approvalMode === 'auto' ? { approvalMode: 'auto' as const } : {}),
+    ...(options.taskOwnedDraft === true ? { taskOwnedDraft: true as const } : {}),
   });
   let source: Awaited<ReturnType<typeof capture>>;
   try {
@@ -175,7 +178,7 @@ export async function evolveOntologyFromReview(
   }
   let plan = parseOntologyFormationProposal(doc, candidateId, raw, lesson, new Date().toISOString(), 'ontology');
   if (!plan) return { status: 'skipped', reason: 'no_plan' };
-  plan = validateOntologyFormationScope(userId, doc, plan, source.scopePolicy);
+  plan = validateOntologyFormationScope(userId, doc, plan, source.scopePolicy, source.provenance.sourceOrigin);
   if (plan.blockedReasons.length) {
     return {
       status: 'blocked',

@@ -24,6 +24,7 @@ export interface RuntimeResultEvidence extends ResultReadAuthority { ref: string
 export interface RuntimeResultStep { epoch: number; evidence: readonly RuntimeResultEvidence[]; restoredReads?: readonly NonNullable<ResultReadResponse['retrieval']>[] }
 
 export interface RuntimeToolRunnerOptions {
+  serviceExecution?: true;
   authorizeHistorySources?: RuntimeHistoryAuthorizer;
   authorizeResultSource?: (ref: string, signal?: AbortSignal | null) => Promise<ResultReadAuthority | null>;
   userId: string;
@@ -47,6 +48,7 @@ export interface RuntimeToolRunnerOptions {
 }
 
 export interface RuntimeToolRunner {
+  validateModelStep?: (signal?: AbortSignal | null) => Promise<void>;
   authorizeHistorySources?: RuntimeHistoryAuthorizer;
   beginModelStep?(input: RuntimeResultStep): void;
   readonly catalog: readonly RuntimeToolCatalogEntry[];
@@ -61,7 +63,10 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
   // 目录 = 全局目录 → capability 门控 → 有效策略过滤。第二道过滤保证模型看不到
   // 「策略必然拒绝」的工具（bash / write_file / edit_file / run_skill / 读文件）。
   const capabilityCatalog = filterRuntimeToolCatalogByCapabilities(getRuntimeToolCatalog(), options.capabilities);
-  const catalog = filterRuntimeToolCatalogByPolicy(capabilityCatalog, options.toolPolicy);
+  const policyCatalog = filterRuntimeToolCatalogByPolicy(capabilityCatalog, options.toolPolicy);
+  const catalog = options.serviceExecution
+    ? policyCatalog.filter(entry => ['stat_file', 'read_file', 'search_files', 'grep_files'].includes(entry.name))
+    : policyCatalog;
   const allowedRoots = normalizeRuntimeRoots(options.allowedRoots);
   const writableRoots = normalizeRuntimeRoots(options.writableRoots ?? []);
   const actionApproval = createRuntimeActionApprovalClient({
@@ -120,10 +125,18 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
       && (value.sourceVersion === undefined || /^[a-f0-9]{64}$/.test(value.sourceVersion)) ? value as ResultReadAuthority : null;
   } : undefined) });
   return {
+    ...(options.serviceExecution ? { validateModelStep: async (signal?: AbortSignal | null) => {
+      const response = await options.hostToolClient?.call({ requestId: options.requestId ?? '', runtimeSessionId: options.runtimeSessionId,
+        name: 'runtime_history_sources_authorize', input: { sources: [] }, signal });
+      if (!response || response.isError || signal?.aborted) throw new Error('E_RUNTIME_HISTORY_AUTHORIZATION_REQUIRED');
+      const value = JSON.parse(response.content);
+      if (!value || !Array.isArray(value.allowed) || value.allowed.length || !Array.isArray(value.denied) || value.denied.length)
+        throw new Error('E_RUNTIME_HISTORY_AUTHORIZATION_REQUIRED');
+    } } : {}),
     beginModelStep: resultTools.beginModelStep,
     async authorizeHistorySources(sources, signal) {
       if (signal?.aborted) return null;
-      if (options.authorizeHistorySources) return options.authorizeHistorySources(sources, signal);
+      if (!options.serviceExecution && options.authorizeHistorySources) return options.authorizeHistorySources(sources, signal);
       if (!options.hostToolClient) return null;
       try {
         const response = await options.hostToolClient.call({ requestId: options.requestId ?? `req-${options.runtimeSessionId.replace(/^mruntime-/, '')}`,
@@ -147,6 +160,17 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
       if (!entry) {
         const code = capabilityCatalog.some(item => item.name === name) ? 'E_RUNTIME_PERMISSION_DENIED' : 'E_RUNTIME_UNKNOWN_TOOL';
         return { content: `[${code}] Tool is unavailable in the current catalog.`, isError: true };
+      }
+      if (options.serviceExecution) {
+        const denied = await callContext.beforeAction!(name, input, _opts.signal);
+        if (denied) return denied;
+        if (_opts.signal?.aborted) return { content: '[E_SERVICE_EXECUTION_CANCELLED] Read cancelled.', isError: true };
+        const result = await runRuntimeFileTool(name as RuntimeToolName, input, callContext, {
+          userId: options.userId, runtimeSessionId: options.runtimeSessionId,
+          maxInlineTokens: capTokens, signal: _opts.signal,
+        });
+        const after = await callContext.beforeAction!(name, input, _opts.signal);
+        return after ?? result;
       }
       if (entry.kind === 'result') return capRuntimeResult(name, await resultTools.run(name, input, _opts.signal));
       if (entry?.kind === 'host') {

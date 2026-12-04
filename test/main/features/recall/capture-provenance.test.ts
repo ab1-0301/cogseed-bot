@@ -173,3 +173,53 @@ describe('已保存认知的来源只读复核', () => {
     await expect(f.service.verifyCaptureProvenanceForCommittedCandidate('alice', f.candidate)).rejects.toThrow('unavailable');
   });
 });
+
+
+describe('PR327 turn origin metadata contract (not an admission journey)', () => {
+  it.each(['source-space', null])('PR327 origin: preserves exact assistant and explicit source workspace %s', async workspaceId => {
+    const f = await fixture();
+    const sourceOrigin = { version: 1, kind: 'conversation_turn', conversationId: 'conv-a', runId: 'source-run',
+      assistantId: 'source-assistant', workspaceId, turnId: 'source-turn', terminalMessageId: 'msg-b' };
+    const proof = { ...f.proof, pipeline: 'conversation_turn', captureId: 'capture-turn-origin', sourceOrigin };
+    expect(f.service.normalizeCaptureProvenance(proof, { requireSourceOrigin: true })).toMatchObject({ pipeline: 'conversation_turn', sourceOrigin });
+  });
+
+  it('PR327 origin: refuses a turn proof without an exact source assistant or explicit workspace state', async () => {
+    const f = await fixture();
+    const sourceOrigin = { version: 1, kind: 'conversation_turn', conversationId: 'conv-a', runId: 'source-run',
+      assistantId: 'source-assistant', workspaceId: null, turnId: 'source-turn', terminalMessageId: 'msg-b' };
+    for (const invalid of [undefined, { ...sourceOrigin, assistantId: '' }, { ...sourceOrigin, workspaceId: undefined },
+      { ...sourceOrigin, conversationId: 'different-conversation', terminalMessageId: 'outside-frozen-messages' }]) {
+      expect(() => f.service.normalizeCaptureProvenance({ ...f.proof, pipeline: 'conversation_turn',
+        captureId: 'capture-turn-origin', sourceOrigin: invalid }, { requireSourceOrigin: true })).toThrow();
+    }
+    // Existing approved/nightly evidence retains its original absent scope.
+    expect(f.service.normalizeCaptureProvenance(f.proof)).toEqual(f.proof);
+  });
+});
+
+
+describe('PR327 owner scope next metadata (shape only, not a task authority fixture)', () => {
+  const base = { schemaVersion: 1, cardId: 'kev-source-requirement', requirementId: 'source-requirement',
+    episodeIds: ['kse-source-episode'], reviewIds: ['ksr-source-review'], attempt: 1,
+    target: 'skill', createdAt: '2026-12-03T00:00:00.000Z', taskOwnedDraft: true };
+  const origin = { version: 1, kind: 'task', conversationId: 'source-conversation', assistantId: 'stable-source-assistant',
+    workspaceId: 'source-workspace', projectId: 'source-project', taskId: 'owning-kstar-task',
+    requirementId: base.requirementId, episodeIds: base.episodeIds };
+
+  it('owner scope next: KSTAR normalizer preserves the task-domain origin and both workspace/project restrictions', async () => {
+    const api = await import('../../../../src/main/features/recall/kstar-formation-provenance');
+    expect(api.normalizeKstarFormationProvenance({ ...base, sourceOrigin: origin })).toMatchObject({ sourceOrigin: origin });
+    const shared = await import('../../../../src/main/features/recall/learning-source-origin');
+    expect(shared.normalizeLearningSourceOrigin(origin)).toEqual(origin);
+    expect(api.normalizeKstarFormationProvenance(base)).toEqual(base); // legacy read has no backfilled origin
+  });
+
+  it('owner scope next: KSTAR normalizer refuses cross-domain coordinates or a different requirement/episode origin', async () => {
+    const api = await import('../../../../src/main/features/recall/kstar-formation-provenance');
+    for (const bad of [{ ...origin, runId: 'backend-root-is-not-a-kstar-id' },
+      { ...origin, requirementId: 'foreign-requirement' }, { ...origin, episodeIds: ['kse-foreign'] }]) {
+      expect(() => api.normalizeKstarFormationProvenance({ ...base, sourceOrigin: bad })).toThrow();
+    }
+  });
+});

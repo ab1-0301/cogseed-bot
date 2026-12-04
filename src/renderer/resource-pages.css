@@ -169,24 +169,8 @@
   color: var(--text-secondary);
 }
 
-.ui-resource-page .connections-tools-shell { position: relative; }
-
-/* At desktop widths the MCP view switcher and the active view actions share
- * the same toolbar row, matching Agent/Skill rather than creating a loose
- * second header line. Narrow layouts keep the existing stacked flow. */
-@media (min-width: 761px) {
-  .ui-resource-page .connections-tools-view:not([hidden]) :is(
-    .connectors-page-header,
-    .plugins-page-header
-  ) {
-    position: absolute;
-    top: 0;
-    right: 0;
-    z-index: var(--z-raised);
-    margin: 0;
-  }
-}
-
+/* MCP and Plugins are peer panes. Keep their existing actions in normal
+ * toolbar flow; there is no nested switcher row to overlay anymore. */
 .ui-resource-page .touchpoint-connections-view { gap: 0; }
 .ui-resource-page .touchpoint-settings-shell.is-connections-view .touchpoint-connections-view { padding: 0; }
 

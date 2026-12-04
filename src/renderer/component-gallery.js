@@ -17,6 +17,36 @@
 
   const byId = (id) => document.getElementById(id);
 
+  async function renderAssistantAvatars() {
+    const host = byId('assistant-avatar-specimens');
+    try {
+      if (window.cogseed?.invoke) await initAvatarCatalog();
+      else {
+        const catalog = await (await fetch('../main/data/avatars.json')).json();
+        AVATAR_ICONS = catalog.icons;
+        AVATAR_COLORS = catalog.colors;
+        COMMANDER_DEFAULT = catalog.commander_default;
+      }
+      host.innerHTML = specimen('普通助手 / 可更换', '同一图片头像用于侧栏、卡片和会话；选择后不提供换色。',
+        renderAvatarButtonHtml('squirrel-round-glasses', 'mint', {
+          button: { label: '更换头像', attrs: { id: 'gallery-avatar-trigger' } }, avatarSize: 40,
+        }))
+        + specimen('外接智能体 / 产品图标', 'Codex、Hermes 等沿用官方图标；名称首字不遮盖产品身份。',
+          AVATAR_ICONS.filter(icon => icon.external_cli).map(icon =>
+            renderAvatarHtml(icon.id, 'sky', { size: 40, letter: icon.label })).join(''));
+      const trigger = byId('gallery-avatar-trigger');
+      let current = { icon: 'squirrel-round-glasses', color: 'mint' };
+      trigger.addEventListener('click', event => {
+        event.stopPropagation();
+        if (isAvatarPickerOpenFor(trigger)) { closeAvatarPicker(); return; }
+        openAvatarPicker(trigger, current, {}, next => {
+          current = next;
+          applyAvatarToElement(trigger.querySelector('.avatar-circle'), next.icon, next.color, '');
+        });
+      });
+    } catch (_) { host.textContent = '头像目录读取失败；请在客户端组件预览中重试。'; }
+  }
+
   function specimen(label, note, content) {
     return `<article class="gallery-specimen"><div class="gallery-specimen__label"><strong>${label}</strong><span>${note}</span></div><div class="gallery-specimen__body">${content}</div></article>`;
   }
@@ -881,6 +911,7 @@
   renderSettingsSections();
   renderButtons();
   renderIconButtons();
+  void renderAssistantAvatars();
   renderSegmentedControls();
   renderComposerSpecimens();
   renderFormControls();

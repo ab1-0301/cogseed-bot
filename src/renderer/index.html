@@ -42,6 +42,7 @@
     <nav class="app-rail" id="app-rail" data-i18n-aria-label="rail.label" aria-label="主导航">
       <div class="app-rail-titlebar" aria-hidden="true"></div>
       <div class="app-rail-items" id="app-rail-items"></div>
+      <div class="assistant-shell-shortcuts" id="assistant-shell-shortcuts"></div>
       <div class="app-rail-footer">
         <!-- 用户状态 + 设置入口：account-chip.js 渲染。初始 hidden，拿到
              status DTO 后按登录状态显示；status 拿不到则降级为「设置」形态
@@ -56,12 +57,23 @@
            their no-drag rectangles follow the band in DOM order (Electron
            applies app-region rectangles in document order). -->
       <div class="sidebar-titlebar">
+        <div class="bot-shell-brand" id="bot-shell-brand" hidden>
+          <span class="bot-shell-brand-name">CogSeed</span>
+          <span class="bot-shell-brand-pill" data-i18n="personal_bot.shell_brand_pill">BOT 主会话</span>
+        </div>
         <div class="app-shell-tools sidebar-tools" id="app-shell-tools"></div>
       </div>
       <div class="sidebar-module" data-sidebar-for="task">
-        <div class="sidebar-actions">
-          <button class="sidebar-btn primary" id="new-chat-btn"><span data-ui-icon="plus" data-ui-icon-class="sidebar-btn-icon"></span><span data-i18n="sidebar.new_chat">新建任务</span></button>
+        <div class="assistant-shell-context" id="assistant-shell-context"></div>
+        <div id="assistant-shell-task-content">
+        <div class="sidebar-actions" id="new-chat-action">
         </div>
+        <div class="sidebar-actions" id="personal-bot-nav"></div>
+        <div class="personal-bot-shelf" id="personal-bot-shelf" hidden>
+          <div id="personal-bot-search-root"></div>
+          <ul class="personal-bot-directory-list" id="personal-bot-shelf-list"></ul>
+        </div>
+        <div class="personal-bot-thread-sidebar" id="personal-bot-thread-sidebar" hidden></div>
         <div class="sidebar-conversation-nav">
           <div class="sidebar-section sidebar-conversations-section">
             <div class="conversation-list" id="conversation-list">
@@ -69,6 +81,10 @@
             </div>
           </div>
         </div>
+        </div>
+        <div class="assistant-shell-automation" id="assistant-shell-automation" hidden></div>
+        <div class="bot-shell-footer" id="bot-shell-footer"></div>
+        <div class="sidebar-account-slot" id="sidebar-account-slot"></div>
       </div>
       <div class="sidebar-module" data-sidebar-for="kb" id="sidebar-kb-nav" hidden></div>
       <div class="sidebar-module" data-sidebar-for="recall" id="sidebar-recall-nav" hidden></div>
@@ -76,6 +92,7 @@
         <div class="connections-tabs sidebar-nav" role="tablist" aria-orientation="vertical" data-i18n-aria-label="sidebar.connections" aria-label="智能体 / 技能 / 连接">
           <button type="button" class="connections-tab sidebar-nav-item is-active" role="tab" aria-selected="true" data-connections-tab="agents" data-i18n="connections.tab.agents">智能体</button>
           <button type="button" class="connections-tab sidebar-nav-item" role="tab" aria-selected="false" tabindex="-1" data-connections-tab="mcp" data-i18n="connections.tab.mcp">MCP与工具</button>
+          <template id="connections-plugin-nav" data-connections-tab="plugins"></template>
           <button type="button" class="connections-tab sidebar-nav-item" role="tab" aria-selected="false" tabindex="-1" data-connections-tab="skills" data-i18n="connections.tab.skills">技能</button>
           <button type="button" class="connections-tab sidebar-nav-item" role="tab" aria-selected="false" tabindex="-1" data-connections-tab="sources" data-i18n="connections.tab.sources">资料库</button>
           <button type="button" class="connections-tab sidebar-nav-item" role="tab" aria-selected="false" tabindex="-1" data-connections-tab="touchpoints" data-i18n="connections.tab.touchpoints">IM</button>
@@ -147,14 +164,36 @@
           <div class="ui-page-header__shell" data-shell-header-slot></div>
           <div class="ui-page-header__body">
             <div class="ui-page-header__title-row">
-              <h1 class="ui-page-header__title" data-i18n="sidebar.new_chat">新建任务</h1>
+              <h1 class="ui-page-header__title" data-i18n="sidebar.new_chat">新建会话</h1>
             </div>
           </div>
         </header>
+        <div id="personal-bot-thread-header" hidden></div>
         <div class="new-chat-center">
           <div class="new-chat-header">
             <h2 class="new-chat-greeting" id="new-chat-greeting"></h2>
           </div>
+          <div class="personal-bot-start-choices" id="personal-bot-choices"></div>
+          <section id="personal-bot-thread" hidden>
+            <div id="personal-bot-thread-filters"></div>
+            <div id="personal-bot-thread-scroll" tabindex="0" data-i18n-aria-label="personal_bot.thread_history_filter">
+              <div id="personal-bot-thread-pager"></div>
+              <div id="personal-bot-thread-status" aria-live="polite"></div>
+              <div id="personal-bot-thread-log"></div>
+            </div>
+          </section>
+          <template id="personal-bot-thread-template">
+            <article class="chat-message personal-bot-thread-message">
+              <header class="personal-bot-thread-origin">
+                <span data-thread-actor></span>
+                <span data-thread-stamp></span>
+                <time></time>
+              </header>
+              <div class="chat-bubble"><div class="markdown-body"></div></div>
+              <div data-thread-actions></div>
+            </article>
+          </template>
+          <div id="personal-bot-thread-composer-status" aria-live="polite"></div>
           <div class="new-chat-input-wrapper">
             <div class="new-chat-input-area">
               <!-- 松鼠趴卧（与会话对话框同款）：绝对定位压在输入框上沿，
@@ -251,6 +290,11 @@
         </div>
       </section>
 
+      <section class="panel" id="panel-personal-bots">
+        <div id="personal-bot-directory-header"></div>
+        <div class="personal-bot-directory-body" id="personal-bot-directory-body"></div>
+      </section>
+
       <!-- Conversation Detail -->
       <section class="panel" id="panel-conversation">
         <div class="chat-container">
@@ -275,6 +319,7 @@
                 </div>
               </div>
               <div class="chat-header-actions ui-page-header__actions">
+                <div class="personal-bot-focus-actions" id="personal-bot-focus-actions" hidden></div>
                 <button type="button" class="chat-header-details-btn" id="run-center-return-btn"
                         data-i18n-title="run_center.return_to_center"
                         data-i18n-aria-label="run_center.return_to_center"
@@ -311,6 +356,7 @@
                    时保持隐藏。 -->
               <div class="chat-cognition-strip" id="chat-cognition-strip" hidden></div>
             </header>
+            <div class="personal-bot-workspace-tabs" id="personal-bot-workspace-tabs" hidden></div>
             <!-- Plan strip — permanent slot between chat header and history.
                  Restyled inline below; plan-rail.js writes into the same ids
                  (#plan-rail, #plan-rail-progress, #plan-rail-bar). Body is
@@ -333,9 +379,11 @@
                 <div class="plan-rail-body" id="plan-rail-body" hidden></div>
               </div>
             </div>
+            <div class="personal-bot-welcome" id="personal-bot-welcome" hidden></div>
             <div id="chat-history" class="chat-history">
-              <div class="empty" data-i18n="chat.empty">No messages yet...</div>
+              <div class="empty" data-chat-empty data-i18n="chat.empty">No messages yet...</div>
             </div>
+            <div id="personal-bot-origin-continuation" aria-live="polite" hidden></div>
             <div class="chat-input-wrapper">
               <!-- 请示条留在输入区（和这次会话绑定）；跨方消息卡是页面级浮层，
                    挂在 body 上，见文件末尾。 -->
@@ -766,8 +814,7 @@
             <!-- MCP与工具 → 真嵌入原 connectors 网格 -->
             <div class="connections-tab-pane" id="connections-pane-mcp" data-connections-pane="mcp" hidden>
               <div class="connections-tools-shell">
-                <div class="connections-tools-switcher" id="connections-tools-switcher"></div>
-                <div class="connections-tools-view" data-connections-tools-view="mcp">
+                <div class="connections-tools-view">
                   <div class="connectors-grid-view" id="connectors-grid-view">
                     <div class="connectors-page-header">
                       <h1 class="connectors-page-header-title ui-visually-hidden" data-i18n="connectors.title">Connectors</h1>
@@ -793,10 +840,12 @@
                     </div>
                   </div>
                 </div>
-                <div class="connections-tools-view" data-connections-tools-view="plugins" hidden>
-                  <div class="plugins-root" id="plugins-root"></div>
-                </div>
               </div>
+            </div>
+
+            <!-- 插件中心复用原根节点，与 MCP与工具同级。 -->
+            <div class="connections-tab-pane connections-tools-view" id="connections-pane-plugins" data-connections-pane="plugins" hidden>
+              <div class="plugins-root" id="plugins-root"></div>
             </div>
 
             <!-- 数据源 → 入口卡跳转到资料库面板 -->
@@ -1295,8 +1344,8 @@
 
               <div class="settings-group ui-settings-section settings-cli-fallback-group">
                 <div class="settings-group-head">
-                  <div class="settings-group-title" data-i18n="settings.cli_fallback.title">Commander CLI fallback</div>
-                  <div class="settings-group-sub" data-i18n="settings.cli_fallback.sub">When no API-key model is configured, Commander routes chat to your signed-in CLI agent instead of failing.</div>
+                  <div class="settings-group-title" data-i18n="settings.cli_fallback.title">Ordinary chat CLI fallback</div>
+                  <div class="settings-group-sub" data-i18n="settings.cli_fallback.sub">Ordinary chat can fall back to an available local CLI. Personal assistants require usable model authorization.</div>
                 </div>
                 <div class="settings-row">
                   <div class="settings-row-info">
@@ -1315,8 +1364,8 @@
 
               <div class="settings-group ui-settings-section settings-commander-backend-group">
                 <div class="settings-group-head">
-                  <div class="settings-group-title" data-i18n="settings.commander_backend.title">Commander backend</div>
-                  <div class="settings-group-sub" data-i18n="settings.commander_backend.sub">Commander always uses the built-in Core Agent.</div>
+                  <div class="settings-group-title" data-i18n="settings.commander_backend.title">Ordinary chat backend (Commander)</div>
+                  <div class="settings-group-sub" data-i18n="settings.commander_backend.sub">Ordinary chat uses the built-in Core Agent.</div>
                 </div>
                 <div class="settings-row">
                   <label data-i18n="settings.commander_backend.backend">Backend</label>
@@ -1945,6 +1994,7 @@
   <script src="./modules/ui-card.js"></script>
   <script src="./modules/ui-structure.js"></script>
   <script src="./modules/ui-form.js"></script>
+  <script src="./modules/composer-draft-state.js"></script>
   <script src="./modules/ui-empty.js"></script>
   <script src="./modules/wake-approvals.js"></script>
   <script src="./modules/ui-page-header.js"></script>
@@ -2015,7 +2065,12 @@
   <script src="./vendor/dompurify/purify.min.js"></script>
   <script src="./modules/name-sort.js"></script>
   <script src="../shared/hub-content-status.js"></script>
+  <script src="./modules/personal-bot-navigation.js"></script>
   <script src="./modules/personal-bot.js"></script>
+  <script src="./modules/personal-bot-thread.js"></script>
+  <script src="./modules/personal-bot-directory.js"></script>
+  <script src="./modules/assistant-management.js"></script>
+  <script src="./modules/assistant-shell.js"></script>
   <script src="./modules/agents.js"></script>
   <script src="./modules/expense-workbench.js"></script>
   <script src="./modules/expense-agent-cards.js"></script>

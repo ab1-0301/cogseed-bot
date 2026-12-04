@@ -44,7 +44,7 @@ export function makeTextBackend(def: TextBackendDef): LocalBackend {
   return {
     async run(opts: BackendRunOptions): Promise<void> {
       const args = def.buildArgs(opts);
-      const child = spawnCli(opts.binPath, args, opts.cwd);
+      const child = spawnCli(opts.binPath, args, opts.cwd, undefined, undefined, undefined, opts.beforeDispatch);
       const detachAbort = bindAbort(child, opts.signal);
       const tail = new StderrTail();
       const startedAt = Date.now();

@@ -246,6 +246,7 @@ function _csUpgradeFlowForLive(flow, startedAtMs) {
   if (_csReplayDepth > 0) return; // 历史重放自己喂的条目不算 live
   if (flow.dataset.csTerminal === '1') return; // 仅 live 终态挡复活；重放终态可复活
   if (flow.dataset.csHandedOff === '1') return; // 话权在别处：等 floor 回来再复活
+  delete flow.dataset.csHistorical;
   const badge = flow._csBadge;
   const hasElapsed = !!badge.querySelector('.cs-badge-elapsed');
   if (hasElapsed && flow._csTicker != null) return; // 已是活跃运行态，事件密集时不重启
@@ -262,6 +263,7 @@ function _csUpgradeFlowForLive(flow, startedAtMs) {
     flow.classList.add('running');
   }
   _csSetBadgeLive(flow, true);
+  _csSetCurrentStatus(flow, 'preparing');
   _csStartTicker(flow, startedAtMs);
   // 重放流被 live 事件复活时恢复展开（首次升级才设，之后用户手动开合
   // 的选择不被事件流覆盖）。历史重放默认整块收起，live 事件到达要先
@@ -293,7 +295,93 @@ function _csPaintBadgeTools(flow) {
     badge.appendChild(tools);
   }
   const count = _csBadgeToolCount(flow);
-  tools.textContent = count > 0 ? `${count} 次工具调用` : '';
+  tools.textContent = count > 0 ? _csT('chat.activity_tools', `${count} 次工具调用`, { n: count }) : '';
+}
+
+// Current work is read-only, actor/turn scoped and outside the collapsible
+// timeline. Never copy command arguments, tool output or reasoning into it.
+const _CS_CURRENT_TEXT = {
+  preparing: '正在准备，等待助手响应', thinking: '正在思考下一步',
+  generating: '正在整理回复', continuing: '工具已结束，等待助手继续',
+  read: '正在读取文件', search: '正在搜索资料', write: '正在生成或修改文件',
+  browser: '正在操作浏览器', shell: '正在运行命令', skill: '正在执行技能',
+  tool: '正在使用工具：{tool}', parallel: '正在并行处理 {n} 项操作 · {action}',
+  waiting: '等待你确认或补充信息', retry: '连接中断，正在重试（第 {n} 次）',
+  handed_off: '已移交，等待协作助手处理', completed: '本轮已完成',
+  failed: '运行失败，可展开过程查看原因', cancelled: '本轮已停止',
+};
+function _csPaintCurrentStatus(flow) {
+  const state = flow?._csCurrentState;
+  if (!state) return;
+  let row = flow.querySelector('.cs-current-status');
+  if (!row) {
+    row = document.createElement('div');
+    row.className = 'cs-current-status';
+    row.setAttribute('role', 'status');
+    row.setAttribute('aria-live', 'polite');
+    row.setAttribute('aria-atomic', 'true');
+    const dot = document.createElement('span');
+    dot.className = 'cs-current-status-dot';
+    row.appendChild(dot);
+    const text = document.createElement('span');
+    text.className = 'cs-current-status-text';
+    row.appendChild(text);
+    flow.insertBefore(row, flow.querySelector('.cs-flow-body'));
+  }
+  row.hidden = flow.dataset.csSuperseded === '1' || flow.dataset.csHistorical === '1' || state.hidden === true;
+  row.dataset.state = state.key;
+  const vars = { ...state.vars };
+  if (state.action) {
+    let actionFallback = _CS_CURRENT_TEXT[state.action.key];
+    for (const [key,value] of Object.entries(state.action.vars || {})) actionFallback = actionFallback.replace('{' + key + '}', String(value));
+    vars.action = _csT('chat.stream.current_' + state.action.key, actionFallback, state.action.vars);
+  }
+  let fallback = _CS_CURRENT_TEXT[state.key];
+  for (const [key,value] of Object.entries(vars)) fallback = fallback.replace('{' + key + '}', String(value));
+  const label = _csT('chat.stream.current_' + state.key, fallback, vars);
+  const text = row.querySelector('.cs-current-status-text');
+  if (text.textContent !== label) text.textContent = label;
+  row.title = label;
+  const tone = state.key === 'failed' ? 'critical' : ['waiting','retry'].includes(state.key) ? 'attention'
+    : state.key === 'completed' ? 'success' : 'neutral';
+  const dot = row.querySelector('.cs-current-status-dot');
+  if (dot.dataset.tone !== tone && typeof uiStatusDot === 'function') {
+    dot.innerHTML = uiStatusDot({ tone });
+    dot.dataset.tone = tone;
+  }
+}
+function _csSetCurrentStatus(flow, key, vars = {}, options = {}) {
+  if (!flow || _csReplayDepth > 0 || (!options.force && (flow.dataset.csTerminal === '1' || flow.dataset.csHandedOff === '1'))) return;
+  if (!options.force && flow._csPendingInteractions?.size) { key = 'waiting'; vars = {}; options = {}; }
+  else if (!options.force && ['preparing','thinking','generating'].includes(key)
+    && Array.from(flow.querySelectorAll('.cs-toolExecution')).some(row => row.dataset.csToolStatus === 'inProgress')) {
+    _csRefreshCurrentTools(flow);
+    return;
+  }
+  flow._csCurrentState = { key, vars, ...options };
+  _csPaintCurrentStatus(flow);
+}
+function _csToolCurrentAction(name) {
+  const tool = String(name || '').slice(0, 100);
+  const style = _csStyleForTool(tool);
+  const keys = { '读取': 'read', '列目录': 'read', '搜索': 'search', '写入': 'write', '编辑': 'write',
+    '删除': 'write', '浏览': 'browser', '抓取': 'browser', '运行': 'shell', '技能': 'skill' };
+  return { key: keys[style.verb] || 'tool', vars: { tool: tool || _csT('chat.stream.unknown_tool', '工具') } };
+}
+function _csRefreshCurrentTools(flow) {
+  if (flow?.dataset.csTerminal === '1' || flow?.dataset.csHandedOff === '1') return;
+  const active = Array.from(flow.querySelectorAll('.cs-toolExecution'))
+    .filter(row => row.dataset.csToolStatus === 'inProgress');
+  if (!active.length) { _csSetCurrentStatus(flow, 'continuing'); return 0; }
+  const action = _csToolCurrentAction(active[active.length - 1].dataset.csToolName);
+  if (active.length > 1) _csSetCurrentStatus(flow, 'parallel', { n: active.length }, { action });
+  else _csSetCurrentStatus(flow, action.key, action.vars);
+  return active.length;
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('i18n-change', () => {
+    for (const flow of _csPanels.values()) _csPaintCurrentStatus(flow);
+  });
 }
 
 function _csUpdateRunningBadge(flow, label) {
@@ -415,6 +503,7 @@ function _csConsolidateHeaderBadges(flow, host) {
     _csStopTicker(oldFlow);
     _csSetCollapsed(oldFlow, true);
     oldFlow.dataset.csSuperseded = '1';
+    if (oldFlow.querySelector('.cs-current-status')) oldFlow.querySelector('.cs-current-status').hidden = true;
   }
 }
 /** 徽章挂进消息头时与「模型名称」芯片换位（交互设计 2026-09-08 截图要求）：
@@ -465,6 +554,7 @@ function _csCreateFlow(cid, turnId, opts) {
     // 历史/完成态：徽章只做收起开关（无计时数据不编造时长）。
     _csMountBadgeInHost(host, _csCreateBadge(flow, { terminalLabel: true, noElapsed: true }), null);
   }
+  if (!(opts && opts.noStatus)) _csSetCurrentStatus(flow, 'preparing');
   return flow;
 }
 
@@ -565,6 +655,12 @@ function _csSetFlowState(flow, status, error, endedAtMs, opts) {
   flow.classList.add(status === 'completed' ? 'done' : status);
   _csStopTicker(flow);
   _csSetBadgeLive(flow, false);
+  if (opts && opts.replay) {
+    flow.dataset.csHistorical = '1';
+    const current = flow.querySelector('.cs-current-status');
+    if (current) current.hidden = true;
+  } else _csSetCurrentStatus(flow, status === 'waiting_input' ? 'waiting'
+    : status === 'failed' ? 'failed' : status === 'cancelled' ? 'cancelled' : 'completed', {}, { force: true });
   // 加载指示随终态退场（过程已结束，没有"还有下一步"）。
   const loading = flow.querySelector('.cs-loading');
   if (loading) loading.remove();
@@ -572,8 +668,8 @@ function _csSetFlowState(flow, status, error, endedAtMs, opts) {
   if (badge) {
     const label = badge.querySelector('.cs-badge-label');
     if (label) {
-      label.textContent = status === 'failed' ? `失败${error ? `：${error}` : ''}`
-        : status === 'cancelled' ? '已取消' : status === 'waiting_input' ? _csT('chat.stream_waiting_input', '等待确认') : '已完成';
+      label.textContent = status === 'failed' ? `${_csT('chat.stream.current_failed', '运行失败')}${error ? `：${error}` : ''}`
+        : status === 'cancelled' ? _csT('chat.stream.current_cancelled', '本轮已停止') : status === 'waiting_input' ? _csT('chat.stream_waiting_input', '等待确认') : _csT('chat.stream.current_completed', '本轮已完成');
     }
     // 工具数与状态拆开展示（交互设计 2026-09-08：「已完成 4个工具」混杂不清，
     // 拆为独立「N 次工具调用」段，无工具行时整段不显示）。
@@ -641,6 +737,7 @@ function _csApplyFlowOwner(flow, opts) {
  *  `_csResumeFromHandoff` 复活，所以这里不写 csTerminal（那是真终态）。 */
 function _csMarkHandedOff(flow) {
   if (!flow || flow.dataset.csTerminal === '1' || flow.dataset.csHandedOff === '1') return;
+  _csSetCurrentStatus(flow, 'handed_off', {}, { force: true });
   flow.dataset.csHandedOff = '1';
   flow.classList.remove('running', 'failed', 'cancelled');
   flow.classList.add('done');
@@ -670,6 +767,7 @@ function _csResumeFromHandoff(flow) {
   if (!flow || flow.dataset.csHandedOff !== '1') return;
   if (flow.dataset.csTerminal === '1') return;
   delete flow.dataset.csHandedOff;
+  _csSetCurrentStatus(flow, 'preparing');
   if (!flow.classList.contains('running')) {
     flow.classList.remove('done', 'failed', 'cancelled');
     flow.classList.add('running');
@@ -819,12 +917,13 @@ function _csRenderToolRow(row, payload, status) {
   // 事件按相位增量到达：start 带参数、progress 带 message、end 带输出/错误
   // （end 不带 arguments！）。dataset 累积已见字段——后到相位重绘时不得把
   // start 的目标抹掉，否则行会退化成光秃秃的动词（真机踩过的坑）。
+  if (p.toolName) row.dataset.csToolName = String(p.toolName);
   if (p.argsSummary) row.dataset.csArgs = String(p.argsSummary);
   if (p.output) row.dataset.csOut = String(p.output);
   const argsSummary = p.argsSummary || row.dataset.csArgs || '';
   const output = p.output || row.dataset.csOut || '';
   const args = _csParseArgs(argsSummary);
-  const style = _csStyleForTool(p.toolName);
+  const style = _csStyleForTool(p.toolName || row.dataset.csToolName);
   const failed = status === 'failed';
   const target = _csTargetHtml(style.targetKind, args, argsSummary);
   const hover = [p.toolName, argsSummary].filter(Boolean).join(' ');
@@ -1280,6 +1379,7 @@ window.chatStreamSetRuntimeStatus = function chatStreamSetRuntimeStatus(cid, anc
   if (!flow) return;
   if (status && status.type === 'retry') {
     const attempt = Math.max(1, Math.round(Number(status.attempt) || 1));
+    _csSetCurrentStatus(flow, 'retry', { n: attempt });
     _csUpdateRunningBadge(flow, attempt > 1
       ? `模型连接中断，正在重试（第 ${attempt} 次）`
       : '模型连接中断，正在重试');
@@ -1338,6 +1438,7 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
         let seg = (last && last.className && String(last.className).includes('cs-text')
           && last.dataset.csClosed !== '1') ? last : null;
         _csUpdateRunningBadge(flow, '继续生成中');
+        _csSetCurrentStatus(flow, 'generating');
         if (!seg) {
           // 投影器在工具行后会补发 '\n\n' 分隔 delta（供 markdown 段落分隔）；
           // 时间线段剥掉段首空白（行间距已分隔），否则渲染出一块空行。
@@ -1363,6 +1464,7 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
       const openSeg = kids2[kids2.length - 1];
       if (cutsText && openSeg && String(openSeg.className || '').includes('cs-text')) openSeg.dataset.csClosed = '1';
       if (kind === 'reasoning') {
+        _csSetCurrentStatus(flow, status === 'inProgress' ? 'thinking' : 'preparing');
         const rDelta = String((payload && payload.delta) || '');
         const rFull = String((payload && payload.text) || '');
         if (status === 'inProgress') {
@@ -1395,7 +1497,8 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
       const row = _csEnsureItemRow(body, itemId, kind);
       if (kind === 'toolExecution') {
         _csRenderToolRow(row, payload, status);
-        _csUpdateRunningBadge(flow, '工具执行中');
+        const activeTools = _csRefreshCurrentTools(flow);
+        _csUpdateRunningBadge(flow, activeTools > 0 ? '工具执行中' : '工作中');
       }
       else if (kind === 'fileChange') _csRenderDiffRow(row, payload);
       return;
@@ -1415,6 +1518,9 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
     if (chatEvent.type === 'chat.interaction.requested') {
       const { flow, body } = _csEnsureFlow(cid, anchor, chatEvent.turnId);
       _csRenderInteractionCard(body, chatEvent);
+      if (!flow._csPendingInteractions) flow._csPendingInteractions = new Set();
+      flow._csPendingInteractions.add(chatEvent.interactionId);
+      _csSetCurrentStatus(flow, 'waiting');
       // 收起状态下到达的审批/提问卡自动展开（唯一入口，不能藏在折叠区）。
       _csExpandIfCollapsed(flow);
       return;
@@ -1424,6 +1530,8 @@ window.chatStreamHandleEvent = function chatStreamHandleEvent(cid, anchor, chatE
         const card = flow.querySelector(`[data-cs-interaction="${CSS.escape(chatEvent.interactionId)}"]`);
         if (card) {
           card.classList.add('closed');
+          flow._csPendingInteractions?.delete(chatEvent.interactionId);
+          _csRefreshCurrentTools(flow);
           card.querySelectorAll('button, input').forEach((el) => { el.disabled = true; });
           return;
         }
@@ -1559,6 +1667,9 @@ window.chatStreamBridgeBashPermission = function chatStreamBridgeBashPermission(
     }
     card.appendChild(actions);
     body.appendChild(card);
+    if (!target._csPendingInteractions) target._csPendingInteractions = new Set();
+    target._csPendingInteractions.add(info.request_id);
+    _csSetCurrentStatus(target, 'waiting');
     // 镜像审批同样不能困在收起的时间线里（弹窗兜底只在 bash 侧存在）。
     _csExpandIfCollapsed(target);
   } catch (err) {
@@ -1571,6 +1682,8 @@ window.chatStreamDismissBashPermission = function chatStreamDismissBashPermissio
     const card = flow.querySelector(`[data-cs-interaction="${CSS.escape(requestId)}"]`);
     if (card) {
       card.classList.add('closed');
+      flow._csPendingInteractions?.delete(requestId);
+      _csRefreshCurrentTools(flow);
       card.querySelectorAll('button, input').forEach((el) => { el.disabled = true; });
       return;
     }
@@ -1613,6 +1726,11 @@ window.chatStreamPrewarm = function chatStreamPrewarm(cid, anchor, startedAtMs) 
  */
 window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDiv, items, opts) {
   if (!Array.isArray(items) || !items.length || !msgDiv || !msgDiv.parentNode) return false;
+  // The saved message owns the outcome; SDK/tool completion only ends a substep.
+  const messageStatus = ['completed', 'failed', 'cancelled', 'waiting_input'].includes(opts && opts.terminalStatus)
+    ? opts.terminalStatus : null;
+  const replayStatus = status => messageStatus
+    || (msgDiv.dataset.failureKind || msgDiv.dataset.failureCode ? 'failed' : status);
   const chatEntries = items.filter(function (it) {
     return it && (it.type === 'chatItem' || it.type === 'turn');
   });
@@ -1767,7 +1885,7 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
       // 先建树后挂文档）同样定格：DOM 操作不依赖 connected，跳过只会留下
       // running 残壳。replay 标记：这是"按持久化数据看已完成"，不封锁 live
       // 复活（切回运行中会话时该回合其实仍在跑）。
-      _csSetFlowState(flow, lastStatus, lastError, Number.isFinite(endMs) ? endMs : undefined, { replay: true });
+      _csSetFlowState(flow, replayStatus(lastStatus), lastError, Number.isFinite(endMs) ? endMs : undefined, { replay: true });
       // 重放循环可能经 ensure 新建过中间流（同 key 断链重建），确保注册
       // 表里最终态就是这个 flow。
       _csPanels.set(replayKey, flow);
@@ -1785,23 +1903,46 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
     const flow = _csCreateFlow(cid, turnKey, { noStatus: true, anchor: msgDiv });
     const body = flow.querySelector('.cs-flow-body');
     let terminalStatus = msgDiv.dataset.failureCode ? 'failed' : 'completed';
+    let terminalError;
+    const nativeKindOf = evt => evt?.stream === 'runtime' ? String(evt.data?.kind || '')
+      : (/^task\./.test(evt?.stream || '') ? evt.stream : '');
+    const visibleReplayText = value => typeof value === 'string'
+      ? value.replace(/<context-patch>[\s\S]*?(?:<\/context-patch>|$)/gi, '')
+        .replace(/<\/?(?:agent|commander)-result\b[^>]*(?:>|$)/gi, '').trim() : '';
+    const appendEventLine = (evt, text) => {
+      if (!text) return;
+      _csCloseThinkRow(body, true);
+      const line = document.createElement('div');
+      const kind = typeof _eventProcessKind === 'function' ? _eventProcessKind(evt, text) : 'meta';
+      line.className = 'stream-process-line' + (kind ? ' kind-' + kind : '');
+      line.textContent = text;
+      body.appendChild(line);
+    };
     // Older native sessions persisted visible chunks before the protocol
     // filter existed. Join adjacent chunks before stripping control markers.
     const replayItems = [];
     for (const item of items) {
       const previous = replayItems[replayItems.length - 1];
-      if (item && item.type === 'progress' && previous && previous.type === 'progress') previous.text += item.text || '';
+      if (item && item.type === 'progress' && !item.event
+          && previous && previous.type === 'progress' && !previous.event) previous.text += item.text || '';
       else replayItems.push(item && item.type === 'progress' ? { ...item } : item);
     }
-    const lastProgress = replayItems.filter(item => item && item.type === 'progress').pop();
     for (const item of replayItems) {
       const evt = item && (item.event || null);
+      // Retained attached text uses the same protocol guard as plain progress,
+      // before any boundary/tool branch can display or fall back to it.
+      const text = visibleReplayText(item?.type === 'progress' ? item.text : '');
       // Native Runtime process records carry task terminal events, not the
       // chat.turn.completed envelope used by the SDK replay path.
-      if (evt && evt.stream === 'task.failed') terminalStatus = 'failed';
-      if (evt && evt.stream === 'task.cancelled') terminalStatus = 'cancelled';
-      if (evt && evt.stream === 'task.waiting_user') terminalStatus = 'waiting_input';
-      if (evt && /^task\./.test(evt.stream || '')) continue;
+      const nativeKind = nativeKindOf(evt);
+      if (nativeKind === 'task.failed') {
+        terminalStatus = 'failed';
+        terminalError = typeof evt.data?.error === 'string' ? evt.data.error.slice(0, 500) : undefined;
+      }
+      if (nativeKind === 'task.cancelled') terminalStatus = 'cancelled';
+      if (nativeKind === 'task.waiting_user' || nativeKind === 'task.recoverable') terminalStatus = 'waiting_input';
+      // Start/completion are carried by the flow state, not operation rows.
+      if ((nativeKind === 'task.started' || nativeKind === 'task.completed') && !text) continue;
       const data = evt && evt.stream === 'tool' ? (evt.data || {}) : null;
       if (data && typeof data === 'object') {
         // 工具到达 = 当前思考行结束（历史无计时数据，silent 只定稿不留空时长）。
@@ -1817,29 +1958,42 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
           ...(typeof data.result_preview === 'string' && !data.output
             ? { output: data.result_preview.slice(0, 4000) } : {}),
           ...(data.isError === true
-            ? { error: typeof data.errorCode === 'string' ? data.errorCode : 'tool_error' } : {}),
+            ? { error: typeof data.error === 'string' ? data.error.slice(0, 500)
+              : typeof data.errorCode === 'string' ? data.errorCode : 'tool_error' } : {}),
         };
         const status = data.phase === 'end'
           ? (data.isError === true ? 'failed' : 'completed')
           : 'inProgress';
         const row = _csEnsureItemRow(body, itemId, 'toolExecution');
         _csRenderToolRow(row, payload, status);
+        // The tool row does not paint the formatter label; attached asks
+        // cannot be duplicates of that undisplayed string.
+        appendEventLine(evt, text);
         continue;
       }
       // 状态事件（context/compaction/runtime/provider…）只走老过程轨，
       // 不进思考行；模型思考的 progress 没有 event 附件。
-      if (evt) continue;
+      if (evt) {
+        // Reuse the production process formatter and line classes for real
+        // lifecycle, coordination, context and CLI evidence beside tools.
+        const label = typeof _formatEventLine === 'function' ? _formatEventLine(evt) : '';
+        appendEventLine(evt, label);
+        // Labels and actual asks/partial content are separate evidence. Only
+        // identical presentation is redundant; final-text similarity proves
+        // nothing about ordinary/CLI progress provenance.
+        if (text && text !== label) appendEventLine(evt, text);
+        continue;
+      }
       // progress 纯文本 → 思考行。
-      const rawText = (item && typeof item.text === 'string' && item.text) || '';
-      const text = rawText.replace(/<context-patch>[\s\S]*?(?:<\/context-patch>|$)/gi, '')
-        .replace(/<\/?(?:agent|commander)-result\b[^>]*(?:>|$)/gi, '').trim();
       if (!text) continue;
-      // Native content deltas also end in the final reply. Do not replay that
-      // same trailing text as a second answer inside the thinking row.
-      if (item === lastProgress && opts && typeof opts.finalText === 'string' && opts.finalText.includes(text)) continue;
+      // UI history compatibility owns native provenance/deduplication. Plain
+      // ordinary/CLI progress is not removable by comparing it with the reply.
       _csAppendReasoning(body, text);
     }
-    if (!body.children.length && !items.some(item => /^task\.(failed|cancelled|completed|waiting_user)$/.test(item?.event?.stream || ''))) { _csRemoveFlow(flow); return false; }
+    // A protocol-only progress record was consumed by the guard too. Falling
+    // back would feed its raw text to the old rail and expose it again.
+    const consumedProgress = replayItems.some(item => item?.type === 'progress' && typeof item.text === 'string' && item.text.trim());
+    if (!body.children.length && !consumedProgress && !items.some(item => /^task\./.test(nativeKindOf(item?.event)))) { _csRemoveFlow(flow); return false; }
     // 思考行时长（交互设计 2026-09-08 PRD A1）：legacy progress 落盘无逐条
     // timing，但多数消息带权威 metrics 窗（msgDiv._msgMetrics.startedAt →
     // completedAt，由 appendChatMessage 在重放前挂载）。纯思考回合整段
@@ -1858,7 +2012,7 @@ window.chatStreamRenderPersisted = function chatStreamRenderPersisted(cid, msgDi
         }
       }
     }
-    _csSetFlowState(flow, terminalStatus, undefined, undefined, { collapse: true });
+    _csSetFlowState(flow, replayStatus(terminalStatus), terminalError, undefined, { collapse: true, replay: true });
     // 历史重建流同样挂在消息内部（消息头之后、正文容器之前），与
     // 实时路径同位。
     const bubble = msgDiv.querySelector('.chat-bubble, [data-role="final"]');

@@ -1,0 +1,17 @@
+--- before/src/main/features/chats.ts
++++ after/src/main/features/chats.ts
+@@ -2923,10 +2923,12 @@
+   const row = raw as Record<string, unknown>;
+   const cid = row.conversation_id ?? fallbackCid;
+   if (typeof cid !== 'string' || !safeId(cid) || (fallbackCid && cid !== fallbackCid)) throw new Error('invalid assistant conversation identity');
+-  for (const key of ['personal_bot_agent_id', 'agent_id', 'project_id', 'deleted_at', 'created_at', 'updated_at']) {
++  // Preserve missing/legacy empty-string scope; malformed present scope must
++  // never be erased by normalization and reclassified as unscoped history.
++  for (const key of ['personal_bot_agent_id', 'agent_id', 'project_id', 'space_id', 'deleted_at', 'created_at', 'updated_at']) {
+     if (row[key] !== undefined && typeof row[key] !== 'string') throw new Error('invalid assistant conversation reference field');
+   }
+-  for (const key of ['personal_bot_agent_id', 'agent_id', 'project_id']) {
++  for (const key of ['personal_bot_agent_id', 'agent_id', 'project_id', 'space_id']) {
+     if (row[key] && !safeId(row[key])) throw new Error('invalid assistant conversation reference identity');
+   }
+   if (row.personal_bot_agent_id !== undefined && !row.personal_bot_agent_id) throw new Error('invalid personal assistant binding');

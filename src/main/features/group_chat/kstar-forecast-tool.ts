@@ -33,7 +33,7 @@ export function buildKstarForecastTool(input: KstarForecastToolInput): AgentTool
       'Call it once, right when you start real work: list the actions you intend to take, the tools and actors you expect to use, the result each should produce, and the signals that would show it succeeded.',
       'Before calling it, check persistent knowledge. Declare the result in "knowledge": basis="read" with exactly the ontology/skill refs you opened; basis="checked_empty" with query and returned=0 when a query produced no rows; or basis="not_applicable" when no persistent knowledge applies. An empty query is not proof of absence — when the subject is unclear, ask or retry with the exact name first. Never declare a ref you did not read.',
       'Skip it for greetings, quick questions, and turns that run no real task.',
-      'It is a learning signal, not a gate: it approves nothing, blocks nothing, and is never shown to the user.',
+      'It never blocks your work and is never shown to the user. At finish report verdicts for its acceptance signals in the listed order; without a check the task closes unverified (not completed).',
     ].join(' '),
     inputSchema: KSTAR_FORECAST_PARAMETERS as unknown as AgentTool['inputSchema'],
     async execute(raw: Record<string, unknown>) {
@@ -65,7 +65,11 @@ export function buildKstarForecastTool(input: KstarForecastToolInput): AgentTool
           ...(input.turnId ? { turnId: input.turnId } : {}),
           ...(taskRef ? { traceId: taskRef } : {}),
         }, parsed.envelope);
-        return { content: `Forecast recorded for ${parsed.envelope.actions.length} action(s). Continue with the planned work.` };
+        const signals = [...new Set(parsed.envelope.actions.flatMap(action => action.acceptanceSignals || []))].filter(Boolean);
+        const signalList = signals.length
+          ? ` Frozen acceptance signals (report verdicts in this order at finish): ${signals.map((signal, index) => `${index + 1}) ${signal}`).join('; ')}.`
+          : '';
+        return { content: `Forecast recorded for ${parsed.envelope.actions.length} action(s).${signalList} Continue with the planned work.` };
       } catch {
         return { content: 'Forecast was not recorded; continue with the planned work.' };
       }

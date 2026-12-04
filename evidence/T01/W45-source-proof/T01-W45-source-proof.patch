@@ -1,0 +1,96 @@
+--- before/src/main/features/chats.ts
++++ after/src/main/features/chats.ts
+@@ -279,6 +279,16 @@
+ 
+ function conversationRoots(userId: string, sourceProof?: ReadInputProof): Array<{ projectId: string | null; dir: string; indexFile: string }> {
+   sourceProof?.directory(userProjectsDir(userId));
++  if (sourceProof) {
++    // Also retain absent project.json inputs: an existing empty project
++    // directory may become an authoritative root during a later await.
++    let entries: fs.Dirent[] = [];
++    try { entries = fs.readdirSync(userProjectsDir(userId), { withFileTypes: true }); }
++    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
++    for (const entry of entries) if (entry.isDirectory() && safeId(entry.name)) {
++      sourceProof.file(path.join(userProjectsDir(userId), entry.name, 'project.json'));
++    }
++  }
+   const roots: Array<{ projectId: string | null; dir: string; indexFile: string }> = [{
+     projectId: null,
+     dir: sourceProof ? userChatsDir(userId) : ensureUserDir(userId),
+@@ -1961,19 +1971,61 @@
+     // recovery copy; unrelated legacy rows in the same root stay unopened.
+     if (!recovered && recordSyncRev(conversation) <= 0
+       && !(this.sourceProof && isDeletedConversation(conversation))) {
+-      try {
+-        this.sourceProof?.file(_conversationMetaFileForRoot(this.userId, cid, rootKey));
+-        const raw = JSON.parse(await fsp.readFile(
+-          _conversationMetaFileForRoot(this.userId, cid, rootKey), 'utf8'));
+-        const meta = _normaliseConversation(raw, cid);
+-        if (meta) {
++      if (this.sourceProof) {
++        const file = _conversationMetaFileForRoot(this.userId, cid, rootKey);
++        this.sourceProof.file(file);
++        const raw = await conversationJsonStrictOptional(file);
++        if (raw !== undefined) {
++          const meta = conversationReferenceRowStrict(raw, cid);
+           if (rootKey && !meta.project_id) meta.project_id = rootKey;
+           conversation = _mergeConversationRecord(conversation, meta);
+           rows[index] = conversation;
+         }
+-      } catch { /* index row remains authoritative enough for mutation */ }
++      } else {
++        try {
++          const raw = JSON.parse(await fsp.readFile(
++            _conversationMetaFileForRoot(this.userId, cid, rootKey), 'utf8'));
++          const meta = _normaliseConversation(raw, cid);
++          if (meta) {
++            if (rootKey && !meta.project_id) meta.project_id = rootKey;
++            conversation = _mergeConversationRecord(conversation, meta);
++            rows[index] = conversation;
++          }
++        } catch { /* index row remains authoritative enough for mutation */ }
++      }
+     }
+     return { rootKey, rows, index, conversation };
++  }
++
++  /** Source-only resolution: a physical hint is never a second authority.
++   * Read every original compact root under this same retained proof before
++   * selecting the original merge winner, including tombstones/changed owners.
++   * No participant state or message bodies participate in this lookup. */
++  private async findSourceTarget(cid: string, projectIdHint?: string | null): Promise<ConversationIndexTarget | null> {
++    const roots = conversationRoots(this.userId, this.sourceProof);
++    await _runBounded(roots, 8, async root => { await this.readRoot(_conversationRootKey(root.projectId)); });
++    // Preserve the owner's deterministic physical-root order, independent of
++    // asynchronous read completion order in the request-local map.
++    const candidates = roots.flatMap(root => {
++      const row = this.roots.get(_conversationRootKey(root.projectId))!.find(item => item.conversation_id === cid);
++      return row ? [row] : [];
++    });
++    const winner = _mergeNormalizedConversationRows(candidates).items[0];
++    if (winner) return this.targetInRoot(_conversationRootKey(winner.project_id), cid);
++
++    // Only a genuinely unindexed cid can use original recovery metadata.
++    // Explicit hints still select its original recovery path, not a default.
++    if (projectIdHint !== undefined) {
++      const rootKey = _conversationRootKey(projectIdHint);
++      if (!roots.some(root => _conversationRootKey(root.projectId) === rootKey)) return null;
++      return this.targetInRoot(rootKey, cid);
++    }
++    const recovered: Array<ConversationIndexTarget | null> = roots.map(() => null);
++    await _runBounded(roots.map((root, index) => ({ root, index })), 8, async ({ root, index }) => {
++      recovered[index] = await this.targetInRoot(_conversationRootKey(root.projectId), cid);
++    });
++    const recoveryWinner = _mergeNormalizedConversationRows(recovered.filter(Boolean).map(target => target!.conversation)).items[0];
++    return recoveryWinner ? recovered.find(target => target?.rootKey === _conversationRootKey(recoveryWinner.project_id)) || null : null;
+   }
+ 
+   async findTarget(
+@@ -1981,6 +2033,7 @@
+     projectIdHint?: string | null,
+     fallbackAcrossRoots = true,
+   ): Promise<ConversationIndexTarget | null> {
++    if (this.sourceProof) return this.findSourceTarget(cid, projectIdHint);
+     if (projectIdHint === null || (typeof projectIdHint === 'string' && safeId(projectIdHint))) {
+       const hinted = await this.targetInRoot(_conversationRootKey(projectIdHint), cid);
+       if (hinted) return hinted;

@@ -53,6 +53,13 @@ vi.mock('../../../../src/main/features/cogseed_backend/runtime-tool-policy', asy
 }));
 
 import { boundCognitionQueryResult, runCognitionQueryHostTool } from '../../../../src/main/features/cogseed_backend/cognition-query-host-adapter';
+import { createCogSeedHostToolRouter } from '../../../../src/main/features/cogseed_backend/host-tool-router';
+import { authorizeRuntimeResultRecord } from '../../../../src/main/features/cogseed_backend/result-source-authorization';
+import { COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION, isRuntimeHostToolName, type RuntimeHostToolCall, type RuntimeRunRequest } from '../../../../src/main/features/cogseed_runtime/protocol';
+import { runtimeKernelRequestFromProtocol } from '../../../../src/main/features/cogseed_runtime/runtime-executor';
+import { promptScopeHash } from '../../../../src/main/features/cogseed_runtime/kernel/prompt-checkpoint';
+import type { NativeRuntimeTurnRecord } from '../../../../src/main/features/cogseed_runtime/kernel/session-store';
+import { filterRuntimeToolCatalogByCapabilities, getRuntimeToolCatalog } from '../../../../src/main/features/cogseed_runtime/kernel/tools/catalog';
 import type { OntologyTaskQueryResult } from '../../../../src/main/features/cognition/ontology/task-query';
 import type { CogSeedHostToolScope } from '../../../../src/main/features/cogseed_backend/office-adapter';
 
@@ -102,16 +109,58 @@ async function seedOntology() {
   });
 }
 
-async function writeAbilityAsset(assetId: string) {
-  const { writeRecallJsonRecord } = await import('../../../../src/main/features/recall/store');
-  await writeRecallJsonRecord(userId, 'ability-assets', assetId, {
-    schemaVersion: 1, ownerId: userId,
-    id: assetId, candidateId: `cand-${assetId}`, title: '测试资产', statement: '周报要先发负责人再抄送项目组。',
-    evidenceRefs: [], sourceCandidateIds: [], sourceSessionIds: [], origin: 'manual',
-    scope: 'general', version: '1', activeVersion: '1', status: 'active',
-    updatedAt: '2026-10-01T00:00:00.000Z',
+describe('native ability search host dispatch', () => {
+  it('dispatches the advertised Personal Bot tool without Commander grants and keeps the task read gates', async () => {
+    const task = { ...baseTask, conversationId: 'conv-query1', agentId: 'personal-bot' };
+    readTask.mockResolvedValue(task);
+    getConversation.mockResolvedValue({ ...baseConversation, personal_bot_agent_id: task.agentId });
+    await seedOntology();
+    const router = createCogSeedHostToolRouter();
+    const call: RuntimeHostToolCall = {
+      type: 'host_tool_call', request_id: scope.requestId, runtime_session_id: scope.runtimeSessionId,
+      call_id: 'ability-search', name: 'search_ability_assets', input: { query: '负责人' },
+    };
+    const request: RuntimeRunRequest = {
+      type: 'run', protocol_version: COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION, execution_kind: 'cogseed-native',
+      user_id: scope.userId, request_id: scope.requestId, runtime_session_id: scope.runtimeSessionId, capabilities: [],
+      agent_id: task.agentId, task: task.task, attachments: [], context: [],
+    };
+    const context = { request, signal: new AbortController().signal };
+    expect(isRuntimeHostToolName(call.name)).toBe(true);
+    expect(filterRuntimeToolCatalogByCapabilities(getRuntimeToolCatalog(), [])).toContainEqual(
+      expect.objectContaining({ name: call.name, kind: 'host' }),
+    );
+    const result = await router.handle(call, context);
+    expect(result).toMatchObject({ content: expect.stringContaining('owner-fact') });
+    expect(result.isError).toBeFalsy();
+    const kernelRequest = runtimeKernelRequestFromProtocol(request);
+    const row: NativeRuntimeTurnRecord = {
+      type: 'turn', role: 'tool', request_id: request.request_id, created_at: '2026-11-02T00:00:00Z',
+      content: result.content, prompt_scope_hash: promptScopeHash(kernelRequest),
+      tool: { name: call.name, input: call.input, result },
+    };
+    const authorizeHistory = () => authorizeRuntimeResultRecord(userId, kernelRequest, row, [row], undefined, true);
+    expect(await authorizeHistory()).not.toBeNull();
+    const read = await router.handle({ ...call, input: { assetIds: ['owner-fact', 'private-fact'] } }, context);
+    expect(JSON.parse(read.content).assets).toEqual([expect.objectContaining({ id: 'owner-fact', statement: expect.stringContaining('王工') })]);
+    const { listInjectionReceipts } = await import('../../../../src/main/features/recall/injection-receipt');
+    expect(await listInjectionReceipts(userId, task.taskId)).toEqual([
+      expect.objectContaining({ channel: 'agent_read', assetId: 'owner-fact', assetVersion: '1' }),
+    ]);
+
+    getConversation.mockResolvedValue({ ...baseConversation, project_id: 'project-b', personal_bot_agent_id: task.agentId });
+    const crossProject = await router.handle({ ...call, input: { assetIds: ['owner-fact'] } }, context);
+    expect(JSON.parse(crossProject.content).assets).toEqual([]);
+
+    readTask.mockResolvedValue({ ...task, parentTaskId: 'cogseed-task-parent' });
+    const forbidden = { content: expect.stringContaining('E_COGNITION_QUERY_FORBIDDEN'), isError: true };
+    await expect(router.handle(call, context)).resolves.toMatchObject(forbidden);
+    readTask.mockResolvedValue(task);
+    reception.mockResolvedValue(true);
+    await expect(router.handle(call, context)).resolves.toMatchObject(forbidden);
+    expect(await authorizeHistory()).toBeNull();
   });
-}
+});
 
 describe('cognition query host adapter — input whitelist', () => {
   it('rejects scope-bearing and unknown fields for ontology_task_query', async () => {

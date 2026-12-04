@@ -1,5 +1,58 @@
 # Renderer Structural Component Registry
 
+## 2026-12-02 消息当前运行状态
+
+既有chat-stream消息执行过程增加只读当前状态，位于折叠body之外。复用uiStatusDot、
+字号/色彩/间距tokens；真实tool/reasoning/text/interaction/terminal/floor/retry事件决定文案，
+不新增可操作结构/图标/弹窗/共享API。原徽章仍作过程开关，减少内部截断；输入框及执行
+路由不改。只读状态是消息业务内容，不构建第二套过程面板。原有结构决定与审批状态
+保持，本次用户授权不代替reviewers审批。证据：docs/superpowers/evidence/2026-12-02-message-runtime-status/RESULT.md。
+
+## 2026-12-02 默认助手承接旧用户
+
+用户确认默认助手承接原普通会话。沿 COG-PV-032/033、COM-PV-001 与 S4-PV-001
+既有目录、头像rail、卡片和成员行，不新建结构例外。默认助手为原Commander身份的
+只读导航投影，不写个人Bot绑定；原“普通聊天（兼容）”独立按钮移除，资源管理卡保留。
+默认普通历史按原空间显示；其他历史通过现有shared button访问原列表，群聊/渠道等
+不推断为默认助手专属。成员模式固定真实主助手，默认kind保持commander；点名仍可用。
+自动任务仅按既有归属筛选，默认新建不产生personal_bot配置。保持原Proposed状态，
+未推断reviewers审批或发布。证据：docs/superpowers/evidence/2026-12-02-default-assistant-upgrade/RESULT.md。
+
+## 2026-12-02 全页面架构语义对齐
+
+用户明确要求沿现有风格更新旧前端。智能体资源首页沿 S4-PV-001 的原卡片与分类，
+优先展示自建助手，再展示外接/平台资源。原Commander能力以普通聊天兼容入口保留，
+通过共享 `uiAccordion` 默认收纳；原配置/管理/使用动作不变，不改用户人设名称。
+新会话、空间来源会话、自动任务、运行中心、设置/首次进入、插件与认知资产范围
+仅按实际对象纠正文案；真实执行者、协议ID及权限策略保留。技能/资料/引用跨页准备
+复用原 `prepareTaskConversation` 与附件草稿握手，不新增数据域、模态壳或共享API。
+组件API未改，无新结构例外。沿现有登记维持Proposed，不将本地用户授权当作
+reviewers的结构审批。证据：`docs/superpowers/evidence/2026-12-02-frontend-architecture-alignment/RESULT.md`。
+
+## 2026-12-02 主助手成员选择器纠偏
+
+沿 COM-PV-001 既有成员行，不新增页级选择器、图标或共享组件API。个人绑定会话及
+明确准备的主助手草稿投影“当前主助手”行，成员模式使用共享 `uiCheckbox` 的
+checked/disabled 状态，该行不参与可选行的鼠标/键盘处理；点名模式仍可显式点名
+原主助手。协作者与主助手去重计数，不把投影写入用户成员/执行配置。普通会话保留
+原Commander入口；个人模式移除它，分组改用助手语言。技能/产物/资产页签与权限
+不变。保持 Proposed；用户本地纠正授权不晋升 reviewer 审批。证据：
+`docs/superpowers/evidence/2026-12-02-owner-member-picker/RESULT.md`。
+
+## 2026-12-02 空间新会话主助手接入纠正
+
+本轮按用户确认方案接入空间新会话及产物引用入口。负责人选择与范围加入确认
+完全复用 `uiFormModal`、`uiForm`、`uiField`、原生模式 `uiSelect`；范围外助手先在同一
+表单说明精确加入对象，第二次提交才调用原空间资源入口，不新增模态壳、嵌套确认、
+键盘处理或共享组件 API。页面只持有选择、异步归属和创建结果。取消不创建、不跳页；
+创建中导航离开不改派，同账号原会话的已受理产物引用继续关联。
+
+原空间能力结构沿 WS-PV-001，助手会话入口沿 COG-PV-032；二者维持 Proposed，
+不以本次用户业务授权或页面测试推断 reviewers 的结构审批。已有角色模板、外接工具、
+助手及技能资源保留，仅删除固定 CogSeed 工具卡并明确资源与会话负责人的区别。
+没有新增页级结构例外。实现与验收证据见
+`docs/superpowers/evidence/2026-12-02-space-assistant-entry/RESULT.md`。
+
 This registry is the decision log for page-local Renderer structure governed by the
 Shared / Provisional composition / Prohibited policy in [`AGENTS.md`](../AGENTS.md).
 It records approved boundaries; it is not a catalog of every business-owned DOM class.
@@ -187,7 +240,7 @@ written here until `@bonc-ai/reviewers` promotes, narrows or rejects it.
 | ID | Scope | Status | Allowed boundary | Required shared seams | Decision owner/date | Review trigger |
 | --- | --- | --- | --- | --- | --- | --- |
 | `SHELL-PV-001` | Contextual sidebar navigation (`.sidebar-module[data-sidebar-for]` hosts + `.sidebar-nav`), specs/008-shell-rail-layout | Proposed | Module category navigation moved out of page headers into the shell sidebar keeps its existing page-owned item markup and routing hooks (`connections-tab` / `ca-tab` / `kb-eco-tab` / `settings-tab`); `shell-navigation.css` gives them one vertical list treatment. **No new leaf controls**: the rail renders through `uiAppRail(...)` → `uiIconButton(...)`, keyboard roaming stays with each page's existing tablist handler (now also Up/Down). No raw controls added to `index.html` (connections/settings items moved, sidebar-btn entries removed), no literal z-index, icons via `icons.js`. | `uiAppRail(...)`, `uiIconButton(...)`, `uiSidebarTools(...)`, `uiUserMenuTrigger(...)`, tokens. | `@bonc-ai/reviewers`, TBD | Promote a shared `uiSidebarNav(...)` once the four item classes are migrated to one markup contract. Custom page headers that adopt the shared header contract instead of calling `uiPageHeader(...)` (conversation `chat-header`, Run Center `run-center-header`, workspace `ws-space-head`, marketplace headers) start with `uiShellHeaderSlot()` and migrate to `uiPageHeader(...)` once it supports their rich title/action content. |
-| `COM-PV-001` | `composer-members.js` member picker rows (`composer-member-row`) | Proposed | The multi-select member row list may remain page-local composition: selection state uses `uiCheckbox(...)`, and the space-excluded state renders as an `aria-disabled`, non-selectable row with a `lock` icon and reason text instead of silently disappearing. Row layout, grouping and reason copy stay page-owned. | `uiCheckbox(...)`, `uiIconHtml(...)`, tokens, native `aria-disabled` semantics. | `@bonc-ai/reviewers`, `TBD` | Propose `uiSelectableRow(...)`/`uiListPicker(...)` once a second page needs the same stable multi-select row contract. |
+| `COM-PV-001` | `composer-members.js` member picker rows (`composer-member-row`) | Proposed | The multi-select member row list may remain page-local composition: selection state uses `uiCheckbox(...)`, and the space-excluded state renders as an `aria-disabled`, non-selectable row with a `lock` icon and reason text instead of silently disappearing. Row layout, grouping and reason copy stay page-owned. DS-01 adds the same row's host-availability reason text and a controlled `uiButton` "manage" navigation inside the existing row; it grants no selection or execution and already-selected unavailable members keep their removable checkbox. | `uiCheckbox(...)`, `uiIconHtml(...)`, tokens, native `aria-disabled` semantics. | `@bonc-ai/reviewers`, `TBD` | Propose `uiSelectableRow(...)`/`uiListPicker(...)` once a second page needs the same stable multi-select row contract. |
 | `KB-PV-005` | `kb-meeting-refs.js` 会议引用伴生面板（`kb-mrf-host` / `kb-mrf` / `kb-mrf__head/__title/__meta/__hint/__status/__sections`） | Proposed | 一场会议的「资产引用 / 纪要条目 / 待办草稿 / 跨会议关联 / 回执」五分区汇总面板可保持页内组合：与纠错面板位于同一右栏，各自独占子容器；`anchored-source-view.js` 保存两个实例并在收起、关闭或切换文档时分别销毁，每次展开重建子容器，分区顺序与折叠状态是会议读模型的业务内容视图。**不新增任何叶子控件**——对比/确认/丢弃/引用到本会议等动作一律 `uiButton(...)`，状态章与命中方式章 `uiTag(...)`（原语缺失退化为纯文本 `span`，非交互控件），空态 `uiEmptyState(...)`（每分区恰一处）；无裸 `<button>`/`<input>`/内联 SVG/字面 z-index（`shared-ui-adoption-guard`：本模块不在基线表内 = 允许 0 裸控件，实测 0）。 | `uiButton(...)`、`uiTag(...)`、`uiEmptyState(...)`、设计 token；模块缺失（旧构建）时伴生挂载静默跳过，不阻塞纠错主功能。 | `@bonc-ai/reviewers`, TBD | 第二个界面需要同一套稳定「多分区引用汇总 + 冻结版对比」呈现时，提案共享 `uiRefSummaryPanel(...)`/`uiVersionCompareRow(...)`。 |
 | `HUBC-PV-001` | `hub-contributions.js` 贡献流程整页外壳与四步指示器（`#skills-contribute-view` / `hubc-steps` / `hubc-panel`） | Proposed | 贡献流程可保持页内整页组合：技能页内与 `skills-grid-view`、`skills-detail-view` 同级的一个视图，由「补齐资料 → 本地检查 → 预览与声明 → 提交审核」四个阶段面板按阶段整块重绘；步骤指示器为原生 `<ol>`/`<li>`（`aria-current="step"` + 视觉隐藏的状态词），状态由真实 `contribution.*` 结果推出，不新增持久化字段。**不新增任何叶子控件**：全部动作 `uiButton(...)`、表单 `uiField(...)`/`uiInput(...)`/`uiTextarea(...)`/`uiSelect(...)`/`uiCheckbox(...)`、状态 `uiStatusPill(...)`、提示 `uiAlert(...)`、条款全文 `uiModal(...)`；无裸 `<button>`/`<input>`、自建弹层、emoji/内联 SVG、字面 z-index。检查清单行只是业务读模型（`admission`）的呈现。 | `uiButton(...)`、`uiField(...)`/`uiInput(...)`/`uiTextarea(...)`/`uiSelect(...)`/`uiCheckbox(...)`、`uiStatusPill(...)`、`uiSkeleton(...)`、`uiModal(...)`、`uiConfirm(...)`、`uiIconHtml(...)`、设计 token。 | `@bonc-ai/reviewers`, TBD | 第二个流程需要同一套「多阶段向导 + 步骤指示器」稳定契约时，提案共享 `uiSteps(...)`（与 `CONN-PV-001` 的三步指示器合并评估）。 |
 | `HUBC-PV-002` | `hub-contributions.js` 提交预览双栏（`hubc-preview` / `hubc-file-list` / `hubc-file-content`，原型 `preview-layout`） | Proposed | 预览阶段可保持页内双栏组合：左栏为本次提交的文件清单（逐项 `uiButton(...)` ghost 选择，`aria-pressed` 标记当前文件），右栏只读显示所选文件内容（经 `contribution.readFile` 按需读取，二进制只显示大小）。清单来自 `contribution.start/complete/recheck` 的 `preview`，不接受任意路径。**不新增叶子控件**；内容区是只读 `<pre>`。 | `uiButton(...)`、`uiEmptyState(...)`、`uiIconHtml(...)`、`uiStatusPill(...)`、设计 token；数据来自 `contribution.readFile`（路径必须在预览清单内）。 | `@bonc-ai/reviewers`, TBD | 第二个界面需要同一套「文件清单 + 只读内容」稳定契约时，提案共享 `uiFileBrowser(...)`（与 `KB-PV-003` 阅读器评估是否合并）。 |
@@ -228,6 +281,11 @@ written here until `@bonc-ai/reviewers` promotes, narrows or rejects it.
 | `COG-PV-014` | `conversation.js` 对话保存回执（`chat-cognition-save-receipts` / `chat-cognition-save-receipt`） | Superseded | **该入口已由夜间完整建议和系统活动流程取代；保留原提案用于追溯，不恢复入口。** 对话中的跨会话保存结果作为「证据」结果块内的小型事实行：精确保存文字、由主进程确认的保存/待审核状态、一个打开正式资产或候选的动作。状态不依赖模型复述；动作复用 `uiButton(...)` 与已有资产/候选路由。 | `uiButton(...)`、既有 Evidence 结果块、`data-asset-citation` / `data-candidate-citation` 跳转、设计 token；数据由 host-owned `cognition_save_receipts` 持久化。 | `@bonc-ai/reviewers`, TBD | 若经验或其他知识对象需要同样的确定性写入回执，再抽取共享回执原语；当前只覆盖认知资产保存。 |
 | `COG-PV-027` | `conversation.js` 普通会话 `create_cognition` 写入反馈块（`chat-cognition-write-feedback` 容器 + 复用 `COG-PV-014` 的 `chat-cognition-save-receipts` 卡 + `chat-cognition-write-failed` 失败状态行） | Proposed | 群聊外普通会话的 `create_cognition` 此前无任何持久可见反馈。成功复用既有回执卡与 document 级跳转委托（skill 回执经 `data-citation-home` 走技能页），失败行是只读业务状态（`role="status"` + 错误码/原因，danger token），无交互控件。数据从工具 end 事件与持久化 process 双轨条目解析（流式与历史重放同一入口，幂等防重）；propose 态不重复出卡（审批面板已覆盖）。**不新增任何叶子控件或交互行为**——卡片动作复用 `uiButton(...)` 与既有引用跳转。 | `uiButton(...)`、既有 `chat-cognition-save-receipts` 卡与跳转委托、设计 token（danger 系）、状态文案 i18n。 | `@bonc-ai/reviewers`, TBD | 若第二种工具需要同样的"会话内写入成败持久反馈"稳定契约，再评估共享 `uiWriteOutcomeFeedback(...)`；失败行当前仅覆盖认知写入。 |
 | `COG-PV-029` | 个人 Bot 工作台右侧面板（`index.html` 第三个 side tab `#chat-side-tab-workbench` + `#chat-side-workbench` 面板，`modules/personal-bot.js` 渲染任务卡与已交付产物） | Proposed | 面板必须注册进既有 `chat-side-host`：宿主按 `#chat-side-tab-<paneId>` 查找标签元素并自行管显隐/选中，这一条形状是宿主的接口契约，仓库里没有共享的「侧栏标签」seam，因此补一个同形状的标签按钮（沿用 `.chat-side-tab`）。面板内部**不新增叶子控件**：任务卡用 `uiCard(bodyHtml)`、状态用 `uiStatusPill(...)`（tone 取 `success/attention/critical/neutral/idle`）、空态用 `uiEmptyState(...)`、产物项与刷新走 `uiButton(...)`、图标走 `icons.js` 的 `file`/`refresh`；样式只用 tokens，无字面 `z-index`/颜色/内联 SVG。数据只来自 `personal_bot.binding` 与 `cogseed.task.conversation`（与运行中心同一份任务记录），执行设备缺失时显示「未记录」而不推断。 | `registerSidePane` / `setSideTabAvailable` / `activateSidePane`、`uiCard`、`uiStatusPill`、`uiEmptyState`、`uiButton`、`icons.js`、i18n、设计 token。 | `@bonc-ai/reviewers`, TBD | 第二个界面需要同样的「任务 + 执行设备 + 已交付产物」列表时，提案共享任务摘要卡；届时与运行中心 `run-center-detail.js` 的摘要 tab 一并评估共享化。 |
+| `PB-PV-001` | `personal-bot-thread.js` 助手主会话（页头、历史筛选、原消息列表） | Proposed | 在既有任务外壳和新会话输入区内呈现助手主时间线。历史筛选只影响显示，发送空间在页头单独选择。时间线使用原会话和消息身份跳转至既有会话详情。收发、输入、附件和停止复用原入口。 | `uiPageHeader(...)`、`uiSegmentedControl(...)`、`uiButton(...)`、`uiTag(...)`、`uiSkeleton(...)`、`uiEmptyState(...)`、`uiChoice(...)`、`renderAvatarHtml(...)`、既有 composer。 | `@bonc-ai/reviewers`, TBD | 评审真实业务页的时间线、来源跳转和发送范围。 |
+| `COG-PV-030` | 个人 Bot 会话的空会话起点与标题动作（`#personal-bot-welcome`、`#personal-bot-focus-actions`） | Proposed | 现有会话页内放置。仅在已绑定个人 Bot 的空会话显示名称和任务草稿起点。标题动作使用 `uiButton`、`uiStatusPill`，按用户操作展开既有工作台侧栏。草稿沿用现有 composer 并保留已有内容。2026-12-01 用户批准仅导航调整：唯一任务详情入口，页头助手名称使用原生 details/summary 加共享动作进入工作规则/例行任务；原会话详情与真实终端 DOM 复用到 workbench 中，以 uiTabs 切换，不复制业务数据或终端会话。退出个人会话归位。关联 COG-PV-029/032，审批状态不晋升。 | `uiButton`、`uiStatusPill`、`uiIconHtml`、`uiTabs`、原生 disclosure、现有会话与侧栏宿主。 | `@bonc-ai/reviewers` | 第二个业务页面需要同类组合时再评估共享。 |
+| `COG-PV-031` | 任务侧栏「个人 Bot」、新建任务入口与个人 Bot 会话目录（`panel-personal-bots`） | Proposed | 以现有 Bot 列表和会话绑定为数据来源。2026-11-25 用户确认统一入口：新建任务和点击助手均进入既有新会话准备页，后者预选助手；发送时分别调用既有普通或助手会话创建路径。页面负责选择与可见历史，不另建会话或 Agent 存储。 | `uiPageHeader`、`uiButton`、`uiEmptyState`、现有任务侧栏和会话路由。 | `@bonc-ai/reviewers` | 其余页面只有需要相同的 Bot／会话联合选择时才评估共享。 |
+| `COG-PV-032` | 我的助手侧栏、新手入口与会话工作台导航 | Proposed | 助手名称、搜索与会话共用任务侧栏。2026-11-25 用户确认：默认空间和独立空间平级分组，不强制先选空间；进一步统一为一个 `conversation-list`，助手只提供可清除筛选及新会话绑定，不再隐藏普通历史容器、另放助手历史。分组复用 `uiAccordion`，新会话助手选择复用原生模式 `uiSelect`；会话行、菜单和空间操作复用既有接缝，按空间分页，浏览和准备不创建会话。简化表单沿用 Agent 创建入口。工作台的对话、任务、规则和例程复用当前会话和侧栏详情。不据本次实现晋升既有 Proposed 状态。 | `uiAccordion`、`uiSelect`、`uiButton`、`uiFormModal`、`uiInput`、`uiField`、`uiTabs`、现有 Agent 数据和会话路由。 | `@bonc-ai/reviewers` | 原型功能进入其他会话类型时复核共享边界；既有页级组合仍待 reviewer 决策。 |
+| `COG-PV-033` | 助手快捷切换、当前助手「任务 / 自动化」视图与左下功能导航 | Proposed | 2026-11-26 用户明确授权按已确认原型接入真实前端，仅调整入口与显示筛选，不改既有功能名称、IPC、调度或会话绑定。原模块按钮 ID 和通知宿主保留但退出常驻栏；主栏保留任务，助手快捷按钮走 `uiButton`。通讯录、空间中心、知识库、认知资产、智能体 / 技能 / 连接、运行与协作复用原 `uiUserMenuPanel`，点击仍到原页面。当前助手功能用 `uiTabs`，自动化复用原列表/表单，按稳定助手 ID 筛选且隔离迟到结果；未选助手时保留全部任务。 | `uiButton`、`uiIconButton`、`uiTabs` / `hydrateUiTabs`、`uiEmptyState`、`uiUserMenuPanel`、原 shell/sidebar/auto 页面与 tokens。 | `@bonc-ai/reviewers`, TBD | 仅本地接入，未取得 reviewer 审批；扩大到共享组件接口、其他数据域或实际调度行为时重新评审。Related PR/issue: TBD。 |
 | `COG-PV-028` | `cognition-assets/review-views.js` 审批页未确认复盘行与详情（`review:` 行、`activityReview`） | Superseded | **该入口已被「草案候选」取代：复盘只作候选证据，审批页只显示具体改动；保留原提案用于追溯，不恢复复盘待确认行。** 活动页新增一类待确认来源：任务复盘行（标题/要点/范围/时间/状态列）与详情（任务目标、预期与实际结果、复盘原因、可复用要点、AI 推断提示与两枚确认动作）。列表行沿用既有活动表格，操作走既有 `btn()`。**不新增叶子控件**：按钮 `uiButton(...)`（经 `btn()`）、标签 `chip()`、空态 `uiEmptyState(...)`（经 `empty()`）、原因输入 `uiPrompt`（经 `NS.promptUser`）；无裸控件/内联 SVG/字面 z-index。 | `uiButton(...)`、`chip()`、`uiEmptyState(...)`、`NS.promptUser`（uiPrompt）、设计 token；数据来自只读通道 `kstar.review.pending.list`，确认走 `kstar.review.confirm`。 | `@bonc-ai/reviewers`, TBD | 已被草案候选审批取代；若第二个界面需要「待确认复盘行 + 结果确认」稳定契约，再另行提案。 |
 | `PO-PV-001` | `personal-ontology.js` 三盒导航行竖排副标题（`personal-onto-nav-row-text is-stacked` / `personal-onto-nav-row-sub`） | Proposed | 三盒 nav 行的文字位可保持页内「主标题 + 副标题」两行竖排组合。nav 行本身是已冻结裸控件基线内的原生导航行（design-system 测试基线 5，`personal-onto-nav-row${active` 断言锁定）；竖排仅为排版修饰，**不新增任何叶子控件、不引入新交互**——动作走 `uiButton(...)`/`uiIconButton(...)`、图标走 `uiIconHtml(...)`、元数据与状态标记走 `uiTag(...)`/`uiStatusPill(...)`/`uiStatusDot(...)`；无 emoji/内联 SVG/字面 z-index（`shared-ui-adoption-guard` 实测均未上调）。 | `uiButton(...)` / `uiIconButton(...)`、`uiIconHtml(...)`（icons.js）、`uiTag(...)` / `uiStatusPill(...)` / `uiStatusDot(...)`（ui-status.js）、设计 token。 | `@bonc-ai/reviewers`, TBD | 第二个界面需要同一套「导航行主标题 + 副标题」稳定契约时，提案共享 `uiNavRow(...)`/`uiNavItem(...)`。 |
 | `PO-PV-002` | `personal-ontology.js` 会话沉淀资产行与角色模板资产投影只读行（`personal-onto-value-line` / `memory-group-field-value`） | Proposed | A 盒画像资产和模板字段投影都明确显示来源并提供「查看来源资产」入口；投影值在本体页不可编辑或删除，用户从正式资产详情纠错或停用。手填字段值仍使用现有编辑/删除操作；原文编辑保留其他手填内容，但必须保留投影标记与模板元信息。**不新增叶子控件**：来源跳转用既有 `uiButton(...)`，行和说明保持本页组合。 | `uiButton(...)`、既有 `window.openCognitionAssetById(...)` 路由、i18n、设计 token。 | `@bonc-ai/reviewers`, TBD | 第二个投影面需要相同的「明确来源 + 回到唯一事实源」只读契约时，再提议共享来源投影行。 |
@@ -443,6 +501,12 @@ Review trigger: ...
 
 ### `S4-PV-001` — 智能体 / 技能页平台分组、子视图、统一详情弹窗与外接选择器
 
+2026-11-27 补充：按用户要求，同一 CLI 仅可接入一次。既有外接 radio 卡片
+对已绑定项显示本地化「已接入」及不可重复添加提示，键盘导航跳过这些项；
+未绑定且已安装项维持原选择方式。复用原卡片／提示宿主和共享头像，无新增
+结构，不改变此记录的 Proposed 状态。后端唯一性与历史兼容规则见
+`docs/external-cli-identity.md`。
+
 - **Status**: Proposed（等待 reviewers 审批）
 - **Scope**: 「智能体 / 技能 / 连接」页的智能体、技能两个 tab 与新建智能体弹窗（`agents.js`、`skills.js`、`catalog.js`、`local-agents.js`），specs/009-agent-skill-pages。
 - **Boundary**: 首页分组复用现有 `agents-source-section` / `skills-source-section` 与 `agent-card` / `skill-card`：智能体页为主智能体 / 外接智能体 / 平台三组，技能页只有平台一组；平台组把已安装内容与目录中未安装的行合并，未安装卡片沿用同一张业务卡，只把主按钮换成安装。「我的智能体 / 我的技能」是同一网格的子视图，返回行用共享 `uiButton`（`catalog-subview-back` 只做行内排布），工具栏入口由 `uiButton` 渲染进 `catalog-toolbar-actions` 宿主，不新增原生按钮。详情弹窗按 `CONN-PV-003` 的写法与 `.connector-popup-*` 样式组合 `uiModal` lg，正文为简介、标签、示例（整行 `uiButton`）、会用到的技能（`uiStatusPill`），操作放 footer；与连接器弹窗不同，点示例直接发送。「已安装的智能体 / 技能」子视图（2026-10-20 改版）：工具栏同一行放返回（`catalog-installed-crumb`，`uiButton`）与状态筛选（`uiSegmentedControl`）和搜索，下方一行摘要，主体是一行三个的卡片网格（`catalog-installed-grid` / `catalog-installed-card`：头像 · 名称与 `uiStatusPill` 标记 · 两行说明 · 右上角启停 `uiSwitch` 与「⋯」`uiIconButton`），卸载与更新收在页面局部菜单 `catalog-row-menu`（与现有 `skill-row-menu` 同构），需要处理的行排前面；交互用 `data-catalog-row*` 委托；「我的技能」顶部说明条 `catalog-local-bar` 承载全局技能文件夹总开关（`uiSwitch`）；平台组上方的未登录 / 断网提示沿用 `marketplace-reconcile-banner` 配色，只加 `catalog-home-banner` 排布。停用 / 卸载被引用技能的确认用 `uiModal` + `ui-modal__list`。外接智能体选择器是新建弹窗专用的两列业务卡组合，用 `radiogroup` / `radio` 语义和 roving tabindex，支持方向键、Home / End、Enter / Space；字母头像与勾选图标复用现有 token 和 `uiIconHtml`，不抽成第二套通用单选控件。仅新增 `catalog-*` 与 `agent-ext-*` 排布类。
@@ -463,3 +527,166 @@ Review trigger: ...
 - **Decision owner/date**: `@bonc-ai/reviewers` / TBD。
 - **Review trigger**: 第三个页面需要同一确认框；或 `uiModal` 提供保持打开的 footer action 时迁移到共享 footer。
 - **Related PR/issue**: TBD（本地实现，分支 `feat/s5-hub-templates`）。
+
+### `COG-PV-032` 字号与排版补充（2026-11-25）
+
+空间／权限反馈／交付闭环补充（2026-11-25）：沿用 `COG-PV-029/031/032` 既有组合与共享 `uiButton`、`uiStatusPill`、`uiCard`、`uiConfirm`、页签、详情宿主及富文本聚焦接缝，修正绑定资格反馈、返回原会话确认、结果补投、忙状态和迟到响应隔离。空间及长原因使用现有元信息布局，状态胶囊仅放短状态；不新增结构壳、共享组件 API 或第二套权限决策。生产页夹具覆盖正常、待确认、补投、空间删除后的禁用与窄屏状态。用户授权业务闭环不等于 reviewer 结构审批；记录仍为 **Proposed**，结构验收待 `@bonc-ai/reviewers`，不晋升状态。行为与证据见 `docs/personal-bot-local-computer.md` 第 13 节。
+
+显式协作补充（2026-11-27）：沿用 `COG-PV-029/030/032` 工作台、标题动作与会话宿主，任务卡按授权后的根任务分组；后代复用共享 `uiAccordion`、`uiStatusPill` 与既有证据卡，不新增页面壳或叶子组件 API。数据扩展为既有 `cogseed.session.read` 的协作快照及 dashboard watch；停止／恢复仍定位根，待补充回复定位原子任务。证据变化后重读，切会话清理订阅并屏蔽旧响应。保持 Proposed，不将用户本轮业务实施授权等同结构晋升；本地实现和隔离页面证据见 `docs/personal-bot-local-computer.md` 第 16 节。
+
+- **Status**: 保持 Proposed，等待原 decision owner 决策，不据本轮视觉修正推定 reviewer 审批。
+- **Boundary**: 第 11 节统一入口既有组合内的样式修正。任务准备页与个人助手目录采用生产字号 token；侧栏空间组沿用 13px 标题、12px 元数据、单行截断、紧凑缩进及无额外分割线。`personal-bot-space-actions` 仅排列本空间的新建与更多动作，不成为新的通用工具栏。
+- **Required shared seams**: `uiAccordion`、原生 `uiSelect` + `ui-control` 皮肤、`uiButton`、`uiIconButton`。保留原生选择与折叠键盘语义、空间菜单路由及筛选绑定，不新增控件原语、存储或 IPC。
+- **Evidence**: `test/renderer/fixtures/personal-bot-layout.cjs` 使用生产 Renderer，在五档窗口检查字号、控件高度、空空间、长名称、动作对齐和无水平溢出；真实客户端截图与本地验收记录见 `docs/personal-bot-local-computer.md` 第 12 节。
+- **Compact sidebar correction (2026-11-25)**: 用户截图反馈后，侧栏折叠箭头收紧为 8px，标题行为 28px；`personal-bot-space-actions` 改放共享 `uiAccordion.statusHtml` 槽，新建和更多均复用 `uiIconButton`，数量和操作列对齐，取消独立的新建操作行。正文目录保留文字按钮。只有侧栏组合的排布与尺寸变化，不改变共享组件 API、默认折叠语义或业务权限。集成用例覆盖标题动作不触发折叠及仅准备对应空间；保持 Proposed。
+- **Duplicate selector removal (2026-11-25)**: 按用户 16:15 截图反馈，移除任务准备页上方的原生 `uiSelect`，不再视为本组合的必需共享接缝。左侧助手入口和输入框既有收件人选择保留，绑定及筛选同步到同一选择状态；没有新增选择控件或共享 API。普通 Agent 路由与停用助手的后端拒绝边界保留，仍保持 Proposed。
+
+
+### `COG-PV-032/033` 导航 A 补充（2026-11-27）
+
+2026-11-27 常用列表边界修正：按用户要求，既有头像栏与目录仅显示用过或
+明确新建添加的原生助手；完整 Agent 清单保留在原「智能体 / 技能 / 连接」。
+沿用既有「使用」、创建表单与管理入口，只调整业务数据来源及空状态提示，
+不新增控件/页面结构，也不改变 Proposed 状态。账号内导航 ID 引用与历史使用
+投影详见 `docs/personal-bot-architecture-and-used-shelf.md`；普通会话不自动转
+为个人 Bot 历史，执行权限仍走原校验。
+
+2026-11-27 入口修正：用户明确反馈头像栏底部「＋」没有添加反馈。该按钮名称
+改为「新建助手」，点击保留原目录为背景并直接打开既有 `uiFormModal` 创建
+流程；在目录内再次点击同样生效，已有弹窗不重复打开。取消恢复当前「＋」
+节点焦点并保留草稿；成功创建沿原流程准备会话，不自动执行。没有新增表单、
+IPC 或结构组件，不改变本记录 Proposed 状态。
+
+- **Status**: 保持 Proposed。用户明确批准 A 的本地前端实施，不据此推定 reviewers 的结构审批或发布。
+- **Boundary**: 保留头像栏与会话侧栏，唯一常驻「我的助手」位于头像栏末尾；新建助手在原目录内。侧栏只保留共享 `uiButton` 新建任务及当前助手／全部会话范围标题。任务 rail 清除助手筛选；空间仍是会话的主要分组，空空间默认折叠并记住显式选择。助手切换只恢复同空间且经现有历史／绑定接口确认的会话，没有历史则准备该助手与空间的草稿，不创建或执行任务。
+- **Connections**: 插件复用原页面宿主，提升为与「MCP与工具」平级的原连接页分类，删除嵌套切换；配置、授权、安装及更新仍走原业务模块，不增加全局插件模块或 IPC。
+- **Required shared seams**: `uiButton`、`uiIconButton`、`uiTabs`、`uiAccordion`、原头像／会话行／目录／插件页面、现有 tokens 与 i18n。没有新增共享控件 API。
+- **Evidence**: 定向 VM 导航测试与生产 Renderer 隔离夹具随本轮更新；实际执行结果在 `docs/superpowers/plans/2026-11-27-navigation-a.md` 记录，不把源码或夹具本身当作验收通过。
+
+
+### `COG-PV-032` 新建助手流程补充（2026-11-27）
+
+- **Status**: 保持 Proposed；用户授权本地流程完善不代表 reviewer 晋升或发布验收。
+- **Boundary**: 沿用原新建入口和 `uiFormModal`，一个紧凑表单内组合可选用途模板、头像、名称与用途。`personal-bot-create-identity/starter/hint` 仅排布现有共享控件，模板只补充未编辑内容，头像沿用现有形象选择器和焦点范围。高级配置仍在原智能体管理页。
+- **Behavior**: 提交只创建助手身份，随后准备默认空间的新任务；首次发消息才创建会话。已有草稿复用现有导航上下文保留。创建失败保留文本与头像；已保存后打开失败使用原回执重试并锁定已存字段；取消或切账号后返回的创建回执不抢导航或跨账号回填。不新增 IPC、能力配置、模型调用或调度路径。
+- **Shared seams/evidence**: `uiFormModal`、`uiForm`、`uiField`、`uiButton`、头像选择器、既有 `prepareTask` 和草稿上下文。定向 VM 回归及生产 Electron 头像/创建夹具覆盖重复提交、失败、取消、保存后重试、模板不覆盖编辑、草稿保留、中英切换、390/1290px 与头像键盘焦点。具体执行结果见本轮计划记录。
+
+
+### `COG-PV-032/033` 原生智能体与助手统一（2026-11-27，按用户纠正）
+
+- **Status**: 保持 Proposed，用户本地业务实施授权不代表 reviewer 结构晋升。
+- **Supersedes**: 同日「新建助手流程补充」中的用途模板组合及仅自建原生 Agent 的名单限定。保留原记录作为历史。本次不新增能力复用入口、来源选择器或复制流程。
+- **Boundary**: 「我的助手」直接使用当前用户可读取的自建／已安装原生 Agent，按同一稳定 Agent ID 接入现有个人会话工作台。已有 workflow、技能范围、配置和派发约束由原 Agent 服务读取；不复制定义、不创建第二套身份、不迁移普通／群聊历史。外接 CLI/P3394 与管理专用对象保留原入口。头像列表沿用共享头像按钮，固定目录入口与滚动头像列表分开排布，避免大量已有 Agent 遮住目录。
+- **Creation**: 新建仍是原 `uiFormModal`，名称／一句话简介／工作要求加头像。简介进入原 description，工作要求进入原 workflow，由同一 Runtime 使用。创建后仍只准备草稿，发送才建立会话；既有取消、保存后重试、头像和草稿保护保持。
+- **Shared seams**: `uiFormModal`、`uiForm`、`uiField`、`uiButton`、头像选择器、原生 Agent 服务、原会话/Runtime/IPC。现有「管理智能体」确保进入 Agent 分类。
+- **Evidence**: 名单、配置与限制的主进程定向用例，Renderer 入口/表单用例、生产 Electron 夹具，以及本轮真实客户端只读检查；执行结果记录在 `docs/superpowers/plans/2026-11-27-native-assistant-unification.md`。
+
+
+### `CHAT-PV-W3B-001` — External-agent slow/failure continuation card
+
+- **Scope**: `conversation.js` existing `.chat-slow-switch-host` / `.chat-slow-switch` composer composition.
+- **Status**: `Proposed`; formal structural acceptance remains pending. Existing records retain their status.
+- **Boundary**: Existing business-specific slow/failure explanation and switch/wait actions only; CID/actor/exact turn/account/lifecycle/token bind the UI intent. Retiring the host does not erase the original persisted failure message. No new shell, scheduler, policy or data domain.
+- **Required shared seams**: `uiButton`, `uiSelect` + `hydrateUiFormSelects`, i18n and existing design tokens. Select appearance, keyboard and focus behavior remain production shared behavior; page CSS owns only placement/width.
+- **Rationale**: A retained composer must not expose an executable continuation from another conversation or superseded task. This local contract has one business consumer.
+- **Decision owner/date**: `@bonc-ai/reviewers`, TBD.
+- **Review trigger**: A second page needs the same continuation composition, or the shared control contract changes.
+- **Related PR/issue**: TBD; local implementation authorization is separate from formal structural acceptance.
+
+
+### `CHAT-PV-W2B1-001` — Task learning choice in the composer
+
+- **Status**: Proposed; reviewer structural approval remains pending.
+- **Scope**: Landing and conversation composer learning choice, including inherited read-only/loading/error state.
+- **Boundary**: Page-owned draft composition only. Existing `uiSwitch` with a visible label and localized help; no second permission option, overlay, account setting or shared API. Host metadata supplies inherited same-Run state.
+- **Required shared seams**: `uiSwitch`, existing form hint classes, i18n and design tokens; production composer integration fixture.
+- **Decision owner/date**: `@bonc-ai/reviewers`, TBD.
+- **Review trigger**: A second stable business role needs the same task-scoped learning contract.
+- **Related PR/issue**: Local W2b1 implementation; no publication or status promotion implied.
+
+2026-12-02 用户撤回该产品交互：新任务和会话输入区的学习选择退出，
+新任务沿既有 KSTAR 自动任务权重路由；不新增后台开关。不清除历史 Run
+已确定的来源排除事实。保留本记录作为历史，页面草稿/迟到回执保护独立于学习
+选项继续存在。此变更不构成 reviewers 对原 Proposed 结构的批准。
+
+### `COG-PV-029/030/032` — 任务详情单层导航纠偏（2026-12-02）
+
+同日入口收敛补充：按用户明确要求，移除个人助手页头右上角“新会话”按钮
+及其专属点击处理。左侧既有“新建任务”和空间级新建入口继续使用原路径，
+页头保留任务详情及原更多操作。不新增控件、结构或共享 API，Proposed 状态不变。
+
+同日单一会话侧栏补充：用户要求合并白色悬浮列表与绿色固定列表。
+个人助手外壳的 task 模块停用 hover peek，复用原 `.sidebar` 和
+`#conversation-list`；顶部重复开合入口不再展示，搜索保留。既有 rail 任务图标
+进入全部会话范围并展开，已经处于全部任务时点击只切换同一侧栏显隐，
+不改会话和草稿。助手头像沿原路由筛选并展开同一列表。开合继续归属
+sidebar-resize 的状态/偏好/焦点接缝；其他模块保留原开合。无新控件、列表
+或业务数据源，沿 COG-PV-033，保持 Proposed；用户本地授权不晋升 reviewer 状态。
+
+同日搜索/文案补充：用户明确要求顶部搜索移入导航，澄清会话与自动化的区别。
+任务模块顶部搜索退出展示，原搜索服务由侧栏范围标题与页签下的共享 uiButton
+“搜索会话”进入，默认原 chat 类别；Cmd/Ctrl+K 及其他模块继续全局搜索。
+页签与 rail 文案为“会话 / 自动任务”，准备入口为“新建会话”，自动任务全部范围
+单独命名，不将会话与一次任务执行混为同一对象。页面仅调整 token 字号、对齐和间距，
+无新搜索对话框、数据源或共享控件 API；沿 COG-PV-033 保持 Proposed。
+
+- **Status**: 保持 Proposed；用户明确授权本地纠偏，reviewers 的结构审批独立。
+- **Boundary**: 取消“查看 Agent 状态”包装下的第二层页签，使用同一组共享
+  `uiTabs` 直接进入本次运行、来源与产物、运行与协作、认知资产、终端。
+  `personal-bot-details-content` 仅为已有任务正文和 ConversationInfo 节点的共同
+  滚动容器，不引入第二套详情、数据源、事件系统或侧栏。去掉重复“当前会话”栏，
+  刷新使用同一行共享 `uiIconButton`。同 taskId 原生任务由既有工作台卡持有
+  操作和发布结果，原详情保留权限、上下文及独立 CLI 回执，避免重复列卡。
+  普通/群聊还原原节点和原详情导航；助手级规则/例行任务入口保持。
+- **Required shared seams**: `uiTabs` / `hydrateUiTabs`、`uiIconButton`、原共享
+  `chat-side-host` 及 workbench、ConversationInfo、真实终端、tokens、i18n。
+- **Decision owner**: `@bonc-ai/reviewers`；不晋升结构审批状态。
+- **Evidence**: `docs/superpowers/plans/2026-12-02-personal-bot-navigation-flatten-learning.md`
+  及对应本轮 before、精确 patch 与验证记录。
+
+
+同日本次运行内容收纳补充（2026-12-02）：用户授权保持手动进入的任务检查面板，
+默认仅显示按请求创建时间选择的最新根任务、真实进展／协作者、已交付文件和
+待确认／失败动作。正常绑定的助手／空间不在正文重复；纯文本完成不显示空产物。
+当前执行证据、历史完整任务卡、手工委派复用共享 `uiAccordion` 默认折叠，
+保留原 taskId 的回复／证据／操作及披露状态；原 ConversationInfo 的 CLI 回执、
+上下文及权限移至既有运行与协作页签，数据源、来源校验及普通／群聊布局不变。
+无自动打开、输入区改动、新导航、共享结构 API 或 baseline 上调。沿
+COG-PV-029/030/032 保持 **Proposed**，本地实施授权不晋升 reviewer 审批。
+
+### `SERVICE-PV-001` — Remote-node service owner composition
+
+- **ID**: `SERVICE-PV-001`
+- **Scope**: `modules/run-center-settings.js`, existing Settings Configuration pane and its remote-node detail/edit entry (`remote-nodes-settings-host`); legacy execution/collaboration hosts remain compatible.
+- **Status**: `Proposed` (no code-owner approval is inferred).
+- **Allowed boundary proposed**: Remote connection rows and owner-specific pairing / authorization preview content remain business-owned. No new navigation, scheduler or implicit grants. Save/test stays connection-only. Current caller, exact receiving BOT, explicit existing folder, expiry and key fingerprint use main-owned snapshots.
+- **Required shared seams**: `uiFormModal`, `uiForm`, `uiField`, `uiInput`, `uiTextarea`, native `uiSelect`, `uiButton`, `uiEmptyState`; shared busy, feedback, keyboard and focus behavior. Existing settings subsection/row layout is reused, with no new CSS primitive or raw controls.
+- **Rationale**: This composition describes owner choices for one remote service, rather than a reusable layout or another management surface.
+- **Decision owner**: `@bonc-ai/reviewers`; **Decision date**: `TBD`; **Related PR/issue**: `TBD`.
+- **Review trigger**: A second surface requires the same pairing/preview contract or a code-owner changes this boundary. Actual client acceptance remains parent-owned.
+
+### `COG-PV-029/030/032/033` — 删除重复运行页签与助手会话单击开合（2026-12-02）
+
+用户11:32进一步纠正：个人会话取消独立“本次运行”页签，原 tasks/runs 调用
+兼容映射至“运行与协作”，默认即该页。原任务卡、历史回复、停止/恢复/证据和
+手工委派复用同一 `chat-side-workbench-body` 与业务事件，仅以共享 `uiAccordion`
+默认收于“任务操作”；空任务不另占一块。来源与产物、认知资产、真实终端及
+普通/群聊原导航保留，不改输入区、权限与后台任务调度。此条替代前述独立
+“本次运行”导航的本地实施安排，历史记录保留，审批状态仍为 **Proposed**。
+
+会话 rail 在任务模块第一次点击即切换同一侧栏显隐，当前助手筛选、会话、草稿和
+空间分组保持；从其他模块返回时通过原助手导航接续，不自动进入全部会话。
+新建/搜索/全局历史仍复用原入口与数据服务。验证范围是相关页面集成与客户端
+实测，不将用户本轮授权或夹具通过记成 reviewers 的结构发布审批。
+
+
+### `COG-PV-032/033` 可逆常用管理修正（2026-12-03）
+
+- **Status**: 维持原Proposed，不据本地业务验收推断reviewer结构审批。
+- **Boundary**: 复用原助手栏、`#agent-row-menu`和完整智能体目录；头像右键/Shift+F10与目录动作调用同一管理handler，不新增重复名称菜单。原生助手新建/编辑仍用原表单和稳定ID，移出/加入常用只改导航偏好；危险删除入口不由此开放。新管理叶子动作使用`uiButton`，既有菜单关闭与首次打开共享原dismissal接缝，不复制Esc/外点/滚动处理。
+- **Existing-contract correction**: 管理回执用真实账号代次与单调草稿/导航身份；列表刷新禁止重选草稿；当前可见会话owner与保留的新建草稿分开。菜单关闭使待返回请求失效，跨账号新建重试清空旧字段且不转移原保存ID。不新增共享组件API、overlay、调度或执行授权。
+- **Evidence**: `2026-12-02-personal-bot-next-stage/DS-02-ACCEPTANCE.md`及`DS-02-CODEX-FINAL-FIX`；原页面9 checks、竞争6 checks及共享UI护栏，实际源码客户端完整旅程另由P2-B验收。
+
+### `COG-PV-029/030/032` 任务闭环接线纠正（2026-12-03）
+
+沿现有任务卡、页头状态、原表单与运行中心审批按钮，修正宿主呈现态/等待对象消费和账号、空间变化后的迟到响应隔离。等待入口仅定位原 message/form 或原 task/gate，审批仍由原 collaboration action 提交；运行中心等待当前账号的有效列表后才定位，不新增审批、任务调度或 overlay。复用共享按钮、状态与原详情结构，四语文案由原 locales 提供。定向真实 Renderer fixture 证据位于 `docs/superpowers/evidence/2026-12-02-personal-bot-next-stage/DS-03-CODEX-RENDERER-FIX/`。既有 Proposed 状态不晋升；页面夹具与真实客户端旅程分别记录。

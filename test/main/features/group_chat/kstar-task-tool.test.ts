@@ -42,11 +42,11 @@ async function buildToolWithRun(sourceMessageId: string, runId: string) {
   });
 }
 
-async function freezeForecast(runId: string, acceptanceSignals: string[]) {
+async function freezeForecast(runId: string, acceptanceSignals: string[], requestId?: string) {
   const { appendActionSnapshots } = await import('../../../../src/main/features/kstar/action-snapshot');
   const { groupRunSessionId } = await import('../../../../src/main/features/kstar/episode-builder');
   await appendActionSnapshots('user-a', {
-    runtimeSessionId: groupRunSessionId(runId), requestId: `cid-a:${runId}`, turnId: `task-turn-${runId}`,
+    runtimeSessionId: groupRunSessionId(runId), requestId: requestId || `cid-a:${runId}`, turnId: `task-turn-${runId}`,
   }, {
     schemaVersion: 1,
     actions: [{
@@ -213,34 +213,72 @@ describe('kstar_task finish acceptance evidence', () => {
   });
 });
 describe('kstar_task closing calibration', () => {
-  it('rejects finish without a forecast check when a forecast was frozen', async () => {
+  it('PR314 calibration: closes missing checks unverified and retains the real requirement receipt', async () => {
     const runId = 'run-check-missing';
     await freezeForecast(runId, ['周报文件存在', '用户确认收到']);
     const tool = await buildToolWithRun('msg-check-missing', runId);
-    await tool.execute({ action: 'open', goal: '写一份周报' });
-    const rejected = await tool.execute({ action: 'finish', reason: '写完了', evidence: ['artifact: cloud/artifacts/weekly.md'] });
-    expect(rejected.isError).toBe(true);
-    expect(rejected.content).toContain('forecast_check');
-    expect(rejected.content).toContain('周报文件存在');
-    expect(rejected.content).toContain('用户确认收到');
+    const opened = JSON.parse((await tool.execute({ action: 'open', goal: '写一份周报' })).content);
+    const finished = await tool.execute({ action: 'finish', reason: '写完了', evidence: ['artifact: cloud/artifacts/weekly.md'] });
+    expect(finished.isError).not.toBe(true);
+    expect(JSON.parse(finished.content)).toMatchObject({ ok: true, acceptance: 'waiting_confirmation', calibration: 'missing',
+      forecast_signals: ['周报文件存在', '用户确认收到'] });
+    expect(finished.workPhase).toBe(false);
+    expect(finished.finalizeWithPrompt).toMatch(/UNVERIFIED/);
     const store = await import('../../../../src/main/features/kstar/requirement-store');
-    const state = await store.readConversationTaskState('user-a', 'cid-a');
-    const requirement = state?.currentRequirementId ? await store.readKstarRequirement('user-a', state.currentRequirementId) : null;
-    expect(requirement?.status).toBe('open');
+    const requirement = await store.readKstarRequirement('user-a', opened.requirement_id);
+    expect(requirement?.completionEvidence).toMatchObject({ finalStatus: 'waiting_confirmation',
+      acceptanceEvidence: ['artifact: cloud/artifacts/weekly.md'] });
+    expect(requirement?.completionEvidence?.forecastCheck).toBeUndefined();
   });
 
-  it('rejects a forecast check that misses or invents a signal', async () => {
+  it.each([
+    ['missing signal', [{ signal: '周报文件存在', verdict: 'met' }]],
+    ['invented signal', [{ signal: '周报文件存在', verdict: 'met' }, { signal: '用户确认收到', verdict: 'met' }, { signal: '不存在的信号', verdict: 'met' }]],
+    ['duplicate signal', [{ signal: '周报文件存在', verdict: 'met' }, { signal: '周报文件存在', verdict: 'met' }]],
+    ['mixed entries', [{ signal: '周报文件存在', verdict: 'met' }, { verdict: 'met' }]],
+  ])('PR314 calibration: malformed %s closes unverified instead of inventing acceptance', async (_shape, forecastCheck) => {
     const runId = 'run-check-partial';
     await freezeForecast(runId, ['周报文件存在', '用户确认收到']);
     const tool = await buildToolWithRun('msg-check-partial', runId);
-    await tool.execute({ action: 'open', goal: '写一份周报' });
-    const missing = await tool.execute({ action: 'finish', reason: '写完了', evidence: ['artifact: weekly.md'],
-      forecast_check: [{ signal: '周报文件存在', verdict: 'met' }] });
-    expect(missing.isError).toBe(true);
-    expect(missing.content).toContain('用户确认收到');
-    const invented = await tool.execute({ action: 'finish', reason: '写完了', evidence: ['artifact: weekly.md'],
-      forecast_check: [{ signal: '周报文件存在', verdict: 'met' }, { signal: '用户确认收到', verdict: 'met' }, { signal: '不存在的信号', verdict: 'met' }] });
-    expect(invented.isError).toBe(true);
+    const opened = JSON.parse((await tool.execute({ action: 'open', goal: '写一份周报' })).content);
+    const finished = await tool.execute({ action: 'finish', reason: '写完了', evidence: ['artifact: weekly.md'], forecast_check: forecastCheck });
+    expect(finished.isError).not.toBe(true);
+    expect(JSON.parse(finished.content)).toMatchObject({ ok: true, calibration: 'invalid', acceptance: 'waiting_confirmation' });
+    const store = await import('../../../../src/main/features/kstar/requirement-store');
+    const requirement = await store.readKstarRequirement('user-a', opened.requirement_id);
+    expect(requirement?.completionEvidence?.finalStatus).toBe('waiting_confirmation');
+    expect(requirement?.completionEvidence?.forecastCheck).toBeUndefined();
+  });
+
+  it('PR314 calibration: schema and parser accept ordered verdicts for only the finishing actor', async () => {
+    const runId = 'run-check-ordered-scope';
+    await freezeForecast(runId, ['周报文件存在', '用户确认收到'], `cid-a:${runId}:commander`);
+    await freezeForecast(runId, ['worker 独立验收'], `cid-a:${runId}:worker`);
+    const tool = await buildToolWithRun('msg-check-met', runId);
+    // This is the actual model-facing schema contract: verdict-only entries
+    // must survive provider validation before execute can fill frozen signals.
+    const schema = tool.inputSchema as { properties: { forecast_check: { items: { required: string[] } } } };
+    expect(schema.properties.forecast_check.items.required).toEqual(['verdict']);
+    const opened = JSON.parse((await tool.execute({ action: 'open', goal: '写一份周报' })).content);
+    const finished = await tool.execute({ action: 'finish', reason: '写完了', evidence: ['artifact: weekly.md'],
+      forecast_check: [{ verdict: 'met' }, { verdict: 'met' }] });
+    expect(JSON.parse(finished.content)).toMatchObject({ ok: true, calibration: 'present', acceptance: 'evidence_recorded',
+      forecast_signals: ['周报文件存在', '用户确认收到'] });
+    const store = await import('../../../../src/main/features/kstar/requirement-store');
+    expect((await store.readKstarRequirement('user-a', opened.requirement_id))?.completionEvidence?.forecastCheck?.items)
+      .toEqual([{ signal: '周报文件存在', verdict: 'met' }, { signal: '用户确认收到', verdict: 'met' }]);
+  });
+
+  it('PR314 calibration: forecast receipt returns frozen signal order without borrowing sibling signals', async () => {
+    const { buildKstarForecastTool } = await import('../../../../src/main/features/group_chat/kstar-forecast-tool');
+    const tool = buildKstarForecastTool({ uid: 'user-a', cid: 'cid-a', runId: 'run-forecast-feedback', actorId: 'commander' });
+    const result = await tool.execute({ schemaVersion: 1, actions: [{ sequence: 0, action: '生成周报', expectedTools: ['write_file'],
+      expectedActors: [], expectedResult: '生成周报', acceptanceSignals: ['文件存在', '内容可读'] }],
+      knowledge: { basis: 'not_applicable', refs: [] } });
+    expect(result.isError).not.toBe(true);
+    expect(result.content).toContain('1) 文件存在');
+    expect(result.content).toContain('2) 内容可读');
+    expect(result.content.indexOf('文件存在')).toBeLessThan(result.content.indexOf('内容可读'));
   });
 
   it('records met verdicts and artifact/reply_excerpt evidence kinds', async () => {
@@ -306,5 +344,34 @@ describe('kstar_task closing calibration', () => {
     const store = await import('../../../../src/main/features/kstar/requirement-store');
     const requirement = await store.readKstarRequirement('user-a', opened.requirement_id);
     expect(requirement?.completionEvidence?.finalStatus).toBe('waiting_confirmation');
+  });
+});
+
+
+describe('PR314 review mustfix actor ownership', () => {
+  it.each([false, true])('holds unowned legacy run forecasts unverified even when ordered met is supplied (met=%s)', async supplied => {
+    const runId = 'run-unowned-legacy';
+    // Persist a real legacy run-wide forecast with no actor/turn ownership.
+    // A sibling's modern forecast does not prove the legacy row is ours.
+    const { appendActionSnapshots } = await import('../../../../src/main/features/kstar/action-snapshot');
+    const { groupRunSessionId } = await import('../../../../src/main/features/kstar/episode-builder');
+    await appendActionSnapshots('user-a', { runtimeSessionId: groupRunSessionId(runId), requestId: `cid-a:${runId}` }, {
+      schemaVersion: 1, actions: [{ sequence: 0, action: 'Other actor delivery', expectedTools: ['write_file'], expectedActors: [],
+        expectedResult: 'Other actor result', acceptanceSignals: ['Other actor result exists'] }],
+      knowledge: { basis: 'not_applicable', refs: [] } });
+    await freezeForecast(runId, ['worker-only signal'], `cid-a:${runId}:worker`);
+    const tool = await buildToolWithRun('msg-check-met', runId);
+    const opened = JSON.parse((await tool.execute({ action: 'open', goal: '写一份周报' })).content);
+    const finished = await tool.execute({ action: 'finish', reason: '已生成周报', evidence: ['artifact: weekly.md'],
+      ...(supplied ? { forecast_check: [{ verdict: 'met' }] } : {}) });
+    expect(finished.isError).not.toBe(true);
+    const payload = JSON.parse(finished.content);
+    expect(payload).toMatchObject({ ok: true, acceptance: 'waiting_confirmation' });
+    expect(payload.forecast_check).toBeUndefined();
+    expect(finished.finalizeWithPrompt).toMatch(/UNVERIFIED/i);
+    const store = await import('../../../../src/main/features/kstar/requirement-store');
+    const saved = await store.readKstarRequirement('user-a', opened.requirement_id);
+    expect(saved?.completionEvidence?.finalStatus).toBe('waiting_confirmation');
+    expect(saved?.completionEvidence?.forecastCheck).toBeUndefined();
   });
 });

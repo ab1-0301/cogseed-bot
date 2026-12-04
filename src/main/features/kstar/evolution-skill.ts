@@ -5,6 +5,8 @@
  * 先恢复到晋升前版本；否则再起草新的有界补丁。
  */
 import { isDeepStrictEqual } from 'node:util';
+import { captureSessionAccountGuard } from '../../model/core-agent/session-store';
+import { createReadInputProof } from '../../util/read-input-proof';
 import { submitCognitionCandidate } from '../cognition/candidate-submission';
 import { findCaptureCandidateReceipt, readRecallAssetHandoffReceipt } from '../recall/candidate-service';
 import { listSkillVersions } from '../skills/version-store';
@@ -139,6 +141,93 @@ async function rollbackRegression(userId: string, skillId: string, input: SkillE
   });
 }
 
+/** Resolve only already-published complete packages named by this card's
+ * original create targets. No current attempt, draft grant or model dispatch:
+ * the approved version and original candidate decision own this metadata. */
+export async function reconcileApprovedSkillPackageTargets(userId: string, card: KstarEvolutionCardRecord) {
+  const account = captureSessionAccountGuard(userId);
+  const inputs = createReadInputProof();
+  inputs.file(kstarRecordPath(userId, 'evolution-cards', card.id));
+  const [owner, versions, service, use, paths, kernel, decisions] = await Promise.all([
+    import('../recall/candidate-service'), import('../skills/version-store'), import('../skill_evolution/service'),
+    import('../skills/learning-source-admission'), import('../recall/paths'), import('../cognition_kernel/store'),
+    import('../cognition/review-decision'),
+  ]);
+  inputs.file(kernel.cognitionStorePath(userId));
+  if (!isDeepStrictEqual(await readEvolutionCard(userId, card.id), card)) throw new Error('skill receipt card changed');
+  const targets = [...card.targets];
+  const guards: Array<() => void> = [];
+  let changed = false;
+  for (let index = 0; index < targets.length; index++) {
+    const target = targets[index];
+    if (target.kind !== 'skill' || target.mode !== 'create' || target.status !== 'awaiting_confirmation') continue;
+    const candidateId = (target as KstarEvolutionSkillTarget & { candidateId?: string }).candidateId || target.proposalId;
+    if (!candidateId) continue;
+    try {
+      inputs.file(paths.recallJsonRecordPath(userId, 'candidates', candidateId));
+      const candidate = await owner.readRecallCandidate(userId, candidateId);
+      const proof = candidate.kstarProvenance;
+      if (candidate.ownerId !== userId || candidate.status !== 'confirmed' || candidate.proposalTarget !== 'skill'
+        || candidate.contentPurgedAt || candidate.promotedAssetId !== target.skillId || !candidate.reviewDecisionId
+        || !proof?.sourceOrigin || proof.cardId !== card.id || proof.requirementId !== card.requirementId
+        || proof.episodeIds.some(id => !card.evidence.episodeIds.includes(id))
+        || proof.reviewIds.some(id => !card.reviewIds.includes(id))) continue;
+      const decisionTarget = `recall_candidate:${candidate.id}`;
+      inputs.file(decisions.reviewDecisionLogPath(userId, decisionTarget));
+      const decision = (await decisions.listReviewDecisions(userId, decisionTarget))
+        .find(row => row.decision_id === candidate.reviewDecisionId);
+      if (!decision || decision.decision !== 'confirm_skill_package_publication') continue; // Legacy matcher stays separate.
+      if (decision.target_ref !== decisionTarget || decision.antecedent_ref !== candidate.id
+        || decision.actor !== 'user' || decision.decision_type !== 'accept' || decision.asset_id !== target.skillId
+        || decision.scope !== candidate.suggestedScope) throw new Error('skill package candidate decision conflict');
+      const tuple = JSON.parse(decision.modified_content || 'null');
+      if (!tuple || tuple.kind !== 'skill_package_publication' || tuple.candidateId !== candidate.id
+        || tuple.skillId !== target.skillId || typeof tuple.proposalId !== 'string'
+        || decision.idempotency_key !== `skill-package-publication:${tuple.proposalId}:${tuple.revisionId}`)
+        throw new Error('skill package actual decision tuple unavailable');
+      inputs.file(versions.skillVersionsPath(userId, target.skillId));
+      const exact = (await versions.listSkillVersions(userId, target.skillId)).filter(row => row.revisionId === tuple.revisionId
+        && row.version === tuple.version && row.manifestHash === tuple.manifestHash
+        && row.source.kind === 'skill_evolution' && row.source.evolutionPhase === 'promotion'
+        && row.source.proposalId === tuple.proposalId && row.source.candidateId === candidate.id);
+      if (exact.length !== 1) throw new Error('skill package actual committed version unavailable');
+      const record = exact[0];
+      const approved = service.readApprovedSkillVersionSource(userId, target.skillId, record, inputs);
+      if (!approved || approved.candidateId !== candidate.id || approved.candidateSnapshotHash !== tuple.candidateSnapshotHash
+        || !isDeepStrictEqual(approved.captureReceiptBindings, candidate.captureReceiptBindings)
+        || !isDeepStrictEqual(approved.scopePolicy, candidate.scopePolicy) || approved.spaceId !== candidate.spaceId
+        || !candidate.captureKey || !approved.captureReceiptBindings[candidate.captureKey])
+        throw new Error('skill package original approved source conflict');
+      const binding = approved.captureReceiptBindings[candidate.captureKey];
+      const origin = binding.sourceContract?.sourceOrigin;
+      if (!origin || !isDeepStrictEqual(binding.kstarProvenance, proof)) throw new Error('skill package source key conflict');
+      const handoff = await owner.readRecallAssetHandoffReceipt(userId, candidate.id, decision.decision_id, { recovery: 'none' });
+      if (!handoff || handoff.assetId !== target.skillId || handoff.version !== record.version
+        || handoff.scope !== candidate.suggestedScope || !isDeepStrictEqual(handoff.sourceRefs, candidate.sourceRefs))
+        throw new Error('skill package original handoff unavailable');
+      // Reuse original approved-source owner for pause/account/content/proof
+      // validation; unlike new formation admission it requires no draft grant.
+      // This context describes receipt provenance, never runtime use authority.
+      const admission = await use.assertSkillVersionUse(userId, target.skillId, record, {
+        agentId: origin.assistantId, resolvedWorkspaceId: origin.workspaceId,
+        ...(origin.workspaceId !== null ? { workspaceId: origin.workspaceId } : {}),
+        ...(origin.projectId ? { projectId: origin.projectId } : {}),
+      });
+      if (admission.kind !== 'scoped') throw new Error('skill package approved source unavailable');
+      admission.assertCurrent(); guards.push(admission.assertCurrent);
+      const { failureCode: _failure, ...retained } = target;
+      targets[index] = { ...retained, status: 'applied', promotedVersion: record.version, promotedRevisionId: record.revisionId };
+      changed = true;
+    } catch (error) {
+      account();
+      log.warn('skill package receipt reconciliation held', { cardId: card.id, candidateId });
+    }
+  }
+  const assertCurrent = () => { account(); inputs.assertCurrent(); for (const guard of guards) guard(); };
+  assertCurrent();
+  return changed ? { targets, assertCurrent } : undefined;
+}
+
 /** A reusable new method enters the SAME candidate owner as other KSTAR drafts.
  * No independent skill-creation pool, model dispatch or live publication. */
 async function draftNewSkill(userId: string, input: SkillEvolutionInput,
@@ -175,7 +264,14 @@ async function draftNewSkill(userId: string, input: SkillEvolutionInput,
           episodeId: source.episode.id, ruleRefs: [], attribution: source.review.attribution },
       });
     }
-    if (options.approvalMode === 'auto'
+    if (!options.receiptsOnly && candidate.kstarProvenance?.sourceOrigin
+      && ['pending_review', 'observed', 'weak_observation'].includes(candidate.status)) {
+      // submitCognitionCandidate has released its owners. Complete-package
+      // staging owns its own source reads; scope-bound methods await the
+      // existing user confirm/promote UI and never use legacy auto-publication.
+      const staged = await (await import('../cognition/skill-formation')).stageSkillCandidatePackage(userId, candidate.id);
+      if (staged.status !== 'staged') autoFailure = staged.reasons.join('; ') || 'skill_package_staging_rejected';
+    } else if (options.approvalMode === 'auto' && !candidate.kstarProvenance?.sourceOrigin
       && ['pending_review', 'weak_observation'].includes(candidate.status)) {
       try {
         const { writeSkillFromCandidate } = await import('../cognition/skill-formation');

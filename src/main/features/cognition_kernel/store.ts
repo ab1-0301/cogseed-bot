@@ -373,6 +373,8 @@ type CognitionDocumentBatch = {
   /** 管理面自己维护版本账本时（旧资产账本迁入 cognition/asset-versions），
    *  文档写入不再生成对象版本行，避免同一版本两份历史。 */
   skipVersionJournal?: boolean;
+  /** Same source-owner fence, checked after tmp fsync before the first main-file rename. */
+  isCurrent?: () => boolean;
 };
 export type OntologyDeltaBatch = { kind: 'ontology'; command: unknown; sourceOverride?: OntologyCommandSourceOverride; userEditDecision?: CognitionEditDecision };
 
@@ -415,10 +417,12 @@ export async function applyCognitionDeltas(uid: string, deltas: readonly Cogniti
     const results: DeltaApplyResult[] = [];
     let ontology: ApplyDeltasOutcome['ontology'];
     let appliedCount = 0;
+    let isCurrent: (() => boolean) | undefined;
     draft.pendingJournal ??= [];
     if (!Array.isArray(deltas)) {
       const batch = deltas as OntologyDeltaBatch | CognitionDocumentBatch;
       if (batch.kind === 'document') {
+        isCurrent = batch.isCurrent;
         if (batch.edit(draft) === false) return { ok: true, results, appliedCount: 0 };
         if (!batch.skipVersionJournal) {
           const commitKey = createHash('sha256').update(JSON.stringify([doc, draft])).digest('hex');
@@ -473,7 +477,7 @@ export async function applyCognitionDeltas(uid: string, deltas: readonly Cogniti
     if (Buffer.byteLength(JSON.stringify(draft), 'utf8') > 64 * 1024 * 1024) return { ok: false, error: 'cognition store capacity exceeded', results, appliedCount: 0 };
     beginCognitionCommit(uid);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    writeStoreFileSync(filePath, draft);
+    writeStoreFileSync(filePath, draft, isCurrent);
     const pendingHistory = drainJournal(uid, draft);
     // Projection cleanup is optional: a crash or failure leaves replayable entries in the committed file.
     try { writeStoreFileSync(filePath, draft); } catch (error) { log.warn('cognition journal cleanup pending', { uid, error: String(error) }); }
@@ -481,11 +485,19 @@ export async function applyCognitionDeltas(uid: string, deltas: readonly Cogniti
   });
 }
 
-function writeStoreFileSync(filePath: string, doc: CognitionStoreDocument): void {
+function writeStoreFileSync(filePath: string, doc: CognitionStoreDocument, isCurrent?: () => boolean): void {
   const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
   const fd = fs.openSync(tmp, 'w');
   try { fs.writeFileSync(fd, JSON.stringify(doc, null, 2), 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  fs.renameSync(tmp, filePath);
+  try {
+    // Reject before the authoritative rename and cache epoch change. The caller's
+    // exact synchronous source proof must survive serialization and temp fsync.
+    if (isCurrent && !isCurrent()) throw new Error('cognition source changed before commit');
+    fs.renameSync(tmp, filePath);
+  } catch (error) {
+    try { fs.unlinkSync(tmp); } catch { /* Preserve the original commit refusal. */ }
+    throw error;
+  }
   // 同毫秒同长度的重写极端情况下 mtime+size 都不变；本进程写入用纪元兜底失效。
   cognitionStoreWriteEpoch.set(filePath, (cognitionStoreWriteEpoch.get(filePath) ?? 0) + 1);
   if (process.platform !== 'win32') {
@@ -765,16 +777,17 @@ export function listCognitionVersions(uid: string, objectId: string): CognitionV
  * 变更不会伪造新内容版本；版本/审计 JSONL 由既有资产业务服务维护。 */
 export async function editCognitionDocument(
   uid: string, edit: (doc: CognitionStoreDocument) => void | false,
-  options: { skipVersionJournal?: boolean } = {},
+  options: { skipVersionJournal?: boolean; isCurrent?: () => boolean } = {},
 ): Promise<void> {
   if (!safeId(uid)) throw new Error('invalid uid');
-  const outcome = await applyCognitionDeltas(uid, { kind: 'document', edit, ...(options.skipVersionJournal ? { skipVersionJournal: true } : {}) });
+  const outcome = await applyCognitionDeltas(uid, { kind: 'document', edit, isCurrent: options.isCurrent, ...(options.skipVersionJournal ? { skipVersionJournal: true } : {}) });
   if (!outcome.ok) throw new Error(outcome.error || 'cognition document commit failed');
 }
 
 /** 保留兼容桥的既有调用契约。 */
 export async function editCognitionCompatibility(
   uid: string, edit: (doc: CognitionStoreDocument) => void,
+  options: { isCurrent?: () => boolean } = {},
 ): Promise<void> {
-  return editCognitionDocument(uid, edit);
+  return editCognitionDocument(uid, edit, options);
 }

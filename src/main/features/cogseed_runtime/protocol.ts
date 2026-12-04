@@ -90,6 +90,8 @@ export interface RuntimeRunRequest {
    *  self-declared by the worker or the model; it decides which kernel tools are
    *  even advertised and what `bash`/`write_file`/`edit_file` may do. */
   tool_policy?: RuntimeToolPolicy;
+  /** Narrows the worker catalog; never establishes host authority. */
+  service_execution?: true;
   /** Host-pinned execution loop for this run (D10). `legacy` (default) keeps the
    *  existing stream byte-identical; `joint-v1` enables the in-loop knowledge
    *  query path and the first-round prediction envelope. A run never switches
@@ -578,6 +580,12 @@ export function normalizeRuntimeRunRequest(uid: string, raw: unknown, opts: Runt
     attachments: attachments.attachments,
     execution_kind: 'cogseed-native',
   };
+  if ((raw as any).service_execution !== undefined) {
+    if ((raw as any).service_execution !== true) return fail('E_RUNTIME_INVALID_REQUEST', 'invalid service execution ceiling');
+    request.service_execution = true;
+    request.attachments = [];
+    request.capabilities = [];
+  }
   if (traceId) request.trace_id = traceId;
   if (agentId) request.agent_id = agentId;
   if (modelProfile) request.model_profile = modelProfile;
@@ -606,6 +614,15 @@ export function normalizeRuntimeRunRequest(uid: string, raw: unknown, opts: Runt
   if (toolPolicy.value) request.tool_policy = toolPolicy.value;
   if (executionRoute) request.execution_route = executionRoute;
   if (maxToolCalls !== undefined) request.max_tool_calls = maxToolCalls;
+  if (request.service_execution) {
+    request.read_only_roots = workspaceRoot ? [workspaceRoot] : [];
+    request.writable_roots = [];
+    request.allowed_skill_ids = [];
+    request.skill_version_pins = [];
+    request.capabilities = [];
+    request.tool_policy = { fileRead: request.tool_policy?.fileRead === 'none' ? 'none' : 'explicit_roots',
+      fileWrite: 'none', shell: 'none', skillRun: 'none', network: 'none', connectors: 'none' };
+  }
   return { ok: true, request };
 }
 

@@ -27,11 +27,12 @@ export interface CaptureContextSummary {
   coverage: { messageCount: number; sourceChars: number; segmentCount: number; processedSegmentIds: string[]; maxInputChars: number };
 }
 
-/** Contiguous summary passages may jointly cover a value quote. Never join
- * across a gap, a different message, or an assistant-authored passage. */
-export function summaryCoversUserQuote(summary: CaptureContextSummary, messageId: string, quote: string): boolean {
+/** Contiguous passages of the same message AND source role may jointly cover
+ * a quote. This literal check is not a semantic/approval/grounding override. */
+export function summaryCoversQuote(summary: CaptureContextSummary, messageId: string, quote: string,
+  role: 'user' | 'assistant'): boolean {
   const passages = summary.topics.flatMap(topic => topic.evidence)
-    .filter(ref => ref.messageId === messageId && ref.role === 'user')
+    .filter(ref => ref.messageId === messageId && ref.role === role)
     .sort((a, b) => a.start - b.start || b.end - a.end);
   let combined = '', start = -1, end = -1;
   for (const ref of passages) {
@@ -40,6 +41,9 @@ export function summaryCoversUserQuote(summary: CaptureContextSummary, messageId
     if (combined.includes(quote)) return true;
   }
   return false;
+}
+export function summaryCoversUserQuote(summary: CaptureContextSummary, messageId: string, quote: string): boolean {
+  return summaryCoversQuote(summary, messageId, quote, 'user');
 }
 export interface CaptureContextSummaryOptions {
   run: (inputJson: string) => Promise<string>;

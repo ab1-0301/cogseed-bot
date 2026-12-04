@@ -133,39 +133,90 @@ function classifyEvidenceItem(text: string): KstarEvidenceItem {
 }
 
 /** 行动前预测冻在 run 级快照里；收口要求模型逐条回显验收信号。 */
-async function forecastSignals(uid: string, runId?: string): Promise<{ signals: string[]; ids: string[] }> {
+async function forecastSignals(uid: string, runId?: string, actor?: { cid: string; actorId: string; turnId: string }): Promise<{ signals: string[]; ids: string[]; ownershipUnverified?: true }> {
   if (!runId) return { signals: [], ids: [] };
   try {
-    const snapshots = await listActionSnapshots(uid, groupRunSessionId(runId));
+    const all = await listActionSnapshots(uid, groupRunSessionId(runId));
+    let snapshots = all;
+    if (actor && actor.cid && actor.actorId) {
+      const ownRequestId = `${actor.cid}:${runId}:${actor.actorId}`;
+      const legacyRequestId = `${actor.cid}:${runId}`;
+      const own = all.filter((row) => row.instance && row.instance.requestId === ownRequestId);
+      // Legacy run-wide request ids were written by the Commander path.
+      // They are usable only with its exact host-owned actor turn, never by
+      // another actor or from a legacy row lacking that turn proof.
+      const legacy = actor.actorId === 'commander' && actor.turnId
+        ? all.filter(row => row.instance?.requestId === legacyRequestId && row.knowledgePin?.turnId === actor.turnId)
+        : [];
+      snapshots = own.length ? own : legacy;
+      if (!snapshots.length && all.length) return { signals: [], ids: [], ownershipUnverified: true };
+    }
     const signals = [...new Set(snapshots.flatMap((snapshot) => snapshot.rHat.acceptanceSignals))].filter(Boolean);
     const summaries = [...new Set(snapshots.map((snapshot) => snapshot.rHat.summary).filter(Boolean))];
     return { signals: (signals.length ? signals : summaries).slice(0, 24), ids: snapshots.map((snapshot) => snapshot.id) };
   } catch {
-    return { signals: [], ids: [] };
+    return { signals: [], ids: [], ownershipUnverified: true };
   }
 }
 
-function parseForecastCheck(raw: unknown, expected: string[]): { check?: KstarForecastCheck; error?: string } {
+function normalizeForecastSignal(text: unknown): string {
+  return String(text ?? '').replace(/[「」“”"'‘’]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function parseForecastCheck(raw: unknown, expected: string[]): { check?: KstarForecastCheck; missing?: boolean; invalid?: string } {
   if (!expected.length) return {};
+  if (raw === undefined) return { missing: true };
+  if (!Array.isArray(raw) || !raw.length) return { invalid: 'forecast_check must be a non-empty array covering every frozen acceptance signal.' };
+  const entries: Record<string, unknown>[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { invalid: 'forecast_check entries must be objects.' };
+    entries.push(entry as Record<string, unknown>);
+  }
   const expectedText = expected.map((signal) => `「${signal}」`).join('、');
-  if (raw === undefined) return { error: `A forecast was frozen with these acceptance signals: ${expectedText}. Call finish again with forecast_check listing each signal and a verdict (met | not_met | unknown).` };
-  if (!Array.isArray(raw) || !raw.length) return { error: 'forecast_check must be a non-empty array covering every frozen acceptance signal.' };
   const items: KstarForecastCheckItem[] = [];
   const seen = new Set<string>();
-  for (const entry of raw) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { error: 'forecast_check entries must be objects.' };
-    const row = entry as Record<string, unknown>;
-    const signal = String(row.signal ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
-    if (!signal) return { error: 'forecast_check entry is missing signal.' };
-    if (!expected.includes(signal)) return { error: `forecast_check signal 「${signal}」 was not in the frozen forecast. Use exactly: ${expectedText}.` };
-    if (seen.has(signal)) return { error: `forecast_check repeats signal 「${signal}」.` };
-    seen.add(signal);
-    if (!['met', 'not_met', 'unknown'].includes(String(row.verdict))) return { error: `forecast_check for 「${signal}」 needs verdict met | not_met | unknown.` };
-    const evidence = typeof row.evidence === 'string' ? row.evidence.replace(/\s+/g, ' ').trim().slice(0, 1_000) : '';
-    items.push({ signal, verdict: row.verdict as KstarForecastCheckItem['verdict'], ...(evidence ? { evidence } : {}) });
+  const positional = entries.every((row) => !String(row.signal ?? '').trim());
+  if (positional) {
+    if (entries.length !== expected.length) {
+      return { invalid: `forecast_check has ${entries.length} verdict(s) but the frozen forecast has ${expected.length} signal(s): ${expectedText}.` };
+    }
+    for (let index = 0; index < entries.length; index += 1) {
+      const verdict = String(entries[index].verdict ?? '');
+      if (!['met', 'not_met', 'unknown'].includes(verdict)) {
+        return { invalid: `forecast_check for 「${expected[index]}」 needs verdict met | not_met | unknown.` };
+      }
+      const rawEvidence = entries[index].evidence;
+      const evidence = typeof rawEvidence === 'string' ? rawEvidence.replace(/\s+/g, ' ').trim().slice(0, 1_000) : '';
+      items.push({
+        signal: expected[index],
+        verdict: verdict as KstarForecastCheckItem['verdict'],
+        ...(evidence ? { evidence } : {}),
+      });
+    }
+  } else {
+    const byNormalized = new Map(expected.map((signal) => [normalizeForecastSignal(signal), signal]));
+    for (const row of entries) {
+      const signalText = String(row.signal ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+      if (!signalText) return { invalid: 'forecast_check mixes ordered and signal-named entries; use one form.' };
+      const signal = byNormalized.get(normalizeForecastSignal(signalText));
+      if (!signal) return { invalid: `forecast_check signal 「${signalText}」 was not in the frozen forecast. Use exactly: ${expectedText}.` };
+      if (seen.has(signal)) return { invalid: `forecast_check repeats signal 「${signal}」.` };
+      seen.add(signal);
+      const verdict = String(row.verdict ?? '');
+      if (!['met', 'not_met', 'unknown'].includes(verdict)) {
+        return { invalid: `forecast_check for 「${signal}」 needs verdict met | not_met | unknown.` };
+      }
+      const rawEvidence = row.evidence;
+      const evidence = typeof rawEvidence === 'string' ? rawEvidence.replace(/\s+/g, ' ').trim().slice(0, 1_000) : '';
+      items.push({
+        signal,
+        verdict: verdict as KstarForecastCheckItem['verdict'],
+        ...(evidence ? { evidence } : {}),
+      });
+    }
+    const missing = expected.filter((signal) => !seen.has(signal));
+    if (missing.length) return { invalid: `forecast_check is missing: ${missing.map((signal) => `「${signal}」`).join('、')}.` };
   }
-  const missing = expected.filter((signal) => !seen.has(signal));
-  if (missing.length) return { error: `forecast_check is missing: ${missing.map((signal) => `「${signal}」`).join('、')}.` };
   const verdict = items.every((item) => item.verdict === 'met') ? 'met'
     : items.some((item) => item.verdict === 'not_met') ? 'not_met'
       : items.every((item) => item.verdict === 'unknown') ? 'unknown' : 'partial';
@@ -230,7 +281,7 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
       'Call action "finish" as the LAST work action, BEFORE you write the final reply, when the open tracked task is done. Any text you stream before finish returns is working trace, not the delivered reply. While the task is open, keep assistant text to short progress notes: the host stops a long premature answer, so do not write the deliverable before finish.',
       'Call action "abandon" (with a short reason) only when the tracked task is being dropped without a new task — user changed their mind, cancelled, or the goal is no longer relevant. Abandon closes the task as abandoned; never use finish to claim completion for dropped work.',
       'For "finish", cite acceptance evidence in "evidence". Prefix each item with its form when possible: "artifact:" for a produced file/write receipt, "reply_excerpt:" for a locatable fragment of the final reply (section title + key sentence), "check:" for a passed check. Without evidence the task closes as UNVERIFIED (not completed) and awaits user review.',
-      'If a forecast was frozen this run, finish MUST also include "forecast_check": one entry per frozen acceptance signal, each with verdict met | not_met | unknown and optional evidence. The host rejects finish when a signal is missing or invented. Any not_met, or an all-unknown check, keeps the task open for review instead of completed.',
+      'If a forecast was frozen this run, report a closing calibration in "forecast_check": one entry per frozen acceptance signal, giving verdict met | not_met | unknown and optional evidence. Entries may omit "signal" and follow the frozen signal order; the host fills in the signal text. A missing or malformed check closes the task UNVERIFIED (not completed) and waits for user review.',
       'If the goal requires a write (delete/create/edit/convert/SKILL) and the evidence only proves investigation or says nothing was changed, finish records waiting_confirmation, not completed; the final reply must ask the user to confirm and must not claim the change was made.',
       'After finish returns, the host opens one tool-free delivery round: write the complete final reply there, standing on its own — never refer to earlier notes as "above". The host rejects a closing-only reply when substantial working text preceded finish, so restate the deliverable itself.',
       'If finish returns a failure, the tracked task remains open (persistence failures are retried inside the tool): say closing failed and the task remains open — never claim it is closed. If finish finds no open task, it was already closed: say so; do not claim this call closed it.',
@@ -268,10 +319,10 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
               verdict: { type: 'string', enum: ['met', 'not_met', 'unknown'] },
               evidence: { type: 'string', maxLength: 1000 },
             },
-            required: ['signal', 'verdict'],
+            required: ['verdict'],
             additionalProperties: false,
           },
-          description: 'Required for "finish" when a forecast was frozen: one entry per acceptance signal with a verdict. Missing/invented signals are rejected.',
+          description: 'For "finish": one verdict per frozen acceptance signal, in frozen order. Signal text is optional. Missing or invalid calibration closes unverified instead of blocking.',
         },
       },
       required: ['action'],
@@ -506,15 +557,26 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
         const open = await openRequirementOf(uid, cid);
         assertCurrentSource();
         if (!open) return alreadyClosedResult();
-        const forecast = await forecastSignals(uid, source.runId);
+        const forecast = await forecastSignals(uid, source.runId, { cid, actorId: source.actorId, turnId: source.turnId });
         assertCurrentSource();
-        const parsedCheck = parseForecastCheck(raw?.forecast_check, forecast.signals);
-        if (parsedCheck.error) {
-          return { content: `[E_KSTAR_FINISH_FORECAST_CHECK] ${parsedCheck.error}`, isError: true };
-        }
+        const parsedCheck = forecast.ownershipUnverified
+          ? { missing: true as const, check: undefined, invalid: undefined }
+          : parseForecastCheck(raw?.forecast_check, forecast.signals);
+        const calibration: 'not_required' | 'present' | 'missing' | 'invalid' = forecast.ownershipUnverified
+          ? 'missing'
+          : !forecast.signals.length ? 'not_required'
+            : parsedCheck.check ? 'present' : parsedCheck.missing ? 'missing' : 'invalid';
         const forecastCheck = parsedCheck.check;
         const evidenceItems = evidence.map(classifyEvidenceItem);
-        const forecastBlocksCompletion = forecastCheck?.verdict === 'not_met' || forecastCheck?.verdict === 'unknown';
+        const forecastBlocksCompletion = calibration === 'missing' || calibration === 'invalid'
+          || forecastCheck?.verdict === 'not_met' || forecastCheck?.verdict === 'unknown';
+        const calibrationNote = forecast.ownershipUnverified
+          ? 'The frozen forecast ownership could not be verified for this host actor turn. The task closes UNVERIFIED (not completed).'
+          : calibration === 'missing'
+          ? 'The frozen forecast was not checked: forecast_check was missing, so the task closes UNVERIFIED (not completed).'
+          : calibration === 'invalid'
+            ? `The frozen forecast check did not match the forecast (${parsedCheck.invalid}). The task closes UNVERIFIED (not completed).`
+            : undefined;
         const writeNeedsConfirmation = finishNeedsConfirmation(open.goalText, evidence);
         const awaitingConfirmation = writeNeedsConfirmation || (evidence.length > 0 && forecastBlocksCompletion);
         const finalStatus = awaitingConfirmation
@@ -578,7 +640,12 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
               ? 'waiting_confirmation'
               : evidence.length ? 'evidence_recorded' : 'unverified_pending_review',
             ...(forecastCheck ? { forecast_check: forecastCheck } : {}),
-            ...(forecastBlocksCompletion ? {
+            ...(calibration !== 'not_required' ? { calibration } : {}),
+            ...(forecast.signals.length ? { forecast_signals: forecast.signals } : {}),
+            ...(calibrationNote ? { calibration_note: calibrationNote } : {}),
+            ...(calibrationNote ? {
+              note: `${calibrationNote} It waits for the user to confirm or request more work.`,
+            } : forecastCheck && forecastBlocksCompletion ? {
               note: 'One or more frozen forecast signals were marked not met or unverified. The task is NOT marked completed; it waits for the user to confirm or request more work.',
             } : awaitingConfirmation ? {
               note: 'The goal requires a write, but the evidence does not prove the write happened. The task is NOT marked completed; it waits for the user to confirm or request the change.',
@@ -591,7 +658,9 @@ export function buildKstarTaskTool(input: KstarTaskToolInput): AgentTool {
           finalizeWithPrompt: [
             'KSTAR loop closed. No more tool calls are available.',
             ...(forecastCheck ? forecastFinalizeNotes(forecastCheck) : []),
-            ...(forecastBlocksCompletion ? [
+            ...(calibrationNote ? [
+              'The frozen forecast was not checked at closing (missing or invalid forecast_check). State that the task is UNVERIFIED and awaits user review; do not claim full completion.',
+            ] : forecastCheck && forecastBlocksCompletion ? [
               "Because the forecast check is not fully met, state in the final reply that the task is waiting for the user and do not claim full completion.",
             ] : awaitingConfirmation ? [
               "The finish evidence did not prove the goal's write. In the final reply, state that the task is waiting for the user's confirmation and do not claim the change was made.",

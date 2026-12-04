@@ -26,19 +26,40 @@ type StubAgent = {
   description_en: string;
   source: 'custom' | 'marketplace';
   enabled: boolean;
+  hub_disabled?: boolean;
+  dependency_state?: { status: 'ready' | 'deps_blocked' | 'deps_missing'; ids: string[] };
+  workflow?: string; skill_list?: string[]; default_model?: {provider:string;model:string};
   interaction_mode?: 'management_only';
   runtime?: { kind: 'in_process' | 'cli' | 'p3394-gateway' };
 };
 let stubAgents: StubAgent[] = [];
 let stubDispatchable = true;
+let stubDispatchCalls = 0;
+let stubOnDispatch: (() => void) | null = null;
 
 vi.mock('../../../src/main/features/agents', () => ({
   async getAgentForChatDispatch(_userId: string, agentId: string) {
+    stubDispatchCalls += 1;
+    stubOnDispatch?.();
     const agent = stubAgents.find((item) => item.agent_id === agentId);
     if (!agent || !stubDispatchable || agent.enabled === false) return null;
     return agent;
   },
   async listAgentsForUser() { return stubAgents; },
+  async listAgentAvailabilitySpecsForUser(_uid: string, opts?: { agentIds?: ReadonlySet<string> }) {
+    const ids = opts?.agentIds;
+    return stubAgents
+      .filter(agent => !ids || ids.has(agent.agent_id))
+      .map(agent => ({
+        agent: { ...agent, enabled: stubDispatchable && agent.enabled !== false },
+        enable_state: 'known' as const,
+      }));
+  },
+  isAgentChatDispatchable: (policy: {enabled?:boolean;interaction_mode?:string} | null) => !!policy && policy.enabled !== false && policy.interaction_mode !== 'management_only',
+  async getAgentDispatchPolicy(_uid: string, id: string) {
+    const agent = stubAgents.find(item => item.agent_id === id);
+    return agent ? { enabled: stubDispatchable && agent.enabled !== false, interaction_mode: agent.interaction_mode } : null;
+  },
   isCliAgent: (agent: StubAgent | null | undefined) => agent?.runtime?.kind === 'p3394-gateway',
   isP3394GatewayAgent: (agent: StubAgent | null | undefined) => agent?.runtime?.kind === 'p3394-gateway',
 }));
@@ -65,6 +86,8 @@ beforeEach(async () => {
   process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
   stubAgents = [bot()];
   stubDispatchable = true;
+  stubDispatchCalls = 0;
+  stubOnDispatch = null;
   vi.resetModules();
   const users = await import('../../../src/main/features/users');
   users.activateUser(TEST_UID);
@@ -83,6 +106,124 @@ async function loadPersonalBot() {
 async function loadChats() {
   return import('../../../src/main/features/chats');
 }
+
+async function createTestSpace(name: string, extraAgents = ['dev-progress']) {
+  const { createSpace } = await import('../../../src/main/features/spaces');
+  const result = await createSpace(TEST_UID, { name, extra_agents: extraAgents });
+  if (!result.ok) throw new Error('test space creation failed');
+  return result.space.space_id;
+}
+
+describe('personal bot: space-scoped conversations', () => {
+  it('offers an eligible empty space for its first chat but excludes other assistants’ restricted spaces', async () => {
+    stubAgents.push(bot({ agent_id: 'other-bot' }));
+    const permitted = await createTestSpace('Permitted');
+    const restricted = await createTestSpace('Restricted', ['other-bot']);
+    const personalBot = await loadPersonalBot();
+    const groups = await personalBot.listPersonalBotSessionGroups(TEST_UID, 'dev-progress');
+    expect(groups.map(group => group.space_id)).toEqual([null, permitted]);
+    expect(groups.find(group => group.space_id === permitted)).toMatchObject({ total: 0, sessions: [], next_offset: null });
+    expect(groups.map(group => group.space_id)).not.toContain(restricted);
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, {
+      agentId: 'dev-progress', mode: 'new', spaceId: permitted,
+    });
+    expect(await personalBot.getPersonalBotBinding(TEST_UID, opened.conversation_id)).toMatchObject({ spaceId: permitted });
+  });
+
+  it('serializes latest per space without borrowing another space or the default history', async () => {
+    const personalBot = await loadPersonalBot();
+    const chats = await loadChats();
+    const marketing = await createTestSpace('Marketing');
+    const engineering = await createTestSpace('Engineering');
+    const open = (spaceId: string | null) => personalBot.openPersonalBotConversation(TEST_UID, {
+      agentId: 'dev-progress', spaceId,
+    });
+    const [first, repeated, second, unscoped] = await Promise.all([
+      open(marketing), open(marketing), open(engineering), open(null),
+    ]);
+    expect(first.conversation_id).toBe(repeated.conversation_id);
+    expect(new Set([first, second, unscoped].map(row => row.conversation_id)).size).toBe(3);
+    expect((await open(engineering)).created).toBe(false);
+    expect((await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' })).conversation_id)
+      .toBe(unscoped.conversation_id);
+    for (const [opened, spaceId] of [[first, marketing], [second, engineering], [unscoped, null]] as const) {
+      expect(await personalBot.getPersonalBotBinding(TEST_UID, opened.conversation_id)).toMatchObject({ spaceId });
+      expect(await chats.getMessages(TEST_UID, opened.conversation_id)).toEqual([]);
+    }
+    const { getConversationWorkspacePath } = await import('../../../src/main/features/group_chat/conv_workspace');
+    const { spaceWorkspaceDir } = await import('../../../src/main/paths');
+    const { canonicalizePath } = await import('../../../src/main/util/path-sandbox');
+    const scopedPath = await getConversationWorkspacePath(TEST_UID, first.conversation_id);
+    expect(scopedPath.startsWith(canonicalizePath(spaceWorkspaceDir(TEST_UID, marketing)) + path.sep)).toBe(true);
+    expect(await getConversationWorkspacePath(TEST_UID, second.conversation_id)).not.toBe(scopedPath);
+    expect((await open(marketing)).conversation_id).toBe(first.conversation_id);
+    expect(await getConversationWorkspacePath(TEST_UID, first.conversation_id)).toBe(scopedPath);
+  });
+
+  it('groups before limiting and pages within a space through the IPC contract', async () => {
+    const personalBot = await loadPersonalBot();
+    const chats = await loadChats();
+    const marketing = await createTestSpace('Marketing');
+    const engineering = await createTestSpace('Engineering');
+    const old = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress', spaceId: marketing });
+    const other = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress', spaceId: engineering });
+    for (let index = 0; index < 8; index++) {
+      await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress', mode: 'new' });
+    }
+    const plain = await chats.createConversation(TEST_UID, { agentId: 'dev-progress', spaceId: marketing });
+    const { invokeHandlers } = await import('../../../src/main/ipc/personal-bot');
+    const result = await invokeHandlers['personal_bot.list_sessions']({
+      agentId: 'dev-progress', grouped: true, limit: 2,
+    }, { userId: TEST_UID }) as { groups: import('../../../src/main/features/personal_bot').PersonalBotSessionGroup[] };
+    expect(result.groups).toHaveLength(3);
+    expect(result.groups.find(group => group.space_id === marketing)).toMatchObject({
+      space_name: 'Marketing', total: 1, next_offset: null,
+      sessions: [{ conversation_id: old.conversation_id, space_id: marketing }],
+    });
+    expect(result.groups.find(group => group.space_id === engineering)?.sessions[0].conversation_id).toBe(other.conversation_id);
+    expect(result.groups[0]).toMatchObject({ space_id: null, total: 8, next_offset: 2 });
+    const page = await invokeHandlers['personal_bot.list_sessions']({
+      agentId: 'dev-progress', spaceId: null, limit: 2, offset: 2,
+    }, { userId: TEST_UID }) as { sessions: { conversation_id: string; space_id: string | null }[] };
+    expect(page.sessions).toHaveLength(2);
+    expect(page.sessions.every(row => row.space_id === null)).toBe(true);
+    expect(page.sessions.map(row => row.conversation_id)).not.toContain(result.groups[0].sessions[0].conversation_id);
+    expect(result.groups.flatMap(group => group.sessions).map(row => row.conversation_id)).not.toContain(plain.conversation_id);
+  });
+
+  it('rejects malformed, missing and out-of-scope spaces without creating a conversation', async () => {
+    stubAgents.push(bot({ agent_id: 'other-bot' }));
+    const restricted = await createTestSpace('Restricted', ['other-bot']);
+    const personalBot = await loadPersonalBot();
+    for (const [spaceId, code] of [[{}, 'invalid_space_id'], ['../private', 'invalid_space_id'],
+      ['sp_missing', 'space_unavailable'], [restricted, 'agent_outside_space']] as const) {
+      await expect(personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress', spaceId }))
+        .rejects.toMatchObject({ code });
+    }
+    expect(await personalBot.listPersonalBotSessions(TEST_UID, 'dev-progress')).toEqual([]);
+  });
+
+  it('rechecks space scope on send while retaining readable history and a distinct missing-space group', async () => {
+    stubAgents.push(bot({ agent_id: 'other-bot' }));
+    const spaceId = await createTestSpace('Marketing');
+    const personalBot = await loadPersonalBot();
+    const chats = await loadChats();
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress', spaceId });
+    const { spaceMetaFile } = await import('../../../src/main/paths');
+    const spaceFile = spaceMetaFile(TEST_UID, spaceId);
+    const metadata = JSON.parse(fs.readFileSync(spaceFile, 'utf8'));
+    fs.writeFileSync(spaceFile, JSON.stringify({ ...metadata, extra_agents: ['other-bot'] }));
+    await expect(personalBot.resolvePersonalBotSendRoute(TEST_UID, opened.conversation_id))
+      .rejects.toMatchObject({ code: 'agent_outside_space' });
+    fs.unlinkSync(spaceFile);
+    await expect(personalBot.resolvePersonalBotSendRoute(TEST_UID, opened.conversation_id))
+      .rejects.toMatchObject({ code: 'space_unavailable' });
+    const groups = await personalBot.listPersonalBotSessionGroups(TEST_UID, 'dev-progress');
+    expect(groups.find(group => group.space_id === spaceId)).toMatchObject({ space_name: null, total: 1 });
+    expect(groups[0]).toMatchObject({ space_id: null, total: 0 });
+    expect(await chats.getConversation(TEST_UID, opened.conversation_id)).toMatchObject({ space_id: spaceId });
+  });
+});
 
 describe('personal bot: opening a conversation', () => {
   it('creates exactly one default conversation when two opens race', async () => {
@@ -231,11 +372,98 @@ describe('personal bot: attribution and isolation', () => {
 });
 
 describe('personal bot: agent admission', () => {
-  it('rejects marketplace agents', async () => {
-    stubAgents = [bot({ source: 'marketplace' })];
+  it('keeps unused installed and custom Agents out of the shelf until explicitly used', async () => {
+    stubAgents = [bot(), bot({ agent_id: 'unused-market', source: 'marketplace' })];
     const personalBot = await loadPersonalBot();
-    await expect(personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' }))
-      .rejects.toMatchObject({ code: 'agent_not_self_built' });
+    expect(await personalBot.listPersonalBotBots(TEST_UID)).toEqual([]);
+    await personalBot.addPersonalBotToShelf(TEST_UID, 'dev-progress');
+    await personalBot.addPersonalBotToShelf(TEST_UID, 'dev-progress');
+    expect((await personalBot.listPersonalBotBots(TEST_UID)).map(row => row.agent_id)).toEqual(['dev-progress']);
+    expect(await personalBot.listPersonalBotBots('u2')).toEqual([]);
+    vi.resetModules();
+    (await import('../../../src/main/features/users')).activateUser(TEST_UID);
+    expect((await (await loadPersonalBot()).listPersonalBotBots(TEST_UID)).map(row => row.agent_id)).toEqual(['dev-progress']);
+  });
+
+  it('derives prior direct use from conversation metadata without absorbing ordinary history', async () => {
+    stubAgents = [bot(), bot({ agent_id: 'group-only' }), bot({ agent_id: 'unused' })];
+    const chats = await loadChats();
+    const ordinary = await chats.createConversation(TEST_UID, { agentId: 'dev-progress' });
+    const group = await chats.createConversation(TEST_UID, {});
+    const { addMember } = await import('../../../src/main/features/group_chat/state');
+    await addMember(TEST_UID, group.conversation_id, { kind: 'agent', id: 'group-only', name: 'Group member' });
+    const personalBot = await loadPersonalBot();
+    expect((await personalBot.listPersonalBotBots(TEST_UID)).map(row => row.agent_id)).toEqual(['dev-progress']);
+    expect(await personalBot.listPersonalBotSessions(TEST_UID, 'dev-progress')).toEqual([]);
+    expect((await chats.getConversation(TEST_UID, ordinary.conversation_id))?.personal_bot_agent_id).toBeUndefined();
+  });
+
+  it('validates explicit additions and preserves concurrent first uses without enabling agents', async () => {
+    stubAgents = [bot(), bot({ agent_id: 'other' }), bot({ agent_id: 'external', runtime: {kind:'p3394-gateway'} }), bot({ agent_id:'disabled', enabled:false })];
+    const personalBot = await loadPersonalBot();
+    await Promise.all(['dev-progress', 'other', 'disabled'].map(id => personalBot.addPersonalBotToShelf(TEST_UID, id)));
+    expect((await personalBot.listPersonalBotBots(TEST_UID)).map(row=>row.agent_id).sort()).toEqual(['dev-progress','disabled','other']);
+    expect((await personalBot.listPersonalBotBots(TEST_UID)).find(row=>row.agent_id==='disabled')?.enabled).toBe(false);
+    await expect(personalBot.addPersonalBotToShelf(TEST_UID, 'external')).rejects.toMatchObject({code:'agent_not_native_runtime'});
+    await expect(personalBot.addPersonalBotToShelf(TEST_UID, 'missing')).rejects.toMatchObject({code:'agent_not_found'});
+  });
+
+  it.each(['custom', 'marketplace'] as const)('uses the same %s native identity and configuration without copying it', async (source) => {
+    const original = bot({source, runtime:{kind:'in_process'}, workflow:'Use the existing procedure',
+      skill_list:['existing-skill'], default_model:{provider:'p',model:'m'}});
+    stubAgents = [original];
+    const personalBot = await loadPersonalBot();
+    expect(await personalBot.resolvePersonalBotAgent(TEST_UID, original.agent_id)).toBe(original);
+    expect(await personalBot.resolvePersonalBotAgent(TEST_UID, original.agent_id, {submit:true})).toEqual(original);
+    await personalBot.addPersonalBotToShelf(TEST_UID, original.agent_id);
+    expect(await personalBot.listPersonalBotBots(TEST_UID)).toMatchObject([{agent_id:original.agent_id,enabled:true}]);
+    expect(stubAgents).toEqual([original]);
+  });
+
+  it('keeps reads local and rechecks current restrictions after dispatch refresh', async () => {
+    stubAgents = [bot({source:'marketplace',hub_disabled:true})];
+    const personalBot = await loadPersonalBot();
+    await personalBot.listPersonalBotBots(TEST_UID);
+    await personalBot.resolvePersonalBotAgent(TEST_UID,'dev-progress');
+    expect(stubDispatchCalls).toBe(0);
+    stubOnDispatch = () => { stubAgents = [bot({source:'marketplace'})]; };
+    await expect(personalBot.resolvePersonalBotAgent(TEST_UID,'dev-progress',{submit:true}))
+      .resolves.toMatchObject({agent_id:'dev-progress'});
+    expect(stubDispatchCalls).toBe(1);
+    stubOnDispatch = () => { stubAgents = [bot({source:'marketplace',hub_disabled:true})]; };
+    await expect(personalBot.resolvePersonalBotAgent(TEST_UID,'dev-progress',{submit:true}))
+      .rejects.toMatchObject({code:'agent_disabled'});
+  });
+
+  it('excludes commander by stable id without treating its display name as identity', async () => {
+    stubAgents = [bot({agent_id:'commander'}), bot({agent_id:'real-agent', name:'Commander'})];
+    const personalBot = await loadPersonalBot();
+    await personalBot.addPersonalBotToShelf(TEST_UID, 'real-agent');
+    expect((await personalBot.listPersonalBotBots(TEST_UID)).map(row=>row.agent_id)).toEqual(['real-agent']);
+    await expect(personalBot.resolvePersonalBotAgent(TEST_UID,'commander')).rejects.toMatchObject({code:'agent_commander_reserved'});
+  });
+
+  it.each([
+    {enabled:false}, {hub_disabled:true}, {dependency_state:{status:'deps_blocked' as const,ids:['skill']}},
+  ])('keeps restricted native history readable while deriving enabled=false: %j', async restriction => {
+    stubAgents = [bot({source:'marketplace'})];
+    const personalBot = await loadPersonalBot();
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID,{agentId:'dev-progress'});
+    stubAgents = [bot({source:'marketplace',...restriction})];
+    expect(await personalBot.listPersonalBotBots(TEST_UID)).toMatchObject([{agent_id:'dev-progress',enabled:false}]);
+    expect(await personalBot.listPersonalBotSessions(TEST_UID,'dev-progress')).toMatchObject([{conversation_id:opened.conversation_id}]);
+    await expect(personalBot.resolvePersonalBotSendRoute(TEST_UID,opened.conversation_id)).rejects.toMatchObject({code:'agent_disabled'});
+  });
+
+  it('projects dispatch denial as unavailable and keeps missing dependencies advisory', async () => {
+    stubAgents = [bot({dependency_state:{status:'deps_missing',ids:['legacy-missing']}})];
+    const personalBot = await loadPersonalBot();
+    await personalBot.addPersonalBotToShelf(TEST_UID, 'dev-progress');
+    expect(await personalBot.listPersonalBotBots(TEST_UID)).toMatchObject([{enabled:true}]);
+    stubDispatchable = false;
+    expect(await personalBot.listPersonalBotBots(TEST_UID)).toMatchObject([{enabled:false}]);
+    expect(await personalBot.resolvePersonalBotAgent(TEST_UID,'dev-progress')).toBe(stubAgents[0]);
+    await expect(personalBot.resolvePersonalBotAgent(TEST_UID,'dev-progress',{submit:true})).rejects.toMatchObject({code:'agent_disabled'});
   });
 
   it('rejects external gateway runtimes', async () => {
@@ -262,20 +490,100 @@ describe('personal bot: agent admission', () => {
       .rejects.toMatchObject({ code: 'invalid_agent_id' });
   });
 
-  it('lists only self-built native Bots, enabled first', async () => {
+  it('lists added custom and installed native Bots, enabled first', async () => {
     stubAgents = [
+      bot({ agent_id: 'only-manage', name: 'Only Manage', interaction_mode: 'management_only' }),
       bot({ agent_id: 'b-off', name: 'B', enabled: false }),
       bot({ agent_id: 'a-on', name: 'A' }),
       bot({ agent_id: 'market', name: 'Market', source: 'marketplace' }),
       bot({ agent_id: 'cli', name: 'Cli', runtime: { kind: 'cli' } }),
+      bot({ agent_id: 'gateway', runtime: { kind: 'p3394-gateway' } }),
+      bot({ agent_id: 'commander' }),
     ];
     const personalBot = await loadPersonalBot();
+    for (const id of ['a-on', 'market', 'b-off']) await personalBot.addPersonalBotToShelf(TEST_UID, id);
     const bots = await personalBot.listPersonalBotBots(TEST_UID);
-    expect(bots.map((item) => item.agent_id)).toEqual(['a-on', 'b-off']);
+    expect(bots.map((item) => item.agent_id)).toEqual(['a-on', 'market', 'b-off']);
   });
 });
 
 describe('personal bot: binding lookup', () => {
+  it('reads marketplace history bindings locally and refreshes dispatch only on send', async () => {
+    stubAgents = [bot({ source: 'marketplace' })];
+    const personalBot = await loadPersonalBot();
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    expect(stubDispatchCalls).toBe(0);
+    expect(await personalBot.getPersonalBotBinding(TEST_UID, opened.conversation_id)).toMatchObject({
+      bot: { agent_id: 'dev-progress', enabled: true }, availability: { canSend: true },
+    });
+    expect(stubDispatchCalls).toBe(0);
+    stubDispatchable = false;
+    expect(await personalBot.getPersonalBotBinding(TEST_UID, opened.conversation_id)).toMatchObject({
+      bot: { enabled: false }, availability: { canSend: false, reason: 'agent_disabled' },
+    });
+    expect(await personalBot.listPersonalBotSessions(TEST_UID, 'dev-progress')).toHaveLength(1);
+    expect(stubDispatchCalls).toBe(0);
+    stubOnDispatch = () => { stubDispatchable = true; };
+    expect(await personalBot.resolvePersonalBotSendRoute(TEST_UID, opened.conversation_id))
+      .toEqual({ agentId: 'dev-progress' });
+    expect(stubDispatchCalls).toBe(1);
+    stubOnDispatch = () => { stubDispatchable = false; };
+    await expect(personalBot.resolvePersonalBotSendRoute(TEST_UID, opened.conversation_id))
+      .rejects.toMatchObject({ code: 'agent_disabled' });
+    expect(stubDispatchCalls).toBe(2);
+  });
+
+  it('projects current space and availability without changing the fixed binding', async () => {
+    stubAgents.push(bot({ agent_id: 'other-bot' }));
+    const personalBot = await loadPersonalBot();
+    const spaceId = await createTestSpace('Marketing');
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress', spaceId });
+    expect(await personalBot.getPersonalBotBinding(TEST_UID, opened.conversation_id)).toMatchObject({
+      spaceId, spaceName: 'Marketing', availability: { canSend: true },
+    });
+    stubDispatchable = false;
+    expect(await personalBot.getPersonalBotBinding(TEST_UID, opened.conversation_id)).toMatchObject({
+      agentId: 'dev-progress', spaceId, availability: { canSend: false, reason: 'agent_disabled' },
+    });
+    stubDispatchable = true;
+    const { spaceMetaFile } = await import('../../../src/main/paths');
+    const file = spaceMetaFile(TEST_UID, spaceId);
+    const metadata = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.writeFileSync(file, JSON.stringify({ ...metadata, extra_agents: ['other-bot'] }));
+    expect(await personalBot.getPersonalBotBinding(TEST_UID, opened.conversation_id)).toMatchObject({
+      spaceId, availability: { canSend: false, reason: 'agent_outside_space' },
+    });
+    fs.unlinkSync(file);
+    expect(await personalBot.getPersonalBotBinding(TEST_UID, opened.conversation_id)).toMatchObject({
+      spaceId, spaceName: null, availability: { canSend: false, reason: 'space_unavailable' },
+    });
+  });
+
+  it('retains personal history and files when the owning space is deleted instead of granting default scope', async () => {
+    const personalBot = await loadPersonalBot();
+    const chats = await loadChats();
+    const spaceId = await createTestSpace('Marketing');
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress', spaceId });
+    const plain = await chats.createConversation(TEST_UID, { spaceId });
+    const { spaceContentDir, chatAttachmentDir } = await import('../../../src/main/paths');
+    const saved = path.join(spaceContentDir(TEST_UID, spaceId), 'retained.txt');
+    const attachment = path.join(chatAttachmentDir(TEST_UID, opened.conversation_id), 'evidence.txt');
+    for (const file of [saved, attachment]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'user evidence');
+    }
+    const { deleteSpace } = await import('../../../src/main/features/spaces');
+    expect(await deleteSpace(TEST_UID, spaceId)).toMatchObject({ ok: true });
+    expect(await chats.getConversation(TEST_UID, opened.conversation_id)).toMatchObject({ space_id: spaceId });
+    expect((await chats.getConversation(TEST_UID, plain.conversation_id))?.space_id).toBeFalsy();
+    expect(await personalBot.getPersonalBotBinding(TEST_UID, opened.conversation_id)).toMatchObject({
+      spaceId, availability: { canSend: false, reason: 'space_unavailable' },
+    });
+    await expect(personalBot.resolvePersonalBotSendRoute(TEST_UID, opened.conversation_id))
+      .rejects.toMatchObject({ code: 'space_unavailable' });
+    for (const file of [saved, attachment]) expect(fs.readFileSync(file, 'utf8')).toBe('user evidence');
+  });
+
   it('resolves the Bot for a bound conversation and nothing for a plain one', async () => {
     const personalBot = await loadPersonalBot();
     const chats = await loadChats();
@@ -299,7 +607,8 @@ describe('personal bot: binding lookup', () => {
 
     // The conversation does not silently become an ordinary one.
     expect(await reloaded.getPersonalBotBinding(TEST_UID, opened.conversation_id))
-      .toEqual({ agentId: 'dev-progress', bot: null });
+      .toEqual({ agentId: 'dev-progress', bot: null, spaceId: null, spaceName: null,
+        availability: { canSend: false, reason: 'agent_not_found' } });
   });
 });
 
@@ -383,6 +692,35 @@ describe('personal bot: send routing', () => {
     expect((await readState(TEST_UID, opened.conversation_id)).active_recipient).toBe('dev-progress');
   });
 
+  it('personal Bot acceptance: checks current dispatch permission for an existing conversation', async () => {
+    const personalBot = await loadPersonalBot();
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    stubAgents = [bot({ enabled: false })];
+
+    await expect(personalBot.resolvePersonalBotSendRoute(TEST_UID, opened.conversation_id))
+      .rejects.toMatchObject({ code: 'agent_disabled' });
+  });
+
+  it('rejects a missing explicit workspace for a personal Bot, while ordinary conversations still fall back', async () => {
+    const personalBot = await loadPersonalBot();
+    const chats = await loadChats();
+    const { setCodingProjectDir } = await import('../../../src/main/features/group_chat/state');
+    const { getConversationWorkspacePath } = await import('../../../src/main/features/group_chat/conv_workspace');
+    const opened = await personalBot.openPersonalBotConversation(TEST_UID, { agentId: 'dev-progress' });
+    const plain = await chats.createConversation(TEST_UID, { agentId: 'dev-progress' });
+    const missing = path.join(tmpDir, 'missing-directory');
+
+    await setCodingProjectDir(TEST_UID, opened.conversation_id, missing, { explicit: true });
+    await setCodingProjectDir(TEST_UID, plain.conversation_id, missing, { explicit: true });
+
+    await expect(personalBot.resolvePersonalBotSendRoute(TEST_UID, opened.conversation_id))
+      .rejects.toThrow('E_PERSONAL_BOT_WORKSPACE_UNAVAILABLE');
+    await expect(getConversationWorkspacePath(TEST_UID, opened.conversation_id))
+      .rejects.toThrow('E_PERSONAL_BOT_WORKSPACE_UNAVAILABLE');
+    await expect(getConversationWorkspacePath(TEST_UID, plain.conversation_id))
+      .resolves.not.toBe(missing);
+  });
+
   it('returns no route for ordinary conversations', async () => {
     const chats = await loadChats();
     const personalBot = await loadPersonalBot();
@@ -433,5 +771,16 @@ describe('personal bot: conversation record persistence', () => {
     const chats = await loadChats();
     const plain = await chats.createConversation(TEST_UID, { agentId: 'dev-progress' });
     expect(plain.personal_bot_agent_id).toBeUndefined();
+  });
+});
+
+describe('A2 personal routine dispatch conversation', () => {
+  it('creates one explicit assistant-bound auto-origin CID and rejects a revoked creation fence', async () => {
+    const module = await loadPersonalBot();
+    const input = { agentId: 'dev-progress', spaceId: null, conversationId: 'a2-owned-cid', routineId: 'auto-a2-owned', title: 'A2 exact title', isCurrent: () => true };
+    const c = await module.createPersonalBotRoutineConversation(TEST_UID, input);
+    expect(c).toMatchObject({ conversation_id: input.conversationId, personal_bot_agent_id: input.agentId, origin_auto_task_id: input.routineId, title: input.title });
+    await expect(module.createPersonalBotRoutineConversation(TEST_UID, { ...input, conversationId: 'a2-revoked-cid', isCurrent: () => false })).rejects.toThrow();
+    expect(await (await loadChats()).getConversation(TEST_UID, 'a2-revoked-cid')).toBeNull();
   });
 });

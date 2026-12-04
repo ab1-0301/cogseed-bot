@@ -1,0 +1,155 @@
+--- before/src/main/features/chats.ts
++++ after/src/main/features/chats.ts
+@@ -591,8 +591,13 @@
+ async function _readConversationIndexRoot(
+   userId: string,
+   projectId?: string | null,
++  sourceProof?: ReadInputProof,
+ ): Promise<Conversation[]> {
+-  const indexFile = conversationIndexFile(userId, projectId);
++  // Source reads must not reach ensureUserDir(), even for a missing root.
++  const indexFile = sourceProof
++    ? (projectId ? projectChatIndexFile(userId, projectId) : path.join(userChatsDir(userId), conversationIndexName()))
++    : conversationIndexFile(userId, projectId);
++  sourceProof?.file(indexFile);
+   const data: any = await readJson(indexFile);
+   const rawItems = Array.isArray(data)
+     ? data : (data && Array.isArray(data.items) ? data.items : []);
+@@ -606,25 +611,35 @@
+   return rows;
+ }
+ 
+-async function _readIndexConversations(userId: string): Promise<Conversation[]> {
+-  const cached = _conversationIndexCache.get(userId);
+-  if (cached && cached.expiresAt > Date.now()) return _cloneConversationList(cached.items);
+-  const existing = _conversationIndexInFlight.get(userId);
+-  if (existing) return _cloneConversationList(await existing);
+-
+-  const generation = _conversationIndexGeneration.get(userId) || 0;
+-  const run = (async () => {
+-    const roots = conversationRoots(userId);
++async function _readIndexConversations(userId: string, sourceProof?: ReadInputProof): Promise<Conversation[]> {
++  const readRoots = async () => {
++    let roots: Array<{ projectId: string | null }>;
++    if (sourceProof) {
++      sourceProof.directory(userProjectsDir(userId));
++      const projectIds = listProjectIds(userId);
++      for (const pid of projectIds) sourceProof.file(path.join(userProjectsDir(userId), pid, 'project.json'));
++      roots = [{ projectId: null }, ...projectIds.map(projectId => ({ projectId }))];
++    } else roots = conversationRoots(userId);
+     const rowsByRoot: Conversation[][] = roots.map(() => []);
+     await _runBounded(
+       roots.map((root, index) => ({ root, index })),
+       8,
+       async ({ root, index }) => {
+-        rowsByRoot[index] = await _readConversationIndexRoot(userId, root.projectId);
++        rowsByRoot[index] = await _readConversationIndexRoot(userId, root.projectId, sourceProof);
+       },
+     );
+     return rowsByRoot.flat();
+-  })();
++  };
++  // Operation-local proof means a fresh compact read. Do not consume/populate
++  // the UI cache or join an unrelated in-flight enrichment/backfill read.
++  if (sourceProof) return readRoots();
++  const cached = _conversationIndexCache.get(userId);
++  if (cached && cached.expiresAt > Date.now()) return _cloneConversationList(cached.items);
++  const existing = _conversationIndexInFlight.get(userId);
++  if (existing) return _cloneConversationList(await existing);
++
++  const generation = _conversationIndexGeneration.get(userId) || 0;
++  const run = readRoots();
+   _conversationIndexInFlight.set(userId, run);
+   try {
+     const items = await run;
+@@ -2778,6 +2793,23 @@
+ 
+ // ── Personal Bot binding (see features/personal_bot.ts) ──────────────────
+ 
++/** Compact source candidates only. Never open participants, history, runtime
++ * state, recovery metadata, or the enriched UI list. Per-source authoritative
++ * snapshots still decide actual admission; this retained proof fences the
++ * original directory/index enumeration at the caller's final return boundary. */
++export async function listPersonalBotConversationSources(
++  userId: string, agentId: string,
++): Promise<{ conversations: Conversation[]; assertCurrent(): void }> {
++  const account = (await import('../model/core-agent/session-store')).captureSessionAccountGuard(userId);
++  const proof = createReadInputProof();
++  const { items } = _mergeNormalizedConversationRows(await _readIndexConversations(userId, proof));
++  const conversations = items.filter(row => !isDeletedConversation(row) && safeId(agentId)
++    && row.personal_bot_agent_id === agentId);
++  const assertCurrent = () => { account(); proof.assertCurrent(); };
++  assertCurrent();
++  return { conversations, assertCurrent };
++}
++
+ /** Serialize find-or-create per (user, Bot) so two concurrent "open the latest
+  *  conversation" actions cannot mint two default conversations. The
+  *  conversation write queue is deliberately not held here: `createConversation`
+@@ -3315,7 +3347,7 @@
+   limit = 10,
+   before?: number | null,
+   projectIdHint?: string | null,
+-  options?: { strict?: boolean; includeByteOffsets?: boolean },
++  options?: { strict?: boolean; includeByteOffsets?: boolean; includeDeleted?: boolean },
+ ): Promise<{ history: MessageRecord[]; nextCursor: number | null; byteOffsets?: number[] }> {
+   const file = conversationMessageReadFile(userId, cid, projectIdHint);
+   const wanted = Math.max(1, Math.floor(Number(limit) || 1));
+@@ -3325,9 +3357,11 @@
+   let byteOffsets: number[] = [];
+   while (history.length < wanted) {
+     const page = await readJsonlPage<MessageRecord>(file, wanted - history.length, cursor, options);
+-    const visible = page.records.filter((message) => !message.deleted_at);
++    // Source projections need newest-id resolution BEFORE hiding tombstones.
++    // All existing UI readers retain the default visible-only behavior.
++    const visible = page.records.filter((message) => options?.includeDeleted || !message.deleted_at);
+     if (options?.includeByteOffsets) {
+-      byteOffsets = page.records.flatMap((message, index) => message.deleted_at ? [] : [page.byteOffsets![index]])
++      byteOffsets = page.records.flatMap((message, index) => !options?.includeDeleted && message.deleted_at ? [] : [page.byteOffsets![index]])
+         .concat(byteOffsets);
+     }
+     history = visible.concat(history);
+@@ -3375,7 +3409,8 @@
+       }
+     },
+     page: (limit, before) => getMessagesPage(userId, cid, limit,
+-      Math.min(before ?? frontier.bytes, frontier.bytes), projectIdHint, { strict: true, includeByteOffsets: true }),
++      Math.min(before ?? frontier.bytes, frontier.bytes), projectIdHint,
++      { strict: true, includeByteOffsets: true, includeDeleted: true }),
+     async assertCurrent() {
+       if (conversationMessageReadFile(userId, cid, projectIdHint) !== file || await fsp.realpath(file) !== realFile) {
+         throw new Error('message source location changed');
+--- before/src/main/features/personal_bot_thread.ts
++++ after/src/main/features/personal_bot_thread.ts
+@@ -14,7 +14,7 @@
+ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+ import {
+   getConversationMessageSourceSnapshot, getConversationSourceSnapshot,
+-  listPersonalBotConversations, type MessageRecord,
++  listPersonalBotConversationSources, type MessageRecord,
+ } from './chats';
+ import { resolvePersonalBotAgent, validatePersonalBotSpace } from './personal_bot';
+ import { captureSessionAccountGuard } from '../model/core-agent/session-store';
+@@ -127,11 +127,12 @@
+   // Reject a directly requested unreadable space before enumeration or bodies.
+   if (filter.kind === 'current-space') await validatePersonalBotSpace(userId, filter.spaceId, assistantId, proof, 'read');
+   account(); proof.assertCurrent();
+-  const sources: Source[] = cursor ? cursor.sources : (await listPersonalBotConversations(userId, assistantId, 0))
++  const directory = cursor ? null : await listPersonalBotConversationSources(userId, assistantId);
++  const sources: Source[] = cursor ? cursor.sources : directory!.conversations
+     .filter(row => row.kind === 'normal' && (filter.kind === 'all-readable-spaces' || (row.space_id || null) === filter.spaceId))
+     .map(row => ({ cid: row.conversation_id, projectId: row.project_id || null, spaceId: row.space_id || null, frontier: null }));
+   const admitted: Source[] = [];
+-  const guards: Array<() => void> = [];
++  const guards: Array<() => void> = directory ? [directory.assertCurrent] : [];
+   const sourceGuards: Array<() => Promise<void>> = [];
+   const candidates: PersonalBotThreadItem[] = [];
+   const offer = (item: PersonalBotThreadItem) => {
+@@ -189,6 +190,7 @@
+         const messageId = typeof message.id === 'string' && message.id ? message.id : undefined;
+         if (messageId && seenMessageIds.has(messageId)) continue;
+         if (messageId) seenMessageIds.add(messageId);
++        if (message.deleted_at) continue;
+         const sourceId = messageId ? `message:${messageId}` : `byte:${byteOffset}`;
+         const timestamp = typeof message.ts === 'string' && Number.isFinite(Date.parse(message.ts)) ? message.ts : null;
+         offer({ key: JSON.stringify([userId, assistantId, source.projectId, source.cid, sourceId]), kind: 'message', timestamp,

@@ -286,7 +286,7 @@ export function resolveRecipients(opts: ResolveOpts): RouteResolution {
 import * as crypto from 'node:crypto';
 import {
   type AgentInput,
-  validateAgentInputs,
+  validateRuntimeFormInputs,
   type ExtractedFields,
 } from '../agents';
 import { createLogger } from '../../logger';
@@ -305,6 +305,11 @@ export interface ChatFormPayload {
   submitted: boolean;
   values?: Record<string, unknown>;
   submitted_at?: string;
+  /** Host-owned exact two-step continuation intent, persisted on confirmation. */
+  submit_request_id?: string;
+  submission_text?: string;
+  /** Read-only UI projection; never authority for sending. */
+  continuation_pending?: boolean;
 }
 
 // Form block regexes. Primary protocol is XML `<agent-input-form>...</agent-input-form>`
@@ -322,6 +327,7 @@ const FORM_FENCE_RE_LEGACY = /(?:^|\n)```\s*agent[\s\-]*input[\s\-]*form[ \t]*\r
 
 export interface ExtractFormResult {
   cleanText: string;
+  error?: 'invalid_runtime_input_form';
   form?: { agent_id: string; fields: AgentInput[] };
 }
 
@@ -419,14 +425,14 @@ export function extractFormFromFinal(text: string, defaultAgentId?: string): Ext
   if (!m) return { cleanText: text };
 
   const body = (m[1] || '').trim();
-  if (!body) { log.warn('form block empty'); return { cleanText: text }; }
+  if (!body) { log.warn('form block empty'); return { cleanText: text, error: 'invalid_runtime_input_form' }; }
 
   let parsed: unknown;
   try { parsed = JSON.parse(body); }
-  catch (err) { log.warn(`form JSON parse failed: ${(err as Error).message}`); return { cleanText: text }; }
+  catch { log.warn('runtime form JSON parse failed'); return { cleanText: text, error: 'invalid_runtime_input_form' }; }
 
-  if (!parsed || typeof parsed !== 'object') {
-    log.warn('form top-level not an object'); return { cleanText: text };
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    log.warn('form top-level not an object'); return { cleanText: text, error: 'invalid_runtime_input_form' };
   }
   const obj = parsed as Record<string, unknown>;
   // agent_id is optional in agent-emitted forms; default to the emitting
@@ -434,11 +440,12 @@ export function extractFormFromFinal(text: string, defaultAgentId?: string): Ext
   let agentId = typeof obj.agent_id === 'string' ? obj.agent_id.trim() : '';
   if (!agentId && defaultAgentId) agentId = defaultAgentId;
   if (!agentId || !safeId(agentId)) {
-    log.warn(`form agent_id invalid: ${JSON.stringify(obj.agent_id)}`); return { cleanText: text };
+    log.warn('runtime form agent id invalid'); return { cleanText: text, error: 'invalid_runtime_input_form' };
   }
-  const fields = validateAgentInputs(obj.fields);
+  const fields = validateRuntimeFormInputs(obj.fields);
   if (!fields.length) {
-    log.warn(`form has no valid fields (agent_id=${agentId})`); return { cleanText: text };
+    log.warn(`runtime form schema rejected (agent_id=${agentId})`);
+    return { cleanText: text, error: 'invalid_runtime_input_form' };
   }
 
   const cleanText = text.replace(re, '\n').replace(/\n{3,}/g, '\n\n').trim();

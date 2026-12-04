@@ -1,0 +1,205 @@
+--- before/src/main/features/chats.ts
++++ after/src/main/features/chats.ts
+@@ -277,13 +277,15 @@
+   return path.join(ensureUserDir(userId), conversationIndexName());
+ }
+ 
+-function conversationRoots(userId: string): Array<{ projectId: string | null; dir: string; indexFile: string }> {
++function conversationRoots(userId: string, sourceProof?: ReadInputProof): Array<{ projectId: string | null; dir: string; indexFile: string }> {
++  sourceProof?.directory(userProjectsDir(userId));
+   const roots: Array<{ projectId: string | null; dir: string; indexFile: string }> = [{
+     projectId: null,
+-    dir: ensureUserDir(userId),
+-    indexFile: conversationIndexFile(userId),
++    dir: sourceProof ? userChatsDir(userId) : ensureUserDir(userId),
++    indexFile: sourceProof ? path.join(userChatsDir(userId), conversationIndexName()) : conversationIndexFile(userId),
+   }];
+   for (const pid of listProjectIds(userId)) {
++    sourceProof?.file(path.join(userProjectsDir(userId), pid, 'project.json'));
+     roots.push({
+       projectId: pid,
+       dir: projectChatsDir(userId, pid),
+@@ -602,12 +604,18 @@
+     ? (projectId ? projectChatIndexFile(userId, projectId) : path.join(userChatsDir(userId), conversationIndexName()))
+     : conversationIndexFile(userId, projectId);
+   sourceProof?.file(indexFile);
+-  const data: any = await readJson(indexFile);
++  // Missing is recoverable; corrupt/unreadable/invalid-shaped indexes are not
++  // empty authority. Strict source reads reuse the original strict JSON reader.
++  const data: any = sourceProof ? await conversationJsonStrictOptional(indexFile) : await readJson(indexFile);
++  if (sourceProof && data !== undefined && !Array.isArray(data)
++    && !(data && typeof data === 'object' && Array.isArray(data.items))) {
++    throw new Error('invalid conversation source index');
++  }
+   const rawItems = Array.isArray(data)
+     ? data : (data && Array.isArray(data.items) ? data.items : []);
+   const rows: Conversation[] = [];
+   for (const raw of rawItems) {
+-    const row = _normaliseConversation(raw);
++    const row = sourceProof ? conversationReferenceRowStrict(raw) : _normaliseConversation(raw);
+     if (!row) continue;
+     if (projectId && !row.project_id) row.project_id = projectId;
+     rows.push(row);
+@@ -617,13 +625,7 @@
+ 
+ async function _readIndexConversations(userId: string, sourceProof?: ReadInputProof): Promise<Conversation[]> {
+   const readRoots = async () => {
+-    let roots: Array<{ projectId: string | null }>;
+-    if (sourceProof) {
+-      sourceProof.directory(userProjectsDir(userId));
+-      const projectIds = listProjectIds(userId);
+-      for (const pid of projectIds) sourceProof.file(path.join(userProjectsDir(userId), pid, 'project.json'));
+-      roots = [{ projectId: null }, ...projectIds.map(projectId => ({ projectId }))];
+-    } else roots = conversationRoots(userId);
++    const roots = conversationRoots(userId, sourceProof);
+     const rowsByRoot: Conversation[][] = roots.map(() => []);
+     await _runBounded(
+       roots.map((root, index) => ({ root, index })),
+@@ -773,13 +775,18 @@
+   userId: string,
+   authoritativeIndexCids: ReadonlySet<string>,
+   signal?: AbortSignal,
++  sourceProof?: ReadInputProof,
+ ): Promise<Conversation[]> {
+   const out: Conversation[] = [];
+-  await Promise.all(conversationRoots(userId).map(async (root) => {
++  await Promise.all(conversationRoots(userId, sourceProof).map(async (root) => {
+     if (signal?.aborted) return;
++    sourceProof?.directory(root.dir);
+     let entries: fs.Dirent[] = [];
+     try { entries = await fsp.readdir(root.dir, { withFileTypes: true }); }
+-    catch { return; }
++    catch (error) {
++      if (sourceProof && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
++      return;
++    }
+     await _runBounded(entries, 32, async (entry) => {
+       if (!entry.isDirectory() || entry.name.startsWith('.') || !isConversationMetaDirName(entry.name)) return;
+       // Current writers persist the complete record to the aggregate index
+@@ -790,19 +797,23 @@
+       if (authoritativeIndexCids.has(entry.name)) return;
+       const file = path.join(root.dir, entry.name, conversationMetaName());
+       try {
+-        const raw = JSON.parse(await fsp.readFile(file, 'utf8'));
++        sourceProof?.file(file);
++        const raw = sourceProof ? await conversationJsonStrictOptional(file) : JSON.parse(await fsp.readFile(file, 'utf8'));
+         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+         const hasMetaShape = typeof raw.conversation_id === 'string'
+           || typeof raw.title === 'string'
+           || typeof raw.created_at === 'string'
+           || typeof raw.updated_at === 'string';
+         if (!hasMetaShape) return;
+-        const row = _normaliseConversation(raw, entry.name);
++        const row = sourceProof ? conversationReferenceRowStrict(raw, entry.name) : _normaliseConversation(raw, entry.name);
+         if (row) {
+           if (root.projectId && !row.project_id) row.project_id = root.projectId;
+           out.push(row);
+         }
+-      } catch { /* ignore malformed metadata */ }
++      } catch (error) {
++        if (sourceProof) throw error;
++        // UI compatibility continues to ignore malformed recovery metadata.
++      }
+     }, signal);
+   }));
+   return out;
+@@ -1918,8 +1929,7 @@
+     const key = _conversationRootKey(rootKey);
+     const cached = this.roots.get(key);
+     if (cached) return cached;
+-    this.sourceProof?.file(conversationIndexFile(this.userId, key || null));
+-    const raw = await _readConversationIndexRoot(this.userId, key || null);
++    const raw = await _readConversationIndexRoot(this.userId, key || null, this.sourceProof);
+     const rows = _mergeNormalizedConversationRows(raw).items;
+     this.roots.set(key, rows);
+     return rows;
+@@ -1927,12 +1937,30 @@
+ 
+   private async targetInRoot(rootKey: string, cid: string): Promise<ConversationIndexTarget | null> {
+     const rows = await this.readRoot(rootKey);
+-    const index = rows.findIndex((row) => row.conversation_id === cid);
+-    if (index < 0) return null;
++    let index = rows.findIndex((row) => row.conversation_id === cid);
++    let recovered = false;
++    if (index < 0) {
++      if (!this.sourceProof) return null; // mutation-store behavior is unchanged
++      // Recovery must not bypass an indexed owner/tombstone in another root
++      // after a move or stale hint. The original compact merge stays authority.
++      const indexed = _mergeNormalizedConversationRows(
++        await _readIndexConversations(this.userId, this.sourceProof),
++      ).items.find(row => row.conversation_id === cid);
++      if (indexed) return null;
++      const file = _conversationMetaFileForRoot(this.userId, cid, rootKey);
++      this.sourceProof.file(file);
++      const raw = await conversationJsonStrictOptional(file);
++      if (raw === undefined) return null;
++      const meta = conversationReferenceRowStrict(raw, cid);
++      if (rootKey && !meta.project_id) meta.project_id = rootKey;
++      index = rows.push(meta) - 1; // request-local only; never persist recovery
++      recovered = true;
++    }
+     let conversation = rows[index];
+     // Current sync-stamped rows are complete. Only a legacy target needs its
+     // recovery copy; unrelated legacy rows in the same root stay unopened.
+-    if (recordSyncRev(conversation) <= 0) {
++    if (!recovered && recordSyncRev(conversation) <= 0
++      && !(this.sourceProof && isDeletedConversation(conversation))) {
+       try {
+         this.sourceProof?.file(_conversationMetaFileForRoot(this.userId, cid, rootKey));
+         const raw = JSON.parse(await fsp.readFile(
+@@ -2812,7 +2840,9 @@
+ // ── Personal Bot binding (see features/personal_bot.ts) ──────────────────
+ 
+ /** Compact source candidates only. Never open participants, history, runtime
+- * state, recovery metadata, or the enriched UI list. Per-source authoritative
++ * state or the enriched UI list. Read original recovery metadata only for cids
++ * absent from compact indexes; indexed rows/tombstones always take precedence.
++ * Per-source authoritative
+  * snapshots still decide actual admission; this retained proof fences the
+  * original directory/index enumeration at the caller's final return boundary. */
+ export async function listPersonalBotConversationSources(
+@@ -2820,7 +2850,10 @@
+ ): Promise<{ conversations: Conversation[]; assertCurrent(): void }> {
+   const account = (await import('../model/core-agent/session-store')).captureSessionAccountGuard(userId);
+   const proof = createReadInputProof();
+-  const { items } = _mergeNormalizedConversationRows(await _readIndexConversations(userId, proof));
++  const { items: indexed } = _mergeNormalizedConversationRows(await _readIndexConversations(userId, proof));
++  const metadata = await _readConversationMetas(userId,
++    new Set(indexed.map(row => row.conversation_id)), undefined, proof);
++  const { items } = _mergeNormalizedConversationRows([...indexed, ...metadata]);
+   const conversations = items.filter(row => !isDeletedConversation(row) && safeId(agentId)
+     && row.personal_bot_agent_id === agentId);
+   const assertCurrent = () => { account(); proof.assertCurrent(); };
+--- before/test/main/features/personal_bot_thread.test.ts
++++ after/test/main/features/personal_bot_thread.test.ts
+@@ -137,6 +137,30 @@
+ }
+ 
+ describe('T01 personal assistant main thread: original-store read-only contract', () => {
++  it('rejects corrupt or invalid-shaped source indexes without treating them as missing recovery indexes', async () => {
++    const conversation = await seed(UID, { agentId: assistantId, personalBotAgentId: assistantId },
++      [message('stale-meta-body', 'must not be exposed behind a corrupt index')]);
++    const { conversationLayout } = await import('../../../src/main/util/project-layout');
++    const layout = conversationLayout(UID, conversation.conversation_id, null);
++    const chats = await import('../../../src/main/features/chats');
++    for (const corrupt of ['{', '{"items":{}}']) {
++      fs.writeFileSync(layout.indexFile, corrupt);
++      chats.invalidateConversationCaches(UID);
++      const before = diskBytes();
++      await expect(readPage(UID, { assistantId, filter: allSpaces, limit: 1 })).rejects.toThrow();
++      expect(diskBytes()).toEqual(before);
++    }
++    // Actual absence is a different original-store state: recovery is allowed
++    // from the intact original metadata, without recreating its missing index.
++    fs.unlinkSync(layout.indexFile);
++    chats.invalidateConversationCaches(UID);
++    const beforeMissing = diskBytes();
++    const items = await collect({ assistantId, filter: allSpaces, limit: 1 });
++    expect(items.map(item => item.origin.messageId)).toEqual(['stale-meta-body']);
++    expect(fs.existsSync(layout.indexFile)).toBe(false);
++    expect(diskBytes()).toEqual(beforeMissing);
++  });
++
+   it('does not recreate a removed original chats root while rechecking continuation sources', async () => {
+     await seed(UID, { agentId: assistantId, personalBotAgentId: assistantId }, [
+       message('root-first', 'original body one'), message('root-second', 'original body two'),

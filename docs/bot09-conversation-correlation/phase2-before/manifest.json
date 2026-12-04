@@ -1,0 +1,44 @@
+[
+  {
+    "path": "src/main/features/p3394_bridge/executor.ts",
+    "bytes": 30100,
+    "sha256": "28ea0a092fc99f8ab81782ed08e7d6391088441154d568e425c29e2dd2cc740f",
+    "before": "executor.ts.before.txt"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/p3394-gateway-turn.ts",
+    "bytes": 28221,
+    "sha256": "970a511ba2fa8826b2d74fd3769abd041b3294d710b0704da5718f209fd6116f",
+    "before": "p3394-gateway-turn.ts.before.txt"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/conversation-runtime.ts",
+    "bytes": 32232,
+    "sha256": "b1fd49bfa29abbae02743d7e1e07188cc1c21d6e472eb33f662c365e45fc7489",
+    "before": "conversation-runtime.ts.before.txt"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/conversation-association-store.ts",
+    "bytes": 9204,
+    "sha256": "f3cbd6e2a2153c7c10bd2b6b7e265c57d505be0174f4837d1ba25ae27fecdd9f",
+    "before": "conversation-association-store.ts.before.txt"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/p3394-gateway-turn.test.ts",
+    "bytes": 32118,
+    "sha256": "a86988241c0e8737e57eada0d4e2b4a049b22f91c4ed063ccc8de316cd65a31b",
+    "before": "p3394-gateway-turn.test.ts.before.txt"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/conversation-runtime.test.ts",
+    "bytes": 28625,
+    "sha256": "6c4c7263cb6d2c3a26043f35f75ea705a4a6d96d4a52822eacd8f649e5d91eba",
+    "before": "conversation-runtime.test.ts.before.txt"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/conversation-association-store.test.ts",
+    "bytes": 4730,
+    "sha256": "ce367bf24a67a8ff5cc05b59b74447c53383f70c57d77dad0e340bbe4e35621c",
+    "before": "conversation-association-store.test.ts.before.txt"
+  }
+]

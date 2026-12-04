@@ -1,3 +1,5 @@
+import { prepareTaskOwnedReview, continueTaskOwnedDraft, type TaskOwnedReviewDispatch } from './task-owned-review';
+import { reusableReviewLesson } from './review-lesson';
 import { createLogger } from '../../logger';
 import { safeId, nowIso } from '../../storage';
 import { cidFromProjectSessionId } from '../../util/project-layout';
@@ -28,7 +30,7 @@ import { forecastFromSnapshot, forecastFromSnapshots, listActionSnapshots, listA
 import type { KstarEpisodeRecord, KstarExtractionRunRecord, KstarReviewRecord } from './types';
 import type { WorldModelForecast } from '../recall/world-model-types';
 import type { KstarEvidenceItem, KstarForecastCheck, KstarRequirementRecord } from './requirement-types';
-import { listKstarRequirementsForTask, readConversationTaskState, readKstarRequirement } from './requirement-store';
+import { appendKstarEpisodeMembership, listKstarRequirementsForTask, readConversationTaskState, readKstarRequirement } from './requirement-store';
 import { recordKstarFailure } from './failure-service';
 import { aggregateTaskSkillUsage } from './skill-usage';
 import { queryKstarEpisodeSkillSignals } from './knowledge-audit';
@@ -40,9 +42,9 @@ const confirmationLocks = new Map<string, Promise<unknown>>();
 
 export interface KstarClosureResult {
   episode: KstarEpisodeRecord;
-  review: KstarReviewRecord;
+  review?: KstarReviewRecord;
   candidates: RecallCandidateRecord[];
-  extractionRun: KstarExtractionRunRecord;
+  extractionRun?: KstarExtractionRunRecord;
 }
 
 export type KstarCandidateBridge = (
@@ -103,7 +105,7 @@ async function reconcileKstarExtraction(
   userId: string,
   episode: KstarEpisodeRecord,
   review: KstarReviewRecord,
-) : Promise<KstarClosureResult> {
+) : Promise<Required<KstarClosureResult>> {
   const extractionRunId = `ksx-${episode.id}`;
   let existingRun: KstarExtractionRunRecord | null = null;
   try {
@@ -200,7 +202,19 @@ async function finishClosure(
     }
   }
   await writeKstarEpisode(userId, episode);
+  if (episode.requirementId) {
+    try {
+      await appendKstarEpisodeMembership(userId, episode.id, episode);
+    } catch {
+      // Legacy incomplete provenance is held for repair; never guess the
+      // conversation's latest requirement or turn indexing into acceptance.
+      log.warn('kstar episode membership append degraded', { userId, episodeId: episode.id,
+        requirementId: episode.requirementId, errorCode: 'episode_membership_unavailable' });
+    }
+  }
   await persistAssetUsageTruth(userId, episode, options.groupMessages, options.conversationId);
+  // A user question is a resumable factual state, not a final retrospective.
+  if (episode.r.status === 'waiting_input') return { episode, candidates: [] };
   let attributionReceipts: { injectionReceipts: InjectionReceipt[]; usageReceipts: Awaited<ReturnType<typeof listAssetUsageReceipts>> } = {
     injectionReceipts: [],
     usageReceipts: [],
@@ -251,6 +265,15 @@ async function finishClosure(
   await reconcileCognitionSkillVersions(userId).catch(() => undefined);
   const skillUsage = requirement ? aggregateTaskSkillUsage(await queryKstarEpisodeSkillSignals(userId, episode.id,
     requirement.conversationId).catch(() => []), taskSkillVersionPins) : undefined;
+  let taskOwnedReview: TaskOwnedReviewDispatch | undefined;
+  let taskReviewHoldReason: string | undefined;
+  if (!storedReview && inferReview === inferKstarReview) {
+    try { taskOwnedReview = await prepareTaskOwnedReview(userId, episode); }
+    catch (error) {
+      if ((error as { code?: string }).code === 'TASK_REVIEW_FENCE_CHANGED') throw error;
+      taskReviewHoldReason = (error as Error).message;
+    }
+  }
   let review = storedReview;
   if (!review) {
     try {
@@ -265,6 +288,8 @@ async function finishClosure(
         : options.forecast ?? derivedForecast;
       const inferred = await inferReview(userId, episode, {
         allowProvisionalEvidenceFallback: true,
+        ...(taskOwnedReview ? { taskOwnedReview } : {}),
+        ...(taskReviewHoldReason ? { taskReviewHoldReason } : {}),
         ...(forecast ? { forecast } : {}),
         ...(options.forecastStatus ? { forecastStatus: options.forecastStatus } : {}),
         ...(options.messages?.length ? { messages: options.messages } : {}),
@@ -279,6 +304,7 @@ async function finishClosure(
         injectionReceipts: attributionReceipts.injectionReceipts,
         usageReceipts: attributionReceipts.usageReceipts,
       });
+      await taskOwnedReview?.assertCurrent();
       review = await saveKstarReview(userId, episode, {
         ...inferred.review,
         reviewState: inferred.reviewState,
@@ -287,7 +313,10 @@ async function finishClosure(
         ...(Object.keys(taskSkillVersionPins).length ? { skillVersionPins: taskSkillVersionPins } : {}),
         ...(skillUsage ? { skillUsage } : {}),
       });
-      const settlement = await settleKstarReviewForSystem(userId, review);
+      // A completed model review may have unknown forecast numbers. Keep its
+      // reusable lesson inferred; this grants draft eligibility, not acceptance.
+      const settlement = taskOwnedReview && reusableReviewLesson(review)
+        ? { review, action: 'confirm' as const } : await settleKstarReviewForSystem(userId, review);
       review = settlement.review;
       // 自动结案是可用的完成证据；只有这一支能触发需求收口，跳过的复盘不走
       // 用户反馈口径（R04：不伪造用户判定）。
@@ -297,6 +326,7 @@ async function finishClosure(
           await closeKstarRequirement(userId, {
             requirementId: episode.requirementId,
             settledReview: review,
+            ...(taskOwnedReview ? { taskOwnedDraft: true as const } : {}),
           });
         } catch (error) {
           log.warn('kstar auto requirement closure degraded', {
@@ -308,6 +338,9 @@ async function finishClosure(
         }
       }
     } catch {
+      // A lifecycle/source fence is terminal for learning, including the
+      // conservative fallback. Never write a late response under an old uid.
+      await taskOwnedReview?.assertCurrent();
       await recordKstarFailure(userId, {
         stage: 'review_inference', errorCode: 'review_inference_failed',
         errorMessage: 'KSTAR review inference failed; a conservative review was stored.',
@@ -321,7 +354,23 @@ async function finishClosure(
       review = (await settleKstarReviewForSystem(userId, review)).review;
     }
   }
-  return reconcileKstarExtraction(userId, episode, review);
+  const result = await reconcileKstarExtraction(userId, episode, review);
+  if (taskOwnedReview && reusableReviewLesson(review)) {
+    try {
+      const draft = await continueTaskOwnedDraft(userId, episode, review, taskOwnedReview);
+      if (draft.candidateId) {
+        const { readRecallCandidate } = await import('../recall/candidate-service');
+        result.candidates = [await readRecallCandidate(userId, draft.candidateId)];
+        result.extractionRun = { ...result.extractionRun, candidateIds: [draft.candidateId] };
+        await taskOwnedReview.assertCurrent();
+        await replaceKstarJsonRecord(userId, 'extraction-runs', result.extractionRun);
+      }
+    } catch (error) {
+      await recordKstarFailure(userId, { stage: 'review_inference', errorCode: 'task_owned_draft_held',
+        errorMessage: (error as Error).message, operationKey: `draft-${episode.id}`, episodeId: episode.id }).catch(() => undefined);
+    }
+  }
+  return result;
 }
 
 function messageHasSuccessfulToolCall(message: GroupKstarMessageInput): boolean {
@@ -503,8 +552,8 @@ function confirmationReviewInput(
   };
   if (input.verdict === 'skip') return {
     ...common,
-    deltaR: 'unknown', deltaA: 'unknown', outcome: 'unclear', attribution: 'unclear',
-    reason, confidence: 0, reviewState: 'unknown', needsConfirmation: false,
+    deltaR: current.deltaR, deltaA: current.deltaA, outcome: current.outcome, attribution: current.attribution,
+    reason, confidence: current.confidence, reviewStatus: 'skipped', reviewState: 'unknown', needsConfirmation: false,
   };
   if (input.verdict === 'met') return {
     ...common,
@@ -714,11 +763,7 @@ async function transitionDraftReview(
           reviewState: 'unknown',
           reviewStatus: 'skipped',
           needsConfirmation: false,
-          deltaR: 'unknown',
-          deltaA: 'unknown',
-          outcome: 'unclear',
-          attribution: 'unclear',
-          confidence: 0,
+          inferenceMethod: 'user',
         }),
     }, episode.evidenceRefs);
     const { notifyCognitionWrite } = await import('../recall/store-events');
@@ -773,16 +818,15 @@ function hostVerification(evidence: {
 }): { source: 'host_close'; status: 'failed' | 'unknown'; evidence: string[]; producedFiles: string[];
   evidenceItems?: KstarEvidenceItem[]; forecastCheck?: KstarForecastCheck } | undefined {
   // waiting_confirmation 是“目标未证实、等用户确认”，不是失败，也不是通过。
-  // 有收口校准时仍以 unknown 状态把判定带给复盘，避免校准结果只留在收口记录里。
+  // 即使校准缺席也保留收口证据；unknown 不能被解释为验收成功。
   if (!evidence.finalStatus) return undefined;
   if (evidence.finalStatus === 'waiting_confirmation') {
-    if (!evidence.forecastCheck) return undefined;
     return {
       source: 'host_close', status: 'unknown',
       evidence: evidence.acceptanceEvidence.slice(0, 24).map(row => String(row).slice(0, 1_000)),
       producedFiles: evidence.producedFiles.slice(0, 50),
       ...(evidence.evidenceItems?.length ? { evidenceItems: evidence.evidenceItems } : {}),
-      forecastCheck: evidence.forecastCheck,
+      ...(evidence.forecastCheck ? { forecastCheck: evidence.forecastCheck } : {}),
     };
   }
   const failed = evidence.finalStatus === 'failed' || evidence.finalStatus === 'cancelled' || evidence.finalStatus === 'timed_out';
@@ -1006,6 +1050,49 @@ export function runtimeKstarCaptureInput(
 }
 
 
+/** Historical indexing only: no inference, settlement, draft or publication.
+ * A completed pass may be awaited before dependent card maintenance. Read or
+ * association failures reject rather than report a false empty/complete scan. */
+export async function reconcileKstarEpisodeMembership(
+  userIdInput?: string,
+  options: { signal?: AbortSignal; assertCurrent?: () => void } = {},
+): Promise<{ scanned: number; appended: number; skipped: number }> {
+  options.assertCurrent?.();
+  const { captureSessionAccountGuard } = await import('../../model/core-agent/session-store');
+  const userId = userIdInput ?? (await import('../users')).getActiveUserId();
+  const account = captureSessionAccountGuard(userId);
+  const assertCurrent = () => {
+    account(); options.assertCurrent?.();
+    if (options.signal?.aborted) throw new Error('kstar_membership_reconcile_aborted');
+  };
+  assertCurrent();
+  const { listKstarEpisodes } = await import('./episode-store');
+  const episodes = await listKstarEpisodes(userId, { strict: true });
+  assertCurrent();
+  const stats = { scanned: 0, appended: 0, skipped: 0 };
+  for (const episode of episodes) {
+    assertCurrent();
+    if (!episode.requirementId) { stats.skipped += 1; continue; }
+    stats.scanned += 1;
+    const requirement = await readKstarRequirement(userId, episode.requirementId);
+    assertCurrent();
+    if (!requirement) throw new Error('kstar_membership_requirement_unavailable');
+    if (requirement.episodeIds.includes(episode.id)) { stats.skipped += 1; continue; }
+    await appendKstarEpisodeMembership(userId, episode.id, episode, assertCurrent);
+    assertCurrent(); stats.appended += 1;
+  }
+  return stats;
+}
+
+/** Card owner awaits strict membership repair before any retirement. */
+export async function reconcileNoInputEvolutionCards(
+  userIdInput?: string, options: { signal?: AbortSignal; assertCurrent?: () => void } = {},
+): Promise<number> {
+  const userId = userIdInput ?? (await import('../users')).getActiveUserId();
+  const { retireNoInputEvolutionCards } = await import('./evolution-card');
+  return retireNoInputEvolutionCards(userId, options);
+}
+
 export type GroupKstarTerminalSubscribe = (listener: TaskTerminalListener) => () => void;
 /** 会话消息形态：episode 构建用的窄输入 + 复盘卡标识。发卡幂等必须能按
  *  `reviewId` 在消息里查重，而 `GroupKstarMessageInput` 不含卡片字段——默认
@@ -1151,6 +1238,20 @@ export function startGroupKstarClosure(runtime: GroupKstarClosureRuntime = {}): 
     const runCapture = async (attempt: number): Promise<void> => {
       inFlight.add(key);
       try {
+        // The event only notifies. Admission re-reads the exact durable Run and
+        // its formal delivery; aggregate last-message ids are not source proof.
+        const resolution = event.kstar_provenance_resolution;
+        if (event.status === 'completed' && resolution?.resolution === 'none'
+          && resolution.run_id === event.run_id && resolution.conversation_id === event.conversation_id) {
+          const ordinary = await (await import('../recall/turn-capture')).admitConversationTurnCapture({
+            userId: event.user_id, conversationId: event.conversation_id,
+            runId: resolution.run_id, terminalMessageId: resolution.owner_final_delivery_step_id,
+          });
+          if (ordinary.status === 'queued') {
+            await (await import('../recall/capture-service')).scheduleRecallCapture(event.user_id, ordinary.captureId);
+          }
+          inFlight.delete(key); seen.add(key); return;
+        }
         const messages = await loadMessages(event.user_id, event.conversation_id, 500);
             const result = await capture({
           userId: event.user_id,

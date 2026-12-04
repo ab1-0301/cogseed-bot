@@ -1,0 +1,4 @@
+PASS: original byte snapshots/hash manifest intact
+PASS: router snapshot-relative change is exactly 3 host identity fields
+PASS: shared envelope builder function body unchanged
+PASS: scoped patch and final hashes refreshed after 25-test GREEN

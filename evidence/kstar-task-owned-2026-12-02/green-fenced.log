@@ -1,0 +1,875 @@
+
+> cogseed@1.5.0 test:js
+> node scripts/run-tests.mjs run test/main/features/kstar/task-owned-review.test.ts test/main/features/kstar/review-inference.test.ts test/main/features/kstar/review-requirement-evidence.test.ts test/main/features/recall/kstar-formation-provenance.test.ts test/main/features/kstar/task-closure.test.ts
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.11 /Users/sudai/cogseed-bot
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects an ID-only legacy proof for new writes even when all old memberships exist
+11:01:41.220 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR completion evidence merge > merges Commander-submitted completion evidence into a text-less group episode
+11:01:41.220 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/review-inference.test.ts > KSTAR review inference > builds an objective met-expectation review from recorded verification evidence without a model
+11:01:41.220 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > never turns an operational hold into AAR learning even with a nonzero delta
+11:01:41.220 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stderr | test/main/features/kstar/review-inference.test.ts > KSTAR review inference > 把任务引用的在用版资产带进复盘输入（版本组归因依据）
+11:01:42.471 (kstar.review-inference)                     › kstar review inference degraded {
+  userId: 'user-a',
+  episodeId: 'kse-run-a',
+  errorCode: 'review_inference_unavailable'
+}
+
+stderr | test/main/features/kstar/review-inference.test.ts > KSTAR review inference > degrades malformed or unavailable model analysis to a conservative inferred review without pausing the user
+11:01:42.476 (kstar.review-inference)                     › kstar review inference degraded {
+  userId: 'user-a',
+  episodeId: 'kse-run-a',
+  errorCode: 'review_inference_unavailable'
+}
+
+stderr | test/main/features/kstar/review-inference.test.ts > KSTAR review inference > degrades malformed or unavailable model analysis to a conservative inferred review without pausing the user
+11:01:42.482 (kstar.review-inference)                     › kstar review inference degraded {
+  userId: 'user-a',
+  episodeId: 'kse-run-a',
+  errorCode: 'review_inference_unavailable'
+}
+
+stderr | test/main/features/kstar/review-inference.test.ts > KSTAR review inference > degrades malformed or unavailable model analysis to a conservative inferred review without pausing the user
+11:01:42.488 (kstar.review-inference)                     › kstar review inference degraded {
+  userId: 'user-a',
+  episodeId: 'kse-run-a',
+  errorCode: 'review_inference_unavailable'
+}
+
+stderr | test/main/features/kstar/review-inference.test.ts > KSTAR review inference > drops an English lesson from a Chinese task at the language gate
+11:01:42.494 (kstar.review-inference)                     › kstar review lesson dropped for language mismatch {
+  userId: 'user-a',
+  episodeId: 'kse-run-a',
+  taskLanguage: 'cjk',
+  lessonLanguage: 'latin'
+}
+
+stderr | test/main/features/kstar/review-inference.test.ts > KSTAR review inference > falls back to deterministic reconciliation when the model is unavailable
+11:01:42.499 (kstar.review-inference)                     › kstar model review attribution degraded; falling back to deterministic { userId: 'user-a', episodeId: 'kse-run-a', error: 'model down' }
+
+ ✓ test/main/features/kstar/review-inference.test.ts (14 tests) 3957ms
+     ✓ builds an objective met-expectation review from recorded verification evidence without a model  3924ms
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > never turns an operational hold into AAR learning even with a nonzero delta
+11:01:42.564 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-859da2f4e88a',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects an ID-only legacy proof for new writes even when all old memberships exist
+11:01:42.564 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-4dc705f5e267',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR completion evidence merge > uses the snapshotted requirement after the current lifecycle switches
+11:01:42.606 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > never turns an operational hold into AAR learning even with a nonzero delta
+11:01:42.607 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-859da2f4e88a',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > submits and saves a draft using real persisted sources, keeping revision separate from grant
+11:01:42.643 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR degraded new-format closure fallback gating > does not merge current-lifecycle evidence or attach when a new-format terminal lost its task/requirement provenance
+11:01:42.664 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > uses the existing configured API and budget owner while generic Recall stays disabled
+11:01:42.693 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stderr | test/main/features/kstar/task-closure.test.ts > KSTAR degraded new-format closure fallback gating > does not merge current-lifecycle evidence or attach when a new-format terminal lost its task/requirement provenance
+11:01:42.702 (kstar.task-closure)                         › kstar snapshot episode has no requirement identity; attachment limited to provenance match { userId: 'closure-user', episodeId: 'kse-run-degraded-snapshot' }
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > submits and saves a draft using real persisted sources, keeping revision separate from grant
+11:01:42.719 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-77356e37eb2a',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR degraded new-format closure fallback gating > never falls back to a later open requirement of the same task when a new-format terminal kept only its task identity
+11:01:42.741 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stderr | test/main/features/kstar/task-closure.test.ts > KSTAR degraded new-format closure fallback gating > never falls back to a later open requirement of the same task when a new-format terminal kept only its task identity
+11:01:42.763 (kstar.task-closure)                         › kstar snapshot episode has no requirement identity; attachment limited to provenance match { userId: 'closure-user', episodeId: 'kse-run-degraded-same-task' }
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > uses the existing configured API and budget owner while generic Recall stays disabled
+11:01:42.763 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-952c2776e1b6',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR degraded new-format closure fallback gating > still attaches by projection provenance when a new-format terminal kept its task and projection but lost requirement identity
+11:01:42.801 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stderr | test/main/features/kstar/task-closure.test.ts > KSTAR degraded new-format closure fallback gating > still attaches by projection provenance when a new-format terminal kept its task and projection but lost requirement identity
+11:01:42.818 (kstar.task-closure)                         › kstar snapshot episode has no requirement identity; attachment limited to provenance match { userId: 'closure-user', episodeId: 'kse-run-degraded-proj-snap' }
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR degraded new-format closure fallback gating > still attaches by projection provenance when a new-format terminal kept ONLY its projection (task/requirement identity lost but the current task owns the projection)
+11:01:42.852 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stderr | test/main/features/kstar/task-closure.test.ts > KSTAR degraded new-format closure fallback gating > still attaches by projection provenance when a new-format terminal kept ONLY its projection (task/requirement identity lost but the current task owns the projection)
+11:01:42.872 (kstar.task-closure)                         › kstar snapshot episode has no requirement identity; attachment limited to provenance match { userId: 'closure-user', episodeId: 'kse-run-proj-only-snap' }
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > records applied only for a real injected citation with completed Host-observable evidence
+11:01:42.899 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > records usage_unknown when a real citation has no Host-observable execution evidence
+11:01:42.950 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > does not apply one injected asset merely because another cited asset has a successful tool call
+11:01:43.022 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > never infers applied for a failed run even when successful action evidence exists
+11:01:43.082 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > never infers applied for a cancelled run even when successful action evidence exists
+11:01:43.138 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > never infers applied for a timed_out run even when successful action evidence exists
+11:01:43.198 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > audits usage persistence degradation without changing the terminal closure result
+11:01:43.249 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stderr | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > audits usage persistence degradation without changing the terminal closure result
+11:01:43.271 (kstar.task-closure)                         › kstar attribution receipt read degraded {
+  userId: 'closure-user',
+  episodeId: 'kse-run-usage-degraded',
+  error: 'recall JSONL asset-usage-receipts/events line 1: invalid JSON'
+}
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > attaches group terminal episodes to the open requirement without completing the task
+11:01:43.306 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > attaches group terminal episodes to the requirement matching projection provenance even when the current requirement differs
+11:01:43.359 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/review-requirement-evidence.test.ts
+11:01:43.357 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > persists episode and an empty extraction run when no learning signal exists
+11:01:43.412 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > auto-settles a review and marks the run reviewed WITHOUT precipitating (task-loop boundary owns precipitation)
+11:01:43.463 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > evolves delta reasoning from all five cognition sources in the episode evidence
+11:01:43.510 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > precipitated assets carry the full five-source evidence context
+11:01:43.555 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > review-only closure never precipitates (task-loop boundary owns precipitation)
+11:01:43.599 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+ ✓ test/main/features/kstar/review-requirement-evidence.test.ts (3 tests) 4ms
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > runs host-side review inference with the run conversation history
+11:01:43.640 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > confirms a lightweight user verdict and reconciles candidate extraction idempotently
+11:01:43.676 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > propagates a confirmed user verdict to the linked requirement closure
+11:01:43.714 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > propagates a confirmed user verdict to the linked requirement closure
+11:01:43.730 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-abc01878ec18',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR task closure > keeps episode and review when direct precipitation fails (run marked failed, line never blocks)
+11:01:43.765 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > uses the existing configured API and budget owner while generic Recall stays disabled
+11:01:43.499 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > submits and saves a draft using real persisted sources, keeping revision separate from grant
+11:01:43.500 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR direct experience asset line > precipitates nothing when no learning signal exists
+11:01:43.809 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > holds without a configured route and never invokes CLI fallback
+11:01:43.849 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stderr | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > holds without a configured route and never invokes CLI fallback
+11:01:43.866 (kstar.evolution-evaluate)                   › kstar evolution evaluation deferred {
+  userId: 'user-evolution-ontology',
+  requirementId: 'ksreq-859da2f4e88a'
+}
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR group terminal subscriber > captures one bounded group terminal event and ignores duplicate delivery
+11:01:43.871 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stderr | test/main/features/kstar/task-closure.test.ts > KSTAR group terminal subscriber > captures one bounded group terminal event and ignores duplicate delivery
+11:01:43.885 (kstar.evolution-evaluate)                   › kstar evolution evaluation deferred { userId: 'closure-user', requirementId: 'ksreq-abc01878ec18' }
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR group terminal subscriber > persists terminal reuse turn ids and supplies their per-turn receipts to attribution
+11:01:43.909 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > holds without a configured route and never invokes CLI fallback
+11:01:43.923 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-87af1cb1e908',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stderr | test/main/features/kstar/task-closure.test.ts > KSTAR group terminal subscriber > persists terminal reuse turn ids and supplies their per-turn receipts to attribution
+11:01:43.926 (kstar.task-closure)                         › kstar snapshot episode has no requirement identity; attachment limited to provenance match { userId: 'group-user', episodeId: 'kse-aggregate-terminal-a' }
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > reads and recovers the original legacy proof without adding optional fields, but denies a new write
+11:01:43.933 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > does not send cancelled task evidence to any model
+11:01:43.961 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR group terminal subscriber > posts exactly one review confirmation card per closure (idempotent by reviewId)
+11:01:43.958 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR group terminal subscriber > does not publish a KSTAR confirmation card for waiting-input turns
+11:01:44.002 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > reads and recovers the original legacy proof without adding optional fields, but denies a new write
+11:01:44.032 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-e53ec0549e14',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR group terminal subscriber > swallows message-loader and capture errors so bus terminal delivery is unaffected
+11:01:44.035 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > does not send cancelled task evidence to any model
+11:01:44.035 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-cbd26eb825a0',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > does not send exhausted task evidence to any model
+11:01:44.063 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR closure concurrency > serializes concurrent captures for the same user and episode (single extraction run)
+11:01:44.069 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stderr | test/main/features/kstar/task-closure.test.ts > KSTAR closure concurrency > serializes concurrent captures for the same user and episode (single extraction run)
+11:01:44.083 (kstar.task-closure)                         › kstar group terminal capture failed {
+  userId: 'group-user',
+  runId: 'run-group-error',
+  conversationId: 'cid-group',
+  errorCode: 'group_capture_failed'
+}
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR closure recovery and referential integrity > retries a transient group capture once without a duplicate terminal event
+11:01:44.167 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > does not send exhausted task evidence to any model
+11:01:44.180 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-ebe44e376da5',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR closure recovery and referential integrity > treats an existing created extraction run as idempotent (no rebuild needed)
+11:01:44.216 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects missing requirement at the real bottom writer despite caller admission
+11:01:44.216 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > does not send source paused task evidence to any model
+11:01:44.217 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR extraction reconciliation > treats an existing created extraction run as complete (direct-only idempotency)
+11:01:44.311 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > does not send source paused task evidence to any model
+11:01:44.318 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-a6bcd1e17596',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects missing requirement at the real bottom writer despite caller admission
+11:01:44.318 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-4c33742fe83a',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > does not send source denied task evidence to any model
+11:01:44.346 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR extraction reconciliation > passes the loaded conversation history to the fallback review inference (situational context)
+11:01:44.352 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects foreign requirement owner at the real bottom writer despite caller admission
+11:01:44.355 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > does not send source denied task evidence to any model
+11:01:44.449 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-a1737e7a9fd6',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects foreign requirement owner at the real bottom writer despite caller admission
+11:01:44.449 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-71ee1e1b345a',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-closure.test.ts > KSTAR extraction reconciliation > unwraps the forecast RECORD into the flat forecast for review inference
+11:01:44.465 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > does not send historical task deny task evidence to any model
+11:01:44.481 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects foreign episode requirement at the real bottom writer despite caller admission
+11:01:44.483 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+ ✓ test/main/features/kstar/task-closure.test.ts (38 tests) 5932ms
+     ✓ merges Commander-submitted completion evidence into a text-less group episode  4016ms
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > does not send historical task deny task evidence to any model
+11:01:44.581 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-9d0c7543a287',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects foreign episode requirement at the real bottom writer despite caller admission
+11:01:44.581 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-14374a593bef',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > does not send missing source task evidence to any model
+11:01:44.613 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects wrong task membership at the real bottom writer despite caller admission
+11:01:44.613 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > does not send missing source task evidence to any model
+11:01:44.710 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-a6bd48a845e5',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects wrong task membership at the real bottom writer despite caller admission
+11:01:44.710 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-72731bd2a3f6',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > discards late model output after account changes
+11:01:44.734 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects wrong projection task at the real bottom writer despite caller admission
+11:01:44.739 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > discards late model output after account changes
+11:01:44.831 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-e785f7d9aa59',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects wrong projection task at the real bottom writer despite caller admission
+11:01:44.831 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-a29946ecd2cc',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects rejected review at the real bottom writer despite caller admission
+11:01:44.862 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > discards late model output after source changes
+11:01:44.864 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects rejected review at the real bottom writer despite caller admission
+11:01:44.949 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-ec29f352b16b',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > discards late model output after source changes
+11:01:44.950 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-627a3d7f4264',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects edited review at the real bottom writer despite caller admission
+11:01:44.977 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > forms a traceable draft through the existing ontology candidate owner without activating it
+11:01:44.982 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects edited review at the real bottom writer despite caller admission
+11:01:45.062 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-9f9267b85004',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > forms a traceable draft through the existing ontology candidate owner without activating it
+11:01:45.063 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-d5c4739f5190',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects wrong review episode at the real bottom writer despite caller admission
+11:01:45.093 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects wrong review episode at the real bottom writer despite caller admission
+11:01:45.188 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-9540fa2682cd',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > retains a reusable method as a skill draft, with no skill activation
+11:01:45.215 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects pending review at the real bottom writer despite caller admission
+11:01:45.217 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > retains a reusable method as a skill draft, with no skill activation
+11:01:45.313 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-a9c171f9b148',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects pending review at the real bottom writer despite caller admission
+11:01:45.313 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-66539923e2ec',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > task-owned review and draft continuation > retains a reusable method as a skill draft, with no skill activation
+11:01:45.321 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-a9c171f9b148',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects paused episode at the real bottom writer despite caller admission
+11:01:45.341 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects paused episode at the real bottom writer despite caller admission
+11:01:45.436 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-35ad6cc0321b',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > wires the production group terminal closure to review and draft with no injected model function
+11:01:45.456 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects edited message at the real bottom writer despite caller admission
+11:01:45.467 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > wires the production group terminal closure to review and draft with no injected model function
+11:01:45.557 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-5d187fe7037e',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects edited message at the real bottom writer despite caller admission
+11:01:45.558 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-94c0ca29d378',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > wires the production group terminal closure to review and draft with no injected model function
+11:01:45.558 (group_chat.run_store)                       › run created {
+  cid: 'gcon...tion',
+  run_id: 'evol...on-1',
+  members: 0,
+  mentions: 0,
+  external: 0,
+  sequential: false
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > wires the production group terminal closure to review and draft with no injected model function
+11:01:45.582 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-5d187fe7037e',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects forged evidence at the real bottom writer despite caller admission
+11:01:45.585 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects forged evidence at the real bottom writer despite caller admission
+11:01:45.679 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-bbe9cb942eab',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > does not short-circuit the learning review when task verification passed without a numeric forecast
+11:01:45.708 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects forged evidence version at the real bottom writer despite caller admission
+11:01:45.709 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects forged evidence version at the real bottom writer despite caller admission
+11:01:45.806 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-c07e3e76670a',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > does not short-circuit the learning review when task verification passed without a numeric forecast
+11:01:45.806 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-fa941b881668',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects missing projection membership at the real bottom writer despite caller admission
+11:01:45.840 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > never lets a forged draft-only marker request automatic permanent publication
+11:01:45.842 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects missing projection membership at the real bottom writer despite caller admission
+11:01:45.935 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-86cc68d54302',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > never lets a forged draft-only marker request automatic permanent publication
+11:01:45.936 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-16ce3ddd63ed',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > retains unknown action coverage as uncertainty rather than declaring a failed result
+11:01:45.962 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects paused message at the real bottom writer despite caller admission
+11:01:45.965 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > retains unknown action coverage as uncertainty rather than declaring a failed result
+11:01:46.061 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-013cc7c9e948',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects paused message at the real bottom writer despite caller admission
+11:01:46.061 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-b8e1c539f4a4',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > resolves real raw message IDs from their exact run and repairs early-closed requirement membership
+11:01:46.083 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects paused parent at the real bottom writer despite caller admission
+11:01:46.093 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > resolves real raw message IDs from their exact run and repairs early-closed requirement membership
+11:01:46.175 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-9c2837d2bec9',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > resolves real raw message IDs from their exact run and repairs early-closed requirement membership
+11:01:46.176 (group_chat.run_store)                       › run created {
+  cid: 'gcon...tion',
+  run_id: 'run-...hape',
+  members: 1,
+  mentions: 1,
+  external: 0,
+  sequential: false
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects paused parent at the real bottom writer despite caller admission
+11:01:46.177 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-5df9ce909ec8',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > resolves real raw message IDs from their exact run and repairs early-closed requirement membership
+11:01:46.187 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-9c2837d2bec9',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects deleted message at the real bottom writer despite caller admission
+11:01:46.204 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects deleted message at the real bottom writer despite caller admission
+11:01:46.290 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-088f6970865e',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects revoked grant at the real bottom writer despite caller admission
+11:01:46.325 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > refreshes a stored operational hold and stale PRM/AAR through the explicit one-episode API
+11:01:46.326 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects revoked grant at the real bottom writer despite caller admission
+11:01:46.422 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-667fe26a286e',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > refreshes a stored operational hold and stale PRM/AAR through the explicit one-episode API
+11:01:46.424 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-d05d5218b7f3',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > refreshes a stored operational hold and stale PRM/AAR through the explicit one-episode API
+11:01:46.426 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-d05d5218b7f3',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > refreshes a stored operational hold and stale PRM/AAR through the explicit one-episode API
+11:01:46.442 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-d05d5218b7f3',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects rotated grant at the real bottom writer despite caller admission
+11:01:46.452 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects rotated grant at the real bottom writer despite caller admission
+11:01:46.544 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-1365e1d25e45',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > preserves explicit user feedback during stale-review recovery
+11:01:46.571 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects wrong attempt at the real bottom writer despite caller admission
+11:01:46.576 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > preserves explicit user feedback during stale-review recovery
+11:01:46.666 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-47d62f5b85b7',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects wrong attempt at the real bottom writer despite caller admission
+11:01:46.667 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-61175041296e',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > preserves explicit user feedback during stale-review recovery
+11:01:46.668 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-47d62f5b85b7',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > aborts actual closure learning after account changes instead of saving a fallback review
+11:01:46.696 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects wrong fingerprint at the real bottom writer despite caller admission
+11:01:46.696 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects wrong fingerprint at the real bottom writer despite caller admission
+11:01:46.793 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-6ffdbc6b72c4',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > aborts actual closure learning after account changes instead of saving a fallback review
+11:01:46.793 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-d79c4c881cf8',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > aborts actual closure learning after account changes instead of saving a fallback review
+11:01:46.794 (group_chat.run_store)                       › run created {
+  cid: 'gcon...tion',
+  run_id: 'evol...on-1',
+  members: 0,
+  mentions: 0,
+  external: 0,
+  sequential: false
+}
+
+stderr | test/main/features/kstar/task-owned-review.test.ts > aborts actual closure learning after account changes instead of saving a fallback review
+11:01:46.809 (kstar.review-inference)                     › kstar review inference degraded {
+  userId: 'user-evolution-ontology',
+  episodeId: 'kse-evolution-1',
+  errorCode: 'review_inference_unavailable'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > recovers same proposal without overwriting user edits and rejects changed payload
+11:01:46.822 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > aborts actual closure learning after source changes instead of saving a fallback review
+11:01:46.833 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > recovers same proposal without overwriting user edits and rejects changed payload
+11:01:46.917 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-27109e0f5db4',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > aborts actual closure learning after source changes instead of saving a fallback review
+11:01:46.919 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-80344a323123',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/kstar/task-owned-review.test.ts > aborts actual closure learning after source changes instead of saving a fallback review
+11:01:46.920 (group_chat.run_store)                       › run created {
+  cid: 'gcon...tion',
+  run_id: 'evol...on-1',
+  members: 0,
+  mentions: 0,
+  external: 0,
+  sequential: false
+}
+
+stderr | test/main/features/kstar/task-owned-review.test.ts > aborts actual closure learning after source changes instead of saving a fallback review
+11:01:46.937 (kstar.review-inference)                     › kstar review inference degraded {
+  userId: 'user-evolution-ontology',
+  episodeId: 'kse-evolution-1',
+  errorCode: 'review_inference_unavailable'
+}
+
+ ✓ test/main/features/kstar/task-owned-review.test.ts (22 tests) 8398ms
+     ✓ never turns an operational hold into AAR learning even with a nonzero delta  4096ms
+     ✓ uses the existing configured API and budget owner while generic Recall stays disabled  1162ms
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > retains the actual dedup candidate identity in a receipt and recovers after response loss
+11:01:47.067 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > retains the actual dedup candidate identity in a receipt and recovers after response loss
+11:01:47.123 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-b5bcb2df33b9',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > keeps the actual purged candidate identity through suppression and immutable receipt replay
+11:01:47.311 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > keeps the actual purged candidate identity through suppression and immutable receipt replay
+11:01:47.367 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-422ed232479c',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stderr | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > keeps the actual purged candidate identity through suppression and immutable receipt replay
+11:01:47.661 (personal-ontology-candidates)               › rejectCandidate: candidate not found {
+  uid: 'user-evolution-ontology',
+  candidateId: 'asset-backflow-asset-synthetic-historical'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > keeps the actual purged candidate identity through suppression and immutable receipt replay
+11:01:47.722 (recall.assets)                              › purge cascade scrubbed legacy audit summaries assetId=asset-synthetic-historical records=1
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > validates ontology source scope from actions even when a caller forges the preview
+11:01:47.778 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > validates ontology source scope from actions even when a caller forges the preview
+11:01:47.836 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-2c0041562b9c',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > keeps source revision stable across grant rotation while changing the independent epoch
+11:01:47.869 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > keeps source revision stable across grant rotation while changing the independent epoch
+11:01:47.924 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-96f0be05ce15',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rechecks a revoked grant inside the final owning locks after preliminary validation
+11:01:47.952 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rechecks a revoked grant inside the final owning locks after preliminary validation
+11:01:48.007 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-fb4b5260be0d',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects proofless KSTAR markers and mixed formation origins at bottom save
+11:01:48.091 (personal-context:briefing-actions)          › briefing touchpoint action handlers installed (snooze/adjust)
+
+stdout | test/main/features/recall/kstar-formation-provenance.test.ts > persisted KSTAR new-write proof > rejects proofless KSTAR markers and mixed formation origins at bottom save
+11:01:48.145 (kstar.evolution-card)                       › kstar evolution card settled {
+  requirementId: 'ksreq-e0b9d6a6b601',
+  trigger: 'requirement_closed',
+  status: 'collecting'
+}
+
+ ✓ test/main/features/recall/kstar-formation-provenance.test.ts (31 tests) 9590ms
+     ✓ rejects an ID-only legacy proof for new writes even when all old memberships exist  4047ms
+     ✓ submits and saves a draft using real persisted sources, keeping revision separate from grant  1285ms
+     ✓ keeps the actual purged candidate identity through suppression and immutable receipt replay  466ms
+
+ Test Files  5 passed (5)
+      Tests  108 passed (108)
+   Start at  11:01:38
+   Duration  9.80s (transform 11.76s, setup 123ms, import 1.24s, tests 27.88s, environment 0ms)
+

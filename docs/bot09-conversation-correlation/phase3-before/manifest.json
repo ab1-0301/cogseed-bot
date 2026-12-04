@@ -1,0 +1,62 @@
+[
+  {
+    "path": "src/main/features/p3394_bridge/conversation-runtime.ts",
+    "bytes": 33084,
+    "sha256": "c33ca636b006b58475af378680c6af30e2ae2f607774e030f38163d022fd4386",
+    "before": "conversation-runtime.ts.before.txt"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/conversation-native-recovery.ts",
+    "bytes": 4925,
+    "sha256": "c7ef31ed00005f22d654a6c5b4423947f9d1aceeed98ea43a0f7ca29b0a54e23",
+    "before": "conversation-native-recovery.ts.before.txt"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/runtime-adapter.ts",
+    "bytes": 3364,
+    "sha256": "a3f4d45c3e5f19101061a5c99b55f600af585291db6a02962f23acd7033f3ded",
+    "before": "runtime-adapter.ts.before.txt"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/executor.ts",
+    "bytes": 30782,
+    "sha256": "16431e27725303d382b9f70e620efddede95b4b3a845338849141b137b635cd9",
+    "before": "executor.ts.before.txt"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/recovery-controller.ts",
+    "bytes": 2716,
+    "sha256": "7307c271accc979805667d6f53be993e5484650cf026de4558842b249edacc58",
+    "before": "recovery-controller.ts.before.txt"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/p3394-gateway-turn.ts",
+    "bytes": 28666,
+    "sha256": "3502bb71cf8535de60e46b82175de41b04068ae182c1a8d4fca85fa0203d2c1f",
+    "before": "p3394-gateway-turn.ts.before.txt"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/conversation-runtime.test.ts",
+    "bytes": 29491,
+    "sha256": "03ccb872ec35bda3df92688cbead4a33b1bb6944a7dd79adf6912a699521abd8",
+    "before": "conversation-runtime.test.ts.before.txt"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/conversation-native-recovery.test.ts",
+    "bytes": 8415,
+    "sha256": "cf30656f8ac8d076701e4b01f165090af267dc1de7a03c81201702206507cd06",
+    "before": "conversation-native-recovery.test.ts.before.txt"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/p3394-gateway-turn.test.ts",
+    "bytes": 34688,
+    "sha256": "66977309cc0cf096c1de9c57ce9b510a1e4d0433352f3718b28bc4eff8f4fa95",
+    "before": "p3394-gateway-turn.test.ts.before.txt"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/recovery-controller.test.ts",
+    "bytes": 5542,
+    "sha256": "28bd2e2eaf0d20df23b994f0e1e15cbab85e9aa051c319346b0140b72d0d369b",
+    "before": "recovery-controller.test.ts.before.txt"
+  }
+]

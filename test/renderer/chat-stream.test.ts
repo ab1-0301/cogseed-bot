@@ -11,7 +11,23 @@
 // classic script 无 export，通过 stub window/document 全局后动态 import，
 // 模块副作用把 chatStreamHandleEvent/chatStreamReset 挂到 window 上。
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+// Exercise the real classic-script formatter without booting the page or app.
+// Only its pure formatting declarations run; labels come from production en.
+function productionProcessFormatter() {
+  const source = fs.readFileSync(new URL('../../src/renderer/modules/conversation.js', import.meta.url), 'utf8');
+  const tables = JSON.parse(fs.readFileSync(new URL('../../src/renderer/locales/en.json', import.meta.url), 'utf8'));
+  const declaration = (name: string, next: string) => source.slice(source.indexOf(`function ${name}(`), source.indexOf(`function ${next}(`));
+  return vm.runInNewContext([
+    declaration('_runtimeDurationMsFromEvent', '_runtimeDurationFromEvent'),
+    declaration('_formatEventLine', '_renderAgentEvent'),
+    '_formatEventLine;',
+  ].join('\n'), { t: (key: string, params: Record<string, unknown> = {}) =>
+    String(tables[key] || key).replace(/\{(\w+)\}/g, (_match, name) => String(params[name] ?? '')) });
+}
 
 interface StubEl {
   tagName: string;
@@ -212,6 +228,48 @@ describe('chat-stream module', () => {
     await import('../../src/renderer/modules/chat-stream.js');
   });
 
+  it('prioritizes approval and unfinished tools over text or thinking, including bridge permission lifecycle', () => {
+    handle({type:'chat.turn.started',turnId:'PRIORITY'});
+    const flow=anchor.querySelector('.cs-flow')!;const status=()=>flow.querySelector('.cs-current-status-text')!.textContent;
+    handle({type:'chat.item',turnId:'PRIORITY',itemId:'tool',kind:'toolExecution',status:'inProgress',payload:{toolName:'bash'}});
+    handle({type:'chat.item',turnId:'PRIORITY',itemId:'text',kind:'text',status:'inProgress',payload:{delta:'working'}});
+    expect(status()).toContain('运行命令');
+    g.window.chatStreamBridgeBashPermission({request_id:'permission',cid:'c-1',command:'private-command'});
+    expect(status()).toContain('等待你确认');
+    handle({type:'chat.item',turnId:'PRIORITY',itemId:'think',kind:'reasoning',status:'inProgress',payload:{delta:'private-thought'}});
+    expect(status()).toContain('等待你确认');expect(status()).not.toContain('private');
+    g.window.chatStreamDismissBashPermission('permission');
+    expect(status()).toContain('运行命令');
+  });
+
+  it('does not show a live current-status line for legacy persisted history',()=>{
+    const msg=makeEl('div');anchor.appendChild(msg);
+    expect(g.window.chatStreamRenderPersisted('c-1',msg,[{type:'progress',text:'Existing historical progress'}])).toBe(true);
+    const row=msg.querySelector('.cs-current-status');
+    expect(!row||row.hidden).toBe(true);
+  });
+
+  it('keeps current work visible outside the collapsed timeline and tracks unfinished parallel tools', () => {
+    handle({type:'chat.turn.started',turnId:'STATUS'});
+    const flow=anchor.querySelector('.cs-flow')!;
+    const status=()=>flow.querySelector('.cs-current-status-text')!;
+    expect(status()?.textContent).toContain('正在准备');
+    handle({type:'chat.item',turnId:'STATUS',itemId:'read',kind:'toolExecution',status:'inProgress',payload:{toolName:'read_file',argsSummary:'secret-data'}});
+    expect(status().textContent).toContain('读取文件');expect(status().textContent).not.toContain('secret-data');
+    flow._csBadge.handlers.click();
+    expect(status().parentNode.parentNode).toBe(flow);expect(status().parentNode.hidden).not.toBe(true);
+    handle({type:'chat.item',turnId:'STATUS',itemId:'shell',kind:'toolExecution',status:'inProgress',payload:{toolName:'bash'}});
+    expect(status().textContent).toContain('2');
+    handle({type:'chat.item',turnId:'STATUS',itemId:'shell',kind:'toolExecution',status:'completed',payload:{toolName:'bash'}});
+    expect(status().textContent).toContain('读取文件');
+    handle({type:'chat.item',turnId:'STATUS',itemId:'read',kind:'toolExecution',status:'completed',payload:{toolName:'read_file'}});
+    expect(status().textContent).toContain('等待助手继续');
+    handle({type:'chat.turn.completed',turnId:'STATUS',status:'failed',error:'private-error'});
+    expect(status().textContent).toContain('运行失败');expect(status().textContent).not.toContain('private-error');
+    handle({type:'chat.item',turnId:'STATUS',itemId:'late',kind:'toolExecution',status:'inProgress',payload:{toolName:'bash'}});
+    expect(status().textContent).toContain('运行失败');
+  });
+
   it('turn.started 在消息内部建活动流（正文区之前），同 turn 幂等，消息头挂计时徽章', () => {
     handle({ type: 'chat.turn.started', turnId: 'T1', cid: 'c-1', actorId: 'commander', startedAt: '' });
     expect(inserts).toHaveLength(1);
@@ -237,7 +295,7 @@ describe('chat-stream module', () => {
     handle({ type: 'chat.item', turnId: 'T1', itemId: 't1', kind: 'toolExecution', status: 'completed', payload: { toolName: 'bash', argsSummary: 'ls' } });
     const flow = inserts[0].node;
     const badge = flow.querySelector('.cs-badge')!;
-    expect(badge.querySelector('.cs-badge-label')!.textContent).toBe('工具执行中');
+    expect(badge.querySelector('.cs-badge-label')!.textContent).toBe('工作中');
     expect(badge.querySelector('.cs-badge-tools')!.textContent).toBe('1 次工具调用');
     expect(badge.querySelector('.cs-badge-elapsed')).toBeTruthy();
 
@@ -1184,9 +1242,160 @@ describe('chat-stream module', () => {
     expect(g.window.chatStreamRenderPersisted('c-1', msgDiv, items, { turnId: 'native', finalText: 'Please confirm the existing minutes.' })).toBe(true);
     const flow = msgDiv.children.find(c => c.dataset.csTurn === 'c-1::native')!;
     expect(flow.className).toContain(status === 'completed' ? 'done' : status === 'waiting_user' ? 'waiting_input' : status);
-    if (status === 'completed') expect(flow.querySelector('.cs-badge-label')).toBeNull();
+    if (status === 'completed') expect(flow.querySelector('.cs-badge-label')!.textContent).toBe('已完成');
     else expect(flow.querySelector('.cs-badge-label')!.textContent).toBe(status === 'failed' ? '失败' : status === 'cancelled' ? '已取消' : '等待确认');
-    expect(flow.querySelectorAll('.cs-row-think')).toHaveLength(0);
+    expect(flow.querySelectorAll('.cs-row-think')).toHaveLength(1);
+  });
+
+  it.each(['failed', 'cancelled', 'waiting_user', 'completed'])('preserves canonical native terminal semantics with and without tools: %s', (status) => {
+    for (const withTools of [false, true]) {
+      const msg = makeEl('div'); root.appendChild(msg);
+      const turnId = `canonical-${status}-${withTools}`;
+      const items = [
+        { type: 'event', event: { stream: 'runtime', data: { kind: 'task.started' } } },
+        ...(withTools ? [{ type: 'event', event: { stream: 'tool', data: { phase: 'end', id: 'read', name: 'read_file', isError: true, error: 'missing file' } } }] : []),
+        { type: 'event', event: { stream: 'runtime', data: { kind: `task.${status}`, error: 'real failure' } } },
+      ];
+      expect(g.window.chatStreamRenderPersisted('c-1', msg, items, { turnId })).toBe(true);
+      const flow = msg.querySelector('.cs-flow');
+      expect(flow?.className).toContain(status === 'waiting_user' ? 'waiting_input' : status === 'completed' ? 'done' : status);
+      if (withTools) expect(flow?.querySelectorAll('.cs-toolExecution')).toHaveLength(1);
+    }
+  });
+
+  it('does not merge away an attached native wait event after partial progress', () => {
+    const msg = makeEl('div'); root.appendChild(msg);
+    expect(g.window.chatStreamRenderPersisted('c-1', msg, [
+      { type: 'progress', text: 'partial reply' },
+      { type: 'progress', text: 'Please confirm', event: { stream: 'runtime', data: { kind: 'task.waiting_user' } } },
+    ], { turnId: 'attached-wait' })).toBe(true);
+    expect(msg.querySelector('.cs-flow')?.className).toContain('waiting_input');
+  });
+
+  describe('attached progress with the production formatter', () => {
+    beforeEach(() => { vi.stubGlobal('_formatEventLine', productionProcessFormatter()); });
+    afterEach(() => { vi.unstubAllGlobals(); });
+    const linesOf = (msg: StubEl) => Array.from(msg.querySelectorAll('.stream-process-line')).map(row => row.textContent);
+    const replay = (items: unknown[], finalText = '') => {
+      const msg = makeEl('div'); root.appendChild(msg);
+      msg.dataset.replayConsumed = String(g.window.chatStreamRenderPersisted('c-1', msg, items, { turnId: 'attached-production', finalText }));
+      return msg;
+    };
+
+    it.each(['runtime', 'legacy'])('retains the actual confirmation ask beside a localized %s wait status', shape => {
+      const event = shape === 'runtime' ? { stream: 'runtime', data: { kind: 'task.waiting_user' } }
+        : { stream: 'task.waiting_user', data: { kind: 'task.completed' } };
+      const msg = replay([{ type: 'progress', text: 'Please confirm the selected minutes.', event }]);
+      expect(linesOf(msg)).toContain('Waiting for confirmation');
+      expect(linesOf(msg)).toContain('Please confirm the selected minutes.');
+      expect(msg.querySelector('.cs-flow')?.className).toContain('waiting_input');
+    });
+
+    it('keeps useful partial text, actual failure details, and tool evidence together', () => {
+      const msg = replay([
+        { type: 'event', event: { stream: 'tool', data: { phase: 'end', id: 'bash-1', name: 'bash', isError: true, error: 'missing input' } } },
+        { type: 'progress', text: 'The draft is saved; review section two.', event: { stream: 'runtime', data: { kind: 'task.failed', error: 'connection lost' } } },
+      ]);
+      expect(linesOf(msg)).toContain('The draft is saved; review section two.');
+      expect(linesOf(msg)).toContain('Task failed · connection lost');
+      expect(msg.querySelector('.cs-flow')?.className).toContain('failed');
+      expect(msg.querySelector('.cs-toolExecution')?.innerHTML).toContain('missing input');
+    });
+
+    it('retains meaningful text attached to a tool without losing its error metadata', () => {
+      const msg = replay([{ type: 'progress', text: 'Choose another input file.', event: { stream: 'tool',
+        data: { phase: 'end', id: 'bash-1', name: 'bash', isError: true, error: 'file unavailable' } } }]);
+      expect(linesOf(msg)).toContain('Choose another input file.');
+      expect(msg.querySelector('.cs-toolExecution')?.innerHTML).toContain('file unavailable');
+    });
+
+    it('retains tool-attached text equal to an unpainted formatter label', () => {
+      const ask = 'Please confirm the selected input file.';
+      const text = `bash · progress · ${ask}`;
+      const event = { stream: 'tool', data: { id: 'bash-1', name: 'bash', phase: 'progress',
+        message: ask, arguments: { command: 'inspect input' } } };
+      const before = JSON.stringify(event);
+      expect(g._formatEventLine(event)).toBe(text);
+      const msg = replay([{ type: 'progress', text, event }], text);
+      const tool = msg.querySelector('.cs-toolExecution')!;
+      expect(tool.dataset.csItem).toContain(':tool:bash-1');
+      expect(tool.dataset.csToolStatus).toBe('inProgress');
+      expect(tool.dataset.csArgs).toBe(JSON.stringify(event.data.arguments));
+      expect(tool.innerHTML).toContain('inspect input');
+      expect(tool.innerHTML).not.toContain(ask); // the tool row never paints this label/ask
+      expect(linesOf(msg)).toContain(text);
+      expect(JSON.stringify(event)).toBe(before);
+    });
+
+    it.each(['task.started', 'task.completed'])('keeps meaningful attached text even for %s boundary events', kind => {
+      const msg = replay([{ type: 'progress', text: 'Keep this boundary note.', event: { stream: 'runtime', data: { kind } } }]);
+      expect(linesOf(msg)).toContain('Keep this boundary note.');
+    });
+
+    it('deduplicates only exactly repeated presentation labels, preserving unproven ordinary and CLI progress', () => {
+      const equal = replay([{ type: 'progress', text: 'Waiting for confirmation',
+        event: { stream: 'runtime', data: { kind: 'task.waiting_user' } } }]);
+      expect(linesOf(equal).filter(text => text === 'Waiting for confirmation')).toHaveLength(1);
+      for (const event of [{ stream: 'usage', data: {} }, { stream: 'cli', data: { type: 'raw-line' } }]) {
+        const msg = replay([{ type: 'progress', text: 'ordinary status must remain', event }], 'ordinary status must remain');
+        expect(linesOf(msg)).toContain('ordinary status must remain');
+      }
+    });
+
+    it.each([
+      ['<context-patch>{"facts_add":["INTERNAL"]}</context-patch>Useful partial reply', 'Useful partial reply'],
+      ['<agent-result status="waiting_input" />Please confirm.', 'Please confirm.'],
+      ['<commander-result status="failed">Useful failure note</commander-result>', 'Useful failure note'],
+      ['<CONTEXT-PATCH>{"private":"INTERNAL"}</CONTEXT-PATCH><agent-result status="completed"/>Visible reply', 'Visible reply'],
+      ['A useful note<context-patch>{"private":"INTERNAL"}', 'A useful note'],
+      ['A useful note<commander-result status="failed"', 'A useful note'],
+    ])('filters protocol material from attached text before fallback: %s', (raw, expected) => {
+      const msg = replay([{ type: 'progress', text: raw, event: { stream: 'usage', data: {} } }]);
+      expect(linesOf(msg)).toEqual([expected]);
+      expect(linesOf(msg).join(' ')).not.toMatch(/INTERNAL|<\/?(?:context-patch|agent-result|commander-result)/i);
+    });
+
+    it('filters attached text even when a localized status is available', () => {
+      const msg = replay([{ type: 'progress', text: '<context-patch>{"private":"INTERNAL"}</context-patch><agent-result status="waiting_input"/>Please confirm the draft.',
+        event: { stream: 'runtime', data: { kind: 'task.waiting_user' } } }]);
+      expect(linesOf(msg)).toEqual(['Waiting for confirmation', 'Please confirm the draft.']);
+    });
+
+    it.each([
+      '<context-patch>{"private":"INTERNAL"}</context-patch>',
+      '<context-patch>{"private":"INTERNAL"}',
+      '<agent-result status="completed" />',
+      '<commander-result status="failed"',
+    ])('does not display a control-only attached record: %s', text => {
+      const msg = replay([{ type: 'progress', text, event: { stream: 'usage', data: {} } }]);
+      expect(linesOf(msg)).toEqual([]);
+      expect(msg.dataset.replayConsumed).toBe('true'); // no fallback to the unfiltered legacy rail
+    });
+
+    it.each([
+      'The agent-result status and context-patch terminology need review.',
+      '<context-patches>ordinary example</context-patches>',
+      '<agent-results>ordinary example</agent-results>',
+      '<commander-results>ordinary example</commander-results>',
+    ])('preserves meaningful protocol look-alikes: %s', text => {
+      const msg = replay([{ type: 'progress', text, event: { stream: 'usage', data: {} } }]);
+      expect(linesOf(msg)).toEqual([text]);
+    });
+  });
+
+  it('consumes a canonical native start-only history without falling back to the old process rail', () => {
+    const msg = makeEl('div'); root.appendChild(msg);
+    expect(g.window.chatStreamRenderPersisted('c-1', msg, [
+      { type: 'event', event: { stream: 'runtime', data: { kind: 'task.started' } } },
+    ], { turnId: 'native-start-only', finalText: '验收1128：42' })).toBe(true);
+    expect(msg.querySelectorAll('.cs-row-think')).toHaveLength(0);
+  });
+
+  it('retains ordinary progress even when it equals the final reply', () => {
+    const msg = makeEl('div'); root.appendChild(msg);
+    expect(g.window.chatStreamRenderPersisted('c-1', msg, [{ type: 'progress', text: 'ordinary progress' }],
+      { turnId: 'ordinary', finalText: 'ordinary progress' })).toBe(true);
+    expect(msg.querySelectorAll('.cs-row-think')).toHaveLength(1);
   });
 
   it('历史重建（新格式）：chatItem/turn 重放含权威计时，正文段与老条目不重复渲染', () => {

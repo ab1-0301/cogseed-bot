@@ -1,0 +1,14 @@
+[
+  {
+    "path": "src/main/features/p3394_bridge/conversation-runtime.ts",
+    "bytes": 21397,
+    "sha256": "28a47eca8cd8689f2eda1a0576d878831801d4b25735d0905221e659514b3460",
+    "before": "conversation-runtime.ts.before.txt"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/conversation-runtime.test.ts",
+    "bytes": 16338,
+    "sha256": "968dc4c0aacc1b9eaa8524c78ce87af7056691a4347f8e1a8cdf2550fb457f98",
+    "before": "conversation-runtime.test.ts.before.txt"
+  }
+]

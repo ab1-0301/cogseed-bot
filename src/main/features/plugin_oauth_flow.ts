@@ -1067,7 +1067,7 @@ export interface PluginAuthChanged {
 export function broadcastAuthChanged(change: PluginAuthChanged): void {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
-    const ipc = require('../../ipc') as { broadcastToRenderer?: (channel: string, payload: unknown) => void };
+    const ipc = require('../ipc') as { broadcastToRenderer?: (channel: string, payload: unknown) => void };
     ipc.broadcastToRenderer?.('packages:auth-changed', change);
   } catch {
     /* tests / no IPC bridge */

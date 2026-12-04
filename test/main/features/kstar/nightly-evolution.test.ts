@@ -567,10 +567,28 @@ describe('KSTAR nightly evolution chain', () => {
 
   it('records an automatic window attempt with remaining backlog and leaves manual runs unpinned', async () => {
     const now = new Date().toISOString();
-    await seedRequirement('gconv-window-a', now);
-    await seedRequirement('gconv-window-b', now);
-    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
     const episodes = await import('../../../../src/main/features/kstar/episode-store');
+    const requirements = await import('../../../../src/main/features/kstar/requirement-store');
+    // A settled requirement is backlog only when it has actual episode input.
+    // Keep this setup local: other cases deliberately exercise empty input.
+    for (const cid of ['gconv-window-a', 'gconv-window-b']) {
+      const seeded = await seedRequirement(cid, now);
+      const requirement = (await requirements.readKstarRequirement(UID, seeded.id))!;
+      const episode = await episodes.writeKstarEpisode(UID, {
+        schemaVersion: 1, ownerId: UID, id: 'kse-' + cid,
+        sessionId: cid, taskId: requirement.taskId, requirementId: requirement.id,
+        taskRunId: 'run-' + cid, runtimeSessionId: 'grun-' + cid,
+        k: { memoryRefs: [], contextRefs: [], abilityAssetRefs: [] }, s: {},
+        t: { userGoal: requirement.goalText, constraints: [] },
+        a: { toolCalls: [], agentActions: [] },
+        r: { status: 'completed', producedFiles: [], finalText: 'Delivered' },
+        evidenceRefs: [], createdAt: now, updatedAt: now,
+      });
+      await requirements.replaceKstarRequirement(UID, {
+        ...requirement, episodeIds: [episode.id],
+      });
+    }
+    const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
     await nightly.runNightlyEvolution(UID, 'nightly', { ...authorizedOptions(), limit: 1 });
     const lastRun = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-run');
     expect(lastRun).toMatchObject({ attemptedWindowKey: expect.any(String), pendingRemaining: 1 });
@@ -599,4 +617,111 @@ describe('KSTAR nightly evolution chain', () => {
     expect(evaluatorMock.run).not.toHaveBeenCalled();
     expect(extractionMock.run).not.toHaveBeenCalled();
   });
+});
+
+
+async function pr314ScheduledTick(nightly: typeof import('../../../../src/main/features/kstar/nightly-evolution'), optionsProvider: () => Promise<NightlyEvolutionOptions>) {
+  const boot = await import('../../../../src/main/util/boot_init');
+  const scheduled = vi.spyOn(boot, 'scheduleBootBackground');
+  boot.noteBootUserActivity(Date.now());
+  // Age the actual owner's last activity beyond its unchanged 2s admission
+  // window. Real setTimeout still schedules/runs the actual tick.
+  vi.setSystemTime(Date.now() + 2_001);
+  const handle = nightly.startKstarNightlyEvolutionLoop(UID, optionsProvider);
+  try { await scheduled.mock.results[0].value.promise; }
+  finally { handle.stop(); await nightly.stopKstarEvolution(UID); scheduled.mockRestore(); }
+}
+
+async function pr314NightlyWindow() {
+  // Only Date is fixed; the existing boot queue and its timers remain real.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 11, 3, 3, 0));
+  const settings = await import('../../../../src/main/features/recall/capture-settings');
+  await settings.updateRecallCaptureSettings(UID, { enabled: true, nightlyStart: '02:00', nightlyEnd: '06:00' });
+  const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+  const boot = await import('../../../../src/main/util/boot_init');
+  // Module initialization may have captured the pre-freeze wall clock. Reset
+  // this empty test owner's queue under the fixture clock before admitting work.
+  boot._resetForTests();
+  boot.noteBootUserActivity(Date.now());
+  vi.setSystemTime(Date.now() + 2_001);
+  return nightly;
+}
+
+describe('PR314 nightly', () => {
+  it('keeps a completed automatic window deduplicated after a later manual run at the actual scheduler tick', async () => {
+    try {
+      const nightly = await pr314NightlyWindow();
+      const automatic = await nightly.runNightlyEvolution(UID, 'nightly', authorizedOptions());
+      expect(automatic.status).toBe('completed');
+      await nightly.runNightlyEvolution(UID, 'manual', authorizedOptions());
+      const optionsProvider = vi.fn(async () => authorizedOptions());
+      await pr314ScheduledTick(nightly, optionsProvider);
+      expect(optionsProvider).not.toHaveBeenCalled();
+      const episodes = await import('../../../../src/main/features/kstar/episode-store');
+      expect(await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-window-attempt'))
+        .toMatchObject({ runId: automatic.runId, attemptedWindowKey: '2026-12-03', completeWindow: true });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('does not erase a held automatic attempt or retry the same window merely because a manual run followed', async () => {
+    try {
+      const nightly = await pr314NightlyWindow();
+      const automatic = await nightly.runNightlyEvolution(UID, 'nightly', {});
+      expect(automatic.status).toBe('held');
+      await nightly.runNightlyEvolution(UID, 'manual', authorizedOptions());
+      const optionsProvider = vi.fn(async () => authorizedOptions());
+      await pr314ScheduledTick(nightly, optionsProvider);
+      expect(optionsProvider).not.toHaveBeenCalled();
+      const episodes = await import('../../../../src/main/features/kstar/episode-store');
+      expect(await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-window-attempt'))
+        .toMatchObject({ runId: automatic.runId, attemptedWindowKey: '2026-12-03', status: 'held', completeWindow: false });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('retains explicit automatic backlog pacing across manual runs rather than suppressing every attempted window', async () => {
+    try {
+      const nightly = await pr314NightlyWindow();
+      const requirements = await import('../../../../src/main/features/kstar/requirement-store');
+      const episodes = await import('../../../../src/main/features/kstar/episode-store');
+      for (const cid of ['cid-pr314-backlog-a', 'cid-pr314-backlog-b']) {
+        const requirement = await seedRequirement(cid, new Date().toISOString());
+        const episodeId = 'kse-' + cid;
+        await episodes.writeKstarEpisode(UID, { schemaVersion: 1, ownerId: UID, id: episodeId,
+          sessionId: 'gconv-' + cid, taskId: requirement.taskId, requirementId: requirement.id,
+          taskRunId: 'run-' + cid, runtimeSessionId: 'grun-' + cid,
+          k: { memoryRefs: [], contextRefs: [], abilityAssetRefs: [] }, s: {},
+          t: { userGoal: requirement.goalText, constraints: [] }, a: { toolCalls: [], agentActions: [] },
+          r: { status: 'completed', producedFiles: [], finalText: 'Delivered' }, evidenceRefs: [],
+          createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+        await requirements.replaceKstarRequirement(UID, { ...requirement, status: 'closed',
+          closedAt: new Date().toISOString(), episodeIds: [episodeId] });
+      }
+      const automatic = await nightly.runNightlyEvolution(UID, 'nightly', { ...authorizedOptions(), limit: 1 });
+      await nightly.runNightlyEvolution(UID, 'manual', authorizedOptions());
+      expect(await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-window-attempt'))
+        .toMatchObject({ runId: automatic.runId, pendingRemaining: 1, completeWindow: false });
+      const optionsProvider = vi.fn(async () => authorizedOptions());
+      await pr314ScheduledTick(nightly, optionsProvider);
+      expect(optionsProvider).toHaveBeenCalledTimes(1);
+      // The automatic attempt owner, not the later UI/manual summary, retains
+      // the pacing facts that made another scheduled pass legitimately due.
+      const attempt = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-window-attempt');
+      expect(attempt).not.toBeNull();
+      // Stopping the queued continuation may leave its own cancelled receipt;
+      // in either case it must not attribute the attempt to the manual run.
+      expect(attempt?.trigger).not.toBe('manual');
+      expect(automatic.runId).toMatch(/^run-/);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+
+it('PR314 noinput: nightly never sends a zero-episode requirement into the evaluator', async () => {
+  await seedRequirement('cid-pr314-empty-nightly', new Date().toISOString());
+  const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
+  await nightly.runNightlyEvolution(UID, 'manual', authorizedOptions());
+  expect(evaluatorMock.run).not.toHaveBeenCalled();
+  const cards = await import('../../../../src/main/features/kstar/evolution-card');
+  expect(await cards.listEvolutionCards(UID)).toEqual([]);
 });

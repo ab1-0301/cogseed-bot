@@ -1,11 +1,12 @@
-import { summaryCoversUserQuote, type CaptureContextSummary } from './capture-context-summary';
+import { summaryCoversQuote, summaryCoversUserQuote, type CaptureContextSummary } from './capture-context-summary';
 
 /** Value decision after context summarization. Evidence must be literal new
- * user-authored text; an extraction response cannot pass here. */
+ * user-authored text by default. The verified turn owner can also retain literal
+ * assistant proposals with their source role; extraction never grants evidence. */
 export interface CaptureValueJudgment {
   eligible: boolean;
   reason: string;
-  evidence: Array<{ messageId: string; sourceId: string; quote: string }>;
+  evidence: Array<{ messageId: string; sourceId: string; quote: string; role?: 'user' | 'assistant' }>;
   judgedAt: string;
   /** Set by the host, never by the model, to bind the decision to its summary. */
   summaryDigest?: string;
@@ -49,6 +50,7 @@ export function parseCaptureValueJudgment(
   raw: string,
   messages: readonly { id: string; sourceId: string; role: string; text: string; discovery?: boolean }[],
   summary?: CaptureContextSummary,
+  options: { allowAssistantEvidence?: boolean } = {},
 ): CaptureValueJudgment {
   const text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   const result = JSON.parse(text);
@@ -62,13 +64,21 @@ export function parseCaptureValueJudgment(
   const evidence = result.evidence.map((item: unknown) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('invalid value evidence');
     const value = item as Record<string, unknown>;
-    const message = messages.find(message => message.id === value.messageId && message.role === 'user' && message.discovery !== false);
+    const message = messages.find(message => message.id === value.messageId
+      && (message.role === 'user' || options.allowAssistantEvidence && message.role === 'assistant') && message.discovery !== false);
     if (!message || typeof value.quote !== 'string' || !value.quote.trim()
       || value.quote.length > 1_000 || !message.text.includes(value.quote)
-      || (summary && !summaryCoversUserQuote(summary, message.id, value.quote))) {
+      || (summary && !(options.allowAssistantEvidence
+        ? summaryCoversQuote(summary, message.id, value.quote, message.role as 'user' | 'assistant')
+        : summaryCoversUserQuote(summary, message.id, value.quote)))
+      || message.role === 'assistant' && (!summary || !summary.topics.some(topic => topic.attribution === 'assistant_proposal'
+        && topic.evidence.some(ref => ref.messageId === message.id && ref.role === 'assistant' && ref.quote.includes(value.quote as string))))) {
       throw new Error('unsupported capture value evidence');
     }
-    return { messageId: message.id, sourceId: message.sourceId, quote: value.quote };
+    // Model-authored role/sourceId annotations are untrusted data. Preserve
+    // authorship and identity from the actual source selected above.
+    return { messageId: message.id, sourceId: message.sourceId, quote: value.quote,
+      ...(options.allowAssistantEvidence ? { role: message.role as 'user' | 'assistant' } : {}) };
   });
   if (result.eligible && !evidence.length) throw new Error('positive value judgment requires user evidence');
   return { eligible: result.eligible, reason: result.reason.trim(), evidence, judgedAt: new Date().toISOString() };

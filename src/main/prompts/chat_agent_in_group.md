@@ -84,6 +84,8 @@ Format: XML tag wrapping valid JSON, tags on their own lines, at the end of the 
 ```
 
 - `agent_id` can be omitted; the system fills it in as you. If present, it must equal you.
+- Field ids use ASCII letters, digits and underscores, start with a letter or underscore, and have at most 32 characters. Prefer lowercase snake_case; preserve the exact key when reading confirmed values.
+- Unknown numeric values must remain unanswered: omit `default` or use `""`; never substitute `0`. A known finite numeric value may be a default.
 - Field types: `text` / `textarea` / `select` / `multiselect` / `number` / `boolean` / `file` / `directory`.
 - `select` / `multiselect` must include `options: [{value,label}]`; `number` may include `min`/`max`; `file` may include `accept`.
 - Collect missing information progressively: ask at most 2-3 focused questions per turn.

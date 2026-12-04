@@ -294,7 +294,7 @@ export async function* runRuntimeExecutionLoop(
   const contextMs = Math.round(performance.now() - contextStartedAt);
   const memoryStartedAt = performance.now();
   timing?.mark('context_assembled');
-  const memorySummary = deps.memoryProvider
+  const memorySummary = request.serviceExecution ? undefined : deps.memoryProvider
     ? await deps.memoryProvider(request)
     : await loadRuntimeMemorySummary(request.userId, {
       agentId: request.agentId,
@@ -693,6 +693,7 @@ export async function* runRuntimeExecutionLoop(
       const prefixDigest = promptPrefixDigest({ systemRules: prompt.system, toolCatalog: requestTools });
       // Recheck on EVERY attempt, including network retries. Cache scope alone
       // cannot see live connector/actor toggles. Failure sends no old payload.
+      await deps.toolRunner.validateModelStep?.(attemptSignal);
       let current = await preparePriorTranscript(request, rawRows, authorizeHistory, attemptSignal, true);
       // A new effect's receipt is necessary context. Hiding it and continuing
       // can cause the model to repeat the effect. Historical loss can reset;
@@ -738,6 +739,8 @@ export async function* runRuntimeExecutionLoop(
         await freezePriorTranscript({ ...current, checkpointEpoch: epochState.epoch, replacement, cache: null });
       }
       message = messages.map(block => block.content).join('\n\n');
+      // Prompt persistence awaited after the history gate; fence actual dispatch.
+      await deps.toolRunner.validateModelStep?.(attemptSignal);
       const iterator = deps.modelAdapter.stream({
         userId: request.userId,
         requestId: request.requestId,
@@ -1136,7 +1139,7 @@ export async function* runRuntimeExecutionLoop(
       timing?.mark('completed');
       // 判断 8 / R10：收尾钩子只持久化处理引用（observation refs），模型加工走
       // 已有后台管线；失败不改变已返回的结果，也不阻挡 result 事件。
-      void Promise.resolve().then(() => deps.memoryExtractor?.({ request, finalText })).catch(() => undefined);
+      if (!request.serviceExecution) void Promise.resolve().then(() => deps.memoryExtractor?.({ request, finalText })).catch(() => undefined);
       yield { type: 'result', ...eventBase(request), text: finalText };
       return;
     }

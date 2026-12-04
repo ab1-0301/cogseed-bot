@@ -47,6 +47,7 @@ import {
   NODE_NPM_GLOBAL_BIN_DIR,
 } from '../paths';
 import { createLogger } from '../logger';
+import type { ReadInputProof } from '../util/read-input-proof';
 import { companionSkillFileExists } from './package_skills';
 import { bundledRuntimeEnv, bundledRuntimePathEntries } from '../util/bundled-runtime';
 import { killProcessTree } from '../../core-agent/src/sandbox/executor';
@@ -144,10 +145,11 @@ export function readPackagesRegistry(uid: string): PackagesRegistry {
  * name. Other entries (e.g. `"skills"`) map to `<pkg>/<rel>` roots whose
  * children are skill dirs. De-duplicated, existing dirs only.
  */
-export function packageSkillRoots(uid: string, opts: { includeDisabled?: boolean } = {}): string[] {
+export function packageSkillRoots(uid: string, opts: { includeDisabled?: boolean; proof?: ReadInputProof } = {}): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   const packagesRoot = userPackagesDir(uid);
+  opts.proof?.file(userPackagesRegistryFile(uid));
   for (const pkg of readPackagesRegistry(uid).packages) {
     if (!opts.includeDisabled && !pkg.enabled) continue;
     for (const rel of pkg.skill_roots) {
@@ -155,6 +157,9 @@ export function packageSkillRoots(uid: string, opts: { includeDisabled?: boolean
       const resolved = path.resolve(abs);
       if (seen.has(resolved)) continue;
       seen.add(resolved);
+      // Absence affects metadata availability too. Observe every candidate
+      // before filtering so later materialization invalidates captured proof.
+      opts.proof?.directory(resolved);
       try {
         if (fs.statSync(resolved).isDirectory()) out.push(resolved);
       } catch { /* not materialized yet */ }
@@ -163,8 +168,8 @@ export function packageSkillRoots(uid: string, opts: { includeDisabled?: boolean
   return out;
 }
 
-export function enabledPackageSkillRoots(uid: string): string[] {
-  return packageSkillRoots(uid);
+export function enabledPackageSkillRoots(uid: string, proof?: ReadInputProof): string[] {
+  return packageSkillRoots(uid, { proof });
 }
 
 /**

@@ -563,6 +563,16 @@ function loadRecipientRoutingFields() {
 }
 
 describe('正文点名标记（FR-004/FR-005）', () => {
+  it.each(['  ', ' \t', ' \n'])('keeps chooser identity when the user extends its separator to %j', (gap) => {
+    const c = loadEditor([{ id: 'cli-codex', name: 'Codex', start: 0, end: 7, text: '@Codex ' }]);
+    const editor = c.render('@Codex 核对');
+    const chip = chipsOf(editor)[0];
+    const separator = editor.childNodes[editor.childNodes.indexOf(chip) + 1];
+    separator.nodeValue = separator.nodeValue.replace(/^ /, gap);
+    expect(c.serialize(editor)).toBe('@Codex' + gap + '核对');
+    expect(c.ingest(editor).map((token: any) => token.id)).toEqual(['cli-codex']);
+  });
+
   it('已注册 Agent 名渲染成绑定身份的不可编辑 chip，值无损往返', () => {
     const value = '@Codex 解释这段代码';
     const c = loadEditor([{ id: 'cli-codex', name: 'Codex', start: 0, end: 7, text: '@Codex ' }]);
@@ -759,6 +769,23 @@ describe('正文点名标记（FR-004/FR-005）', () => {
     expect(c.textarea.value).toBe('@Codex task');
     expect(c.members.mentionIdsForTarget('conversation', c.textarea.value)).toEqual([]);
     expect(c.members.getMembers('conversation')).toEqual([]);
+  });
+
+  it('restores the original authorized atom on Undo after extending its whitespace', () => {
+    const c = loadMentionUndoHarness();
+    const chip = c.firstChip();
+    const gap = c.editor.childNodes[c.editor.childNodes.indexOf(chip) + 1];
+    gap.nodeValue = ' ' + gap.nodeValue;
+    c.editor.emitInput('insertText');
+    expect(c.members.mentionIdsForTarget('conversation', c.textarea.value)).toEqual(['cli-codex']);
+    chip.parentNode.removeChild(chip);
+    c.editor.emitInput('deleteContentBackward');
+    expect(c.members.getMembers('conversation')).toEqual([]);
+    c.insertAtStart(chip);
+    c.editor.emitInput('historyUndo');
+    expect(c.textarea.value).toBe('@Codex  task');
+    expect(c.members.mentionIdsForTarget('conversation', c.textarea.value)).toEqual(['cli-codex']);
+    expect(c.members.getMembers('conversation').map((member: any) => member.id)).toEqual(['cli-codex']);
   });
 
   it.each(['Backspace', 'Delete'])('%s 让 contenteditable 原生整块删除点名并进入 undo/redo 历史', (key) => {

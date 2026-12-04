@@ -8,7 +8,7 @@ import {
   ONTOLOGY_TASK_USAGE_RECEIPT_POLICY,
   runOntologyTaskQuery,
 } from '../../features/cognition/ontology/task-query';
-import type { ResolvePersonalFieldsRequest } from '../../features/cognition_kernel/types';
+import type { OntologySourceContext } from '../../features/cognition/ontology/source-admission';
 import { createLogger } from '../../logger';
 import { t } from '../../i18n';
 import { MANAGEMENT_PAGE_TOKENS, managementContentChunk, managementReadVersion } from '../../features/cognition/management-read';
@@ -25,7 +25,9 @@ export interface OntologyToolsOptions extends Partial<CognitionEditHost> {
   turnId?: string;
   /** 读取/空查询回执的记账 id；优先用当前 KSTAR 任务 id，缺省回退 turnId。 */
   receiptRunId?: string | (() => Promise<string | undefined>);
-  context?: ResolvePersonalFieldsRequest['context'];
+  context?: OntologySourceContext;
+  /** Host-only live context; resolved again for every execute, including chunks. */
+  resolveContext?: () => Promise<OntologySourceContext>;
 }
 type ToolInput = Record<string, unknown>;
 
@@ -101,10 +103,11 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
     },
     async execute(input: ToolInput) {
       try {
+        const context = options.resolveContext ? await options.resolveContext() : options.context || {};
         if (input.recordId !== undefined) {
-          const resolved = await resolveOntologyRecordRefForUser(options.userId, String(input.recordId));
+          const resolved = await resolveOntologyRecordRefForUser(options.userId, String(input.recordId), context);
           const recordId = validateOntologyId(resolved.recordId);
-          const result = await readOntologyManagementRecord(options.userId, recordId, input.contentCursor, input.expectedRevision);
+          const result = await readOntologyManagementRecord(options.userId, recordId, input.contentCursor, input.expectedRevision, context);
           if (input.contentCursor === undefined && esticogseedToolResultTokens(JSON.stringify(result.content)) > MANAGEMENT_PAGE_TOKENS)
             return { content: JSON.stringify({ mode: 'manage', id: recordId, contentState: 'requires_chunk_read', managementRead: { mode: 'manage', recordId, contentCursor: 0, expectedRevision: result.doc.revision }, useBoundary: t('cognition.read.use_boundary') }) };
           if (input.contentCursor === undefined || input.contentCursor === 0 || input.contentCursor === '0') {
@@ -134,7 +137,7 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
             limit: input.limit, cursor: input.cursor, expectedRevision: input.expectedRevision,
             ...(input.moduleId !== undefined ? { moduleId: input.moduleId } : {}),
             ...(input.kind !== undefined ? { kind: input.kind } : {}),
-          });
+          }, context);
           const receiptRunId = await resolveReceiptRunId(options);
           const refs = inventoryReadRefs(page.records);
           if (receiptRunId && refs.length) {
@@ -154,7 +157,7 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
         const at = typeof input.at === 'string' && input.at ? input.at : localCalendarDay();
         const result = await runOntologyTaskQuery({
           userId: options.userId,
-          context: options.context,
+          context,
           query,
           moduleId,
           at,
@@ -228,7 +231,7 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
           // stable semantic content or authority to read a stored result ref.
           const { readReceipt, ...semantic } = payload;
           const taskKey = 'task-' + managementReadVersion({ query, at, moduleId: input.moduleId, purpose: input.purpose,
-            taskKind: input.taskKind, entityId: input.entityId, context: options.context });
+            taskKind: input.taskKind, entityId: input.entityId, context });
           const part = managementContentChunk(options.userId, 'ontology', taskKey, { mode: 'task', ...semantic }, input.contentCursor);
           return { content: JSON.stringify({ ...part, readReceipt }) };
         }

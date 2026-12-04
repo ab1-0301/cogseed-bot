@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { readOntologyDocument } from '../ontology/service';
+import { normalizeOntologyPatch, validateOntologyPatch } from './patch-guard';
 import type { CognitionAssetSnapshotEntry, CognitionReviewEvidence } from './snapshot';
 import type {
   CognitionAssetRef,
@@ -46,15 +47,18 @@ interface SemanticDecision {
 const RULE_PATCH_KEYS = new Set(['name', 'requirement', 'conversationGuidance', 'applicableWhen', 'forbiddenWhen', 'exception']);
 const ENTITY_PATCH_KEYS = new Set(['description', 'aliases']);
 
-function boundedPatch(entry: CognitionAssetSnapshotEntry, value: unknown): Record<string, unknown> | null {
+function boundedPatch(input: SemanticJudgeInput, value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const patch = value as Record<string, unknown>;
   const keys = Object.keys(patch);
   if (!keys.length) return null;
-  const allowed = entry.ontologyKind === 'rule' ? RULE_PATCH_KEYS
-    : entry.ontologyKind === 'entity' ? ENTITY_PATCH_KEYS : undefined;
+  const allowed = input.entry.ontologyKind === 'rule' ? RULE_PATCH_KEYS
+    : input.entry.ontologyKind === 'entity' ? ENTITY_PATCH_KEYS : undefined;
   if (!allowed || keys.some((key) => !allowed.has(key))) return null;
-  return patch;
+  const normalized = normalizeOntologyPatch(patch);
+  const record = readOntologyDocument(input.userId).records[input.entry.ref.id];
+  if (!record || record.kind !== input.entry.ontologyKind) return null;
+  return validateOntologyPatch(record, normalized).ok ? normalized : null;
 }
 
 function digest(parts: readonly string[]): string {
@@ -365,7 +369,7 @@ export async function judgeCognitionAsset(
   if (parsed.decision === 'merge' && !mergeTarget) {
     return { order: { ...input.order, reason: 'semantic_merge_target_invalid' } };
   }
-  const patch = parsed.decision === 'modify' ? boundedPatch(input.entry, parsed.patch) : undefined;
+  const patch = parsed.decision === 'modify' ? boundedPatch(input, parsed.patch) : undefined;
   if (parsed.decision === 'modify' && !patch) {
     return { order: { ...input.order, reason: 'semantic_patch_invalid' } };
   }

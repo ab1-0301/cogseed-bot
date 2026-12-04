@@ -16,14 +16,19 @@
  */
 
 import * as crypto from 'node:crypto';
+import type { ReadInputProof } from '../util/read-input-proof';
+import { createReadInputProof } from '../util/read-input-proof';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { userSpacesDir, spaceMetaFile, spaceContentDir, SPACE_DIR_MARKER, invalidateSpaceDirCache, sanitizeSpaceDirName, userAgentsDir, userSkillsDir, WS_ROOT } from '../paths';
+import { userSpacesDir, spaceMetaFile, spaceContentDir, SPACE_DIR_MARKER, invalidateSpaceDirCache, sanitizeSpaceDirName, userAgentsDir, userMarketplaceAgentsDir, userSkillsDir, WS_ROOT } from '../paths';
 import { isSystemTmpDir } from '../util/path-sandbox';
 import { nowIso, readJson, writeJson, safeId } from '../storage';
+import { fileEditLock } from '../util/locks';
+import { withAssistantLifecycleAdmissions } from './assistant_lifecycle/admission';
+import type { AssistantSpaceReference } from './assistant_lifecycle/types';
 import { createLogger } from '../logger';
 import { getRendererTable } from '../i18n';
 import { limitNameDisplayText } from '../util/name-limit';
@@ -596,6 +601,103 @@ async function _listSpaceIds(uid: string): Promise<string[]> {
     .filter((n) => n.startsWith('sp_'));
 }
 
+// Lifecycle binding calculations read compact identities only; they never run
+// listSpaces/listAgents enrichment, migration, model loading or cache writes.
+async function spaceEntriesStrict(dir: string): Promise<fs.Dirent[]> {
+  try { return await fsp.readdir(dir, { withFileTypes: true }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+}
+
+async function spaceAgentIdentitiesStrict(uid: string): Promise<Array<{ agent_id: string; runtime?: { kind?: string; cli?: string } }>> {
+  const out: Array<{ agent_id: string; runtime?: { kind?: string; cli?: string } }> = [];
+  for (const root of [userMarketplaceAgentsDir(uid), userAgentsDir(uid)]) {
+    for (const entry of await spaceEntriesStrict(root)) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      const raw = JSON.parse(await fsp.readFile(path.join(root, entry.name, 'agent.json'), 'utf8'));
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.agent_id !== entry.name) {
+        throw new Error('invalid space agent identity');
+      }
+      if (raw.runtime !== undefined && (!raw.runtime || typeof raw.runtime !== 'object' || Array.isArray(raw.runtime))) {
+        throw new Error('invalid space base runtime');
+      }
+      out.push({ agent_id: raw.agent_id, runtime: raw.runtime });
+    }
+  }
+  return out;
+}
+
+function spaceTemplateAgentIds(space: Partial<Space>): string[] {
+  const ids: string[] = [];
+  for (const id of [space.primary_template_id || space.template_id, ...(space.secondary_template_ids || [])]) {
+    if (id) ids.push(...(getRoleTemplateCatalogEntry(id)?.bundle?.agentIds || []));
+  }
+  return ids;
+}
+
+async function spaceBindingAgentIds(uid: string, space: Partial<Space>): Promise<string[]> {
+  const bases = space.base_agents?.length ? space.base_agents : space.base_agent ? [space.base_agent] : [];
+  const identities = bases.length ? await spaceAgentIdentitiesStrict(uid) : [];
+  return [...new Set([
+    ...(space.extra_agents || []), ...spaceTemplateAgentIds(space),
+    ...bases.flatMap(token => {
+      const id = baseAgentToAgentId(identities, token);
+      return id ? [id] : identities.some(a => a.agent_id === token) ? [token] : [];
+    }),
+  ])].sort();
+}
+
+/** Lifecycle -> spaces owner mutex. The optimistic read only selects locks;
+ * the authoritative read inside the owner lock recalculates additions. */
+async function withSpaceBindingMutation<T>(
+  uid: string, spaceId: string, propose: (space: Space) => Partial<Space>, operation: () => Promise<T>,
+): Promise<T> {
+  const retry = Symbol('space binding changed');
+  for (;;) {
+    const before = await _readSpace(uid, spaceId);
+    const previousIds = before ? await spaceBindingAgentIds(uid, before) : [];
+    const proposedIds = before ? await spaceBindingAgentIds(uid, propose(before)) : [];
+    const admitted = proposedIds.filter(id => !previousIds.includes(id));
+    const result = await withAssistantLifecycleAdmissions(uid, admitted, () =>
+      fileEditLock(userSpacesDir(uid)).runExclusive(async () => {
+        const current = await _readSpace(uid, spaceId);
+        if (current) {
+          const oldIds = await spaceBindingAgentIds(uid, current);
+          const newIds = await spaceBindingAgentIds(uid, propose(current));
+          if (newIds.some(id => !oldIds.includes(id) && !admitted.includes(id))) return retry;
+        }
+        return operation();
+      }));
+    if (result !== retry) return result as T;
+  }
+}
+
+/** Strict compact reverse lookup. Existing unreadable/invalid metadata is an
+ * error; only absent roots are empty. No provisioning, caches or backfills. */
+export async function listAssistantSpaceReferencesStrict(uid: string, agentId: string): Promise<AssistantSpaceReference[]> {
+  const refs: AssistantSpaceReference[] = [];
+  for (const entry of await spaceEntriesStrict(userSpacesDir(uid))) {
+    if (!entry.name.startsWith('sp_') || !entry.name.endsWith('.json') || entry.name.endsWith(SPACE_ORIGIN_SUFFIX)) continue;
+    const sid = entry.name.slice(0, -5);
+    if (!safeId(sid)) throw new Error('invalid assistant space identity');
+    const raw = JSON.parse(await fsp.readFile(path.join(userSpacesDir(uid), entry.name), 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.space_id !== sid || typeof raw.name !== 'string') throw new Error('invalid assistant space reference');
+    for (const key of ['extra_agents', 'base_agents', 'secondary_template_ids']) {
+      if (raw[key] !== undefined && (!Array.isArray(raw[key]) || raw[key].some((id: unknown) => typeof id !== 'string' || !id))) throw new Error('invalid assistant space references');
+    }
+    if (raw.extra_agents?.some((id: string) => !safeId(id))) throw new Error('invalid assistant space agent identity');
+    for (const key of ['base_agent', 'primary_template_id', 'template_id']) {
+      if (raw[key] !== undefined && typeof raw[key] !== 'string') throw new Error('invalid assistant space reference');
+    }
+    const bases: string[] = raw.base_agents?.length ? raw.base_agents : raw.base_agent ? [raw.base_agent] : [];
+    const identities = bases.length ? await spaceAgentIdentitiesStrict(uid) : [];
+    const direct = raw.extra_agents?.includes(agentId);
+    const base = bases.some(token => token === agentId || baseAgentToAgentId(identities, token) === agentId);
+    const template = spaceTemplateAgentIds(raw).includes(agentId);
+    if (direct || base || template) refs.push({ spaceId: sid, name: raw.name, kind: direct ? 'direct' : base ? 'base' : 'template' });
+  }
+  return refs.sort((a, b) => a.spaceId.localeCompare(b.spaceId));
+}
+
 // ── Public API ─────────────────────────────────────────────────────────────
 
 /** 空间 base_agent（cli type，如 'claude'）→ 团队成员 agent_id。
@@ -759,7 +861,14 @@ export async function findExistingSpacesByName(uid: string, names: readonly stri
   });
 }
 
-export async function createSpace(
+export async function createSpace(uid: string, opts: Parameters<typeof createSpaceAdmitted>[1]): ReturnType<typeof createSpaceAdmitted> {
+  opts = structuredClone(opts);
+  const ids = await spaceBindingAgentIds(uid, opts);
+  return withAssistantLifecycleAdmissions(uid, ids, () =>
+    fileEditLock(userSpacesDir(uid)).runExclusive(() => createSpaceAdmitted(uid, opts)));
+}
+
+async function createSpaceAdmitted(
   uid: string,
   opts: {
     name: string;
@@ -990,10 +1099,7 @@ async function _createSpaceFromTemplateLocked(
     created_at: nowIso(),
     request_id: input.request_id,
   };
-  // 先落来源、再一次写入空间（含资源）：来源是旁挂文件，孤儿（有文件没空间）会被
-  // `_spaceIdForRequest` 忽略；反过来「空间建好却没有来源」会让重试撞上重名、无法自愈。
-  await writeSpaceOrigin(uid, spaceId, origin);
-  const created = await createSpace(uid, {
+  const options: Parameters<typeof createSpaceAdmitted>[1] = {
     space_id: spaceId,
     name: input.name,
     primary_template_id: roleRefs[0]?.id,
@@ -1004,14 +1110,21 @@ async function _createSpaceFromTemplateLocked(
     base_agents: Array.isArray(input.base_agents) ? input.base_agents.filter((x) => typeof x === 'string') : undefined,
     extra_agents: agentRefs.map((r) => r.id),
     extra_skills: skillRefs.map((r) => r.id),
-  });
-  if (!created.ok) {
-    // 空间没建出来：把刚写的来源清掉，别留一份指向不存在空间的记录。
-    await fsp.unlink(spaceOriginFile(uid, spaceId)).catch(() => {});
-    return { ok: false, code: (created as { error: SpaceError }).error };
-  }
-  log.info(`created space from template user=${uid} sid=${created.space.space_id} template=${origin.template_id}@${origin.version}`);
-  return { ok: true, space: created.space };
+  };
+  const ids = await spaceBindingAgentIds(uid, options);
+  return withAssistantLifecycleAdmissions(uid, ids, () =>
+    fileEditLock(userSpacesDir(uid)).runExclusive(async () => {
+      // Preserve origin-before-space ordering inside the admitted short commit.
+      await writeSpaceOrigin(uid, spaceId, origin);
+      const created = await createSpaceAdmitted(uid, options);
+      if (!created.ok) {
+        // 空间没建出来：把刚写的来源清掉，别留一份指向不存在空间的记录。
+        await fsp.unlink(spaceOriginFile(uid, spaceId)).catch(() => {});
+        return { ok: false as const, code: (created as { error: SpaceError }).error };
+      }
+      log.info(`created space from template user=${uid} sid=${created.space.space_id} template=${origin.template_id}@${origin.version}`);
+      return { ok: true as const, space: created.space };
+    }));
 }
 
 // ── 空间构建师草稿 → 创建（带资产存在性校验）──────────────────────────────
@@ -1158,23 +1271,27 @@ export async function createSpaceFromDraft(
     primary_template_id: templateId,
     ...(secondaryTemplateIds.length ? { secondary_template_ids: secondaryTemplateIds } : {}),
     main_skill_ref: mainSkillRef,
+    extra_agents: extraAgents,
+    extra_skills: extraSkills,
   });
   if (!space.ok) return space;
-  for (const id of extraSkills) {
-    try { await addSpaceResource(uid, space.space.space_id, 'skill', id); } catch (err) {
-      log.warn(`draft extra skill attach failed uid=${uid} sid=${space.space.space_id} id=${id}: ${(err as Error).message}`);
-    }
-  }
-  for (const id of extraAgents) {
-    try { await addSpaceResource(uid, space.space.space_id, 'agent', id); } catch (err) {
-      log.warn(`draft extra agent attach failed uid=${uid} sid=${space.space.space_id} id=${id}: ${(err as Error).message}`);
-    }
-  }
   log.info(`created space from draft user=${uid} sid=${space.space.space_id} name=${name} extras=${extraSkills.length}/${extraAgents.length} corrections=${corrections.length}`);
   return { ok: true, space: space.space, ...(corrections.length ? { corrections } : {}) };
 }
 
-export async function updateSpace(
+export async function updateSpace(uid: string, spaceId: string, opts: Parameters<typeof updateSpaceAdmitted>[2]): ReturnType<typeof updateSpaceAdmitted> {
+  opts = structuredClone(opts);
+  return withSpaceBindingMutation(uid, spaceId, cur => ({
+    ...cur,
+    ...(opts.primary_template_id !== undefined || opts.template_id !== undefined
+      ? { primary_template_id: opts.primary_template_id || opts.template_id || undefined, template_id: opts.primary_template_id || opts.template_id || undefined } : {}),
+    ...(opts.secondary_template_ids !== undefined ? { secondary_template_ids: (opts.secondary_template_ids || []).filter(Boolean).slice(0, 2) } : {}),
+    ...(opts.base_agent !== undefined ? { base_agent: opts.base_agent || undefined, base_agents: opts.base_agent ? [opts.base_agent] : [] } : {}),
+    ...(opts.base_agents !== undefined ? { base_agents: opts.base_agents || [], base_agent: opts.base_agents?.[0] } : {}),
+  }), () => updateSpaceAdmitted(uid, spaceId, opts));
+}
+
+async function updateSpaceAdmitted(
   uid: string,
   spaceId: string,
   opts: {
@@ -1233,6 +1350,7 @@ export async function updateSpace(
   }
   if (opts.base_agent !== undefined) {
     cur.base_agent = opts.base_agent === null || !opts.base_agent ? undefined : opts.base_agent;
+    cur.base_agents = cur.base_agent ? [cur.base_agent] : [];
   }
   // 多选列表：更新时同步 base_agent 为首项（保持兼容字段一致）
   if (opts.base_agents !== undefined) {
@@ -1282,7 +1400,11 @@ export async function readSpaceInstructions(
   return { ok: true, content: cur.instructions || '', limit: SPACE_INSTRUCTIONS_CHAR_LIMIT };
 }
 
-export async function writeSpaceInstructions(
+export async function writeSpaceInstructions(uid: string, spaceId: string, content: string): ReturnType<typeof writeSpaceInstructionsAdmitted> {
+  return fileEditLock(userSpacesDir(uid)).runExclusive(() => writeSpaceInstructionsAdmitted(uid, spaceId, content));
+}
+
+async function writeSpaceInstructionsAdmitted(
   uid: string,
   spaceId: string,
   content: string,
@@ -1333,7 +1455,8 @@ export function formatSpaceContextPolicyForSystemPrompt(): string {
 }
 
 /** 删除空间 = 删空间元数据（能力包）。空间下会话不删除（数据归用户）。
- *  删除时**清空该空间所有会话的 space_id**——会话落到「最近任务」，
+ *  删除时清空普通会话的 space_id；个人 Bot 会话保留不可用空间归属与文件，
+ *  防止固定授权静默降级到默认空间。普通会话落到「最近任务」，
  *  不残留空间编号（否则既不在空间组、也不在最近任务 = 会话"消失"）。
  *  项目壳已废弃（T4.5），不再有项目解绑逻辑。 */
 export async function deleteSpace(
@@ -1344,10 +1467,15 @@ export async function deleteSpace(
   if (!cur) return { ok: false, error: 'not_found' };
   // 1. 解绑该空间下所有会话（尽力而为；任一失败只告警不阻断删除）
   const convCids: string[] = [];
+  let retainPersonalBotContent = true;
   try {
     const chats = await import('./chats');
     const convs = await chats.listSpaceConversations(uid, spaceId);
+    retainPersonalBotContent = convs.some(conversation => !!conversation.personal_bot_agent_id);
     for (const c of convs) {
+      if (c.personal_bot_agent_id) {
+        continue;
+      }
       convCids.push(c.conversation_id);
       try {
         await chats.setConversationSpace(uid, c.conversation_id, null);
@@ -1367,7 +1495,7 @@ export async function deleteSpace(
     log.warn(`drop space file user=${uid} sid=${spaceId}: ${(err as Error).message}`);
   }
   try {
-    await fsp.rm(spaceContentDir(uid, spaceId), { recursive: true, force: true });
+    if (!retainPersonalBotContent) await fsp.rm(spaceContentDir(uid, spaceId), { recursive: true, force: true });
     invalidateSpaceDirCache(uid, spaceId);
   } catch (err) {
     log.warn(`drop space content dir user=${uid} sid=${spaceId}: ${(err as Error).message}`);
@@ -1391,7 +1519,13 @@ export async function deleteSpace(
   return { ok: true };
 }
 
-export async function addSpaceResource(
+export async function addSpaceResource(uid: string, spaceId: string, kind: 'skill' | 'agent', id: string): ReturnType<typeof addSpaceResourceAdmitted> {
+  return withSpaceBindingMutation(uid, spaceId, cur => ({
+    ...cur, extra_agents: kind === 'agent' ? [...cur.extra_agents, id].filter(Boolean) : cur.extra_agents,
+  }), () => addSpaceResourceAdmitted(uid, spaceId, kind, id));
+}
+
+async function addSpaceResourceAdmitted(
   uid: string,
   spaceId: string,
   kind: 'skill' | 'agent',
@@ -1410,7 +1544,11 @@ export async function addSpaceResource(
   return { ok: true, resources: { extra_skills: cur.extra_skills, extra_agents: cur.extra_agents } };
 }
 
-export async function removeSpaceResource(
+export async function removeSpaceResource(uid: string, spaceId: string, kind: 'skill' | 'agent', id: string): ReturnType<typeof removeSpaceResourceAdmitted> {
+  return fileEditLock(userSpacesDir(uid)).runExclusive(() => removeSpaceResourceAdmitted(uid, spaceId, kind, id));
+}
+
+async function removeSpaceResourceAdmitted(
   uid: string,
   spaceId: string,
   kind: 'skill' | 'agent',
@@ -1426,7 +1564,11 @@ export async function removeSpaceResource(
 }
 
 /** 清理失效引用（裁决 S3）：按有效集合过滤，返回被移除的 id。 */
-export async function pruneInvalidSpaceResources(
+export async function pruneInvalidSpaceResources(uid: string, spaceId: string, valid: { skills?: ReadonlySet<string>; agents?: ReadonlySet<string> }): ReturnType<typeof pruneInvalidSpaceResourcesAdmitted> {
+  return fileEditLock(userSpacesDir(uid)).runExclusive(() => pruneInvalidSpaceResourcesAdmitted(uid, spaceId, valid));
+}
+
+async function pruneInvalidSpaceResourcesAdmitted(
   uid: string,
   spaceId: string,
   valid: { skills?: ReadonlySet<string>; agents?: ReadonlySet<string> },
@@ -1455,9 +1597,37 @@ export async function pruneInvalidSpaceResources(
 
 /** 用户级派生：内部用 listAgentsForUser/listSkillCatalogForUser 构造有效集合（均有磁盘缓存），
  *  再走纯函数。仅绑空间的项目在 runTurn 热路径上调用；未绑空间零开销。 */
-export async function resolveSpaceResourcesForUser(uid: string, space: Space): Promise<SpaceResources> {
+/** Read-only reverse lookup for DS-04 deletion impact: direct `extra_agents`,
+ *  base-agent CLI mapping, and template bundles. Reuses the same resolver as
+ *  dispatch, so a reference that is currently filtered is still reported here
+ *  from its raw direct/base identity; no write and no catalog "fill 0" fallback. */
+export async function listAssistantSpaceReferences(
+  uid: string,
+  agentId: string,
+): Promise<Array<{ spaceId: string; name: string; kind: 'direct' | 'base' | 'template' }>> {
+  if (!agentId) return [];
+  const [agents, spaces] = await Promise.all([
+    import('./agents').then((m) => m.listAgentsForUser(uid)),
+    listSpaces(uid),
+  ]);
+  const validAgents = new Set(agents.map((agent) => agent.agent_id));
+  const refs: Array<{ spaceId: string; name: string; kind: 'direct' | 'base' | 'template' }> = [];
+  for (const space of spaces) {
+    const baseIds = (space.base_agents ?? []).map((token) => baseAgentToAgentId(agents, token)).filter((id): id is string => !!id);
+    const direct = (space.extra_agents ?? []).includes(agentId);
+    const base = baseIds.includes(agentId);
+    const resources = resolveSpaceResources(space, { agents: validAgents }, { baseAgentAgentIds: baseIds });
+    const template = resources.effective_agents.includes(agentId) && !direct && !base;
+    if (direct || base || template) {
+      refs.push({ spaceId: space.space_id, name: space.name, kind: direct ? 'direct' : base ? 'base' : 'template' });
+    }
+  }
+  return refs;
+}
+
+export async function resolveSpaceResourcesForUser(uid: string, space: Space, proof?: ReadInputProof): Promise<SpaceResources> {
   const [agents, skills] = await Promise.all([
-    import('./agents').then((m) => m.listAgentsForUser(uid)).catch(() => []),
+    import('./agents').then((m) => m.listAgentsForUser(uid, proof)).catch(() => []),
     import('./skills').then((m) => m.listSkillCatalogForUser(uid)).catch(() => []),
   ]);
   return resolveSpaceResources(space, {
@@ -1466,6 +1636,118 @@ export async function resolveSpaceResourcesForUser(uid: string, space: Space): P
   }, {
     baseAgentAgentIds: (space.base_agents ?? []).map((t) => baseAgentToAgentId(agents, t)).filter((x): x is string => !!x),
   });
+}
+
+/** Read-only scope inspection for display surfaces (composer availability).
+ *
+ * Same pure resolver as `resolveSpaceScope`, but it never takes the migrating
+ * catalog path: agents come from the no-migration availability read and the
+ * skills dimension from the existing skill catalog. The resolver
+ * still owns template bundles, base-agent mapping and the both-dimensions
+ * contract: `global` only when effective agents AND skills are both empty.
+ * A missing space, or a skills dimension that could hide a non-empty scope
+ * but cannot be read, is `unverifiable` — never silently global.
+ *
+ * Personal admission opts into `strict`: empty means zero resources, never
+ * global. Fresh proof-backed skill metadata avoids the UI catalog's cache
+ * writes; raw agent inputs are observed before the no-migration reader.
+ * Neither this mode nor its proof authorizes a default/global workspace. */
+export type SpaceScopeInspection =
+  | { state: 'unverifiable' }
+  | { state: 'global' }
+  | { state: 'restricted'; agents: ReadonlySet<string>; skills: ReadonlySet<string> };
+
+export async function inspectSpaceScope(
+  userId: string,
+  spaceId: string,
+  options: { strict?: boolean; proof?: ReadInputProof; operation?: 'read' | 'execute' } = {},
+): Promise<SpaceScopeInspection> {
+  const proof = options.proof ?? (options.strict ? createReadInputProof() : undefined);
+  try {
+    if (options.strict && (!safeId(userId) || !safeId(spaceId))) return { state: 'unverifiable' };
+    proof?.file(spaceMetaFile(userId, spaceId));
+    const space = await _readSpace(userId, spaceId);
+    if (!space || (options.strict && space.space_id !== spaceId)) return { state: 'unverifiable' };
+    const configured = options.strict ? resolveSpaceResources(space, {}) : null;
+    let rows: Array<{
+      agent: { agent_id: string; enabled?: boolean; hub_disabled?: boolean; runtime?: { kind?: string; cli?: string } };
+      enable_state: 'known' | 'unverifiable';
+    }>;
+    try {
+      const { listAgentAvailabilitySpecsForUser } = await import('./agents');
+      rows = await listAgentAvailabilitySpecsForUser(userId, options.strict ? {
+        // Base CLI mapping needs all runtime identities; direct/template-only
+        // admission reads only the original IDs referenced by this space.
+        agentIds: space.base_agents.length ? undefined : new Set(configured?.invalid_refs.agents),
+        proof,
+      } : undefined);
+      if (options.strict) {
+        if (rows.some(row => row.enable_state !== 'known')) return { state: 'unverifiable' };
+        if (options.operation !== 'read') {
+          rows = rows.filter(row => row.agent.enabled !== false && row.agent.hub_disabled !== true);
+        }
+      }
+    } catch {
+      return { state: 'unverifiable' };
+    }
+    const baseAgentAgentIds = (space.base_agents ?? [])
+      .map((type) => baseAgentToAgentId(rows.map((row) => row.agent), type))
+      .filter((id): id is string => !!id);
+    const validAgents = new Set(rows.map(row => row.agent.agent_id));
+    if (options.strict && !resolveSpaceResources(space, { agents: validAgents }, { baseAgentAgentIds }).effective_agents.length) {
+      proof?.assertCurrent();
+      return { state: 'restricted', agents: new Set(), skills: new Set() };
+    }
+    let skillIds: string[] | null = null;
+    try {
+      if (options.strict && !configured?.invalid_refs.skills.length) {
+        // No required skill is a valid empty dimension, not a catalog fault.
+        skillIds = [];
+      } else if (options.strict) {
+        const { listSkillSpecsForAgentMetadata } = await import('../model/core-agent/skill-registry');
+        const { readDisabledSets } = await import('./component_enabled');
+        const disabled = options.operation === 'read' ? new Set<string>() : readDisabledSets(userId).skills;
+        const skills = (await listSkillSpecsForAgentMetadata(userId, { proof }))
+          .filter(skill => !skill.ownerAgent && !disabled.has(skill.id));
+        const ids = skills.map(skill => skill.id);
+        skillIds = ids;
+        if (configured?.invalid_refs.skills.some(id => !ids.includes(id))) return { state: 'unverifiable' };
+        for (const skill of skills.filter(skill => configured?.invalid_refs.skills.includes(skill.id))) {
+          if (!skill.dir) return { state: 'unverifiable' };
+          const sidecar = path.join(skill.dir, '_meta.json');
+          proof?.file(sidecar);
+          if (fs.existsSync(sidecar)) {
+            // The display loader tolerates a damaged optional sidecar. Required
+            // metadata cannot silently become defaults in strict admission.
+            const raw = await readJson<unknown>(sidecar, { strict: true });
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { state: 'unverifiable' };
+          }
+        }
+      } else {
+        const { listSkillCatalogForUser } = await import('./skills');
+        skillIds = (await listSkillCatalogForUser(userId)).map((skill) => skill.id);
+      }
+    } catch {
+      if (options.strict) return { state: 'unverifiable' };
+      skillIds = null;
+    }
+    const effective = resolveSpaceResources(space, {
+      agents: validAgents,
+      skills: new Set(skillIds ?? []),
+    }, { baseAgentAgentIds });
+    proof?.assertCurrent();
+    if (!options.strict && !effective.effective_agents.length && !effective.effective_skills.length) {
+      return skillIds === null ? { state: 'unverifiable' } : { state: 'global' };
+    }
+    return {
+      state: 'restricted',
+      agents: new Set(effective.effective_agents),
+      skills: new Set(effective.effective_skills),
+    };
+  } catch {
+    // An unreadable proof input or a concurrent edit is not an empty scope.
+    return { state: 'unverifiable' };
+  }
 }
 
 /** 会话执行作用域（空间化重构阶段 4 / T4.1）——会话直接挂空间的严格作用域。
@@ -1480,11 +1762,13 @@ export interface SpaceScope {
 export async function resolveSpaceScope(
   uid: string,
   spaceId: string | null | undefined,
+  proof?: ReadInputProof,
 ): Promise<SpaceScope | null> {
   if (!spaceId) return null;
+  proof?.file(spaceMetaFile(uid,spaceId));
   const space = await _readSpace(uid, spaceId);
   if (!space) return null; // 空间缺失/损坏 → 降级全局可见
-  const res = await resolveSpaceResourcesForUser(uid, space);
+  const res = await resolveSpaceResourcesForUser(uid, space, proof);
   if (res.effective_skills.length === 0 && res.effective_agents.length === 0) {
     return null; // S1：空配置/全失效 → 全局可见
   }

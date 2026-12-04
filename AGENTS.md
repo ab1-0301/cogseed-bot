@@ -163,6 +163,8 @@ Attachments:
 
 ## Renderer
 
+- Assistant avatars follow `docs/assistant-avatar-policy.md`: native assistants use the image-backed portrait catalog; local CLI and P3394 gateway Agents retain their existing identities. Never apply portrait replacement by display name. Keep the default seed pool stable when adding selectable portraits. Reuse `renderAvatarHtml`, `renderAvatarButtonHtml` and `openAvatarPicker` across real pages.
+
 - Classic scripts only. Add new script files to `index.html`.
 - New `window.cogseed.*` APIs require a main IPC handler; renderer shim routes are centralized.
 - Markdown rendering uses `renderMarkdown`; dashboard directives and schema references change together.

@@ -10,11 +10,17 @@ vi.mock('../../../../src/main/features/meeting_kb_precipitate', () => ({
 }));
 
 import * as paths from '../../../../src/main/paths';
+import { authorizeRuntimeHistorySources } from '../../../../src/main/features/cogseed_backend/result-source-authorization';
+import { promptScopeHash } from '../../../../src/main/features/cogseed_runtime/kernel/prompt-checkpoint';
+import { promptRecordDigest } from '../../../../src/main/features/cogseed_runtime/kernel/prompt-transcript';
+import type { RuntimeKernelRequest } from '../../../../src/main/features/cogseed_runtime/kernel/types';
+import { isPublishedOutputSnapshot, isPublishedOutputStoragePath } from '../../../../src/main/features/cogseed_backend/published-output-snapshots';
 import { runPublishRuntimeOutputs } from '../../../../src/main/features/cogseed_backend/publish-runtime-outputs';
 import { createCogSeedTask } from '../../../../src/main/features/cogseed_backend/task-store';
 import {
   appendNativeSessionRecord,
   createNativeRuntimeSession,
+  type NativeRuntimeTurnRecord,
 } from '../../../../src/main/features/cogseed_runtime/kernel/session-store';
 
 const UID = 'publish-outputs-user';
@@ -90,6 +96,99 @@ describe('native publish_outputs', () => {
       expect.objectContaining({ path: other, status: 'not_written' }),
     ]));
     expect(precipitate).toHaveBeenCalledWith(UID, undefined, [minutes]);
+  });
+
+  it('personal Bot acceptance: publishes an explicit browser screenshot and rejects temporary or failed captures', async () => {
+    const task = await setup();
+    const screenshot = path.join(root, 'observed.png');
+    const temporary = path.join(root, 'temporary.png');
+    const failed = path.join(root, 'failed.png');
+    for (const file of [screenshot, temporary, failed]) fs.writeFileSync(file, 'fixture');
+    for (const [file, requestedPath, isError] of [
+      [screenshot, 'observed.png', false],
+      [temporary, undefined, false],
+      [failed, 'failed.png', true],
+    ] as const) {
+      await appendNativeSessionRecord(UID, task.runtimeSessionId, {
+        type: 'turn',
+        request_id: 'req-publish',
+        role: 'tool',
+        content: 'browser result',
+        created_at: '2026-10-18T00:00:01',
+        tool: {
+          name: 'browser_screenshot',
+          input: requestedPath ? { path: requestedPath } : {},
+          result: { content: JSON.stringify({ path: file, bytes: 7, artifactId: 'browser-screenshot-fixture' }), isError },
+        },
+      });
+    }
+    precipitate.mockResolvedValue([{
+      absPath: screenshot, notIndexable: true, added: [], skipped: [], failed: [],
+    }]);
+
+    const result = await call(task, { paths: [screenshot, temporary, failed] });
+
+    expect(result.isError).not.toBe(true);
+    expect(precipitate).toHaveBeenCalledWith(UID, undefined, [screenshot]);
+    expect(JSON.parse(result.content).results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: screenshot, status: 'skipped', reason: 'not_indexable' }),
+      expect.objectContaining({ path: temporary, status: 'not_written' }),
+      expect.objectContaining({ path: failed, status: 'not_written' }),
+    ]));
+
+    const request: RuntimeKernelRequest = {
+      userId: UID, requestId: 'req-publish', runtimeSessionId: task.runtimeSessionId,
+      task: 'Capture a page', context: [], attachments: [], workingDir: root,
+      writableRoots: [root], readOnlyRoots: [], capabilities: [],
+      executionKind: 'cogseed-native', allowedSkillIds: [], skillVersionPins: [],
+      toolPolicy: { fileRead: 'explicit_roots', fileWrite: 'explicit_writable_roots', shell: 'none', skillRun: 'none', network: 'none', connectors: 'none' },
+    };
+    const input = { paths: [screenshot] };
+    const receipt = await call(task, input);
+    const row: NativeRuntimeTurnRecord = {
+      type: 'turn', role: 'tool', request_id: request.requestId,
+      content: receipt.content, created_at: '2026-10-18T00:00:02',
+      prompt_scope_hash: promptScopeHash(request),
+      tool: { name: 'publish_outputs', input, result: receipt },
+    };
+    await appendNativeSessionRecord(UID, task.runtimeSessionId, row);
+    const sources = [{ rawIndex: 3, sourceDigest: promptRecordDigest(row) }];
+    await expect(authorizeRuntimeHistorySources(UID, request, sources)).resolves.toEqual({
+      allowed: [3], denied: [],
+    });
+  });
+
+  it('keeps the actual version of a published file after the workspace copy changes', async () => {
+    const conversationId = 'conv-version-fixture';
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-publish-'));
+    const task = (await createCogSeedTask(UID, {
+      requestId: 'req-publish', task: 'Write checklist', conversationId,
+    })).task;
+    await createNativeRuntimeSession(UID, task.runtimeSessionId, '2026-10-18T00:00:00');
+    const file = path.join(root, 'todos.md');
+    fs.writeFileSync(file, '# Original');
+    await recordWrite(task.runtimeSessionId, file);
+    precipitate.mockResolvedValue([{ absPath: file, notIndexable: true, added: [], skipped: [], failed: [] }]);
+    const [first] = JSON.parse((await call(task, { paths: [file] })).content).results;
+    const [repeat] = JSON.parse((await call(task, { paths: [file] })).content).results;
+    expect(repeat.snapshotVersion).toBe(first.snapshotVersion);
+    fs.writeFileSync(file, '# Revised');
+    await recordWrite(task.runtimeSessionId, file);
+    const [next] = JSON.parse((await call(task, { paths: [file] })).content).results;
+
+    expect(first.snapshotVersion).toMatch(/^[a-f0-9]{64}$/);
+    expect(next.snapshotVersion).toMatch(/^[a-f0-9]{64}$/);
+    expect(first.snapshotVersion).not.toBe(next.snapshotVersion);
+    for (const [entry, expected] of [[first, '# Original'], [next, '# Revised']] as const) {
+      const snapshot = path.join(paths.cogseedRuntimeRoot(UID), 'published-outputs', conversationId, entry.snapshotVersion, 'todos.md');
+      expect(fs.readFileSync(snapshot, 'utf8')).toBe(expected);
+      expect(isPublishedOutputStoragePath(snapshot)).toBe(true);
+      expect(isPublishedOutputSnapshot(UID, conversationId, snapshot)).toBe(true);
+      expect(isPublishedOutputSnapshot(UID, 'different-conv', snapshot)).toBe(false);
+      expect(isPublishedOutputSnapshot('different-uid', conversationId, snapshot)).toBe(false);
+    }
+    const firstSnapshot = precipitate.mock.calls[0][3]?.get(file);
+    expect(fs.readFileSync(firstSnapshot, 'utf8')).toBe('# Original');
   });
 
   it('rejects a declaration whose every path was not written this session', async () => {

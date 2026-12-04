@@ -14,11 +14,14 @@ import { listSkillVersions } from '../skills/version-store';
 import type { RecallAbilityAssetRecord } from '../recall/candidate-service';
 import type { OntologyDocument, OntologyRecord } from './ontology/model';
 import { normalizeCognitionSourceRefs } from '../recall/source-service';
+import type { RecallAgentReadContext } from '../recall/prompt-injection';
 
 export interface KnowledgeListOptions {
   includeSkills?: boolean;
   includeOwnerOnly?: boolean;
   statuses?: RecallAbilityAssetRecord['status'][];
+  /** Host-derived scope for runtime reads. Applies both ontology and asset admission. */
+  taskScope?: RecallAgentReadContext & { allowedSkillIds: readonly string[] };
 }
 
 const PERSONAL_MODULE = 'mod-personal';
@@ -257,6 +260,7 @@ export async function listKnowledgeRecords(
   userId: string,
   options: KnowledgeListOptions = {},
 ): Promise<RecallAbilityAssetRecord[]> {
+  const { taskScope } = options;
   const doc = readOntologyDocument(userId);
   const store = loadCognitionStoreSync(userId);
   const ontology = Object.values(doc.records)
@@ -264,7 +268,8 @@ export async function listKnowledgeRecords(
     .filter(record => record.status === 'active' || record.status === 'paused' || record.status === 'archived')
     .map(record => ontologyRecordToKnowledge(doc, record, legacyCompatibilityForRecord(userId, store, record.id)));
   const references = new Map(readSkillReferences(userId).map(row => [row.skillId, row]));
-  const skills = options.includeSkills === false ? [] : await listCognitionSkillsForUser(userId);
+  const skills = options.includeSkills === false ? [] : (await listCognitionSkillsForUser(userId))
+    .filter(skill => !taskScope || taskScope.allowedSkillIds.includes(skill.id));
   const skillRecords = await Promise.all(skills.map(async listing =>
     skillRecord(userId, listing, await readSkillBody(userId, listing), references.get(listing.id))));
   const known = new Set([...ontology, ...skillRecords].map(row => row.id));
@@ -278,7 +283,26 @@ export async function listKnowledgeRecords(
     });
   const rows = [...ontology, ...legacy, ...skillRecords]
     .filter(row => options.includeOwnerOnly === true || row.access !== 'owner_only');
-  return filterStatuses(rows, options.statuses);
+  const selected = filterStatuses(rows, options.statuses);
+  if (!taskScope) return selected;
+
+  const { assessOntologySources, ontologyWithAdmittedSources } = await import('./ontology/source-admission');
+  const { filterRecallAssetsForAgentRead } = await import('../recall/prompt-injection');
+  const admitted = ontologyWithAdmittedSources(doc, await assessOntologySources(userId, doc, taskScope)).records;
+  const recordReadable = (id: string) => {
+    const record = admitted[id];
+    if (!record) return false;
+    // The projected assertion title and body can contain names from these records.
+    return record.kind !== 'assertion' || Boolean(admitted[record.subjectId] && admitted[record.definitionId]
+      && (record.object.kind !== 'entity' || admitted[record.object.id]));
+  };
+  const taskRows = selected.filter(row => {
+    if (row.ownerId !== userId || row.status !== 'active') return false;
+    if (row.skillId && !taskScope.allowedSkillIds.includes(row.skillId)) return false;
+    const refs = [row.id, ...(row.ontologyRefs ?? []).flatMap(ref => [ref.moduleId, ref.recordId])];
+    return refs.every(id => !id || !doc.records[id] || recordReadable(id));
+  });
+  return filterRecallAssetsForAgentRead(userId, taskRows, taskScope);
 }
 
 function filterStatuses(

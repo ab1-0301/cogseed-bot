@@ -2902,6 +2902,24 @@ const BACKGROUND_MAX_LOG_TAIL_CHARS = 2000;
 const BACKGROUND_DELIVERY_ATTEMPTS = 3;
 const backgroundJobs = new Map(); // job_id → record (mirror of the 0600 file)
 const backgroundJobTimers = new Map(); // job_id → deadline timer
+// Only LOCAL managed bootstrap can refresh an old callback. Tokens are variant
+// wide and therefore never identify an account or an original execution.
+let backgroundLedgerWritable = true;
+let backgroundRetainedRows = [];
+function managedBackgroundAssociations() {
+  const raw = process.env.P3394_GATEWAY_MANAGED_BACKGROUND;
+  if (raw === undefined) return null; // ordinary unmanaged caller compatibility
+  try {
+    if (Buffer.byteLength(raw) > 32768) return [];
+    const rows = JSON.parse(raw);
+    const fields = ['gateway_id', 'job_id', 'message_id', 'peer', 'session_id', 'task_id'];
+    const id = v => typeof v === 'string' && v.length > 0 && v.length <= 512 && v === v.trim() && !/[\x00-\x1f]/.test(v);
+    if (!Array.isArray(rows) || rows.length > 128 || rows.some(r => !r || typeof r !== 'object'
+      || Object.keys(r).sort().join(',') !== fields.join(',') || fields.some(k => !id(r[k])))
+      || new Set(rows.map(r => r.job_id)).size !== rows.length) return [];
+    return rows;
+  } catch { return []; }
+}
 
 /** Deterministic per (peer, task), mirroring the host's `backgroundJobId`. */
 function backgroundJobId(peer, taskId) {
@@ -2976,13 +2994,21 @@ function createBackgroundSignalTap(onSignal) {
 
 function readBackgroundJobsFile() {
   let text;
-  try { text = fs.readFileSync(BACKGROUND_JOBS_FILE, 'utf8'); } catch { return []; }
+  try { text = fs.readFileSync(BACKGROUND_JOBS_FILE, 'utf8'); }
+  catch (error) { if (error.code !== 'ENOENT') backgroundLedgerWritable = false; return []; }
   try {
     const parsed = JSON.parse(text);
-    const rows = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.jobs) ? parsed.jobs : []);
-    return rows.filter((row) => row && typeof row === 'object' && isValidBackgroundJobId(row.job_id) && typeof row.state === 'string');
+    const rows = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.jobs) ? parsed.jobs : null);
+    if (!rows) throw new Error('invalid background ledger');
+    const counts = new Map();
+    for (const row of rows) if (row && typeof row === 'object') counts.set(row.job_id, (counts.get(row.job_id) || 0) + 1);
+    const valid = row => row && typeof row === 'object' && isValidBackgroundJobId(row.job_id)
+      && typeof row.state === 'string' && counts.get(row.job_id) === 1;
+    backgroundRetainedRows = rows.filter(row => !valid(row));
+    return rows.filter(valid);
   } catch {
-    console.error('[p3394-gateway] background-jobs.json is corrupt; starting empty');
+    backgroundLedgerWritable = false;
+    console.error('[p3394-gateway] background ledger unreadable; retained without replay or writes');
     return [];
   }
 }
@@ -2990,10 +3016,11 @@ function readBackgroundJobsFile() {
 /** Atomic 0600 write (temp + rename): a crash mid-write must not truncate the
  *  only durable record that a promoted job exists. */
 function writeBackgroundJobsFile() {
+  if (!backgroundLedgerWritable) throw new Error('p3394_background_ledger_unreadable');
   const dir = path.dirname(BACKGROUND_JOBS_FILE);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmp = BACKGROUND_JOBS_FILE + '.' + process.pid + '.' + Math.random().toString(36).slice(2, 8) + '.tmp';
-  const payload = { schema_version: 1, jobs: Array.from(backgroundJobs.values()) };
+  const payload = { schema_version: 1, jobs: [...backgroundJobs.values(), ...backgroundRetainedRows] };
   try {
     fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', { mode: 0o600 });
     try { fs.chmodSync(tmp, 0o600); } catch { /* best effort */ }
@@ -3007,8 +3034,10 @@ function writeBackgroundJobsFile() {
 
 /** Write-ahead: persist before sending any phase/state frame. */
 function persistBackgroundJob(job) {
+  const previous = backgroundJobs.get(job.job_id);
   backgroundJobs.set(job.job_id, job);
-  writeBackgroundJobsFile();
+  try { writeBackgroundJobsFile(); }
+  catch (error) { if (previous) backgroundJobs.set(job.job_id, previous); else backgroundJobs.delete(job.job_id); throw error; }
 }
 
 function patchBackgroundJob(jobId, patch) {
@@ -3016,7 +3045,8 @@ function patchBackgroundJob(jobId, patch) {
   if (!current) return null;
   const next = { ...current, ...patch, job_id: current.job_id, updated_at: new Date().toISOString() };
   backgroundJobs.set(jobId, next);
-  writeBackgroundJobsFile();
+  try { writeBackgroundJobsFile(); }
+  catch (error) { backgroundJobs.set(jobId, current); throw error; }
   return next;
 }
 
@@ -3136,7 +3166,7 @@ function normalizeFinishedFields(job, result) {
 
 /** Record the terminal payload, then push phase 2. On delivery success the job
  *  becomes `delivered`; otherwise it stays `finished` for restart replay. */
-function deliverBackgroundFinished(job, result) {
+function deliverBackgroundFinished(job, result, afterPhase1) {
   let updated;
   try {
     updated = patchBackgroundJob(job.job_id, {
@@ -3146,16 +3176,21 @@ function deliverBackgroundFinished(job, result) {
     });
   } catch (error) {
     console.error('[p3394-gateway] background job write failed: ' + (error && error.message ? error.message : String(error)));
-    updated = { ...job, state: 'finished', result: normalizeFinishedFields(job, result) };
-    backgroundJobs.set(job.job_id, updated);
+    // In-memory terminal state is not a durable receipt. No network claim may
+    // escape this failed write; a fresh process will diagnose the pending row.
+    return;
   }
   if (!updated) return;
   const payload = updated.result;
   const text = payload.summary || (payload.error && payload.error.message) || ('[p3394_background] ' + payload.outcome + ' ' + payload.job_id);
-  void postBackgroundEnvelope(updated, payload, text).then((ok) => {
+  const send = () => postBackgroundEnvelope(updated, payload, text).then((ok) => {
     if (!ok) return;
     try { patchBackgroundJob(job.job_id, { state: 'delivered', delivered_at: new Date().toISOString() }); } catch { /* replay will retry */ }
   });
+  // Only network ordering waits for phase1. Disk terminal already exists even
+  // if shutdown closes the runtimes while that HTTP acknowledgement is held.
+  if (afterPhase1) void afterPhase1.then(send, send);
+  else void send();
 }
 
 /** Build the per-request promotion controller used by handleEnvelope. */
@@ -3166,7 +3201,7 @@ function createBackgroundController(envelope, onPromote) {
   const target = trustedReplyTarget(ext.reply_endpoint, ext.reply_token);
   const peer = (envelope.sender && envelope.sender.agent_id) || 'cogseed';
   const taskId = envelope.task_id || envelope.message_id;
-  const derivedJobId = backgroundJobId(peer, taskId);
+  const derivedJobId = backgroundJobId(AGENT_ID, taskId);
   const controller = {
     promoted: false,
     settled: false,
@@ -3209,6 +3244,7 @@ function createBackgroundController(envelope, onPromote) {
       persistBackgroundJob(job);
     } catch (error) {
       console.error('[p3394-gateway] background job persist failed: ' + (error && error.message ? error.message : String(error)));
+      return;
     }
     const accepted = {
       phase: 'accepted',
@@ -3230,9 +3266,7 @@ function createBackgroundController(envelope, onPromote) {
     if (!controller.promoted || controller.settled || !controller.job) return;
     controller.settled = true;
     clearBackgroundJobDeadline(controller.job.job_id);
-    const send = () => deliverBackgroundFinished(controller.job, result);
-    if (controller.phase1) void controller.phase1.then(send, send);
-    else send();
+    deliverBackgroundFinished(controller.job, result, controller.phase1);
   };
   return controller;
 }
@@ -3246,41 +3280,52 @@ function fireBackgroundTimeout(controller) {
   void cancelTask(job.task_id || job.message_id);
 }
 
-/** Startup replay: finished-but-undelivered results are re-sent, pending jobs
- *  re-arm their ceiling, already-expired jobs report timeout. Idempotent by
- *  job_id (phase-2 envelope idempotency key + host-side job_id dedupe). */
+/** A fresh managed process owns no executor from the prior process. Only
+ * exact LOCAL bootstrap tuples may refresh callbacks. Pending is unknown,
+ * never accepted again and never a new CLI/model execution. */
+function validManagedBackgroundReplay(job) {
+  if (!Number.isFinite(Date.parse(job.accepted_at)) || !Number.isFinite(Date.parse(job.deadline))
+    || typeof job.phase1_delivered !== 'boolean') return false;
+  if (job.state === 'pending') return job.result === undefined;
+  const r = job.result;
+  return job.state === 'finished' && r && typeof r === 'object' && !Array.isArray(r)
+    && Object.keys(r).every(k => ['phase', 'job_id', 'outcome', 'summary', 'artifacts', 'log_tail', 'error'].includes(k))
+    && r.phase === 'finished' && r.job_id === job.job_id && ['completed', 'failed', 'timeout'].includes(r.outcome)
+    && (r.summary === undefined || typeof r.summary === 'string' && r.summary.length <= BACKGROUND_MAX_SUMMARY_CHARS)
+    && (r.log_tail === undefined || typeof r.log_tail === 'string' && r.log_tail.length <= BACKGROUND_MAX_LOG_TAIL_CHARS)
+    && (r.artifacts === undefined || Array.isArray(r.artifacts) && r.artifacts.length <= 50 && r.artifacts.every(a => typeof a === 'string' && a.trim()))
+    && (r.error === undefined || r.error && typeof r.error === 'object' && !Array.isArray(r.error)
+      && Object.keys(r.error).every(k => ['code', 'message'].includes(k))
+      && typeof r.error.message === 'string' && r.error.message.length <= 1000
+      && (r.error.code === undefined || typeof r.error.code === 'string' && r.error.code.length <= 80));
+}
 function resumeBackgroundJobs() {
   for (const row of readBackgroundJobsFile()) backgroundJobs.set(row.job_id, row);
-  if (backgroundJobs.size === 0) return;
+  const associations = managedBackgroundAssociations();
   let pending = 0;
-  for (const job of Array.from(backgroundJobs.values())) {
-    if (!job || job.state === 'delivered' || job.state === 'isolated') continue;
+  for (const saved of Array.from(backgroundJobs.values())) {
+    if (!saved || !['pending', 'finished'].includes(saved.state)) continue;
+    let job = saved;
+    if (associations !== null) {
+      if (!validManagedBackgroundReplay(job)) continue;
+      const owned = associations.filter(a => a.gateway_id === AGENT_ID && a.job_id === job.job_id
+        && a.peer === job.peer && a.session_id === job.session_id && a.task_id === job.task_id && a.message_id === job.message_id);
+      if (owned.length !== 1) continue;
+      // A loopback callback and its paired token come from the LOCAL bootstrap,
+      // not from saved remote metadata or a variant-wide token comparison.
+      if (!isLoopbackUrl(COGSEED_ENDPOINT)) continue;
+      try { job = patchBackgroundJob(job.job_id, { reply_endpoint: COGSEED_ENDPOINT, reply_token: COGSEED_TOKEN }); }
+      catch { continue; }
+    }
     if (job.state === 'pending') {
       pending += 1;
-      if (!job.phase1_delivered) {
-        const accepted = {
-          phase: 'accepted',
-          job_id: job.job_id,
-          ...(job.eta_seconds ? { eta_seconds: job.eta_seconds } : {}),
-        };
-        void postBackgroundEnvelope(job, accepted, '[p3394_background] accepted ' + job.job_id).then((ok) => {
-          if (!ok) return;
-          try { patchBackgroundJob(job.job_id, { phase1_delivered: true }); } catch { /* best effort */ }
-        });
-      }
-      const deadline = Date.parse(job.deadline);
-      if (!Number.isFinite(deadline) || deadline <= Date.now()) {
-        deliverBackgroundFinished(job, backgroundTimeoutPayload(job.job_id));
-      } else {
-        armBackgroundJobDeadline(job, () => {
-          const current = backgroundJobs.get(job.job_id);
-          if (!current || current.state !== 'pending') return;
-          deliverBackgroundFinished(current, backgroundTimeoutPayload(job.job_id));
-        });
-      }
-      continue;
-    }
-    if (job.result) {
+      // Unmanaged legacy rows have no independent ownership/liveness proof.
+      if (associations === null) continue;
+      deliverBackgroundFinished(job, { outcome: 'timeout', error: {
+        code: 'p3394_execution_uncertain', message: 'original background executor is unavailable after gateway restart',
+      } });
+    } else if (job.result && job.result.phase === 'finished' && job.result.job_id === job.job_id
+      && ['completed', 'failed', 'timeout'].includes(job.result.outcome)) {
       deliverBackgroundFinished(job, job.result);
     }
   }
@@ -3498,6 +3543,18 @@ function createStreamEmitter(envelope) {
 // 一个独立的 CLI 子进程，没有共享运行时，因此走并发路径：这样同一智能体的
 // 上一条长任务还在跑时，新的一条快速消息也能立即启动，不用干等旧任务。
 const RUNS_OWN_CLI_PROCESS = AGENT_MODE !== 'sscli' && PRESET_NAME !== 'codex';
+// Admission is bounded by live/queued tasks, never by future cancel ids.
+const admittedTasks = new Map();
+const MAX_ADMITTED_TASKS = 4096;
+function admitEnvelope(envelope) {
+  const key = envelope.task_id || envelope.message_id;
+  if (admittedTasks.has(key) || admittedTasks.size >= MAX_ADMITTED_TASKS) return false;
+  admittedTasks.set(key, { messageId: envelope.message_id, sessionId: envelope.session_id,
+    sender: envelope.sender && envelope.sender.agent_id,
+    recipient: envelope.recipients && envelope.recipients[0] && envelope.recipients[0].agent_id,
+    phase: 'preparing', cancelled: false });
+  return true;
+}
 let queue = Promise.resolve();
 function enqueue(task) {
   const run = queue.then(task, task);
@@ -3515,14 +3572,24 @@ function enqueue(task) {
  *  一条 [p3394_gateway_error] 或半截回复）。 */
 async function handleCancel(envelope) {
   const taskId = envelope.task_id;
-  if (!taskId) {
-    postReply(envelope, '[已取消]');
+  const admitted = taskId && admittedTasks.get(taskId);
+  const target = envelope.payload && Array.isArray(envelope.payload.parts)
+    && envelope.payload.parts.find(part => part && part.type === 'control');
+  const originalMessageId = target && target.data && target.data.message_id;
+  if (!admitted || envelope.session_id !== admitted.sessionId
+    || !envelope.sender || envelope.sender.agent_id !== admitted.sender
+    || !Array.isArray(envelope.recipients) || !envelope.recipients.some(recipient => recipient.agent_id === admitted.recipient)
+    || (originalMessageId && originalMessageId !== admitted.messageId)) {
+    postReply(envelope, '[取消未命中：未确认终止]');
     return;
   }
-  // PR209 评审 M6：原代码在 || 链外对 sscliRuntime 又 cancel 一次（双发），
-  // 且 shim 侧 cancel 不看 task_id 会误杀排队中另一任务的执行进程。
-  // 修复：单次按序 cancel（短路即停，首个命中的 runtime 负责）。
+  admitted.cancelled = true;
+  if (admitted.stop) admitted.stop();
   cancelledTasks.add(taskId);
+  if (admitted.phase === 'preparing') {
+    postReply(envelope, '[已取消：尚未执行]');
+    return;
+  }
   let killed = false;
   const cancellers = [
     (id) => cancelTask(id),
@@ -3535,12 +3602,17 @@ async function handleCancel(envelope) {
   for (const cancel of cancellers) {
     if (await cancel(taskId)) { killed = true; break; }
   }
-  if (!killed) cancelledTasks.delete(taskId);
+  // Keep suppression until this exact admitted handler settles, even when
+  // the runtime cannot verify termination. Never poison a future unowned task.
   console.log('[p3394-gateway] cancel task ' + taskId + (killed ? ' (killed)' : ' (nothing running)'));
-  postReply(envelope, '[已取消]');
+  postReply(envelope, killed ? '[已取消]' : '[取消已请求：未确认终止]');
 }
 
 async function handleEnvelope(envelope) {
+  const admissionKey = envelope.task_id || envelope.message_id;
+  const admitted = admittedTasks.get(admissionKey);
+  try {
+  if (admitted && admitted.cancelled) return;
   const idem = envelope.idempotency_key;
   if (idem && processed.has(idem)) {
     console.log('[p3394-gateway] duplicate skipped ' + idem);
@@ -3594,7 +3666,9 @@ async function handleEnvelope(envelope) {
   // entirely — exactly the V-03 regression.
   let background = null;
   try {
+    if (admitted && admitted.cancelled) return;
     const stream = createStreamEmitter(envelope);
+    if (admitted) admitted.stop = () => stream.stop();
     // 统一入口：按 runtimeFor() 选中后端（sscli 主导 / codex 专有 / oneshot
     // 兜底），会话连续性由各后端自管（oneshot 走网关 transcript，sscli/codex
     // 常驻进程内建历史）。
@@ -3603,6 +3677,7 @@ async function handleEnvelope(envelope) {
       ? envelope.payload.metadata.goal
       : '';
     await runtime.openSession(sessionId, goal, runtimeDir);
+    if (admitted && admitted.cancelled) return;
     // PEER_CALL_HINT 每会话只注一次（首轮）：hint 信息（端口/用法）会话内
     // 恒定，resume 的 CLI 自会记住，重复注入浪费上下文还会被 CLI 当正文
     // 回应（交互设计 2026-08-25 实证 OpenClaw 困惑于"系统注入的说明"）。会话
@@ -3621,6 +3696,7 @@ async function handleEnvelope(envelope) {
     // background：决策 2 的提升信号控制器——oneshot runner 在 CLI 输出里识别到
     // 提升信号后立即回 accepted 并停止等待；其余 runtime 不认识该回调则维持原行为。
     background = createBackgroundController(envelope, () => stream.stop());
+    if (admitted) admitted.phase = 'running';
     const rawReply = await runtime.deliver(sessionId, envelope.message_id, text, { cwd: runtimeDir, taskId: envelope.task_id, artifactNote, peerCallHint: peerHintThisTurn, execPrefs: executionPrefsFor(envelope), background }, (delta) => stream.push(delta), (line) => stream.pushProgress(line));
     if (peerHintThisTurn && hintMark) {
       try { fs.writeFileSync(hintMark, String(Date.now())); } catch { /* best effort：下轮重注无害 */ }
@@ -3669,6 +3745,10 @@ async function handleEnvelope(envelope) {
       return;
     }
     postReply(envelope, '[p3394_gateway_error] ' + sanitizeStreamText(error && error.message ? error.message : String(error)));
+  }
+  } finally {
+    if (admittedTasks.get(admissionKey) === admitted) admittedTasks.delete(admissionKey);
+    cancelledTasks.delete(admissionKey);
   }
 }
 
@@ -3864,6 +3944,12 @@ const server = http.createServer((req, res) => {
       }
       if (!envelope || !envelope.message_id || !envelope.session_id || !envelope.idempotency_key) {
         json(res, 422, { ok: false, error: 'invalid_envelope' });
+        return;
+      }
+      const isReply = envelope.reply_to && replyWaiters.has(envelope.reply_to);
+      const isCancel = envelope.kind === 'control' && envelope.performative === 'cancel';
+      if (!isReply && !isCancel && !admitEnvelope(envelope)) {
+        json(res, 409, { ok: false, error: 'task_admission_conflict' });
         return;
       }
       json(res, 200, { ok: true, message_id: envelope.message_id });

@@ -73,3 +73,19 @@ it('uses Coding Plan without a cash cap and refuses the separately billed genera
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(before);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+it('enforces explicitly bounded subscription requests across proxy instances before dispatch', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-live-subscription-bounded-'));
+  const fetch = vi.fn(async () => new Response('ok'));
+  const limits = { billingMode: 'coding-plan', maxRequests: 1, maxInputBytes: 200 };
+  const url = 'https://api.z.ai/api/coding/paas/v4/chat/completions';
+  const request = (content: string) => ({ method: 'POST', body: JSON.stringify({ model: 'glm-5.2', messages: [{ role: 'user', content }] }) });
+  try {
+    const guarded = installRecallLiveBudget(root, fetch, limits);
+    await expect(guarded(url, request('x'.repeat(201)))).rejects.toThrow('input byte ceiling');
+    expect(fetch).toHaveBeenCalledTimes(0);
+    await guarded(url, request('synthetic'));
+    await expect(installRecallLiveBudget(root, fetch, limits)(url, request('retry'))).rejects.toThrow('request-count budget exhausted');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

@@ -4917,10 +4917,10 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
 
 .new-chat-greeting {
   margin: 0;
-  font-size: 34px;
-  font-weight: var(--font-weight-regular);
-  letter-spacing: -0.015em;
-  line-height: 1.25;
+  font-size: var(--font-size-heading);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: var(--tracking-title);
+  line-height: var(--line-height-title);
   color: var(--text);
 }
 
@@ -5306,7 +5306,7 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
    * rule below — the textarea owns the caret + IME anchor, and any
    * divergence shows as the IME popup landing on the wrong line. */
   padding: 4px 4px;
-  font-size: 16px;
+  font-size: var(--font-size-body);
   line-height: 1.55;
   max-height: 260px;
   /* Larger initial textarea per design — composer is the primary CTA on the
@@ -5318,16 +5318,13 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   font-family: inherit;
 }
 
-/* The textarea above is the source of truth for the new-chat composer's
- * glyph layout; this override keeps the mirror's font-size in sync (the
- * global `.chat-input-mirror` rule uses 15px, which doesn't match). */
 .new-chat-input-area .chat-input-mirror {
-  font-size: 16px;
+  font-size: var(--font-size-body);
 }
 
 .new-chat-input-area .chat-rich-editor {
   min-height: 80px;
-  font-size: 16px;
+  font-size: var(--font-size-body);
 }
 
 .new-chat-input-area .chat-input-overlay {
@@ -5493,6 +5490,34 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
 .chat-header-meta-text {
   flex: 0 0 auto;
   white-space: nowrap;
+}
+.chat-header-meta[data-personal-bot] {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.chat-header-meta[data-personal-bot] .chat-header-meta-text:last-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container (max-width: 680px) {
+  .chat-header:has(.chat-header-meta[data-personal-bot]) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .chat-header:has(.chat-header-meta[data-personal-bot]) .chat-header-main {
+    grid-column: 2;
+  }
+  .chat-header:has(.chat-header-meta[data-personal-bot]) .chat-header-main-inline {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-1);
+  }
+  .chat-header:has(.chat-header-meta[data-personal-bot]) .chat-header-actions {
+    grid-column: 1 / -1;
+    justify-self: end;
+  }
 }
 .chat-header-meta-members {
   display: inline-flex;
@@ -6876,6 +6901,7 @@ body.is-sidebar-resizing iframe { pointer-events: none; }
   border-radius: 10px;
   background: var(--surface-1, var(--color-surface));
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 7px;
 }
 .conversation-info-carried-run.is-running {
@@ -18760,6 +18786,7 @@ body:has(#panel-settings.active) .main-top-actions {
   object-fit: contain;
   pointer-events: none;
   -webkit-user-drag: none;
+  border-radius: inherit;
 }
 /* 图片图标(透明底)用白底衬托，避免彩色圆背景干扰 logo 配色 */
 .avatar-circle:has(.avatar-img) {
@@ -18801,7 +18828,28 @@ body:has(#panel-settings.active) .main-top-actions {
   width: 296px;
   max-height: 80vh;
   overflow-y: auto;
+  max-width: calc(100vw - 24px);
 }
+.avatar-picker[data-ui-modal-popover] { z-index: var(--z-modal-popover); }
+.avatar-picker[hidden] { display: none !important; }
+.avatar-picker [hidden] { display: none !important; }
+.avatar-button--portrait-only .ui-button__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.avatar-button .avatar-circle { pointer-events: none; }
+.avatar-picker-grid[data-role="icon-grid"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.avatar-picker-icon-cell.ui-button {
+  width: 100%;
+  height: 56px;
+  min-width: 0;
+  padding: var(--space-1);
+}
+.avatar-picker-cell:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 .avatar-picker-section { display: flex; flex-direction: column; gap: 6px; }
 .avatar-picker-label {
   font-size: 11px;
@@ -21944,30 +21992,8 @@ body:has(#panel-settings.active) .main-top-actions {
   color: var(--muted);
   font-weight: 500;
 }
-.chat-slow-switch-select {
-  min-width: 150px;
-  max-width: 260px;
-  font-size: 12px;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--text-2);
-  outline: none;
-  appearance: none;
-  -webkit-appearance: none;
-  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
-    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
-  background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%;
-  background-size: 5px 5px, 5px 5px;
-  background-repeat: no-repeat;
-  padding-right: 26px;
-}
-.chat-slow-switch-select:hover { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
-.chat-slow-switch-select:focus {
-  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 16%, transparent);
-}
+/* Shared select owns its appearance/keyboard behavior; this is page layout only. */
+.chat-slow-switch-pick > .ui-select-host { flex: 1 1 150px; min-width: 0; max-width: 260px; }
 .chat-slow-switch-actions {
   flex: 0 0 auto;
   display: flex;
@@ -26013,6 +26039,424 @@ body:has(#panel-settings.active) .main-top-actions {
    Task list for a Bot conversation. Every row is built from the same task
    record the Run Center reads; the pane adds the accepting machine and the
    host-accepted deliverables, nothing else. */
+.personal-bot-start-choices {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  width: min(100%, var(--layout-thread-home-width));
+  gap: var(--space-2);
+  padding-inline-end: calc(88px + var(--space-4));
+  margin-bottom: var(--space-3);
+}
+
+.personal-bot-space-history {
+  font-size: var(--font-size-ui);
+  line-height: var(--line-height-body);
+}
+.personal-bot-space-history .ui-accordion__meta {
+  font-size: var(--font-size-meta);
+}
+.personal-bot-space-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.personal-bot-space-actions > .ui-button {
+  min-width: 0;
+}
+.personal-bot-space-actions .ui-button__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.personal-bot-space-empty {
+  margin: var(--space-1) var(--space-2) var(--space-2);
+  font-size: var(--font-size-meta);
+  line-height: var(--line-height-body);
+  color: var(--text-muted);
+}
+.personal-bot-space-history--sidebar,
+.personal-bot-space-history--sidebar .ui-accordion__item {
+  border: 0;
+}
+.personal-bot-space-history--sidebar .ui-accordion__item > summary {
+  min-height: var(--control-height-sm);
+  padding: 0 var(--space-2);
+  font-size: var(--font-size-ui-sm);
+  font-weight: var(--font-weight-regular);
+  line-height: var(--line-height-row);
+}
+.personal-bot-space-history--sidebar .ui-accordion__chevron {
+  width: var(--space-2);
+  height: var(--space-2);
+  border-width: 1px;
+  color: var(--text-muted);
+}
+.personal-bot-space-history--sidebar .ui-accordion__status {
+  gap: var(--space-1);
+}
+.personal-bot-space-history--sidebar .personal-bot-space-actions {
+  display: grid;
+  grid-template-columns: repeat(2, var(--control-height-sm));
+  gap: 0;
+}
+.personal-bot-space-history--sidebar [data-conv-space-more] {
+  grid-column: 2;
+}
+.personal-bot-space-history--sidebar .ui-accordion__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.personal-bot-space-history--sidebar .ui-accordion__body {
+  padding: 0 0 var(--space-1) var(--space-5);
+  font-size: var(--font-size-ui-sm);
+}
+.personal-bot-space-history--sidebar .personal-bot-space-empty {
+  margin: 0 0 var(--space-1);
+}
+.personal-bot-space-history--sidebar .conv-item-nested {
+  margin-left: 0;
+}
+
+#panel-personal-bots { background: var(--surface-app); }
+.personal-bot-directory-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-5);
+}
+
+.personal-bot-shelf {
+  padding: var(--space-3) var(--space-2);
+  min-height: 0;
+  flex: 0 1 auto;
+  max-height: 35%;
+  overflow: auto;
+}
+
+.personal-bot-shelf[hidden] { display: none; }
+.personal-bot-shelf .ui-input { width: 100%; margin-bottom: var(--space-2); }
+.personal-bot-shelf h3 {
+  margin: var(--space-4) var(--space-2) var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--font-size-ui-sm);
+}
+.personal-bot-sidebar-create.ui-button { margin: var(--space-1) 0 var(--space-2); }
+.personal-bot-directory-welcome {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-4);
+  max-width: 730px;
+  margin: var(--space-6) auto;
+  padding: var(--space-5);
+}
+.personal-bot-directory-welcome h2 {
+  margin: 0;
+  color: var(--text-heading);
+  font-size: var(--font-size-heading);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height-title);
+}
+.personal-bot-directory-welcome p,
+.personal-bot-directory-description {
+  margin: 0 0 var(--space-3);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.personal-bot-directory-templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.personal-bot-workspace-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+  padding: var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--line-subtle);
+  min-width: 0;
+}
+.personal-bot-workspace-tabs[hidden] { display: none; }
+
+.personal-bot-workspace-identity {
+  flex: 0 0 auto;
+  max-width: min(220px, 35%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-heading);
+  font-weight: 650;
+}
+.personal-bot-workspace-tabs .ui-tabs {
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  row-gap: 0;
+  overflow: visible;
+  border-bottom: 0;
+}
+
+/* COG-PV-029: use the space left by the shell, including a resized sidebar.
+   Keep a usable chat column for both the regular and wide side-host modes. */
+#panel-conversation:has(.personal-bot-workspace-tabs:not([hidden])) {
+  container: personal-bot-layout / inline-size;
+}
+
+#panel-conversation:has(.personal-bot-workspace-tabs:not([hidden])) .chat-side-host {
+  max-width: calc(100% - 420px);
+}
+
+@container personal-bot-layout (width < 760px) {
+  .chat-container {
+    flex-direction: column;
+  }
+
+  #panel-conversation:has(.personal-bot-workspace-tabs:not([hidden])) .chat-side-host {
+    flex: 0 0 44%;
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    border-left: 0;
+    border-top: 1px solid var(--line-default);
+    box-shadow: none;
+  }
+
+  .chat-side-tabs { flex-wrap: wrap; }
+  .chat-side-wide { display: none; }
+}
+
+@container (max-width: 400px) {
+  .personal-bot-workspace-tabs .ui-tabs { column-gap: var(--space-3); }
+  .chat-main-pane:has(> .personal-bot-workspace-tabs:not([hidden])) .chat-input-wrapper {
+    padding-inline: var(--space-3);
+  }
+  #panel-conversation .chat-main-pane:has(> .personal-bot-workspace-tabs:not([hidden])) .chat-input-area {
+    padding-inline: var(--space-2);
+  }
+}
+
+@container composer (max-width: 300px) {
+  #panel-conversation .chat-main-pane:has(> .personal-bot-workspace-tabs:not([hidden])) .chat-bottom-bar {
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+}
+
+.personal-bot-directory-list,
+.personal-bot-history-list {
+  list-style: none;
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+}
+
+.personal-bot-directory-row.ui-button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: start;
+}
+.personal-bot-directory-row .ui-button__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.personal-bot-directory-row[aria-pressed="true"] {
+  background: var(--surface-2);
+  color: var(--text-heading);
+  font-weight: 600;
+}
+
+.personal-bot-directory-detail {
+  min-width: 0;
+  max-width: 780px;
+  margin-inline: auto;
+  padding: var(--space-4);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
+}
+.personal-bot-directory-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+.personal-bot-directory-heading h2 {
+  margin: 0;
+  font-size: var(--font-size-heading);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height-title);
+  overflow-wrap: anywhere;
+}
+.personal-bot-directory-detail h3 { font-size: var(--font-size-ui); }
+
+.personal-bot-focus-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.personal-bot-focus-actions[hidden],
+.personal-bot-welcome { display: none; }
+
+/* COG-PV-029/030/032: navigation-only composition. Keep the retired slot
+   mounted for the existing responsive layout conditions; render no controls. */
+.has-personal-bot-navigation .personal-bot-workspace-tabs { display: none; }
+.has-personal-bot-navigation #chat-terminal-toggle,
+.has-personal-bot-navigation #chat-agent-status-btn,
+.has-personal-bot-navigation #conversation-info-toggle { display: none; }
+.has-personal-bot-navigation [data-personal-bot-show-details] { display: inline-flex !important; }
+.has-personal-bot-navigation .chat-header { z-index: var(--z-popover); overflow: visible; }
+.has-personal-bot-navigation .chat-header-meta[data-personal-bot] { overflow: visible; flex-wrap: wrap; }
+.personal-bot-assistant-menu { position: relative; min-width: 0; max-width: 100%; }
+.personal-bot-assistant-menu > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  list-style: none;
+  cursor: pointer;
+}
+.personal-bot-assistant-menu > summary::-webkit-details-marker { display: none; }
+.personal-bot-assistant-menu > summary .chat-header-meta-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(190px, 45vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.personal-bot-assistant-menu > summary > .ui-icon { width: 14px; height: 14px; }
+.personal-bot-assistant-menu-items {
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc(100% + var(--space-2));
+  display: grid;
+  gap: var(--space-1);
+  min-width: 160px;
+  padding: var(--space-2);
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-card);
+  z-index: var(--z-popover);
+}
+#personal-bot-details-navigation {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3) 0;
+}
+#personal-bot-details-navigation .ui-tabs { flex: 1; min-width: 0; flex-wrap: wrap; }
+.has-personal-bot-navigation .chat-side-workbench-bar[hidden],
+#personal-bot-details-content[hidden],
+#personal-bot-details-navigation[hidden] { display: none !important; }
+#personal-bot-details-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overflow-anchor: none;
+}
+.has-personal-bot-navigation #personal-bot-details-content > #chat-side-workbench-body {
+  overflow: visible;
+  flex: none;
+}
+.has-personal-bot-navigation #chat-side-workbench-body[hidden] { display: none !important; }
+.has-personal-bot-navigation #personal-bot-details-content > #conversation-info-panel {
+  position: static;
+  flex: none;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  border: 0;
+  box-shadow: none;
+}
+.has-personal-bot-navigation #personal-bot-details-content > #conversation-info-panel > .conversation-info-body {
+  overflow: visible;
+  flex: none;
+}
+.has-personal-bot-navigation #personal-bot-details-content > #conversation-info-panel > .conversation-info-header,
+.has-personal-bot-navigation #personal-bot-details-content > #conversation-info-panel > .conversation-info-resize-handle,
+.has-personal-bot-navigation #chat-side-workbench > #terminal-panel > .terminal-resize-handle { display: none; }
+.has-personal-bot-navigation #chat-side-workbench > #terminal-panel {
+  flex: 1 1 auto;
+  height: auto !important;
+  min-height: 140px;
+  border-top: 0;
+  animation: none;
+}
+.has-personal-bot-navigation #chat-side-host.is-wide {
+  flex-basis: min(760px, 62vw);
+}
+
+.personal-bot-welcome:not([hidden]):has(+ .chat-history > [data-chat-empty]) {
+  display: grid;
+  flex: 1 1 auto;
+  place-items: center;
+  min-height: 0;
+  overflow-y: auto;
+  margin-bottom: var(--chat-input-reserve);
+  padding: var(--space-6);
+}
+
+.personal-bot-welcome:not([hidden]) + .chat-history:has(> [data-chat-empty]) {
+  display: none;
+}
+
+.personal-bot-welcome-content {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+  max-width: min(100%, var(--layout-thread-width));
+  text-align: center;
+}
+
+.personal-bot-welcome-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
+  color: var(--color-accent);
+}
+
+.personal-bot-welcome-icon .ui-icon { width: 23px; height: 23px; }
+.personal-bot-welcome-content h2 {
+  margin: 0;
+  color: var(--text-heading);
+  font-size: clamp(24px, 4vw, 40px);
+  line-height: 1.15;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.personal-bot-welcome-content p { margin: 0; color: var(--text-secondary); }
+.personal-bot-starters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+@media (min-width: 761px) {
+  .chat-main-pane:has(.personal-bot-workspace-tabs:not([hidden])) [data-personal-bot-show-details] { display: none; }
+}
+
+@media (max-width: 760px) {
+  .personal-bot-focus-actions { gap: var(--space-1); }
+  .personal-bot-focus-status { display: none; }
+}
+
 .chat-side-workbench-bar {
   flex: 0 0 auto;
   display: flex;
@@ -26110,6 +26554,10 @@ body:has(#panel-settings.active) .main-top-actions {
 .chat-side-workbench-outputs .ui-button {
   width: 100%;
   justify-content: flex-start;
+}
+
+.chat-side-workbench-outputs .ui-button__label {
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -34884,3 +35332,16 @@ select.a2a-reception-select {
 .a2a-vis-to { color: var(--text-muted, #888); font-size: 12px; }
 .chat-msg-a2a-to { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted, #888); font-size: 12px; }
 .conv-item-a2a-badge { display: inline-flex; align-items: center; }
+
+/* COG-PV-032: compact personal-assistant creation inside uiFormModal. */
+.personal-bot-create-identity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.personal-bot-create-hint {
+  margin: 0;
+  font-size: var(--font-size-ui-sm);
+  color: var(--text-secondary);
+  line-height: var(--line-height-body);
+}

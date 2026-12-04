@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "request_id": "root-sdk-once",
+  "payload_hash": "6da157c2437d39cf45e551566a68cd084d71babfe5904ab158c019a642e3bd86",
+  "state": "accepted",
+  "updated_at": "2026-12-02T01:37:30",
+  "run_id": "run_bbcf01e8c8f1920a4136dad6",
+  "message_id": "msg_d7930f08d4c906da615bf060",
+  "recipient_ids": [
+    "owner"
+  ],
+  "dispatch_turn_ids": {
+    "commander": "turn-submit-3fc468448143ce42af2879e5",
+    "policy": "turn-submit-aadac653f61b6b2cd064f22f",
+    "owner": "turn-submit-815f9683b9318ad01a66f494"
+  }
+}

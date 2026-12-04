@@ -1,10 +1,11 @@
 /**
  * Personal Bot — 个人 Bot 本地工作台的归属与入口（P0-A1）。
  *
- * 一个 CogSeed 应用可以管理多个具名 Bot，每个 Bot 复用用户自建的原生
- * Agent：稳定 Agent ID 是身份，显示名可改。工作台只服务当前用户自己
- * 拥有、已启用、走 CogSeed 原生 Runtime 的自建 Agent —— 市场安装的
- * Agent、外接 CLI / P3394 网关、管理专用 Agent 都不进入这条路。
+ * 一个 CogSeed 应用可以管理多个具名 Bot，每个 Bot 就是当前用户可读取的
+ * 原生 Agent（自建或已安装市场定义）：稳定 Agent ID 是身份，显示名可改。
+ * 工作台复用这些 Agent 的原 ID 与配置，
+ * 不复制或迁移；外接 CLI / P3394、管理专用 Agent 与指挥官不进入这条路。
+ * 导航只列已使用或明确添加的身份；可安装/可用目录仍由 Agent 注册表管理。
  *
  * 会话归属存在 `Conversation.personal_bot_agent_id`：只有携带该字段的
  * 会话属于某个 Bot 的工作台。普通会话即便起始 Agent 相同，也不会因为
@@ -14,11 +15,16 @@
  * 读 `cogseed_backend` 的同一套记录，不另建任务存储。
  */
 
+import type { RoutineRunV2 } from './personal_bot_routine_runs';
+import type { ReadInputProof } from '../util/read-input-proof';
+import { conversationLayout } from '../util/project-layout';
 import { createLogger } from '../logger';
 import { getLanguage } from './config';
 import { descriptionLang } from '../i18n';
 import {
   getAgentForChatDispatch,
+  getAgentDispatchPolicy,
+  isAgentChatDispatchable,
   listAgentsForUser,
   isCliAgent,
   isP3394GatewayAgent,
@@ -27,22 +33,29 @@ import {
 import {
   ensurePersonalBotConversation,
   listPersonalBotConversations,
+  listUsedAssistantIds,
   createConversation,
   getConversation,
   type Conversation,
 } from './chats';
 import { safeId } from '../storage';
+import { addPersonalBotShelfId, readHiddenPersonalBotShelfIds, readPersonalBotShelfIds } from './personal_bot_shelf';
 
 const log = createLogger('personal_bot');
 
 export type PersonalBotErrorCode =
   | 'invalid_agent_id'
   | 'invalid_mode'
+  | 'invalid_space_id'
+  | 'space_unavailable'
+  | 'agent_outside_space'
   | 'agent_not_found'
   | 'agent_not_self_built'
+  | 'agent_commander_reserved'
   | 'agent_not_native_runtime'
   | 'agent_management_only'
   | 'agent_disabled'
+  | 'invalid_hidden'
   | 'conversation_not_found'
   | 'invalid_asset_id'
   | 'invalid_rule'
@@ -63,6 +76,7 @@ export type PersonalBotOpenMode = 'latest' | 'new';
 export interface OpenPersonalBotConversationInput {
   agentId?: unknown;
   mode?: unknown;
+  spaceId?: unknown;
 }
 
 /** Renderer 可见的 Bot 身份投影：不带 workflow / skill / 连接器等运行细节。 */
@@ -80,6 +94,15 @@ export interface PersonalBotSessionSummary {
   title: string;
   created_at: string;
   updated_at: string;
+  space_id: string | null;
+}
+
+export interface PersonalBotSessionGroup {
+  space_id: string | null;
+  space_name: string | null;
+  sessions: PersonalBotSessionSummary[];
+  total: number;
+  next_offset: number | null;
 }
 
 export interface OpenPersonalBotConversationResult {
@@ -95,7 +118,9 @@ function hasNativeRuntime(agent: Agent): boolean {
   return !agent.runtime || agent.runtime.kind === 'in_process';
 }
 
-function projection(agent: Agent): PersonalBotSummary {
+// Directory availability is a read-only projection, never execution authority.
+async function projection(userId: string, agent: Agent, proof?: ReadInputProof): Promise<PersonalBotSummary> {
+  const policy = await getAgentDispatchPolicy(userId, agent.agent_id, proof);
   const lang = descriptionLang(getLanguage());
   return {
     agent_id: agent.agent_id,
@@ -103,8 +128,27 @@ function projection(agent: Agent): PersonalBotSummary {
     description: (lang === 'zh' ? agent.description_zh : agent.description_en) || '',
     ...(agent.icon ? { icon: agent.icon } : {}),
     ...(agent.color ? { color: agent.color } : {}),
-    enabled: agent.enabled !== false,
+    enabled: isLocallyAvailable(agent) && isAgentChatDispatchable(policy),
   };
+}
+
+function isLocallyAvailable(agent: Agent): boolean {
+  return agent.enabled !== false && agent.hub_disabled !== true
+    && agent.dependency_state?.status !== 'deps_blocked';
+}
+
+/** Pure identity predicate shared with collaboration availability. Same rule
+ *  as the private catalog filter below; it never grants dispatch. */
+export function isPersonalBotAgentDefinition(
+  agent: Pick<Agent, 'agent_id' | 'source' | 'interaction_mode' | 'runtime'>,
+): boolean {
+  return (agent.source === 'custom' || agent.source === 'marketplace')
+    && agent.agent_id !== 'commander'
+    && agent.interaction_mode !== 'management_only' && hasNativeRuntime(agent as Agent);
+}
+
+function isPersonalBotDefinition(agent: Agent): boolean {
+  return isPersonalBotAgentDefinition(agent);
 }
 
 /**
@@ -118,26 +162,31 @@ function projection(agent: Agent): PersonalBotSummary {
 export async function resolvePersonalBotAgent(
   userId: string,
   agentId: unknown,
-  opts?: { submit?: boolean },
+  opts?: { submit?: boolean; proof?: ReadInputProof },
 ): Promise<Agent> {
   const id = typeof agentId === 'string' ? agentId.trim() : '';
   if (!id || !safeId(id)) {
     throw new PersonalBotError('invalid personal bot agent id', 'invalid_agent_id');
   }
-  const chatDispatchable = await getAgentForChatDispatch(userId, id)
-    .catch((error: unknown) => {
+  // Dispatch refreshes installed Hub state before the fresh catalog facts below.
+  // Read-only directory/history resolution must not trigger that network path.
+  const chatDispatchable = opts?.submit
+    ? await getAgentForChatDispatch(userId, id, opts?.proof).catch((error: unknown) => {
       log.warn('personal bot agent lookup failed', {
-        agent_id: id,
-        error: error instanceof Error ? error.message : String(error),
+        agent_id: id, error: error instanceof Error ? error.message : String(error),
       });
       return null;
-    });
-  const agent = chatDispatchable
-    ?? (await listAgentsForUser(userId)).find((item) => item.agent_id === id)
-    ?? null;
+    })
+    : null;
+  // Sealed ownership checks need this exact native definition and its actual
+  // dependencies, not every unrelated marketplace installation's freshness.
+  const agent = (await listAgentsForUser(userId, opts?.proof, opts?.proof ? id : undefined)).find((item) => item.agent_id === id) ?? null;
   if (!agent) throw new PersonalBotError('personal bot agent not found', 'agent_not_found');
-  if (agent.source !== 'custom') {
-    throw new PersonalBotError('personal bot must be a self-built agent', 'agent_not_self_built');
+  if (agent.source !== 'custom' && agent.source !== 'marketplace') {
+    throw new PersonalBotError('personal bot must be a local agent definition', 'agent_not_self_built');
+  }
+  if (agent.agent_id === 'commander') {
+    throw new PersonalBotError('commander is not a personal assistant', 'agent_commander_reserved');
   }
   if (!hasNativeRuntime(agent)) {
     throw new PersonalBotError('personal bot must run on the native runtime', 'agent_not_native_runtime');
@@ -146,22 +195,54 @@ export async function resolvePersonalBotAgent(
   if (agent.interaction_mode === 'management_only') {
     throw new PersonalBotError('management-only agents cannot be personal bots', 'agent_management_only');
   }
-  if (opts?.submit && (!chatDispatchable || agent.enabled === false)) {
-    throw new PersonalBotError('personal bot agent is not dispatchable', 'agent_disabled');
+  if (opts?.submit) {
+    if (!isLocallyAvailable(agent) || !chatDispatchable || !isLocallyAvailable(chatDispatchable)
+      || !isPersonalBotDefinition(chatDispatchable)) {
+      throw new PersonalBotError('personal bot agent is not dispatchable', 'agent_disabled');
+    }
+    return chatDispatchable;
   }
   return agent;
 }
 
-/** 可作为个人 Bot 的自建原生 Agent（含已停用，界面自行标注可用性）。 */
+/** Used/explicitly added native assistants only. The full Agent catalog is
+ * separate; installation alone never populates the navigation shelf. */
 export async function listPersonalBotBots(userId: string): Promise<PersonalBotSummary[]> {
-  const agents = await listAgentsForUser(userId);
-  return agents
-    .filter((agent) => agent.source === 'custom' && hasNativeRuntime(agent))
-    .sort((a, b) => {
-      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    })
-    .map(projection);
+  const [agents, explicitIds, usedIds, hiddenIds] = await Promise.all([
+    listAgentsForUser(userId), readPersonalBotShelfIds(userId), listUsedAssistantIds(userId),
+    readHiddenPersonalBotShelfIds(userId),
+  ]);
+  // Common favorites = (explicit ∪ used) − hidden. Hidden still keeps the
+  // definition, history and workbench readable; the full Agent catalog is the
+  // independent recovery path.
+  const hidden = new Set(hiddenIds);
+  const visible = new Set([...explicitIds, ...usedIds].filter((id) => !hidden.has(id)));
+  const rows = await Promise.all(agents.filter(agent => visible.has(agent.agent_id) && isPersonalBotDefinition(agent))
+    .map((agent) => projection(userId, agent)));
+  return rows.sort((a, b) => {
+    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+/** Explicit Use/add records membership without opening a chat or running a
+ * task. Eligibility is checked locally; send still owns fresh authorization.
+ * Disabled assistants may be re-added (membership must not enable them). */
+export async function addPersonalBotToShelf(userId: string, agentId: unknown): Promise<PersonalBotSummary> {
+  const agent = await resolvePersonalBotAgent(userId, agentId);
+  await addPersonalBotShelfId(userId, agent.agent_id);
+  return projection(userId, agent);
+}
+
+/** Explicitly move one native assistant out of (or back into) the common shelf.
+ * This is navigation only: it never enables/disables, runs or deletes. */
+export async function setPersonalBotShelfVisibility(userId: string, agentId: unknown, hidden: unknown): Promise<boolean> {
+  if (typeof hidden !== 'boolean') throw new PersonalBotError('invalid shelf visibility flag', 'invalid_hidden');
+  const agent = await resolvePersonalBotAgent(userId, agentId);
+  if (agent.agent_id === 'commander') throw new PersonalBotError('commander is not a personal assistant', 'agent_commander_reserved');
+  const { setPersonalBotShelfVisibility: write } = await import('./personal_bot_shelf');
+  await write(userId, agent.agent_id, hidden);
+  return hidden;
 }
 
 function sessionSummary(conversation: Conversation): PersonalBotSessionSummary {
@@ -170,6 +251,7 @@ function sessionSummary(conversation: Conversation): PersonalBotSessionSummary {
     title: conversation.title,
     created_at: conversation.created_at,
     updated_at: conversation.updated_at,
+    space_id: conversation.space_id || null,
   };
 }
 
@@ -182,6 +264,12 @@ export interface PersonalBotRoutineSummary {
   missedRunPolicy: string;
   backgroundConfirmed: boolean;
   scheduleType: string;
+  generation?: number;
+  adoptionReason?: string;
+  blockReason?: string;
+  ledgerIssues?: Array<{line: number; reason: string}>;
+  latestRun?: PersonalBotRoutineRunProjection;
+  decision?: {runKey: string; plannedAtUtc: string; generation: number};
   lastRunAt?: string;
   /** 为什么这条例程现在不会触发；缺失表示按计划正常。 */
   pausedReason?: 'device_changed' | 'timezone_changed';
@@ -212,6 +300,8 @@ export function projectPersonalBotRoutines(
       timezone: string;
       missed_run_policy?: string;
       background_confirmed?: boolean;
+      grant_refs?: string[];
+      control?: {generation: number; configFingerprint: string};
     };
     schedule?: { type?: string };
     last_run_at?: string;
@@ -233,6 +323,8 @@ export function projectPersonalBotRoutines(
         : 'skip',
       backgroundConfirmed: task.personal_bot!.background_confirmed === true,
       scheduleType: task.schedule?.type || '',
+      ...(task.personal_bot!.control ? {generation:task.personal_bot!.control.generation} : {adoptionReason:'routine_adoption_required'}),
+      ...(task.personal_bot!.grant_refs?.length ? {blockReason:'routine_grants_unsupported'} : {}),
       ...(task.last_run_at ? { lastRunAt: task.last_run_at } : {}),
       // 设备或时区变了就不再按原计划跑；这里只如实标出原因，暂停/重绑仍由用户确认。
       ...(pauseReasonOf(task, context) ? { pausedReason: pauseReasonOf(task, context)! } : {}),
@@ -257,15 +349,67 @@ export async function listPersonalBotRoutines(
   agentId: unknown,
 ): Promise<PersonalBotRoutineSummary[]> {
   const agent = await resolvePersonalBotAgent(userId, agentId);
-  const { listTasks, getCurrentDevice } = await import('./auto_tasks');
-  const tasks = await listTasks(userId);
-  return projectPersonalBotRoutines(tasks as never, agent.agent_id, {
-    ...(getCurrentDevice().id ? { currentDeviceId: getCurrentDevice().id } : {}),
-    ...(() => {
-      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-      return tz ? { currentTimezone: tz } : {};
-    })(),
+  const auto = await import('./auto_tasks');
+  const dispatch = await import('./personal_bot_routine_dispatch');
+  const tasks = await auto.listTasksForDisplay(userId,{agentId:agent.agent_id});
+  const summaries = projectPersonalBotRoutines(tasks as never, agent.agent_id, {
+    currentDeviceId: auto.getCurrentDevice().id,
+    currentTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   });
+  const {issues} = await (await import('./personal_bot_routine_runs')).readRoutineLedger(userId);
+  if (issues.length && !summaries.length) throw new Error('routine_ledger_unreadable');
+  for (const summary of summaries) {
+    const task=tasks.find(t=>t.id===summary.routineId)!;
+    if(task.personal_bot?.control?.configFingerprint!==dispatch.personalBotRoutineConfigFingerprint(task))summary.adoptionReason='routine_adoption_required';
+    if(summary.pausedReason)summary.blockReason=summary.pausedReason;
+    summary.ledgerIssues=issues.slice(0,200);
+    if(task.routineStatus){
+      summary.latestRun=task.routineStatus;
+      if(task.routineStatus.phase==='blocked'&&task.routineStatus.reason)summary.blockReason=task.routineStatus.reason;
+    }
+    if(!issues.length)summary.decision=await auto.personalBotReplayDecision(userId,summary.routineId) ?? undefined;
+  }
+  return summaries;
+}
+
+/** Current display is separate from the append-only ledger's last-known
+ * terminal. Read locks have ended before the owning receipt reads begin. */
+export interface PersonalBotRoutineRunProjection {
+  schemaVersion: number; routineId: string; runKey?: string;
+  trigger?: RoutineRunV2['trigger']; phase: string; recordedAt: string;
+  generation?: number; plannedAtUtc?: string; source: string;
+  executionStatus?: RoutineRunV2['executionStatus']; rootTaskId?: string; conversationId?: string;
+  lastKnownPhase?: string;
+  reason?: string;
+}
+/** Latest attempt, independent of current config generation or trial UI intent. */
+export function latestPersonalBotRoutineRun(runs:Awaited<ReturnType<typeof import('./personal_bot_routine_runs').readRoutineLedger>>['runs'],routineId:string){
+  return runs.filter(row=>row.routineId===routineId).reduce<(typeof runs)[number]|undefined>((latest,row)=>{
+    if(!latest)return row;
+    const previous=Date.parse(latest.recordedAt),next=Date.parse(row.recordedAt);
+    return Number.isFinite(next)&&(!Number.isFinite(previous)||next>=previous)?row:latest;
+  },undefined);
+}
+export async function projectRoutineReceipt(userId:string,row:Awaited<ReturnType<typeof import('./personal_bot_routine_runs').readRoutineLedger>>['runs'][number]):Promise<PersonalBotRoutineRunProjection>{
+  if(row.schemaVersion===1)return {...row,phase:'awaiting_reconciliation',lastKnownPhase:row.status};
+  const base:PersonalBotRoutineRunProjection={schemaVersion:2,routineId:row.routineId,runKey:row.runKey,trigger:row.trigger,
+    generation:row.generation,source:row.source,phase:row.phase,recordedAt:row.recordedAt,...(row.reason?{reason:row.reason}:{}),
+    ...(row.trigger.kind==='time'?{plannedAtUtc:row.trigger.plannedAtUtc}:{}),lastKnownPhase:row.phase};
+  if(!row.rootTaskId&&!row.acceptedRunId&&['reserved','waiting_decision','skipped','blocked'].includes(row.phase))return base;
+  const proof=await (await import('./personal_bot_routine_dispatch')).readPersonalBotRoutineAdmission(userId,row.routineId,row.runKey,'projection');
+  if(!proof)return {...base,phase:'awaiting_reconciliation'};
+  try {proof.isCurrent();return {...base,phase:proof.row.phase,executionStatus:proof.row.executionStatus,
+    rootTaskId:proof.row.rootTaskId,conversationId:proof.row.intendedConversationId};}
+  catch{return {...base,phase:'awaiting_reconciliation'};}
+}
+export async function readPersonalBotRoutineRuns(userId:string,routineId:string,limit=50){
+  if(!safeId(routineId))throw new Error('invalid routine id');
+  const {runs,issues}=await (await import('./personal_bot_routine_runs')).readRoutineLedger(userId);
+  const bounded=runs.filter(row=>row.routineId===routineId).sort((a,b)=>{
+    const at=(r:typeof a)=>r.schemaVersion===1?r.plannedAtUtc:r.trigger.kind==='time'?r.trigger.plannedAtUtc:r.recordedAt;
+    return at(b).localeCompare(at(a));
+  }).slice(0,Math.max(1,Math.min(200,limit)));
+  return {routineId,runs:await Promise.all(bounded.map(row=>projectRoutineReceipt(userId,row))),issues:issues.slice(0,200)};
 }
 
 /** 某个 Bot 的会话历史，按最近活动倒序。 */
@@ -273,10 +417,72 @@ export async function listPersonalBotSessions(
   userId: string,
   agentId: unknown,
   limit = 20,
+  spaceId?: unknown,
+  offset = 0,
 ): Promise<PersonalBotSessionSummary[]> {
   const agent = await resolvePersonalBotAgent(userId, agentId);
-  const rows = await listPersonalBotConversations(userId, agent.agent_id, limit);
-  return rows.map(sessionSummary);
+  const scope = spaceId === undefined ? undefined : normalizePersonalBotSpace(spaceId);
+  const rows = await listPersonalBotConversations(userId, agent.agent_id, 0, scope);
+  return rows.slice(offset, limit > 0 ? offset + limit : undefined).map(sessionSummary);
+}
+
+function normalizePersonalBotSpace(spaceId: unknown): string | null {
+  if (spaceId === undefined || spaceId === null) return null;
+  if (typeof spaceId !== 'string' || !spaceId.trim() || !safeId(spaceId.trim())) {
+    throw new PersonalBotError('invalid personal bot space id', 'invalid_space_id');
+  }
+  return spaceId.trim();
+}
+
+/** Shared personal read/dispatch admission. Null retains the existing default
+ * workspace contract; explicit spaces require the exact owner in a verified
+ * effective set. `read` retains disabled definitions as historical members;
+ * the default `execute` additionally excludes disabled/unavailable members.
+ * UI/global S1 is never authority for personal admission. */
+export async function validatePersonalBotSpace(
+  userId: string, spaceId: string | null, agentId: string, proof?: ReadInputProof,
+  operation: 'read' | 'execute' = 'execute',
+): Promise<void> {
+  if (spaceId === null) return;
+  const { inspectSpaceScope } = await import('./spaces');
+  const scope = await inspectSpaceScope(userId, spaceId, { strict: true, proof, operation });
+  if (scope.state === 'unverifiable') {
+    throw new PersonalBotError('personal bot space is unavailable', 'space_unavailable');
+  }
+  if (scope.state !== 'restricted' || !scope.agents.has(agentId)) {
+    throw new PersonalBotError('personal bot is outside the space scope', 'agent_outside_space');
+  }
+}
+
+export async function listPersonalBotSessionGroups(
+  userId: string,
+  agentId: unknown,
+  limit = 20,
+): Promise<PersonalBotSessionGroup[]> {
+  const agent = await resolvePersonalBotAgent(userId, agentId);
+  const rows = await listPersonalBotConversations(userId, agent.agent_id, 0);
+  const grouped = new Map<string | null, Conversation[]>([[null, []]]);
+  for (const row of rows) {
+    const spaceId = row.space_id || null;
+    if (!grouped.has(spaceId)) grouped.set(spaceId, []);
+    grouped.get(spaceId)!.push(row);
+  }
+  const { getSpace, listReceptionSpacesReadOnly, resolveSpaceScope } = await import('./spaces');
+  const spaces = await listReceptionSpacesReadOnly(userId);
+  const availableSpaces = await Promise.all(spaces.map(async (space) => {
+    const scope = await resolveSpaceScope(userId, space.space_id);
+    return !scope || scope.agents.includes(agent.agent_id) ? space : null;
+  }));
+  for (const space of availableSpaces) {
+    if (space && !grouped.has(space.space_id)) grouped.set(space.space_id, []);
+  }
+  return Promise.all([...grouped].map(async ([spaceId, conversations]) => ({
+    space_id: spaceId,
+    space_name: spaceId ? (await getSpace(userId, spaceId))?.name || null : null,
+    sessions: conversations.slice(0, limit).map(sessionSummary),
+    total: conversations.length,
+    next_offset: conversations.length > limit ? limit : null,
+  })));
 }
 
 /** 把会话楼层交给 Bot：首轮消息据此进入"隐含楼层 → 原生 Runtime"链路。 */
@@ -290,6 +496,39 @@ async function _assignFloor(userId: string, cid: string, agentId: string): Promi
       error: error instanceof Error ? error.message : String(error),
     });
   }
+}
+
+/** Internal routine creation: exact reserved CID; no latest/revival or grants. */
+export async function createPersonalBotRoutineConversation(userId: string, input: {
+  agentId: string; spaceId: string | null; projectId?: string;
+  conversationId: string; routineId: string; title: string; isCurrent: () => boolean;
+}): Promise<Conversation> {
+  const current = () => { if (!input.isCurrent()) throw new Error('routine authority changed'); };
+  current();
+  await resolvePersonalBotAgent(userId, input.agentId, { submit: true });
+  const spaceId = normalizePersonalBotSpace(input.spaceId);
+  await validatePersonalBotSpace(userId, spaceId, input.agentId);
+  current();
+  const conversation = await createConversation(userId, {
+    agentId: input.agentId, personalBotAgentId: input.agentId, originAutoTaskId: input.routineId,
+    conversationId: input.conversationId, title: input.title,
+    ...(spaceId ? { spaceId } : {}), ...(input.projectId ? { projectId: input.projectId } : {}),
+    isCurrent: input.isCurrent,
+  });
+  const exact = (row: Conversation | null) => !!row && !row.deleted_at
+    && row.conversation_id === input.conversationId && row.personal_bot_agent_id === input.agentId
+    && row.origin_auto_task_id === input.routineId && (row.space_id || null) === spaceId
+    && (row.project_id || '') === (input.projectId || '');
+  current();
+  if (!exact(conversation)) throw new Error('routine conversation collision');
+  await _assignFloor(userId, conversation.conversation_id, input.agentId);
+  current();
+  const state = await (await import('./group_chat/state')).readState(userId, conversation.conversation_id);
+  const workspace = await (await import('./group_chat/conv_workspace')).getConversationWorkspacePath(userId, conversation.conversation_id);
+  const stored = await getConversation(userId, conversation.conversation_id);
+  current();
+  if (!exact(stored) || state.active_recipient !== input.agentId || !workspace) throw new Error('routine conversation binding unavailable');
+  return stored!;
 }
 
 /**
@@ -310,17 +549,20 @@ export async function openPersonalBotConversation(
     throw new PersonalBotError('unsupported personal bot open mode', 'invalid_mode');
   }
   const agent = await resolvePersonalBotAgent(userId, input.agentId);
-  const bot = projection(agent);
+  const bot = await projection(userId, agent);
+  const spaceId = normalizePersonalBotSpace(input.spaceId);
+  await validatePersonalBotSpace(userId, spaceId, agent.agent_id);
   if (mode === 'new') {
     const conversation = await createConversation(userId, {
       agentId: agent.agent_id,
       personalBotAgentId: agent.agent_id,
+      ...(spaceId ? { spaceId } : {}),
     });
     await _assignFloor(userId, conversation.conversation_id, agent.agent_id);
     log.info(`opened personal bot conversation user=${userId} agent=${agent.agent_id} cid=${conversation.conversation_id} mode=new`);
     return { bot, conversation_id: conversation.conversation_id, created: true };
   }
-  const { conversation, created } = await ensurePersonalBotConversation(userId, agent.agent_id);
+  const { conversation, created } = await ensurePersonalBotConversation(userId, agent.agent_id, spaceId);
   await _assignFloor(userId, conversation.conversation_id, agent.agent_id);
   log.info(`opened personal bot conversation user=${userId} agent=${agent.agent_id} cid=${conversation.conversation_id} mode=latest created=${created}`);
   return { bot, conversation_id: conversation.conversation_id, created };
@@ -345,21 +587,38 @@ export async function conversationBelongsToPersonalBot(
 export async function getPersonalBotBinding(
   userId: string,
   cid: string,
-): Promise<{ agentId: string; bot: PersonalBotSummary | null } | null> {
+  proof?: ReadInputProof,
+): Promise<{
+  agentId: string;
+  bot: PersonalBotSummary | null;
+  spaceId: string | null;
+  spaceName: string | null;
+  availability: { canSend: boolean; reason?: PersonalBotErrorCode | 'unavailable' };
+} | null> {
   if (!safeId(cid)) return null;
+  if(proof){const layout=conversationLayout(userId,cid);proof.file(layout.metaFile);proof.file(layout.indexFile);}
   const conversation = await getConversation(userId, cid);
   const agentId = conversation?.personal_bot_agent_id;
   if (!agentId || !safeId(agentId)) return null;
+  const spaceId = conversation?.space_id || null;
+  const { getSpace } = await import('./spaces');
+  const space = spaceId ? await getSpace(userId, spaceId) : null;
   let bot: PersonalBotSummary | null = null;
+  let reason: PersonalBotErrorCode | 'unavailable' | undefined;
   try {
-    bot = projection(await resolvePersonalBotAgent(userId, agentId));
+    bot = await projection(userId, await resolvePersonalBotAgent(userId, agentId,{proof}),proof);
+    // History binding is local browsing. Only actual submission refreshes Hub.
+    if (!bot.enabled) throw new PersonalBotError('personal bot agent is not dispatchable', 'agent_disabled');
+    await validatePersonalBotSpace(userId, spaceId, agentId, proof);
   } catch (error) {
+    reason = error instanceof PersonalBotError ? error.code : 'unavailable';
     log.warn('personal bot binding resolves without a bot', {
       agent_id: agentId,
       error: error instanceof Error ? error.message : String(error),
     });
   }
-  return { agentId, bot };
+  return { agentId, bot, spaceId, spaceName: space?.name || null,
+    availability: reason ? { canSend: false, reason } : { canSend: true } };
 }
 
 /**
@@ -383,18 +642,17 @@ export async function resolvePersonalBotSendRoute(
   const conversation = await getConversation(userId, cid);
   const agentId = conversation?.personal_bot_agent_id;
   if (!agentId || !safeId(agentId)) return null;
-  try {
-    const { readState, setActiveRecipient } = await import('./group_chat/state');
-    const state = await readState(userId, cid);
-    if (state.active_recipient !== agentId) {
-      await setActiveRecipient(userId, cid, agentId);
-      log.info(`restored personal bot floor user=${userId} cid=${cid} agent=${agentId}`);
-    }
-  } catch (error) {
-    log.warn('personal bot floor restore failed', {
-      cid,
-      error: error instanceof Error ? error.message : String(error),
-    });
+  await resolvePersonalBotAgent(userId, agentId, { submit: true });
+  await validatePersonalBotSpace(userId, conversation?.space_id || null, agentId);
+  const { readState, setActiveRecipient } = await import('./group_chat/state');
+  const state = await readState(userId, cid);
+  if (state.coding_project_dir_explicit === true) {
+    const { getConversationWorkspacePath } = await import('./group_chat/conv_workspace');
+    await getConversationWorkspacePath(userId, cid);
+  }
+  if (state.active_recipient !== agentId) {
+    await setActiveRecipient(userId, cid, agentId);
+    log.info(`restored personal bot floor user=${userId} cid=${cid} agent=${agentId}`);
   }
   return { agentId };
 }

@@ -1,0 +1,58 @@
+[
+  {
+    "path": "src/main/features/p3394_bridge/conversation-runtime.ts",
+    "bytes": 33828,
+    "sha256": "8eb9d31d3e4c9c30388fbf8c269515b539bf9408bd8992a3459af97ca395ccea"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/conversation-native-recovery.ts",
+    "bytes": 5567,
+    "sha256": "a09b6d747316bbafb89a96dc88dfc61bf2822f9b8183063a466e071760d9172d"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/runtime-adapter.ts",
+    "bytes": 3512,
+    "sha256": "55ea720d47a8882dda0fe79d0ee8341c9d5030bf96800cd77006a4b1edde097f"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/executor.ts",
+    "bytes": 32697,
+    "sha256": "e8c147707b83ece46b9ea9a8e8b9b006bc88117cb6a0a1ca5fac9f22be543711"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/recovery-controller.ts",
+    "bytes": 4622,
+    "sha256": "e7ae2c03f0c4cb9997b1335ba5b190e3afbe435e393040d61f130ff0a75769d7"
+  },
+  {
+    "path": "src/main/features/p3394_bridge/p3394-gateway-turn.ts",
+    "bytes": 31844,
+    "sha256": "2848b28ccd919f330e0ccf9d420233fe5c5742c3da911e97e8bdbc784d93a6c9"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/conversation-runtime.test.ts",
+    "bytes": 29491,
+    "sha256": "03ccb872ec35bda3df92688cbead4a33b1bb6944a7dd79adf6912a699521abd8"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/conversation-native-recovery.test.ts",
+    "bytes": 9284,
+    "sha256": "1d8f43bc3dda4b06fd273a4756227c02f4cf6c64d36d874e581b62576283b6d5"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/p3394-gateway-turn.test.ts",
+    "bytes": 39207,
+    "sha256": "3fb5c91c21f6a1377d5fc974cd1c3095f64227c52425e29cb788c6b87e52d7db"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/recovery-controller.test.ts",
+    "bytes": 5542,
+    "sha256": "28bd2e2eaf0d20df23b994f0e1e15cbab85e9aa051c319346b0140b72d0d369b"
+  },
+  {
+    "path": "test/main/features/p3394_bridge/conversation-recovery-pipeline.test.ts",
+    "before": "absent",
+    "bytes": 7688,
+    "sha256": "22c37e234487513af099bbb269fde6bcc4d7f6765bb561f09efa5fdc943ac6b2"
+  }
+]

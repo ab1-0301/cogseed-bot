@@ -1,0 +1,14 @@
+{
+  "version": 4,
+  "migrated_at": "2026-12-01T17:37:29.530Z",
+  "stats": {
+    "moved_conversations": 0,
+    "moved_sessions": 0,
+    "moved_attachments": 0,
+    "moved_artifacts": 0,
+    "moved_auto_tasks": 0,
+    "moved_project_files": 0,
+    "move_log_entries": 0,
+    "warnings": []
+  }
+}

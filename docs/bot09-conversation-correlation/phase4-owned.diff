@@ -1,0 +1,175 @@
+--- phase4-before/src/main/features/p3394_bridge/executor.ts
++++ src/main/features/p3394_bridge/executor.ts
+@@ -98,6 +98,7 @@
+   private readonly selfIdentity: P3394EnvelopeParticipant;
+   private readonly now: () => string;
+   private readonly forwards = new Map<string, Promise<void>>();
++  private readonly admissions = new Map<string, Promise<void>>();
+   private readonly forwardedSequences = new Map<string, number>();
+   /** Retain only the actually admitted envelope for same-process late replies. */
+   private readonly replyContexts = new Map<string, { envelope: P3394Envelope; text: string }>();
+@@ -237,6 +238,34 @@
+       return { ok: true, receipt: sent.receipt, executed: false };
+     }
+ 
++    const taskId = envelope.task_id || `tsk-${envelope.message_id}`;
++    const existing = this.tasks.get(taskId);
++    if ((existing && (existing.session_id !== envelope.session_id || existing.message_id !== envelope.message_id))
++      || this.admissions.has(taskId) || this.forwards.has(taskId)) {
++      return { ok: false, error: { reason: 'task_identity_conflict', field: 'task_id', message: 'p3394_request_identity_conflict' } };
++    }
++    if (!this.runtime.assertInboundTaskIdentity) return this.executeInbound(sent);
++    // Do not create/reactivate a session, submit/reuse a task, replace a reply
++    // context or publish a failed task event before durable admission succeeds.
++    // The separate admission slot also protects this gap from concurrent calls.
++    const admission = (async () => {
++      await this.runtime.assertInboundTaskIdentity!(envelope);
++      const current = this.tasks.get(taskId);
++      if (current && (current.session_id !== envelope.session_id || current.message_id !== envelope.message_id)) {
++        throw new Error('p3394_request_identity_conflict');
++      }
++      this.executeInbound(sent);
++      await this.forwards.get(taskId);
++    })();
++    this.admissions.set(taskId, admission);
++    void admission.then(() => { if (this.admissions.get(taskId) === admission) this.admissions.delete(taskId); },
++      () => { if (this.admissions.get(taskId) === admission) this.admissions.delete(taskId); });
++    return { ok: true, receipt: sent.receipt, executed: !requiresHumanApproval(envelope),
++      task_id: taskId, session_id: envelope.session_id, completion: admission };
++  }
++
++  private executeInbound(sent: Extract<P3394BridgeSendResult, { ok: true }>): P3394BridgeExecutorResult {
++    const envelope = sent.envelope;
+     // §15 Human Approval：入站信封显式请求人工确认时挂起不执行——任务
+     // 置 input-required 等待 accept（恢复执行）或 cancel（终止），全程
+     // 审计（approval.requested/granted/rejected）。
+@@ -545,7 +574,7 @@
+ 
+   /** Waits for in-flight forwarding of one task (test/diagnostic helper). */
+   async awaitForward(taskId: string, timeoutMs = 30_000): Promise<void> {
+-    const forward = this.forwards.get(taskId);
++    const forward = this.admissions.get(taskId) ?? this.forwards.get(taskId);
+     if (!forward) return;
+     const timeout = new Promise<void>((_, reject) => {
+       setTimeout(() => reject(new Error('p3394_forward_timeout')), timeoutMs);
+--- phase4-before/src/main/features/p3394_bridge/runtime-adapter.ts
++++ src/main/features/p3394_bridge/runtime-adapter.ts
+@@ -6,6 +6,8 @@
+ 
+ export interface P3394RuntimeAdapter {
+   openSession(input: { session_id: string; agent_id: string }): Promise<P3394RuntimeSessionBinding>;
++  /** Host-only read of durable task identity before executor lifecycle mutation. */
++  assertInboundTaskIdentity?(envelope: P3394Envelope): Promise<void>;
+   deliver(envelope: P3394Envelope): Promise<{ task_id: string }>;
+   /** Streams from the first P3394 event sequence greater than afterSequence. */
+   stream(taskId: string, afterSequence?: number): AsyncIterable<P3394RuntimeEvent>;
+--- phase4-before/src/main/features/p3394_bridge/conversation-runtime.ts
++++ src/main/features/p3394_bridge/conversation-runtime.ts
+@@ -363,6 +363,26 @@
+     return { session_id: input.session_id, native_session_id: row.cid, agent_id: input.agent_id };
+   }
+ 
++  /** Read-only preflight used by executor before it touches task/context state. */
++  async assertInboundTaskIdentity(envelope: P3394Envelope): Promise<void> {
++    const uid = this.activeUser();
++    await this.bindingBarrier(uid, envelope.session_id);
++    const ledger = await this.store.read(uid);
++    this.assertActive(uid);
++    this.existingRequest(ledger.requests, envelope);
++  }
++
++  private existingRequest(requests: ConversationRequestAssociation[], envelope: P3394Envelope): ConversationRequestAssociation | undefined {
++    const taskId = envelope.task_id || `tsk-${envelope.message_id}`;
++    const peerId = envelope.sender.agent_id;
++    const existing = requests.find(r => r.protocolTaskId === taskId
++      || (r.protocolSessionId === envelope.session_id && r.peerId === peerId && r.protocolMessageId === envelope.message_id));
++    if (existing && (existing.protocolTaskId !== taskId || existing.requestDigest !== requestDigest(envelope)
++      || existing.protocolSessionId !== envelope.session_id || existing.peerId !== peerId
++      || existing.protocolMessageId !== envelope.message_id)) throw new Error('p3394_request_identity_conflict');
++    return existing;
++  }
++
+   async deliver(envelope: P3394Envelope): Promise<{ task_id: string }> {
+     if (envelope.performative !== 'request' || envelope.role === 'responder') throw new Error('p3394_not_inbound_request');
+     const text = p3394Text(envelope);
+@@ -384,14 +404,8 @@
+         throw new Error('p3394_not_inbound_request');
+       }
+       if (session?.peerId && session.peerId !== agentId) throw new Error('p3394_session_peer_conflict');
+-      const existing = ledger.requests.find(r => r.protocolTaskId === taskId
+-        || (r.protocolSessionId === envelope.session_id && r.peerId === agentId && r.protocolMessageId === envelope.message_id));
+-      if (existing) {
+-        if (existing.protocolTaskId !== taskId || existing.requestDigest !== digest
+-          || existing.protocolSessionId !== envelope.session_id || existing.peerId !== agentId
+-          || existing.protocolMessageId !== envelope.message_id) throw new Error('p3394_request_identity_conflict');
+-        return { row: existing, fresh: false };
+-      }
++      const existing = this.existingRequest(ledger.requests, envelope);
++      if (existing) return { row: existing, fresh: false };
+       if (!session) {
+         const cid = this.conversationForSession(envelope.session_id);
+         if (ledger.sessions.some(s => s.cid === cid)) throw new Error('p3394_conversation_binding_conflict');
+--- phase4-before/test/main/features/p3394_bridge/conversation-recovery-pipeline.test.ts
++++ test/main/features/p3394_bridge/conversation-recovery-pipeline.test.ts
+@@ -46,7 +46,7 @@
+   const emit = (msg: Record<string, unknown> = {}, event: Record<string, unknown> = {}) => listener({ type: 'message', cid: calls[0].cid,
+     turn_id: calls[0].dispatchTurnId, source_msg_id: calls[0].messageId, turn_end: true,
+     msg: { id: 'reply', from: 'commander', turn_id: calls[0].dispatchTurnId, text: 'actual root result', ...msg }, ...event });
+-  return { runtime, executor, recovery, store, calls, delivered, posts, emit };
++  return { runtime, executor, recovery, store, calls, delivered, posts, emit, bridge };
+ }
+ 
+ describe('production executor and recovery sweep for parked conversation requests', () => {
+@@ -103,4 +103,32 @@
+     await f.recovery.sweep(); expect(f.posts).toHaveLength(1); expect(f.calls).toHaveLength(1);
+   });
+ 
++  it.each(['current', 'reopened'])('rejects conflicting S2/T before mutating waiting S1/T (%s executor)', async kind => {
++    const f = await fixture({ autoReply: true }); await f.executor.awaitForward('task');
++    const beforeTask = { ...f.executor.tasks.require('task') };
++    const beforeCursor = f.executor.forwardedSequenceFor('task');
++    const beforeLedger = await f.store.read(uid);
++    const conflictingEvents: P3394RuntimeEvent[] = [];
++    const target = kind === 'current' ? f.executor : new P3394BridgeExecutor({ bridge: f.bridge, runtime: f.runtime,
++      autoReply: { enabled: false }, onEvent: (_session, event) => { conflictingEvents.push(event); } });
++    const conflict = target.execute({ ...envelope, session_id: 'S2', message_id: 'M2', idempotency_key: 'second-request',
++      extensions: { reply_endpoint: 'http://127.0.0.1:9998', reply_token: 'conflict-only' } });
++    let rejected = conflict.ok === false ? conflict.error.message : '';
++    if (conflict.ok) {
++      try { if (conflict.completion) await conflict.completion; else await target.awaitForward('task'); }
++      catch (error) { rejected = (error as Error).message; }
++    }
++    expect.soft(rejected).toBe('p3394_request_identity_conflict');
++    expect.soft(f.executor.tasks.require('task')).toEqual(beforeTask);
++    expect.soft(f.executor.forwardedSequenceFor('task')).toBe(beforeCursor);
++    expect.soft(await f.store.read(uid)).toEqual(beforeLedger);
++    expect.soft(conflictingEvents).toEqual([]);
++    expect.soft(f.delivered.some(event => event.kind === 'failed')).toBe(false);
++    f.emit({ terminal_status: 'completed' }); await f.runtime.snapshot('session'); await f.recovery.sweep();
++    expect(f.executor.tasks.require('task').state).toBe('completed');
++    expect(f.posts).toHaveLength(1);
++    expect(f.posts[0]).toMatchObject({ session_id: 'session', reply_to: 'message', performative: 'inform' });
++    expect(f.calls).toHaveLength(1);
++  });
++
+ });
+--- phase4-before/docs/bot09-conversation-correlation/phase3-evidence.md
++++ docs/bot09-conversation-correlation/phase3-evidence.md
+@@ -35,7 +35,7 @@
+ 
+ ## RED -> GREEN and cost assessment
+ 
+-These are correlation, lifecycle and pre-wire authority defects; source-only review or manually calling stream a second time would not prove them. The minimum new test uses actual bridge admission, executor.execute, conversation runtime/store, task/session managers and the existing recovery controller. Only bus producer emission and transport sinks are controlled seams. It never manually starts a second stream. Every emitted source/turn id is taken from the actual enqueue call. No real model, request, listening port or product startup was used. Relevant existing test files were selected because cursor/lifecycle and gateway admission changed; no full suite or typecheck claim.
++These are correlation, lifecycle and pre-wire authority defects; source-only review or manually calling stream a second time would not prove them. The minimum new test uses actual bridge admission, executor.execute, conversation runtime/store, task/session managers and the existing recovery controller. Only bus producer emission and transport sinks are controlled seams. It never manually starts a second stream. Every emitted source/turn id is taken from the actual enqueue call. The new pipeline/origin-proof fixtures used controlled sinks and no network IO. The combined command below also ran existing executor-autoreply.test.ts cases which DID open ephemeral 127.0.0.1 HTTP listeners and send real local HTTP requests (see its server.listen calls). The prior blanket no-listening-port/no-request statement was inaccurate. These were local transport contract fixtures, not product startup, real model invocation, real grants, or cross-user acceptance. Relevant existing test files were selected because cursor/lifecycle and gateway admission changed; no full suite or typecheck claim.
+ 
+ Initial phase3 RED: 10 assertions failed as expected in the production executor/recovery pipeline and missing-origin gateway cases. They proved late ledgers were never forwarded, waiting/form/unknown text was promoted to completed, retry paths never ran, and missing/void bindings still sent. The strict missing-source pipeline negative already passed.
+ 
+@@ -57,7 +57,7 @@
+ 
+ Result: 11 passed, 42 deliberately skipped, exit 0, 2.97 seconds. This includes the 2 added cases. Valid final distinct scoped coverage is 140 cases, not a second full regression run. Existing Vite native-loader/CommonJS advisory remains. Scoped tracked owned diffs passed git diff --check.
+ 
+-All commands explicitly used workdir /Users/sudai/cogseed-bot. Existing dirty work, branch and remote state were preserved. No commit, push, branch/worktree, dependency operation, app run, real model or listening port was performed.
++All commands explicitly used workdir /Users/sudai/cogseed-bot. Existing dirty work, branch and remote state were preserved. No commit, push, branch/worktree, dependency operation, product app run or real model invocation occurred. Existing auto-reply contract tests in the combined run used temporary loopback HTTP listeners and local requests; this is explicitly not cross-user/cross-device acceptance.
+ 
+ ## Exact review artifacts
+ 

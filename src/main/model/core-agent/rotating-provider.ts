@@ -230,6 +230,8 @@ export interface CreateRotatingProviderConfig {
   networkRetryAttempts?: number;
   /** Host budget gate; failures abort before another provider request. */
   beforeDispatch?: () => Promise<void>;
+  /** Synchronous host source fence after all awaited candidate/budget preparation. */
+  beforeModelDispatch?: () => void;
   /** Test hook / tuning knob for network retry backoff. */
   networkRetryDelayMs?: (attempt: number) => number;
   /** Optional already-restricted output ceiling for a runtime policy. When
@@ -353,7 +355,9 @@ export function createRotatingProvider(config: CreateRotatingProviderConfig): LL
     }
 
     await config.beforeDispatch?.();
-    const iter = provider.stream(paramsFor(cand, params));
+    const request = paramsFor(cand, params);
+    config.beforeModelDispatch?.();
+    const iter = provider.stream(request);
     const iterator: AsyncIterator<StreamEvent> = (iter as AsyncIterable<StreamEvent>)[Symbol.asyncIterator]();
     const buffered: StreamEvent[] = [];
 
@@ -428,7 +432,9 @@ export function createRotatingProvider(config: CreateRotatingProviderConfig): LL
           try {
             const provider = await cand.build();
             await config.beforeDispatch?.();
-            const result = await provider.complete(paramsFor(cand, params));
+            const request = paramsFor(cand, params);
+            config.beforeModelDispatch?.();
+            const result = await provider.complete(request);
             config.onCandidateChosen?.({ profileId: cand.profileId, providerId: cand.providerId, modelId: cand.modelId });
             config.onSuccess?.(cand.profileId);
             return result;

@@ -1,0 +1,1488 @@
+--- phase1-before/src/main/features/p3394_bridge/conversation-runtime.ts
++++ phase1-after/src/main/features/p3394_bridge/conversation-runtime.ts
+@@ -1,29 +1,14 @@
+ /**
+- * P3394 conversation-backed runtime adapter (Phase 2, path B).
+- *
+- * Routes inbound P3394 messages into CogSeed's normal daily conversation
+- * flow (features/group_chat bus) instead of the separate cogseed-task backend:
+- *
+- *   deliver → ensureConversation (chats index row, so the exchange is visible
+- *             in the sidebar) → register the peer as its own conversation
+- *             actor (agent kind, named after the peer — never the user) →
+- *             subscribe (BEFORE enqueue, so a fast reply is never missed) →
+- *             bus.enqueue({ uid, cid, fromActorId: peerActorId, forceTo:
+- *             [COMMANDER_ID], text }) — the external agent speaks into a real
+- *             conversation under its own identity, and CogSeed answers with
+- *             its normal model/tools/skills exactly like a human message.
+- *   stream  → resolves the task's reply waiter: the next official end-of-turn
+- *             (`turn_end: true`) non-user message in that conversation, which
+- *             is handed to the FIFO-earliest task so concurrent tasks on the
+- *             same conversation never steal each other's replies.
+- *
+- * The conversation id is derived deterministically from the P3394 session id
+- * so sessions stay stable across restarts without extra state files.
++ * Ordinary P3394 inbound requests share the normal conversation bus. Durable
++ * associations are reserved before enqueue; receipts require the exact host
++ * turn, source message and root actor. No FIFO ownership or restart resends.
++ * Outbound bindings are explicit and cannot create inbound conversations.
+  */
+-
++import { createHash } from 'node:crypto';
+ import { createLogger } from '../../logger';
+-import { COMMANDER_ID, USER_ID, addMember } from '../group_chat/state';
++import { COMMANDER_ID, addMember } from '../group_chat/state';
+ import { genId12 } from '../../storage';
++import { P3394ConversationAssociationStore, conversationRequestEvents, type ConversationRequestAssociation, type ConversationSessionAssociation } from './conversation-association-store';
+ import { attachmentDirForCid } from '../chat_attachments';
+ import { objectPartsToFiles, resourcePartsToFiles } from './artifact-parts';
+ import type { P3394Envelope } from './envelope';
+@@ -46,13 +31,20 @@
+    * messages (plan announcements, dispatches) carry false/absent.
+    */
+   turn_end?: boolean;
+-  msg?: { from?: string; text?: string };
++  turn_id?: string;
++  source_msg_id?: string;
++  actor?: string;
++  error?: string;
++  msg?: { id?: string; from?: string; text?: string; turn_id?: string; terminal_status?: string; failure_kind?: string; failure_code?: string };
+ }
+ 
+ export interface P3394ConversationBus {
+   enqueue(params: {
+     uid: string;
+     cid: string;
++    messageId?: string;
++    dispatchTurnId?: string;
++    isCurrent?: () => boolean;
+     fromActorId: string;
+     text: string;
+     /** External agent traffic skips the Recall projection-confirmation gate. */
+@@ -71,6 +63,12 @@
+ 
+ export interface P3394ConversationRuntimeDeps {
+   userId?: () => string;
++  associationStore?: P3394ConversationAssociationStore;
++  /** Read native evidence using these existing ids. Never enqueue/retry here.
++   * Completed evidence is validated with the same matcher as live events. */
++  recoverRequest?: (uid: string, request: Readonly<ConversationRequestAssociation>) => Promise<
++    { state: 'completed'; event: P3394ConversationMessageEvent } | { state: 'waiting' | 'stopped' | 'unknown' }
++  >;
+   bus?: P3394ConversationBus;
+   /** P3394 session_id → conversation id; defaults to 'p3394-' + hash(session). */
+   conversationForSession?: (sessionId: string) => string;
+@@ -114,8 +112,9 @@
+ }
+ 
+ export function stableCid(sessionId: string): string {
+-  // Fully deterministic: two independent hashes of the session id. Restarts
+-  // map the same P3394 session to the SAME conversation (guide §5.3 会话恢复).
++  // Legacy deterministic candidate only: polynomial hashes can collide.
++  // The durable association store reserves ownership and rejects collisions;
++  // recovery reads the saved cid rather than reconstructing identity.
+   return 'p3394-' + hashString(sessionId, 0).toString(36) + '-' + hashString(sessionId, 5381).toString(36);
+ }
+ 
+@@ -144,18 +143,37 @@
+   return texts.join('\n').trim();
+ }
+ 
+-type ReplyResult = { ok: true; text: string } | { ok: false; error: string };
+-
+ interface ReplyWaiter {
+-  taskId: string;
+-  cid: string;
+-  settled: boolean;
+   timer: NodeJS.Timeout;
+-  promise: Promise<ReplyResult>;
+-  resolve: (result: ReplyResult) => void;
++  promise: Promise<ConversationRequestAssociation>;
++  resolve: (request: ConversationRequestAssociation) => void;
++}
++const terminal = (row: ConversationRequestAssociation) => ['completed', 'stopped', 'failed'].includes(row.state);
++const exact = (row: ConversationRequestAssociation) => !!row.messageId && !!row.dispatchTurnId && !!row.expectedActorId;
++const key = (uid: string, id: string) => JSON.stringify([uid, id]);
++/** Canonical semantic digest: transport object-key order is irrelevant. */
++function canonical(value: unknown): string {
++  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
++  if (value && typeof value === 'object') return '{' + Object.entries(value).filter(([, v]) => v !== undefined)
++    .sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => JSON.stringify(k) + ':' + canonical(v)).join(',') + '}';
++  return JSON.stringify(value) ?? 'null';
++}
++function requestDigest(envelope: P3394Envelope): string {
++  const { extensions: _extensions, traceparent: _traceparent, ...semantic } = envelope;
++  return createHash('sha256').update(canonical(semantic)).digest('hex');
++}
++function matches(row: ConversationRequestAssociation, cid: string, ev: P3394ConversationMessageEvent): boolean {
++  if (!exact(row) || row.cid !== cid || ev.cid !== cid || ev.source_msg_id !== row.messageId
++    || (ev.actor !== undefined && ev.actor !== row.expectedActorId)) return false;
++  const turn = ev.turn_id ?? ev.msg?.turn_id;
++  if (turn !== row.dispatchTurnId || (ev.msg?.turn_id !== undefined && ev.msg.turn_id !== row.dispatchTurnId)) return false;
++  if (ev.type === 'turn_silent') return ev.actor === row.expectedActorId;
++  return ev.type === 'message' && ev.turn_end === true && ev.msg?.from === row.expectedActorId;
+ }
+ 
+ export class P3394ConversationRuntimeAdapter implements P3394RuntimeAdapter {
++  private readonly store: P3394ConversationAssociationStore;
++  private readonly recoverRequest: P3394ConversationRuntimeDeps['recoverRequest'];
+   private readonly userId: () => string;
+   private readonly bus: P3394ConversationBus;
+   private readonly conversationForSession: (sessionId: string) => string;
+@@ -167,19 +185,19 @@
+   private readonly now: () => string;
+   private readonly replyTimeoutMs: number;
+ 
+-  /** p3394 session_id → conversation id. */
+-  private readonly sessionCidMap = new Map<string, string>();
+-  /** p3394 task_id → conversation id. */
+-  private readonly taskCidMap = new Map<string, string>();
+-  /** conversation id → live bus subscription. */
+-  private readonly cidSubscriptions = new Map<string, () => void>();
+-  /** conversation id → FIFO queue of tasks waiting for the next reply. */
+-  private readonly waitersByCid = new Map<string, ReplyWaiter[]>();
+-  /** p3394 task_id → its reply waiter. */
+-  private readonly taskWaiterMap = new Map<string, ReplyWaiter>();
++  /** Cache only for the synchronous outbound-hub lookup; never allocates. */
++  private readonly sessionCache = new Map<string, ConversationSessionAssociation>();
++  private readonly pendingBindings = new Map<string, Promise<void>>();
++  private readonly bindingErrors = new Map<string, unknown>();
++  private readonly subscriptions = new Map<string, () => void>();
++  private readonly revoked = new Set<string>();
++  private readonly waiters = new Map<string, ReplyWaiter>();
++  private readonly eventWork = new Map<string, Promise<void>>();
+ 
+   constructor(deps: P3394ConversationRuntimeDeps = {}) {
+     this.userId = deps.userId ?? (() => '');
++    this.store = deps.associationStore ?? new P3394ConversationAssociationStore();
++    this.recoverRequest = deps.recoverRequest;
+     if (!deps.bus) throw new Error('p3394_conversation_bus_unavailable');
+     this.bus = deps.bus;
+     this.conversationForSession = deps.conversationForSession ?? stableCid;
+@@ -201,111 +219,185 @@
+     this.replyTimeoutMs = deps.replyTimeoutMs ?? P3394_CONVERSATION_DEFAULTS.replyTimeoutMs;
+   }
+ 
+-  /** 出站会话绑定：p3394_send 从当前对话发起时，把 session 显式绑定到
+-   *  该对话——对端的回复路由回同一个对话（不新建 [P3394] peer 独立对话）。 */
+-  /** Public read-only half of the session→conversation binding: background
+-   *  phase 2 uses it to resolve the conversation without creating a second
+-   *  P3394-specific one for a user-visible turn. */
++  private activeUser(): string {
++    const uid = this.userId();
++    if (!uid) throw new Error('p3394_user_not_active');
++    return uid;
++  }
++  private assertActive(uid: string): void {
++    if (this.userId() !== uid) throw new Error('p3394_user_changed');
++  }
++  private async bindingBarrier(uid: string, sessionId: string): Promise<void> {
++    const id = key(uid, sessionId);
++    await this.pendingBindings.get(id);
++    if (this.bindingErrors.has(id)) throw this.bindingErrors.get(id);
++  }
+   conversationIdForSession(sessionId: string): string {
+-    return this.cidFor(sessionId);
+-  }
+-
+-  bindSession(sessionId: string, cid: string): void {
+-    if (!sessionId || !cid) return;
+-    this.sessionCidMap.set(sessionId, cid);
+-  }
+-
+-  private cidFor(sessionId: string): string {
+-    const existing = this.sessionCidMap.get(sessionId);
++    const id = key(this.activeUser(), sessionId);
++    if (this.bindingErrors.has(id)) throw this.bindingErrors.get(id);
++    const session = this.sessionCache.get(id);
++    if (!session || session.closed) throw new Error('p3394_session_not_found');
++    return session.cid;
++  }
++
++  /** Explicit outbound-only mapping. Callers should await persistence; even
++   * legacy void callers get an immediate cache entry and a delivery barrier.
++   * Persistence errors are retained for subsequent operations, never ignored. */
++  bindSession(sessionId: string, cid: string): Promise<void> {
++    const uid = this.activeUser();
++    if (!sessionId || !cid) throw new Error('p3394_invalid_session_binding');
++    const id = key(uid, sessionId);
++    const row: ConversationSessionAssociation = { protocolSessionId: sessionId, cid, direction: 'outbound' };
++    const cached = this.sessionCache.get(id);
++    if (cached && (cached.cid !== cid || cached.direction !== 'outbound' || cached.closed)) throw new Error('p3394_session_binding_conflict');
++    this.sessionCache.set(id, row);
++    const pending = this.store.update(uid, ledger => {
++      this.assertActive(uid);
++      const existing = ledger.sessions.find(s => s.protocolSessionId === sessionId);
++      if (existing && (existing.cid !== cid || existing.direction !== 'outbound' || existing.closed)) throw new Error('p3394_session_binding_conflict');
++      if (!existing) ledger.sessions.push(row);
++    });
++    // Attach a handler for old synchronous wiring, while returning the actual
++    // rejection to callers that await the durable binding contract.
++    const barrier = pending.then(() => { this.bindingErrors.delete(id); }, error => { this.bindingErrors.set(id, error); });
++    this.pendingBindings.set(id, barrier);
++    return pending;
++  }
++
++  private ensureSubscribed(uid: string, cid: string): void {
++    const id = key(uid, cid);
++    if (this.subscriptions.has(id)) return;
++    const unsubscribe = this.bus.subscribe(uid, cid, ev => {
++      const next = (this.eventWork.get(uid) ?? Promise.resolve()).then(() => this.onBusEvent(uid, cid, ev));
++      this.eventWork.set(uid, next.catch(() => {
++        // No text/peer payload in logs. A failed durable receipt cannot be
++        // exposed as success; the waiter will park as unknown on its deadline.
++        log.warn('P3394 receipt persistence failed', { cid });
++      }));
++    });
++    this.subscriptions.set(id, unsubscribe);
++  }
++  private settle(uid: string, row: ConversationRequestAssociation): void {
++    const id = key(uid, row.protocolTaskId);
++    const waiter = this.waiters.get(id);
++    if (!waiter) return;
++    clearTimeout(waiter.timer);
++    this.waiters.delete(id);
++    waiter.resolve(row);
++  }
++  private async onBusEvent(uid: string, cid: string, ev: P3394ConversationMessageEvent): Promise<void> {
++    if (ev.type !== 'message' && ev.type !== 'turn_silent') return;
++    if (!ev.source_msg_id || !(ev.turn_id ?? ev.msg?.turn_id) || (ev.type === 'message' && ev.turn_end !== true)) return;
++    // Avoid rewriting the ledger for unrelated traffic.
++    const ledger = await this.store.read(uid);
++    const found = ledger.requests.find(r => matches(r, cid, ev));
++    if (!found || terminal(found)) return;
++    const row = await this.store.update(uid, current => {
++      const request = current.requests.find(r => r.protocolTaskId === found.protocolTaskId)!;
++      if (terminal(request)) return request;
++      if (ev.type === 'turn_silent') {
++        request.state = 'unknown'; request.error = ev.error ? 'p3394_turn_failed_without_receipt' : 'p3394_turn_silent';
++      } else if (ev.msg?.terminal_status === 'cancelled') {
++        request.state = 'stopped'; request.error = 'p3394_task_cancelled';
++      } else if (ev.msg?.failure_kind) {
++        request.state = 'failed'; request.error = ev.msg.failure_code || 'p3394_root_turn_failed';
++      } else {
++        const text = ev.msg?.text?.trim();
++        if (!text) return request;
++        request.state = 'completed'; request.reply = { text, ...(ev.msg?.id ? { messageId: ev.msg.id } : {}) };
++        delete request.error;
++      }
++      return request;
++    });
++    if (row.state !== 'prepared' && row.state !== 'dispatched') this.settle(uid, row);
++  }
++  private armWaiter(uid: string, row: ConversationRequestAssociation): ReplyWaiter {
++    const id = key(uid, row.protocolTaskId);
++    const existing = this.waiters.get(id);
+     if (existing) return existing;
+-    const cid = this.conversationForSession(sessionId);
+-    this.sessionCidMap.set(sessionId, cid);
+-    return cid;
+-  }
+-
+-  /**
+-   * Per-conversation bus subscription, established lazily. `subscribe` on the
+-   * real bus is per-cid, so we keep one listener per cid and broadcast to
+-   * that cid's waiter queue.
+-   */
+-  private ensureCidSubscribed(uid: string, cid: string): void {
+-    if (this.cidSubscriptions.has(cid)) return;
+-    const unsubscribe = this.bus.subscribe(uid, cid, (ev) => this.onBusEvent(cid, ev));
+-    this.cidSubscriptions.set(cid, unsubscribe);
+-  }
+-
+-  private onBusEvent(cid: string, ev: P3394ConversationMessageEvent): void {
+-    if (ev.type !== 'message' || !ev.msg) return;
+-    // Only official end-of-turn replies count; tool side-effects and
+-    // plan announcements (turn_end false/absent) must not consume a task.
+-    if (ev.turn_end !== true) return; // our own injected peer message has no turn_end
+-    if (ev.msg.from === USER_ID) return; // belt-and-suspenders: never treat the human as a reply
+-    const text = typeof ev.msg.text === 'string' ? ev.msg.text.trim() : '';
+-    if (!text) return;
+-    const queue = this.waitersByCid.get(cid);
+-    if (!queue || queue.length === 0) return;
+-    // FIFO: commander processes turns serially, so replies arrive in task
+-    // order; handing each reply to the earliest waiter keeps concurrent
+-    // tasks from stealing each other's replies.
+-    const waiter = queue[0];
+-    if (waiter.settled) return;
+-    waiter.settled = true;
+-    clearTimeout(waiter.timer);
+-    this.dropWaiter(cid, waiter);
+-    log.info('P3394 conversation reply captured', { cid, from: ev.msg.from, task_id: waiter.taskId });
+-    waiter.resolve({ ok: true, text });
+-  }
+-
+-  private dropWaiter(cid: string, waiter: ReplyWaiter): void {
+-    const queue = this.waitersByCid.get(cid);
+-    if (!queue) return;
+-    const index = queue.indexOf(waiter);
+-    if (index >= 0) queue.splice(index, 1);
+-    if (queue.length === 0) this.waitersByCid.delete(cid);
+-    // taskWaiterMap is the authoritative task → waiter index; it survives
+-    // settlement so stream() can still resolve a reply that landed before
+-    // the stream started (dropped only on cancel/closeSession).
+-  }
+-
+-  /** Queues a reply waiter for the task; resolves on reply, timeout, or cancel. */
+-  private armWaiter(taskId: string, cid: string): void {
+-    let waiter!: ReplyWaiter;
+-    const promise = new Promise<ReplyResult>((resolve) => {
+-      waiter = {
+-        taskId,
+-        cid,
+-        settled: false,
+-        timer: setTimeout(() => {
+-          if (waiter && !waiter.settled) {
+-            waiter.settled = true;
+-            this.dropWaiter(cid, waiter);
+-            resolve({ ok: false, error: 'p3394_reply_timeout' });
+-          }
+-        }, this.replyTimeoutMs),
+-        promise: undefined as never,
+-        resolve,
+-      };
++    let resolve!: ReplyWaiter['resolve'];
++    const promise = new Promise<ConversationRequestAssociation>(r => { resolve = r; });
++    const timer = setTimeout(() => {
++      void this.store.update(uid, ledger => {
++        const request = ledger.requests.find(r => r.protocolTaskId === row.protocolTaskId)!;
++        if (!terminal(request) && request.state !== 'waiting') { request.state = 'unknown'; request.error = 'p3394_reply_timeout'; }
++        return request;
++      }).then(request => this.settle(uid, request)).catch(() => {
++        this.settle(uid, { ...row, state: 'unknown', error: 'p3394_receipt_store_unavailable' });
++      });
++    }, this.replyTimeoutMs);
++    timer.unref?.();
++    const waiter = { timer, promise, resolve };
++    this.waiters.set(id, waiter);
++    return waiter;
++  }
++
++  async openSession(input: { session_id: string; agent_id: string }): Promise<P3394RuntimeSessionBinding> {
++    const uid = this.activeUser();
++    await this.bindingBarrier(uid, input.session_id);
++    const row = await this.store.update(uid, ledger => {
++      this.assertActive(uid);
++      const existing = ledger.sessions.find(s => s.protocolSessionId === input.session_id);
++      if (existing?.closed) throw new Error('p3394_session_closed');
++      if (existing) return existing;
++      const cid = this.conversationForSession(input.session_id);
++      if (ledger.sessions.some(s => s.cid === cid)) throw new Error('p3394_conversation_binding_conflict');
++      const fresh: ConversationSessionAssociation = { protocolSessionId: input.session_id, cid, direction: 'inbound' };
++      ledger.sessions.push(fresh); return fresh;
+     });
+-    // The executor above runs synchronously; patch the placeholder now that
+-    // `promise` is initialized (avoids TDZ on a back-reference).
+-    waiter.promise = promise;
+-    const queue = this.waitersByCid.get(cid) ?? [];
+-    queue.push(waiter);
+-    this.waitersByCid.set(cid, queue);
+-    this.taskWaiterMap.set(taskId, waiter);
+-  }
+-  async openSession(input: { session_id: string; agent_id: string }): Promise<P3394RuntimeSessionBinding> {
+-    const cid = this.cidFor(input.session_id);
+-    return { session_id: input.session_id, native_session_id: cid, agent_id: input.agent_id };
++    this.sessionCache.set(key(uid, input.session_id), row);
++    return { session_id: input.session_id, native_session_id: row.cid, agent_id: input.agent_id };
+   }
+ 
+   async deliver(envelope: P3394Envelope): Promise<{ task_id: string }> {
++    if (envelope.performative !== 'request' || envelope.role === 'responder') throw new Error('p3394_not_inbound_request');
+     const text = p3394Text(envelope);
+     if (!text) throw new Error('p3394_message_has_no_text_part');
+-    const uid = this.userId();
+-    if (!uid) throw new Error('p3394_user_not_active');
+-    const cid = this.cidFor(envelope.session_id);
+-    const agentId = envelope.sender.agent_id || 'external-agent';
++    const uid = this.activeUser();
++    await this.bindingBarrier(uid, envelope.session_id);
++    const agentId = envelope.sender.agent_id;
++    const taskId = envelope.task_id || `tsk-${envelope.message_id}`;
++    const digest = requestDigest(envelope);
++    const reservation = await this.store.update(uid, ledger => {
++      this.assertActive(uid);
++      let session = ledger.sessions.find(s => s.protocolSessionId === envelope.session_id);
++      if (session?.direction === 'outbound') throw new Error('p3394_outbound_session');
++      if (session?.closed) throw new Error('p3394_session_closed');
++      // An unbound reply (including an old outbound result after restart)
++      // cannot mint a private inbound conversation. Evidenced inbound peers
++      // may send subsequent requests referencing their previous reply.
++      if (envelope.reply_to && (!session?.peerId || !ledger.requests.some(r => r.protocolSessionId === envelope.session_id))) {
++        throw new Error('p3394_not_inbound_request');
++      }
++      if (session?.peerId && session.peerId !== agentId) throw new Error('p3394_session_peer_conflict');
++      const existing = ledger.requests.find(r => r.protocolTaskId === taskId
++        || (r.protocolSessionId === envelope.session_id && r.peerId === agentId && r.protocolMessageId === envelope.message_id));
++      if (existing) {
++        if (existing.protocolTaskId !== taskId || existing.requestDigest !== digest
++          || existing.protocolSessionId !== envelope.session_id || existing.peerId !== agentId
++          || existing.protocolMessageId !== envelope.message_id) throw new Error('p3394_request_identity_conflict');
++        return { row: existing, fresh: false };
++      }
++      if (!session) {
++        const cid = this.conversationForSession(envelope.session_id);
++        if (ledger.sessions.some(s => s.cid === cid)) throw new Error('p3394_conversation_binding_conflict');
++        session = { protocolSessionId: envelope.session_id, cid, direction: 'inbound' };
++        ledger.sessions.push(session);
++      }
++      session.peerId = agentId;
++      const row: ConversationRequestAssociation = { userId: uid, cid: session.cid, peerId: agentId,
++        protocolSessionId: envelope.session_id, protocolTaskId: taskId, protocolMessageId: envelope.message_id,
++        requestDigest: digest, messageId: genId12(), dispatchTurnId: genId12(), expectedActorId: COMMANDER_ID, state: 'prepared' };
++      ledger.requests.push(row);
++      return { row, fresh: true };
++    });
++    const { row } = reservation;
++    const cid = row.cid;
++    this.sessionCache.set(key(uid, envelope.session_id), { protocolSessionId: envelope.session_id, cid, direction: 'inbound', peerId: agentId });
++    this.ensureSubscribed(uid, cid);
++    if (!reservation.fresh) return { task_id: taskId };
++    // Both subscription and waiter precede any enqueue-time receipt.
++    this.armWaiter(uid, row);
+     // Protocol identity remains stable on the wire (`claude`, `hermes`, …),
+     // while CogSeed's team/chat identity reuses the projected Agent id. This
+     // keeps cards, permissions, avatars, mentions and message authorship on one
+@@ -347,7 +439,7 @@
+ 
+     // Subscribe BEFORE enqueue: a fast reply can arrive on the same
+     // microtask cycle as enqueue returns, and must not be missed.
+-    this.ensureCidSubscribed(uid, cid);
++    this.ensureSubscribed(uid, cid);
+ 
+     // Inline artifact parts → conversation attachment dir (digest-verified),
+     // so the Commander's read tools and the UI can both reach the files.
+@@ -387,105 +479,156 @@
+       artifactNote = '\n\n📎 对端发来文件：' + attachmentNames.join('、') + '（已保存到本会话附件目录）';
+     }
+ 
+-    await this.bus.enqueue({
+-      uid,
+-      cid,
+-      // The peer speaks under its own agent identity — this is what makes
+-      // the bubble show "Hermes" instead of "user".
+-      fromActorId: actorId,
+-      ...(attachmentNames.length ? { attachments: attachmentNames } : {}),
+-      text: (text.slice(0, 16_000) + artifactNote),
+-      // Route straight to the Commander so CogSeed answers the peer.
+-      // Security boundary (guide §15): external messages NEVER wake a named
+-      // local agent directly — only the Commander can dispatch, and that
+-      // dispatch goes through the ordinary wake-approval gate.
+-      forceTo: [COMMANDER_ID],
+-      // External agent traffic must not be parked behind the Recall
+-      // projection-confirmation gate; it flows straight into the conversation.
+-      skipKstarRouting: true,
+-      // Trusted inbound: keeps the user-message abort-reset / task-run
+-      // lifecycle semantics while persisting the peer's own identity.
+-      externalInbound: true,
++    try {
++      this.assertActive(uid);
++      const admission = (await this.store.read(uid)).requests.find(r => r.protocolTaskId === taskId)!;
++      if (admission.state !== 'prepared' || this.revoked.has(key(uid, taskId))) {
++        this.settle(uid, admission);
++        return { task_id: taskId };
++      }
++      await this.bus.enqueue({
++        messageId: row.messageId,
++        dispatchTurnId: row.dispatchTurnId,
++        isCurrent: () => this.userId() === uid && !this.revoked.has(key(uid, taskId)),
++        uid,
++        cid,
++        // The peer speaks under its own agent identity — this is what makes
++        // the bubble show "Hermes" instead of "user".
++        fromActorId: actorId,
++        ...(attachmentNames.length ? { attachments: attachmentNames } : {}),
++        text: (text.slice(0, 16_000) + artifactNote),
++        // Route straight to the Commander so CogSeed answers the peer.
++        // Security boundary (guide §15): external messages NEVER wake a named
++        // local agent directly — only the Commander can dispatch, and that
++        // dispatch goes through the ordinary wake-approval gate.
++        forceTo: [COMMANDER_ID],
++        // External agent traffic must not be parked behind the Recall
++        // projection-confirmation gate; it flows straight into the conversation.
++        skipKstarRouting: true,
++        // Trusted inbound: keeps the user-message abort-reset / task-run
++        // lifecycle semantics while persisting the peer's own identity.
++        externalInbound: true,
++      });
++
++      await this.store.update(uid, ledger => {
++        const current = ledger.requests.find(r => r.protocolTaskId === taskId)!;
++        if (current.state === 'prepared') current.state = 'dispatched';
++      });
++    } catch {
++      // enqueue may already have persisted/scheduled the turn. Retain the
++      // same ids and uncertainty; neither retry nor fabricate failure proof.
++      const current = await this.store.update(uid, ledger => {
++        const request = ledger.requests.find(r => r.protocolTaskId === taskId)!;
++        if (!terminal(request)) { request.state = 'unknown'; request.error = 'p3394_enqueue_uncertain'; }
++        return request;
++      });
++      this.settle(uid, current);
++    }
++    return { task_id: taskId };
++  }
++
++  /** Deterministic replay cursor over durable request state, never a new run. */
++  async *stream(taskId: string, afterSequence = 0): AsyncIterable<P3394RuntimeEvent> {
++    const uid = this.activeUser();
++    await this.eventWork.get(uid);
++    let row = (await this.store.read(uid)).requests.find(r => r.protocolTaskId === taskId);
++    if (!row) throw new Error('p3394_task_not_found');
++    const after = Math.max(0, Math.floor(Number(afterSequence) || 0));
++    this.assertActive(uid);
++    if (!exact(row) && !terminal(row)) {
++      row = await this.store.update(uid, ledger => {
++        const current = ledger.requests.find(r => r.protocolTaskId === taskId)!;
++        if (!terminal(current)) current.state = 'unknown';
++        return current;
++      });
++    }
++    // Capture the existing promise BEFORE yielding started: a receipt arriving
++    // while the caller is paused at yield must not create a second waiter.
++    const pending = row.state === 'prepared' || row.state === 'dispatched' ? this.armWaiter(uid, row).promise : undefined;
++    if (after < 1) yield { sequence: 1, task_id: taskId, kind: 'started' };
++    if (pending) row = await pending;
++    this.assertActive(uid);
++    for (const event of conversationRequestEvents(row)) {
++      if (event.sequence > Math.max(1, after)) yield event;
++    }
++  }
++
++  async resume(sessionId: string): Promise<void> {
++    const uid = this.activeUser();
++    await this.bindingBarrier(uid, sessionId);
++    await this.eventWork.get(uid);
++    const ledger = await this.store.read(uid);
++    const session = ledger.sessions.find(s => s.protocolSessionId === sessionId);
++    if (!session || session.closed) throw new Error('p3394_session_not_found');
++    this.sessionCache.set(key(uid, sessionId), session);
++    if (session.direction === 'outbound') return;
++    this.ensureSubscribed(uid, session.cid);
++    for (const original of ledger.requests.filter(r => r.protocolSessionId === sessionId && !terminal(r))) {
++      this.assertActive(uid);
++      let evidence: Awaited<ReturnType<NonNullable<P3394ConversationRuntimeDeps['recoverRequest']>>> = { state: 'unknown' };
++      if (exact(original) && this.recoverRequest) {
++        try { evidence = await this.recoverRequest(uid, Object.freeze({ ...original })); }
++        catch { /* Read failures retain uncertainty and the original ids. */ }
++      }
++      this.assertActive(uid);
++      if (evidence.state === 'completed' && evidence.event.type === 'message'
++        && matches(original, original.cid, evidence.event)
++        && (evidence.event.msg?.text?.trim() || evidence.event.msg?.failure_kind || evidence.event.msg?.terminal_status === 'cancelled')) {
++        await this.onBusEvent(uid, original.cid, evidence.event);
++      } else {
++        const state = evidence.state === 'completed' ? 'unknown' : evidence.state;
++        const current = await this.store.update(uid, currentLedger => {
++          const row = currentLedger.requests.find(r => r.protocolTaskId === original.protocolTaskId)!;
++          if (!terminal(row)) {
++            // A durable stop/wait must not silently become a running retry.
++            row.state = row.state === 'waiting' && state === 'unknown' ? 'waiting' : state;
++          }
++          return row;
++        });
++        this.settle(uid, current);
++      }
++    }
++  }
++  async cancel(taskId: string): Promise<void> {
++    const uid = this.activeUser();
++    this.revoked.add(key(uid, taskId));
++    const row = await this.store.update(uid, ledger => {
++      const request = ledger.requests.find(r => r.protocolTaskId === taskId);
++      if (!request) throw new Error('p3394_task_not_found');
++      if (!terminal(request)) { request.state = 'stopped'; request.error = 'p3394_task_cancelled'; }
++      return request;
+     });
+-
+-    const p3394TaskId = envelope.task_id || `tsk-${envelope.message_id}`;
+-    this.taskCidMap.set(p3394TaskId, cid);
+-    this.armWaiter(p3394TaskId, cid);
+-    return { task_id: p3394TaskId };
+-  }
+-
+-  /** Yields started, then the CogSeed reply as delta + completed. */
+-  async *stream(taskId: string): AsyncIterable<P3394RuntimeEvent> {
+-    const cid = this.taskCidMap.get(taskId);
+-    if (!cid) throw new Error('p3394_task_not_found');
+-    let sequence = 0;
+-    sequence += 1;
+-    yield { sequence, task_id: taskId, kind: 'started' };
+-
+-    const waiter = this.taskWaiterMap.get(taskId);
+-    if (!waiter) {
+-      sequence += 1;
+-      yield { sequence, task_id: taskId, kind: 'failed', data: { error: 'p3394_task_not_found' } };
+-      return;
+-    }
+-    const reply = await waiter.promise;
+-    if (reply.ok === false) {
+-      sequence += 1;
+-      yield { sequence, task_id: taskId, kind: 'failed', data: { error: reply.error } };
+-      return;
+-    }
+-    sequence += 1;
+-    yield { sequence, task_id: taskId, kind: 'delta', data: { text: reply.text } };
+-    sequence += 1;
+-    yield { sequence, task_id: taskId, kind: 'completed' };
+-  }
+-
+-  async resume(_sessionId: string): Promise<void> {
+-    // A conversation is inherently resumable by the user; nothing to do.
+-  }
+-
+-  async cancel(taskId: string): Promise<void> {
+-    const waiter = this.taskWaiterMap.get(taskId);
+-    if (!waiter || waiter.settled) return;
+-    waiter.settled = true;
+-    clearTimeout(waiter.timer);
+-    this.dropWaiter(waiter.cid, waiter);
+-    waiter.resolve({ ok: false, error: 'p3394_task_cancelled' });
+-  }
+-
++    this.settle(uid, row);
++  }
+   async snapshot(sessionId: string): Promise<P3394RuntimeSnapshot> {
+-    const cid = this.sessionCidMap.get(sessionId);
+-    if (!cid) throw new Error('p3394_session_not_found');
+-    return { session_id: sessionId, native_session_id: cid, at: this.now(), state: { conversation: cid } };
+-  }
+-
++    const uid = this.activeUser();
++    await this.bindingBarrier(uid, sessionId);
++    await this.eventWork.get(uid);
++    const ledger = await this.store.read(uid);
++    const session = ledger.sessions.find(s => s.protocolSessionId === sessionId && !s.closed);
++    if (!session) throw new Error('p3394_session_not_found');
++    this.assertActive(uid);
++    return { session_id: sessionId, native_session_id: session.cid, at: this.now(),
++      state: { conversation: session.cid, direction: session.direction,
++        tasks: ledger.requests.filter(r => r.protocolSessionId === sessionId).map(r => ({ task_id: r.protocolTaskId, state: r.state })) } };
++  }
+   async closeSession(sessionId: string): Promise<void> {
+-    const cid = this.sessionCidMap.get(sessionId);
+-    if (!cid) throw new Error('p3394_session_not_found');
+-    this.sessionCidMap.delete(sessionId);
+-    for (const [taskId, mapped] of [...this.taskCidMap.entries()]) {
+-      if (mapped === cid) this.taskCidMap.delete(taskId);
+-    }
+-    // Settle any waiters still pending on this conversation (they must not
+-    // hang past the session's lifetime).
+-    const queue = this.waitersByCid.get(cid);
+-    if (queue) {
+-      for (const waiter of [...queue]) {
+-        if (waiter.settled) continue;
+-        waiter.settled = true;
+-        clearTimeout(waiter.timer);
+-        waiter.resolve({ ok: false, error: 'p3394_session_closed' });
+-      }
+-      this.waitersByCid.delete(cid);
+-    }
+-    for (const [taskId, waiter] of [...this.taskWaiterMap.entries()]) {
+-      if (waiter.cid === cid) this.taskWaiterMap.delete(taskId);
+-    }
+-    const unsubscribe = this.cidSubscriptions.get(cid);
+-    if (unsubscribe) {
+-      unsubscribe();
+-      this.cidSubscriptions.delete(cid);
+-    }
+-  }
+-}
+-
++    const uid = this.activeUser();
++    await this.bindingBarrier(uid, sessionId);
++    const result = await this.store.update(uid, ledger => {
++      const session = ledger.sessions.find(s => s.protocolSessionId === sessionId);
++      if (!session) throw new Error('p3394_session_not_found');
++      session.closed = true;
++      const rows = ledger.requests.filter(r => r.protocolSessionId === sessionId);
++      for (const row of rows) if (!terminal(row)) { row.state = 'stopped'; row.error = 'p3394_session_closed'; }
++      return { cid: session.cid, rows, stillUsed: ledger.sessions.some(s => !s.closed && s.cid === session.cid) };
++    });
++    for (const row of result.rows) { this.revoked.add(key(uid, row.protocolTaskId)); this.settle(uid, row); }
++    this.sessionCache.delete(key(uid, sessionId));
++    if (!result.stillUsed) {
++      const id = key(uid, result.cid);
++      this.subscriptions.get(id)?.();
++      this.subscriptions.delete(id);
++    }
++  }
++}
+--- /dev/null
++++ phase1-after/src/main/features/p3394_bridge/conversation-association-store.ts
+@@ -0,0 +1,169 @@
++/**
++ * Exact inbound conversation/request associations, scoped to the local user.
++ * Atomic storage writes + the shared file lock serialize all adapter instances.
++ * Only ENOENT means new: invalid/foreign/unsupported files are never replaced.
++ * Optional host ids represent old associations with insufficient evidence; they
++ * are retained and parked, never synthesized during recovery. No resend queue.
++ */
++import * as fs from 'node:fs/promises';
++import * as path from 'node:path';
++import { userLocalRoot } from '../../paths';
++import { readJson, writeJson } from '../../storage';
++import type { P3394RuntimeEvent } from './runtime-adapter';
++import { fileEditLock } from '../../util/locks';
++
++export type ConversationRequestState = 'prepared' | 'dispatched' | 'waiting' | 'unknown' | 'completed' | 'stopped' | 'failed';
++export interface ConversationSessionAssociation {
++  protocolSessionId: string;
++  cid: string;
++  direction: 'inbound' | 'outbound';
++  peerId?: string;
++  closed?: boolean;
++}
++export interface ConversationRequestAssociation {
++  userId: string;
++  cid: string;
++  peerId: string;
++  protocolSessionId: string;
++  protocolTaskId: string;
++  protocolMessageId: string;
++  requestDigest: string;
++  /** Host-generated ids, distinct from untrusted wire ids. */
++  messageId?: string;
++  dispatchTurnId?: string;
++  expectedActorId: string;
++  state: ConversationRequestState;
++  reply?: { text: string; messageId?: string };
++  error?: string;
++  /** Append-only protocol event cursor; late completion follows any wait receipt. */
++  events?: P3394RuntimeEvent[];
++}
++function stateEvents(row: ConversationRequestAssociation): Array<Pick<P3394RuntimeEvent, 'kind' | 'data'>> {
++  if (row.state === 'prepared' || row.state === 'dispatched') return [];
++  if (row.state === 'completed') return [{ kind: 'delta', data: { text: row.reply!.text } }, { kind: 'completed' }];
++  return [{ kind: row.state === 'stopped' ? 'cancelled' : row.state === 'failed' ? 'failed' : 'input_required',
++    data: { state: row.state, ...(row.error ? { error: row.error } : {}) } }];
++}
++export function conversationRequestEvents(row: ConversationRequestAssociation): P3394RuntimeEvent[] {
++  return row.events ?? [{ kind: 'started' as const }, ...stateEvents(row)].map((event, index) => ({
++    ...event, task_id: row.protocolTaskId, sequence: index + 1,
++  }));
++}
++
++export interface ConversationAssociationLedger {
++  schema_version: 1;
++  userId: string;
++  sessions: ConversationSessionAssociation[];
++  requests: ConversationRequestAssociation[];
++}
++function assertUser(uid: string): void {
++  if (typeof uid !== 'string' || !uid || uid === '.' || uid === '..' || /[/\\\0]/.test(uid)) {
++    throw new Error('p3394_invalid_user');
++  }
++}
++export function conversationAssociationFile(uid: string): string {
++  assertUser(uid);
++  return path.join(userLocalRoot(uid), 'p3394', 'conversation-associations.json');
++}
++const states = new Set<ConversationRequestState>(['prepared', 'dispatched', 'waiting', 'unknown', 'completed', 'stopped', 'failed']);
++const present = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
++function validate(raw: ConversationAssociationLedger, uid: string): void {
++  const bad = () => { throw new Error('p3394_association_store_invalid'); };
++  if (!raw || raw.schema_version !== 1 || raw.userId !== uid || !Array.isArray(raw.sessions) || !Array.isArray(raw.requests)) bad();
++  const sessions = new Map<string, ConversationSessionAssociation>();
++  for (const row of raw.sessions) {
++    if (!row || !present(row.protocolSessionId) || !present(row.cid) || !['inbound', 'outbound'].includes(row.direction)
++      || (row.peerId !== undefined && !present(row.peerId)) || (row.closed !== undefined && typeof row.closed !== 'boolean')
++      || sessions.has(row.protocolSessionId)) bad();
++    sessions.set(row.protocolSessionId, row);
++  }
++  const tasks = new Set<string>();
++  const messages = new Set<string>();
++  const hostMessages = new Set<string>();
++  const turns = new Set<string>();
++  for (const row of raw.requests) {
++    if (!row || row.userId !== uid || ![row.cid, row.peerId, row.protocolSessionId, row.protocolTaskId,
++      row.protocolMessageId, row.requestDigest, row.expectedActorId].every(present) || !states.has(row.state)
++      || (row.messageId !== undefined && !present(row.messageId)) || (row.dispatchTurnId !== undefined && !present(row.dispatchTurnId))
++      || (row.error !== undefined && typeof row.error !== 'string')) bad();
++    const session = sessions.get(row.protocolSessionId);
++    if (!session || session.direction !== 'inbound' || session.cid !== row.cid || session.peerId !== row.peerId) bad();
++    // The stream API addresses a task without session/peer arguments: ambiguity
++    // within one user is rejected, rather than guessing which request it means.
++    const messageKey = JSON.stringify([row.peerId, row.protocolSessionId, row.protocolMessageId]);
++    if (tasks.has(row.protocolTaskId) || messages.has(messageKey)
++      || (row.messageId && hostMessages.has(row.messageId)) || (row.dispatchTurnId && turns.has(row.dispatchTurnId))) bad();
++    tasks.add(row.protocolTaskId); messages.add(messageKey);
++    if (row.messageId) hostMessages.add(row.messageId);
++    if (row.dispatchTurnId) turns.add(row.dispatchTurnId);
++    if (row.reply && (typeof row.reply.text !== 'string' || !row.reply.text.trim()
++      || (row.reply.messageId !== undefined && !present(row.reply.messageId)))) bad();
++    if (row.events !== undefined) {
++      if (!Array.isArray(row.events) || row.events.length === 0) bad();
++      let ended = false;
++      for (let index = 0; index < row.events.length; index++) {
++        const ev = row.events[index];
++        if (!ev || ev.sequence !== index + 1 || ev.task_id !== row.protocolTaskId
++          || !['started', 'delta', 'completed', 'input_required', 'cancelled', 'failed'].includes(ev.kind)
++          || (index === 0 && ev.kind !== 'started')
++          || (ev.data !== undefined && (!ev.data || typeof ev.data !== 'object' || Array.isArray(ev.data)))) bad();
++        if (ended || (index > 0 && ev.kind === 'started')) bad();
++        if (ev.kind === 'delta' && (row.state !== 'completed' || ev.data?.text !== row.reply?.text
++          || row.events[index + 1]?.kind !== 'completed')) bad();
++        if (ev.kind === 'completed' && (row.state !== 'completed' || row.events[index - 1]?.kind !== 'delta')) bad();
++        if (['completed', 'cancelled', 'failed'].includes(ev.kind)) ended = true;
++        if (ev.kind === 'input_required' && !['unknown', 'waiting'].includes(String(ev.data?.state))) bad();
++      }
++      const last = row.events[row.events.length - 1];
++      const expected = row.state === 'completed' ? 'completed' : row.state === 'stopped' ? 'cancelled'
++        : row.state === 'failed' ? 'failed' : row.state === 'unknown' || row.state === 'waiting' ? 'input_required' : 'started';
++      if (last.kind !== expected || (last.kind === 'input_required' && last.data?.state !== row.state)) bad();
++      if (last.kind === 'input_required' && last.data?.error !== row.error) bad();
++    }
++    if (row.state === 'completed' && (!row.reply || !row.messageId || !row.dispatchTurnId)) bad();
++  }
++}
++export class P3394ConversationAssociationStore {
++  private readonly fileFor: (uid: string) => string;
++  constructor(deps: { fileFor?: (uid: string) => string } = {}) {
++    this.fileFor = deps.fileFor ?? conversationAssociationFile;
++  }
++  private async load(uid: string, file: string): Promise<ConversationAssociationLedger> {
++    try { await fs.stat(file); }
++    catch (error) {
++      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { schema_version: 1, userId: uid, sessions: [], requests: [] };
++      throw error;
++    }
++    const raw = await readJson<ConversationAssociationLedger>(file, { strict: true });
++    validate(raw, uid);
++    return raw;
++  }
++  async read(uid: string): Promise<ConversationAssociationLedger> {
++    assertUser(uid);
++    const file = this.fileFor(uid);
++    return fileEditLock(file).runExclusive(() => this.load(uid, file));
++  }
++  async update<T>(uid: string, change: (ledger: ConversationAssociationLedger) => T): Promise<T> {
++    assertUser(uid);
++    const file = this.fileFor(uid);
++    return fileEditLock(file).runExclusive(async () => {
++      const ledger = await this.load(uid, file);
++      const prior = new Map(ledger.requests.map(row => [row.protocolTaskId, {
++        state: row.state, error: row.error, events: conversationRequestEvents(row),
++      }]));
++      const result = change(ledger);
++      for (const row of ledger.requests) {
++        const before = prior.get(row.protocolTaskId);
++        row.events = before?.events ?? [{ sequence: 1, task_id: row.protocolTaskId, kind: 'started' }];
++        if (!before || before.state !== row.state || before.error !== row.error) {
++          // Admission changes have no protocol output. Every emitted change
++          // gets a new durable sequence; existing wait cursors stay valid.
++          for (const event of stateEvents(row)) row.events.push({ ...event, sequence: row.events.length + 1, task_id: row.protocolTaskId });
++        }
++      }
++      validate(ledger, uid);
++      await writeJson(file, ledger);
++      return result;
++    });
++  }
++}
+--- phase1-before/test/main/features/p3394_bridge/conversation-runtime.test.ts
++++ phase1-after/test/main/features/p3394_bridge/conversation-runtime.test.ts
+@@ -1,11 +1,29 @@
+-import { describe, expect, it } from 'vitest';
+-import { P3394ConversationRuntimeAdapter, stableCid } from '../../../../src/main/features/p3394_bridge/conversation-runtime';
++import { afterEach, beforeEach, describe, expect, it } from 'vitest';
++import * as fs from 'node:fs/promises';
++import * as os from 'node:os';
++import * as path from 'node:path';
++import { P3394ConversationAssociationStore } from '../../../../src/main/features/p3394_bridge/conversation-association-store';
++import { P3394ConversationRuntimeAdapter, stableCid, type P3394ConversationRuntimeDeps } from '../../../../src/main/features/p3394_bridge/conversation-runtime';
++
++let scratch: string;
++let store: P3394ConversationAssociationStore;
++beforeEach(async () => {
++  scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'bot09-runtime-'));
++  store = new P3394ConversationAssociationStore({ fileFor: uid => path.join(scratch, uid, 'relations.json') });
++});
++afterEach(async () => { await fs.rm(scratch, { recursive: true, force: true }); });
++function makeAdapter(deps: P3394ConversationRuntimeDeps) {
++  return new P3394ConversationRuntimeAdapter({ associationStore: store, ensureConversation: async () => {},
++    ensurePeerActor: async () => {}, ...deps });
++}
+ 
+ class FakeBus {
+-  calls: Array<{ uid: string; cid: string; fromActorId: string; text: string }> = [];
++  calls: Array<{ uid: string; cid: string; fromActorId: string; text: string; messageId?: string; dispatchTurnId?: string }> = [];
++  onEnqueue?: (params: FakeBus["calls"][number]) => void | Promise<void>;
+   listeners = new Map<string, Set<(ev: unknown) => void>>();
+   async enqueue(params: { uid: string; cid: string; fromActorId: string; text: string }): Promise<void> {
+     this.calls.push(params);
++    await this.onEnqueue?.(params);
+     return undefined;
+   }
+   subscribe(uid: string, cid: string, listener: (ev: unknown) => void): () => void {
+@@ -38,11 +56,13 @@
+   } as never;
+ }
+ 
+-function replyEvent(cid: string, overrides: Record<string, unknown> = {}) {
++function replyEvent(call: FakeBus["calls"][number], overrides: Record<string, unknown> = {}) {
++  const { cid, messageId: source_msg_id, dispatchTurnId: turn_id } = call;
+   return {
+     type: 'message',
+     cid,
+     turn_end: true,
++    turn_id, source_msg_id,
+     msg: { id: 'm-reply', ts: new Date().toISOString(), from: 'commander', to: ['user'], text: 'hello, i am cogseed' },
+     ...overrides,
+   };
+@@ -63,7 +83,7 @@
+   it('injects the external message under the peer\'s own agent identity (never the user)', async () => {
+     const bus = new FakeBus();
+     const peerActors: Array<{ uid: string; cid: string; actor: Record<string, unknown> }> = [];
+-    const adapter = new P3394ConversationRuntimeAdapter({
++    const adapter = makeAdapter({
+       userId: () => UID,
+       bus,
+       conversationForSession: () => 'ses-conv-1',
+@@ -93,7 +113,7 @@
+     const bus = new FakeBus();
+     const ensured: Array<{ uid: string; cid: string; title: string }> = [];
+     const peerActors: Array<{ cid: string; actor: Record<string, unknown> }> = [];
+-    const adapter = new P3394ConversationRuntimeAdapter({
++    const adapter = makeAdapter({
+       userId: () => UID,
+       bus,
+       conversationForSession: () => 'ses-conv-1',
+@@ -109,7 +129,7 @@
+   it('names a user-built peer by its self-declared alias', async () => {
+     const bus = new FakeBus();
+     const peerActors: Array<Record<string, unknown>> = [];
+-    const adapter = new P3394ConversationRuntimeAdapter({
++    const adapter = makeAdapter({
+       userId: () => UID,
+       bus,
+       conversationForSession: () => 'ses-conv-1',
+@@ -123,30 +143,26 @@
+     expect(peerActors).toEqual([{ kind: 'agent', id: 'p3394_my-custom-agent', name: '我的助手' }]);
+   });
+ 
+-  it('captures a reply that arrives immediately after enqueue (subscribe-before-enqueue)', async () => {
+-    const bus = new FakeBus();
+-    const adapter = new P3394ConversationRuntimeAdapter({ userId: () => UID, bus, conversationForSession: () => 'ses-conv-1' });
++  it('captures a reply inside enqueue with host message and dispatch identities', async () => {
++    const bus = new FakeBus();
++    bus.onEnqueue = call => bus.emit(UID, call.cid, replyEvent(call));
++    const adapter = makeAdapter({ userId: () => UID, bus,
++      ensureConversation: async () => {}, ensurePeerActor: async () => {}, replyTimeoutMs: 30 });
++    await adapter.deliver(envelope());
++    expect(bus.calls[0]).toMatchObject({ messageId: expect.any(String), dispatchTurnId: expect.any(String) });
++    expect((await collect(adapter, 'tsk-conv-1')).texts).toEqual(['hello, i am cogseed']);
++  });
++
++  it('ignores side-effect messages (turn_end false) and only takes the official reply', async () => {
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus, conversationForSession: () => 'ses-conv-1' });
+     await adapter.openSession({ session_id: 'ses-conv-1', agent_id: 'cogseed' });
+     await adapter.deliver(envelope() as never);
+-    // No setTimeout: the reply fires on the same tick the deliver returned.
+-    bus.emit(UID, 'ses-conv-1', replyEvent('ses-conv-1'));
+-    const { kinds, texts } = await collect(adapter, 'tsk-conv-1');
+-    expect(kinds[0]).toBe('started');
+-    expect(kinds).toContain('delta');
+-    expect(texts).toContain('hello, i am cogseed');
+-    expect(kinds[kinds.length - 1]).toBe('completed');
+-  });
+-
+-  it('ignores side-effect messages (turn_end false) and only takes the official reply', async () => {
+-    const bus = new FakeBus();
+-    const adapter = new P3394ConversationRuntimeAdapter({ userId: () => UID, bus, conversationForSession: () => 'ses-conv-1' });
+-    await adapter.openSession({ session_id: 'ses-conv-1', agent_id: 'cogseed' });
+-    await adapter.deliver(envelope() as never);
+ 
+     const eventsPromise = collect(adapter, 'tsk-conv-1');
+-    bus.emit(UID, 'ses-conv-1', replyEvent('ses-conv-1', { turn_end: false, msg: { id: 'm-plan', ts: new Date().toISOString(), from: 'commander', to: ['user'], text: 'plan announcement, not a reply' } }));
++    bus.emit(UID, 'ses-conv-1', replyEvent(bus.calls[0], { turn_end: false, msg: { id: 'm-plan', ts: new Date().toISOString(), from: 'commander', to: ['user'], text: 'plan announcement, not a reply' } }));
+     setTimeout(() => {
+-      bus.emit(UID, 'ses-conv-1', replyEvent('ses-conv-1', { msg: { id: 'm-real', ts: new Date().toISOString(), from: 'commander', to: ['user'], text: 'the real reply' } }));
++      bus.emit(UID, 'ses-conv-1', replyEvent(bus.calls[0], { msg: { id: 'm-real', ts: new Date().toISOString(), from: 'commander', to: ['user'], text: 'the real reply' } }));
+     }, 10);
+     const { texts } = await eventsPromise;
+     expect(texts).toEqual(['the real reply']);
+@@ -154,7 +170,7 @@
+ 
+   it('ignores its own injected peer message (no turn_end) and only takes the next real reply', async () => {
+     const bus = new FakeBus();
+-    const adapter = new P3394ConversationRuntimeAdapter({
++    const adapter = makeAdapter({
+       userId: () => UID,
+       bus,
+       conversationForSession: () => 'ses-conv-1',
+@@ -164,68 +180,77 @@
+     await adapter.deliver(envelope() as never);
+ 
+     const eventsPromise = collect(adapter, 'tsk-conv-1');
+-    bus.emit(UID, 'ses-conv-1', replyEvent('ses-conv-1', { turn_end: false, msg: { id: 'm-self', ts: new Date().toISOString(), from: 'p3394_hermes', to: ['commander'], text: 'hello cogseed' } }));
++    bus.emit(UID, 'ses-conv-1', replyEvent(bus.calls[0], { turn_end: false, msg: { id: 'm-self', ts: new Date().toISOString(), from: 'p3394_hermes', to: ['commander'], text: 'hello cogseed' } }));
+     setTimeout(() => {
+-      bus.emit(UID, 'ses-conv-1', replyEvent('ses-conv-1', { msg: { id: 'm-real', ts: new Date().toISOString(), from: 'commander', to: ['user'], text: 'the real reply' } }));
++      bus.emit(UID, 'ses-conv-1', replyEvent(bus.calls[0], { msg: { id: 'm-real', ts: new Date().toISOString(), from: 'commander', to: ['user'], text: 'the real reply' } }));
+     }, 10);
+     const { texts } = await eventsPromise;
+     expect(texts).toEqual(['the real reply']);
+   });
+ 
+-  it('hands replies to concurrent tasks in FIFO order (no stealing)', async () => {
+-    const bus = new FakeBus();
+-    const adapter = new P3394ConversationRuntimeAdapter({ userId: () => UID, bus, conversationForSession: () => 'ses-conv-1' });
++  it('matches reverse-order replies by exact identities (no FIFO)', async () => {
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus, conversationForSession: () => 'ses-conv-1' });
+     await adapter.openSession({ session_id: 'ses-conv-1', agent_id: 'cogseed' });
+     await adapter.deliver(envelope({ task_id: 'tsk-1', message_id: 'msg-1' }) as never);
+     await adapter.deliver(envelope({ task_id: 'tsk-2', message_id: 'msg-2' }) as never);
+ 
+     const first = collect(adapter, 'tsk-1');
+     const second = collect(adapter, 'tsk-2');
+-    // First reply → task 1; second reply → task 2 (commander processes serially).
+-    bus.emit(UID, 'ses-conv-1', replyEvent('ses-conv-1', { msg: { id: 'm-1', ts: new Date().toISOString(), from: 'commander', to: ['user'], text: 'reply one' } }));
+-    bus.emit(UID, 'ses-conv-1', replyEvent('ses-conv-1', { msg: { id: 'm-2', ts: new Date().toISOString(), from: 'commander', to: ['user'], text: 'reply two' } }));
++    bus.emit(UID, 'ses-conv-1', replyEvent(bus.calls[1], { msg: { from: 'commander', text: 'reply two' } }));
++    bus.emit(UID, 'ses-conv-1', replyEvent(bus.calls[0], { msg: { from: 'commander', text: 'reply one' } }));
+     const [a, b] = await Promise.all([first, second]);
+     expect(a.texts).toEqual(['reply one']);
+     expect(b.texts).toEqual(['reply two']);
+   });
+ 
+-  it('fails the stream when no reply arrives in time', async () => {
+-    const bus = new FakeBus();
+-    const adapter = new P3394ConversationRuntimeAdapter({ userId: () => UID, bus, replyTimeoutMs: 60 });
++  it('rejects a child turn_end with matching request ids as a root reply', async () => {
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus,
++      ensureConversation: async () => {}, ensurePeerActor: async () => {}, replyTimeoutMs: 30 });
++    await adapter.deliver(envelope());
++    bus.emit(UID, bus.calls[0].cid, replyEvent(bus.calls[0], { msg: { from: 'child', text: 'child result' } }));
++    bus.emit(UID, bus.calls[0].cid, replyEvent(bus.calls[0], { msg: { from: 'commander', text: 'root result' } }));
++    expect((await collect(adapter, 'tsk-conv-1')).texts).toEqual(['root result']);
++  });
++
++  it('parks the stream as unknown when no reply arrives in time', async () => {
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus, replyTimeoutMs: 60 });
+     await adapter.openSession({ session_id: 'ses-conv-1', agent_id: 'cogseed' });
+     await adapter.deliver(envelope() as never);
+     const { kinds } = await collect(adapter, 'tsk-conv-1');
+-    expect(kinds).toContain('failed');
+-  });
+-
+-  it('cancel settles the pending waiter as failed', async () => {
+-    const bus = new FakeBus();
+-    const adapter = new P3394ConversationRuntimeAdapter({ userId: () => UID, bus, conversationForSession: () => 'ses-conv-1' });
++    expect(kinds).toContain('input_required');
++  });
++
++  it('cancel durably settles the pending waiter as stopped', async () => {
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus, conversationForSession: () => 'ses-conv-1' });
+     await adapter.openSession({ session_id: 'ses-conv-1', agent_id: 'cogseed' });
+     await adapter.deliver(envelope() as never);
+     const eventsPromise = collect(adapter, 'tsk-conv-1');
+     await adapter.cancel('tsk-conv-1');
+     const { kinds } = await eventsPromise;
+-    expect(kinds).toContain('failed');
++    expect(kinds).toContain('cancelled');
+   });
+ 
+   it('closeSession settles pending waiters and releases the subscription', async () => {
+     const bus = new FakeBus();
+-    const adapter = new P3394ConversationRuntimeAdapter({ userId: () => UID, bus, conversationForSession: () => 'ses-conv-1' });
++    const adapter = makeAdapter({ userId: () => UID, bus, conversationForSession: () => 'ses-conv-1' });
+     await adapter.openSession({ session_id: 'ses-conv-1', agent_id: 'cogseed' });
+     await adapter.deliver(envelope() as never);
+     const eventsPromise = collect(adapter, 'tsk-conv-1');
+     await adapter.closeSession('ses-conv-1');
+     const { kinds } = await eventsPromise;
+-    expect(kinds).toContain('failed');
++    expect(kinds).toContain('cancelled');
+   });
+ 
+   it('maps the same P3394 session to the same conversation across adapter restarts (deterministic cid)', async () => {
+-    const adapterA = new P3394ConversationRuntimeAdapter({ userId: () => UID, bus: new FakeBus(), ensurePeerActor: async () => {} });
++    const adapterA = makeAdapter({ userId: () => UID, bus: new FakeBus(), ensurePeerActor: async () => {} });
+     await adapterA.openSession({ session_id: 'ses-restart-1', agent_id: 'cogseed' });
+     const snapshotA = await adapterA.snapshot('ses-restart-1');
+     // A fresh adapter (restart simulation) must derive the SAME conversation id.
+-    const adapterB = new P3394ConversationRuntimeAdapter({ userId: () => UID, bus: new FakeBus(), ensurePeerActor: async () => {} });
++    const adapterB = makeAdapter({ userId: () => UID, bus: new FakeBus(), ensurePeerActor: async () => {} });
+     await adapterB.openSession({ session_id: 'ses-restart-1', agent_id: 'cogseed' });
+     const snapshotB = await adapterB.snapshot('ses-restart-1');
+     expect(snapshotA.native_session_id).toBe(snapshotB.native_session_id);
+@@ -234,7 +259,7 @@
+ 
+   it('snapshot reports the conversation id and close releases the mapping', async () => {
+     const bus = new FakeBus();
+-    const adapter = new P3394ConversationRuntimeAdapter({ userId: () => UID, bus, conversationForSession: () => 'p3394-fixed-cid' });
++    const adapter = makeAdapter({ userId: () => UID, bus, conversationForSession: () => 'p3394-fixed-cid' });
+     await adapter.openSession({ session_id: 'ses-conv-1', agent_id: 'cogseed' });
+     const snapshot = await adapter.snapshot('ses-conv-1');
+     expect(snapshot.native_session_id).toBe('p3394-fixed-cid');
+@@ -250,7 +275,7 @@
+ 
+   it('R-01 channel-thread binding: deliver 路径的 session→conversation 绑定跨实例稳定且互不串扰', async () => {
+     const bus = new FakeBus();
+-    const adapterA = new P3394ConversationRuntimeAdapter({ userId: () => UID, bus });
++    const adapterA = makeAdapter({ userId: () => UID, bus });
+     await adapterA.deliver(envelope({ session_id: 'ses-thread-a', task_id: 'tsk-a1', message_id: 'msg-a1', idempotency_key: 'idem-a1' }) as never);
+     const cidA = bus.calls[0].cid;
+     // 同一 session 的第二条消息 → 同一 conversation（thread 绑定）。
+@@ -259,56 +284,241 @@
+ 
+     // 不同 session → 不同 conversation，不串扰。
+     const busB = new FakeBus();
+-    const adapterB = new P3394ConversationRuntimeAdapter({ userId: () => UID, bus: busB });
++    const adapterB = makeAdapter({ userId: () => UID, bus: busB });
+     await adapterB.deliver(envelope({ session_id: 'ses-thread-b', task_id: 'tsk-b1', message_id: 'msg-b1', idempotency_key: 'idem-b1' }) as never);
+     expect(busB.calls[0].cid).not.toBe(cidA);
+ 
+     // 跨实例重启：新 adapter（新 bus）同一 session → 同一 cid（stableCid 确定性）。
+     const busRestart = new FakeBus();
+-    const adapterRestart = new P3394ConversationRuntimeAdapter({ userId: () => UID, bus: busRestart });
++    const adapterRestart = makeAdapter({ userId: () => UID, bus: busRestart });
+     await adapterRestart.deliver(envelope({ session_id: 'ses-thread-a', task_id: 'tsk-a3', message_id: 'msg-a3', idempotency_key: 'idem-a3' }) as never);
+     expect(busRestart.calls[0].cid).toBe(cidA);
+   });
+ 
+-  it('出站会话绑定：bindSession 后对端回复路由回发起对话，不新建 [P3394] peer 独立对话', async () => {
+-    const bus = new FakeBus();
+-    const conversations: Array<{ uid: string; cid: string; title: string }> = [];
+-    const peerActors: Array<{ uid: string; cid: string; actor: Record<string, unknown> }> = [];
+-    const adapter = new P3394ConversationRuntimeAdapter({
+-      userId: () => UID,
+-      bus,
+-      displayNameFor: (id) => (id === 'pi' ? 'pi' : undefined),
+-      ensureConversation: async (uid, cid, title) => { conversations.push({ uid, cid, title }); },
+-      ensurePeerActor: async (uid, cid, actor) => { peerActors.push({ uid, cid, actor }); },
+-    });
+-
+-    // 出站侧：当前对话 'gconv-main-1' 发起协作 → 把 session 绑定到该对话。
+-    adapter.bindSession('ses-out-pi', 'gconv-main-1');
+-
+-    // 对端回复（同一 session）入站 → 路由回绑定对话，不创建独立对话。
+-    await adapter.deliver(envelope({
+-      session_id: 'ses-out-pi',
+-      task_id: 'tsk-out-pi',
+-      message_id: 'msg-out-pi',
+-      idempotency_key: 'idem-out-pi',
+-      sender: { agent_id: 'pi' },
+-    }) as never);
+-    expect(bus.calls[0].cid).toBe('gconv-main-1');
+-    // 独立对话未被创建：ensureConversation 用的是绑定对话。
+-    expect(conversations.every((entry) => entry.cid === 'gconv-main-1')).toBe(true);
+-    // peer actor 注册到绑定对话（pong 以 pi 身份出现在当前对话）。
+-    expect(peerActors.some((entry) => entry.cid === 'gconv-main-1' && entry.actor.id === 'p3394_pi')).toBe(true);
+-
+-    // 未绑定的入站会话（Pi 主动发起）仍走 stableCid 独立对话。
+-    await adapter.deliver(envelope({
+-      session_id: 'ses-in-pi-active',
+-      task_id: 'tsk-in-pi',
+-      message_id: 'msg-in-pi',
+-      idempotency_key: 'idem-in-pi',
+-      sender: { agent_id: 'pi' },
+-    }) as never);
+-    expect(bus.calls[1].cid).toMatch(/^p3394-/);
+-    expect(bus.calls[1].cid).not.toBe('gconv-main-1');
+-  });
++  it('keeps outbound bindings separate and refuses to execute replies as inbound requests', async () => {
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus });
++    await adapter.bindSession('ses-out-pi', 'gconv-main-1');
++    expect(adapter.conversationIdForSession('ses-out-pi')).toBe('gconv-main-1');
++    await expect(adapter.deliver(envelope({ session_id: 'ses-out-pi' }))).rejects.toThrow('p3394_outbound_session');
++    await expect(adapter.deliver(envelope({ session_id: 'old-out', performative: 'inform', reply_to: 'old-request' }))).rejects.toThrow('p3394_not_inbound_request');
++    expect(bus.calls).toHaveLength(0);
++    const restarted = makeAdapter({ userId: () => UID, bus });
++    await restarted.resume('ses-out-pi');
++    expect(restarted.conversationIdForSession('ses-out-pi')).toBe('gconv-main-1');
++  });
++  it('persists identities before enqueue, deduplicates concurrent delivery, and rejects changed bytes', async () => {
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus });
++    bus.onEnqueue = async call => {
++      expect((await store.read(UID)).requests[0]).toMatchObject({ state: 'prepared', messageId: call.messageId, dispatchTurnId: call.dispatchTurnId });
++      expect(call.messageId).toMatch(/^[a-f0-9]{12}$/);
++      expect(call.dispatchTurnId).toMatch(/^[a-f0-9]{12}$/);
++    };
++    await Promise.all([adapter.deliver(envelope()), adapter.deliver(envelope())]);
++    expect(bus.calls).toHaveLength(1);
++    const disk = await store.read(UID);
++    expect(disk.requests[0]).toMatchObject({ userId: UID, cid: bus.calls[0].cid, peerId: 'hermes',
++      protocolSessionId: 'ses-conv-1', protocolTaskId: 'tsk-conv-1', protocolMessageId: 'msg-conv-1',
++      messageId: bus.calls[0].messageId, dispatchTurnId: bus.calls[0].dispatchTurnId, expectedActorId: 'commander' });
++    await expect(adapter.deliver(envelope({ payload: { parts: [{ type: 'text', text: 'changed' }] } }))).rejects.toThrow('p3394_request_identity_conflict');
++  });
++
++  it('never claims missing, mismatched or conflicting identity fields; msg.turn_id is valid evidence', async () => {
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus });
++    await adapter.deliver(envelope());
++    const call = bus.calls[0];
++    bus.emit(UID, call.cid, replyEvent(call, { turn_id: undefined, source_msg_id: undefined }));
++    bus.emit(UID, call.cid, replyEvent(call, { source_msg_id: 'unrelated' }));
++    bus.emit(UID, call.cid, replyEvent(call, { cid: 'another-conversation' }));
++    bus.emit(UID, call.cid, replyEvent(call, { msg: { from: 'commander', text: 'conflict', turn_id: 'other' } }));
++    bus.emit(UID, call.cid, replyEvent(call, { turn_id: undefined,
++      msg: { from: 'commander', text: 'valid', turn_id: call.dispatchTurnId } }));
++    expect((await collect(adapter, 'tsk-conv-1')).texts).toEqual(['valid']);
++  });
++
++  it('isolates identical protocol identities across users and concurrent sessions', async () => {
++    let uid = 'owner-a';
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => uid, bus });
++    await adapter.deliver(envelope());
++    uid = 'owner-b';
++    await adapter.deliver(envelope());
++    await adapter.deliver(envelope({ session_id: 'session-two', task_id: 'task-two', message_id: 'message-two' }));
++    const [a, b, c] = bus.calls;
++    expect(a.dispatchTurnId).not.toBe(b.dispatchTurnId);
++    bus.emit('owner-b', b.cid, replyEvent(a, { msg: { from: 'commander', text: 'wrong owner' } }));
++    bus.emit('owner-b', c.cid, replyEvent(c, { msg: { from: 'commander', text: 'session two' } }));
++    bus.emit('owner-a', a.cid, replyEvent(a, { msg: { from: 'commander', text: 'owner a' } }));
++    bus.emit('owner-b', b.cid, replyEvent(b, { msg: { from: 'commander', text: 'owner b' } }));
++    expect((await collect(adapter, 'tsk-conv-1')).texts).toEqual(['owner b']);
++    expect((await collect(adapter, 'task-two')).texts).toEqual(['session two']);
++    uid = 'owner-a';
++    expect((await collect(adapter, 'tsk-conv-1')).texts).toEqual(['owner a']);
++  });
++
++  it('restart parks uncertainty without reenqueue, accepts an exact late result and replays durable receipts with cursor', async () => {
++    const bus = new FakeBus();
++    const first = makeAdapter({ userId: () => UID, bus, replyTimeoutMs: 10 });
++    await first.deliver(envelope());
++    expect((await collect(first, 'tsk-conv-1')).kinds).toContain('input_required');
++    const freshBus = new FakeBus();
++    const resumed = makeAdapter({ userId: () => UID, bus: freshBus });
++    await resumed.resume('ses-conv-1');
++    expect((await collect(resumed, 'tsk-conv-1')).kinds).toContain('input_required');
++    await resumed.deliver(envelope());
++    expect(freshBus.calls).toHaveLength(0);
++    freshBus.emit(UID, bus.calls[0].cid, replyEvent(bus.calls[0]));
++    // Snapshot is a persistence barrier for already received bus events.
++    await resumed.snapshot('ses-conv-1');
++    const restarted = makeAdapter({ userId: () => UID, bus: new FakeBus() });
++    await restarted.resume('ses-conv-1');
++    expect((await collect(restarted, 'tsk-conv-1')).texts).toEqual(['hello, i am cogseed']);
++    const tail = [];
++    for await (const ev of restarted.stream('tsk-conv-1', 2)) tail.push(ev.kind);
++    expect(tail).toEqual(['delta', 'completed']);
++  });
++
++  it('stopped task remains stopped after restart and delayed or duplicate receipts', async () => {
++    const bus = new FakeBus();
++    const first = makeAdapter({ userId: () => UID, bus });
++    await first.deliver(envelope());
++    await first.cancel('tsk-conv-1');
++    const second = makeAdapter({ userId: () => UID, bus });
++    await second.resume('ses-conv-1');
++    bus.emit(UID, bus.calls[0].cid, replyEvent(bus.calls[0]));
++    bus.emit(UID, bus.calls[0].cid, replyEvent(bus.calls[0]));
++    await second.snapshot('ses-conv-1');
++    expect((await collect(second, 'tsk-conv-1')).kinds).toContain('cancelled');
++    expect((await store.read(UID)).requests[0].state).toBe('stopped');
++  });
++
++  it('restores an exact native receipt via callback; waiting and legacy missing evidence stay parked', async () => {
++    const bus = new FakeBus();
++    const first = makeAdapter({ userId: () => UID, bus });
++    await first.deliver(envelope());
++    const second = makeAdapter({ userId: () => UID, bus: new FakeBus(),
++      recoverRequest: async () => ({ state: 'completed', event: replyEvent(bus.calls[0]) }) });
++    await second.resume('ses-conv-1');
++    expect((await collect(second, 'tsk-conv-1')).texts).toEqual(['hello, i am cogseed']);
++    const waiting = makeAdapter({ userId: () => UID, bus: new FakeBus(), recoverRequest: async () => ({ state: 'waiting' }) });
++    await waiting.deliver(envelope({ task_id: 'waiting', message_id: 'waiting' }));
++    await waiting.resume('ses-conv-1');
++    expect((await collect(waiting, 'waiting')).kinds).toContain('input_required');
++    await store.update(UID, ledger => { const row = ledger.requests.find(r => r.protocolTaskId === 'waiting')!;
++      delete row.dispatchTurnId; delete row.messageId; row.state = 'unknown'; });
++    await waiting.resume('ses-conv-1');
++    expect((await store.read(UID)).requests.find(r => r.protocolTaskId === 'waiting')!.dispatchTurnId).toBeUndefined();
++    await expect(waiting.resume('missing-session')).rejects.toThrow('p3394_session_not_found');
++  });
++
++  it('cancellation during conversation preparation prevents later enqueue', async () => {
++    const bus = new FakeBus();
++    let release!: () => void;
++    let registered!: () => void;
++    const started = new Promise<void>(r => { registered = r; });
++    const hold = new Promise<void>(r => { release = r; });
++    const adapter = makeAdapter({ userId: () => UID, bus, ensureConversation: async () => { registered(); await hold; } });
++    const delivering = adapter.deliver(envelope());
++    await started;
++    await adapter.cancel('tsk-conv-1');
++    release(); await delivering;
++    expect(bus.calls).toHaveLength(0);
++    expect((await collect(adapter, 'tsk-conv-1')).kinds).toContain('cancelled');
++  });
++
++  it('parks colliding legacy cid hashes instead of merging unrelated protocol sessions', async () => {
++    expect(stableCid('Aa')).toBe(stableCid('BB'));
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus });
++    await adapter.deliver(envelope({ session_id: 'Aa' }));
++    await expect(adapter.deliver(envelope({ session_id: 'BB', task_id: 'other', message_id: 'other' })))
++      .rejects.toThrow('p3394_conversation_binding_conflict');
++    expect(bus.calls).toHaveLength(1);
++  });
++
++  it('never promotes a callback receipt with mismatched source message or child executor', async () => {
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus });
++    await adapter.deliver(envelope());
++    const recovered = makeAdapter({ userId: () => UID, bus: new FakeBus(), recoverRequest: async () => ({
++      state: 'completed', event: replyEvent(bus.calls[0], { source_msg_id: 'other', msg: { from: 'child', text: 'forged' } })
++    }) });
++    await recovered.resume('ses-conv-1');
++    const result = await collect(recovered, 'tsk-conv-1');
++    expect(result.kinds).toContain('input_required'); expect(result.texts).toEqual([]);
++  });
++
++  it('captures a receipt while the stream caller is paused at started', async () => {
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus, replyTimeoutMs: 100 });
++    await adapter.deliver(envelope());
++    const stream = adapter.stream('tsk-conv-1')[Symbol.asyncIterator]();
++    expect((await stream.next()).value.kind).toBe('started');
++    bus.emit(UID, bus.calls[0].cid, replyEvent(bus.calls[0]));
++    await adapter.snapshot('ses-conv-1');
++    expect((await stream.next()).value.kind).toBe('delta');
++    expect((await stream.next()).value.kind).toBe('completed');
++  });
++
++  it('enqueuing uncertainty preserves the same identity and never retries on duplicate or resume', async () => {
++    const bus = new FakeBus();
++    bus.onEnqueue = () => { throw new Error('native accepted then connection lost'); };
++    const adapter = makeAdapter({ userId: () => UID, bus });
++    await adapter.deliver(envelope());
++    const before = (await store.read(UID)).requests[0];
++    expect(before.state).toBe('unknown');
++    await adapter.deliver(envelope());
++    await adapter.resume('ses-conv-1');
++    expect(bus.calls).toHaveLength(1);
++    expect((await store.read(UID)).requests[0].dispatchTurnId).toBe(before.dispatchTurnId);
++  });
++
++  it('does not let a closed session stop another session sharing an explicit conversation', async () => {
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus });
++    await adapter.deliver(envelope());
++    await adapter.bindSession('outbound-other', bus.calls[0].cid);
++    await adapter.closeSession('outbound-other');
++    bus.emit(UID, bus.calls[0].cid, replyEvent(bus.calls[0]));
++    expect((await collect(adapter, 'tsk-conv-1')).texts).toEqual(['hello, i am cogseed']);
++  });
++
++  it('resolves protocol task collisions and changed peers as conflicts without a second enqueue', async () => {
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus });
++    await adapter.deliver(envelope());
++    await expect(adapter.deliver(envelope({ session_id: 'other-session', message_id: 'other-message' })))
++      .rejects.toThrow('p3394_request_identity_conflict');
++    await expect(adapter.deliver(envelope({ sender: { agent_id: 'other-peer' }, task_id: 'other-task', message_id: 'other' })))
++      .rejects.toThrow('p3394_session_peer_conflict');
++    expect(bus.calls).toHaveLength(1);
++  });
++
++  it('accepts a new request reply_to only in an already evidenced inbound session', async () => {
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus });
++    await adapter.openSession({ session_id: 'old-outgoing', agent_id: 'cogseed' });
++    await expect(adapter.deliver(envelope({ session_id: 'old-outgoing', reply_to: 'old-request' })))
++      .rejects.toThrow('p3394_not_inbound_request');
++    await adapter.deliver(envelope());
++    await adapter.deliver(envelope({ task_id: 'follow-up', message_id: 'follow-up', reply_to: 'prior-response' }));
++    expect(bus.calls).toHaveLength(2);
++    expect(bus.calls[1].cid).toBe(bus.calls[0].cid);
++  });
++
++  it('completed duplicate and late old receipts cannot consume a newer request', async () => {
++    const bus = new FakeBus();
++    const adapter = makeAdapter({ userId: () => UID, bus });
++    await adapter.deliver(envelope());
++    bus.emit(UID, bus.calls[0].cid, replyEvent(bus.calls[0]));
++    expect((await collect(adapter, 'tsk-conv-1')).texts).toEqual(['hello, i am cogseed']);
++    await adapter.deliver(envelope({ task_id: 'new-task', message_id: 'new-message' }));
++    bus.emit(UID, bus.calls[0].cid, replyEvent(bus.calls[0], { msg: { from: 'commander', text: 'duplicate old reply' } }));
++    bus.emit(UID, bus.calls[1].cid, replyEvent(bus.calls[1], { msg: { from: 'commander', text: 'new reply' } }));
++    expect((await collect(adapter, 'new-task')).texts).toEqual(['new reply']);
++    expect((await collect(adapter, 'tsk-conv-1')).texts).toEqual(['hello, i am cogseed']);
++  });
++
+ });
+-
+--- /dev/null
++++ phase1-after/test/main/features/p3394_bridge/conversation-association-store.test.ts
+@@ -0,0 +1,69 @@
++import { afterEach, beforeEach, describe, expect, it } from 'vitest';
++import * as fs from 'node:fs/promises';
++import * as os from 'node:os';
++import * as path from 'node:path';
++import { P3394ConversationAssociationStore, conversationAssociationFile } from '../../../../src/main/features/p3394_bridge/conversation-association-store';
++import { userLocalRoot } from '../../../../src/main/paths';
++
++let root: string;
++let store: P3394ConversationAssociationStore;
++const fileFor = (uid: string) => path.join(root, uid, 'associations.json');
++beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'bot09-store-'));
++  store = new P3394ConversationAssociationStore({ fileFor }); });
++afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
++
++describe('user-local exact conversation association durability', () => {
++  it('uses userLocalRoot without uid in session identity and rejects path segments', async () => {
++    expect(conversationAssociationFile('opaque-user')).toBe(path.join(userLocalRoot('opaque-user'), 'p3394', 'conversation-associations.json'));
++    for (const uid of ['', '..', '.', '../escape', 'a/b', 'a\\b']) await expect(store.read(uid)).rejects.toThrow('p3394_invalid_user');
++  });
++  it('serializes concurrent writers across store instances without losing records', async () => {
++    const other = new P3394ConversationAssociationStore({ fileFor });
++    await Promise.all(Array.from({ length: 12 }, (_, i) => (i % 2 ? store : other).update('owner', ledger => {
++      ledger.sessions.push({ protocolSessionId: 'session-' + i, cid: 'conversation-' + i, direction: 'inbound' });
++    })));
++    expect((await store.read('owner')).sessions).toHaveLength(12);
++    expect((await store.read('another-owner')).sessions).toHaveLength(0);
++  });
++  it.each(['{torn', '{}', 'null', '{"schema_version":999}', '{"schema_version":1,"userId":"another-owner","sessions":[],"requests":[]}'])('does not reinterpret or overwrite malformed/foreign bytes: %s', async raw => {
++    await fs.mkdir(path.dirname(fileFor('owner')), { recursive: true });
++    await fs.writeFile(fileFor('owner'), raw);
++    await expect(store.update('owner', ledger => { ledger.sessions.length = 0; })).rejects.toThrow();
++    expect(await fs.readFile(fileFor('owner'), 'utf8')).toBe(raw);
++  });
++  it('rejects duplicate persisted task/session/host identities without damaging bytes', async () => {
++    await store.update('owner', ledger => { ledger.sessions.push({ protocolSessionId: 'one', cid: 'cid', direction: 'inbound' }); });
++    const before = await fs.readFile(fileFor('owner'), 'utf8');
++    await expect(store.update('owner', ledger => { ledger.sessions.push({ protocolSessionId: 'one', cid: 'other', direction: 'outbound' }); })).rejects.toThrow();
++    expect(await fs.readFile(fileFor('owner'), 'utf8')).toBe(before);
++  });
++  it('retains legacy associations without generating absent dispatch/message identities', async () => {
++    await store.update('owner', ledger => {
++      ledger.sessions.push({ protocolSessionId: 'legacy', cid: 'old-cid', direction: 'inbound', peerId: 'peer' });
++      ledger.requests.push({ userId: 'owner', cid: 'old-cid', peerId: 'peer', protocolSessionId: 'legacy',
++        protocolTaskId: 'old-task', protocolMessageId: 'old-msg', requestDigest: 'old-digest',
++        expectedActorId: 'commander', state: 'unknown' });
++    });
++    const restarted = new P3394ConversationAssociationStore({ fileFor });
++    const request = (await restarted.read('owner')).requests[0];
++    expect(request.dispatchTurnId).toBeUndefined();
++    expect(request.messageId).toBeUndefined();
++    expect(request.state).toBe('unknown');
++  });
++  it('does not replay inconsistent persisted terminal events as a valid unknown task', async () => {
++    await store.update('owner', ledger => {
++      ledger.sessions.push({ protocolSessionId: 'session', cid: 'cid', direction: 'inbound', peerId: 'peer' });
++      ledger.requests.push({ userId: 'owner', cid: 'cid', peerId: 'peer', protocolSessionId: 'session', protocolTaskId: 'task',
++        protocolMessageId: 'message', requestDigest: 'digest', messageId: 'native-message', dispatchTurnId: 'native-turn',
++        expectedActorId: 'commander', state: 'unknown' });
++    });
++    const ledger = JSON.parse(await fs.readFile(fileFor('owner'), 'utf8'));
++    ledger.requests[0].events[1] = { task_id: 'task', sequence: 2, kind: 'completed' };
++    const badBytes = JSON.stringify(ledger);
++    await fs.writeFile(fileFor('owner'), badBytes);
++    await expect(store.read('owner')).rejects.toThrow('p3394_association_store_invalid');
++    await expect(store.update('owner', () => {})).rejects.toThrow();
++    expect(await fs.readFile(fileFor('owner'), 'utf8')).toBe(badBytes);
++  });
++
++});

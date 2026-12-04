@@ -1,0 +1,60 @@
+
+> cogseed@1.5.0 test:js
+> node scripts/run-tests.mjs run test/main/features/group_chat/bot-root-sdk.test.ts
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v4.1.11 /Users/sudai/cogseed-bot
+
+ ❯ test/main/features/group_chat/bot-root-sdk.test.ts (2 tests | 2 failed) 2836ms
+   × bound BOT proactively dispatches and delivers through real SDK receipts without Commander 1714ms
+   × a collaborator waiting for user input retains the original BOT root and prevents final delivery 1122ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/main/features/group_chat/bot-root-sdk.test.ts > bound BOT proactively dispatches and delivers through real SDK receipts without Commander
+AssertionError: expected true to be false // Object.is equality
+
+- Expected
++ Received
+
+- false
++ true
+
+ ❯ test/main/features/group_chat/bot-root-sdk.test.ts:34:58
+     32|   const sent=await f.command({op:'send'});expect(sent.ok).toBe(true);e…
+     33|   const s=await f.settled(),run=s.runs[0];
+     34|   expect(s.messages.some((m:any)=>m.from==='commander')).toBe(false);
+       |                                                          ^
+     35|   const roots=f.requests.filter(r=>JSON.stringify(r.messages).includes…
+     36|   const children=f.requests.filter(r=>JSON.stringify(r.messages).inclu…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  test/main/features/group_chat/bot-root-sdk.test.ts > a collaborator waiting for user input retains the original BOT root and prevents final delivery
+AssertionError: expected true to be false // Object.is equality
+
+- Expected
++ Received
+
+- false
++ true
+
+ ❯ test/main/features/group_chat/bot-root-sdk.test.ts:50:58
+     48|  const f=await fixture('wait');try{
+     49|   expect((await f.command({op:'send'})).ok).toBe(true);const s=await f…
+     50|   expect(s.messages.some((m:any)=>m.from==='commander')).toBe(false);e…
+       |                                                          ^
+     51|   expect(run.status).toBe('blocked');expect(run.owner_final_delivery_s…
+     52|   expect(run.actors.find((a:any)=>a.agent_id==='policy')).toMatchObjec…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed (2)
+   Start at  01:37:27
+   Duration  2.99s (transform 16ms, setup 28ms, import 21ms, tests 2.84s, environment 0ms)
+

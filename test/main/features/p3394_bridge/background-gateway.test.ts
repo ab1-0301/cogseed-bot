@@ -159,6 +159,7 @@ async function spawnGateway(opts: {
   promoteOnDeadline?: boolean;
   /** 'sscli' routes through sscli-shim.cjs; default is the oneshot backend. */
   agentMode?: 'oneshot' | 'sscli';
+  ownedBackground?: Array<{job_id:string;gateway_id:string;peer:string;message_id:string;session_id:string;task_id:string}>;
 }): Promise<SpawnedGateway> {
   const port = await freePort();
   const home = opts.home ?? path.join(tmpDir, 'gateway-home');
@@ -182,6 +183,7 @@ async function spawnGateway(opts: {
     P3394_DISABLE_ONESHOT_STREAM: '1',
     P3394_BACKGROUND_JOB_DEADLINE_MS: String(opts.jobDeadlineMs ?? 5000),
     FAKE_DELAY_MS: String(opts.deliverMs ?? 700),
+    ...(opts.ownedBackground ? {P3394_GATEWAY_MANAGED_BACKGROUND:JSON.stringify(opts.ownedBackground)} : {}),
   };
   const child = spawn(process.execPath, [GATEWAY], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   children.push(child);
@@ -252,12 +254,12 @@ describe('p3394 gateway › two-phase background relay', () => {
     const accepted = await waitFor(() => stub.backgroundFrames().find((frame) => frame.phase === 'accepted'))
     .catch((error) => { throw new Error(String(error) + '\n--- gateway output ---\n' + gateway.output()); });
     const acceptedAt = Date.now() - started;
-    expect(accepted).toMatchObject({ phase: 'accepted', job_id: 'bg-cogseed-tsk-bg-gw-1' });
+    expect(accepted).toMatchObject({ phase: 'accepted', job_id: 'bg-fake-tsk-bg-gw-1' });
     // The fake CLI sleeps 900 ms; phase 1 must not wait for it.
     expect(acceptedAt).toBeLessThan(800);
 
     const finished = await waitFor(() => stub.backgroundFrames().find((frame) => frame.phase === 'finished'));
-    expect(finished).toMatchObject({ phase: 'finished', job_id: 'bg-cogseed-tsk-bg-gw-1', outcome: 'completed' });
+    expect(finished).toMatchObject({ phase: 'finished', job_id: 'bg-fake-tsk-bg-gw-1', outcome: 'completed' });
     expect(finished.summary).toContain('DONE');
 
     const jobs = await waitFor(() => {
@@ -265,7 +267,7 @@ describe('p3394 gateway › two-phase background relay', () => {
       return rows.length && rows.every((row) => row.state === 'delivered') ? rows : null;
     });
     expect(jobs[0]).toMatchObject({
-      job_id: 'bg-cogseed-tsk-bg-gw-1',
+      job_id: 'bg-fake-tsk-bg-gw-1',
       peer: 'cogseed',
       state: 'delivered',
     });
@@ -282,7 +284,7 @@ describe('p3394 gateway › two-phase background relay', () => {
 
     await waitFor(() => stub.backgroundFrames().find((frame) => frame.phase === 'accepted'));
     const finished = await waitFor(() => stub.backgroundFrames().find((frame) => frame.phase === 'finished'));
-    expect(finished).toMatchObject({ phase: 'finished', job_id: 'bg-cogseed-tsk-bg-gw-1', outcome: 'timeout' });
+    expect(finished).toMatchObject({ phase: 'finished', job_id: 'bg-fake-tsk-bg-gw-1', outcome: 'timeout' });
     expect(finished.error?.code).toBe('p3394_background_timeout');
   }, 20_000);
 
@@ -332,12 +334,16 @@ describe('p3394 gateway › two-phase background relay', () => {
       ],
     }, null, 2));
 
-    const first = await spawnGateway({ stub, fakeCli, home });
+    const first = await spawnGateway({ stub, fakeCli, home, ownedBackground:[
+      {job_id:'bg-replay-gw-1',gateway_id:'fake',peer:'cogseed',message_id:'msg-replay-gw-1',session_id:'ses-replay-gw-1',task_id:'tsk-replay-gw-1'},
+      {job_id:'bg-replay-expired',gateway_id:'fake',peer:'cogseed',message_id:'msg-replay-gw-2',session_id:'ses-replay-gw-2',task_id:'tsk-replay-gw-2'},
+    ] });
     await waitFor(() => stub.backgroundFrames().find((frame) => frame.phase === 'finished' && frame.job_id === 'bg-replay-gw-1'));
     await waitFor(() => stub.backgroundFrames().find((frame) => frame.phase === 'finished' && frame.job_id === 'bg-replay-expired'));
     const firstFrames = stub.backgroundFrames().filter((frame) => frame.phase === 'finished');
     expect(firstFrames.map((frame) => frame.job_id).sort()).toEqual(['bg-replay-expired', 'bg-replay-gw-1']);
     expect(firstFrames.find((frame) => frame.job_id === 'bg-replay-expired')?.outcome).toBe('timeout');
+    expect(firstFrames.find((frame) => frame.job_id === 'bg-replay-expired')?.error?.code).toBe('p3394_execution_uncertain');
     await waitFor(() => {
       const rows = readJobFile(home);
       return rows.length === 2 && rows.every((row) => row.state === 'delivered') ? rows : null;
@@ -367,7 +373,7 @@ it('promotes at the agent deadline when enabled, without a CLI sentinel', async 
 
   // Phase 1 must come from the deadline path (~400ms), not from a CLI marker.
   const accepted = await waitFor(() => stub.backgroundFrames().find((frame) => frame.phase === 'accepted'));
-  expect(accepted.job_id).toBe('bg-cogseed-tsk-bg-gw-1');
+  expect(accepted.job_id).toBe('bg-fake-tsk-bg-gw-1');
 
   // The child was NOT killed at the deadline: it finishes later and the gateway
   // pushes phase 2 with that result.
@@ -404,7 +410,7 @@ it('promotes through the sscli shim too, carrying the CLI text into phase 2', as
     () => stub.backgroundFrames().find((frame) => frame.phase === 'accepted'),
     8_000,
   );
-  expect(accepted).toMatchObject({ phase: 'accepted', job_id: 'bg-cogseed-tsk-bg-gw-1' });
+  expect(accepted).toMatchObject({ phase: 'accepted', job_id: 'bg-fake-tsk-bg-gw-1' });
   // The promote ack echoes the deliver's request_id. If the gateway resolves the
   // deliver on that ack, this frame lands within milliseconds — long before the
   // CLI exits — and the summary is empty.

@@ -54,6 +54,11 @@ function _isCommanderCombo(icon, color) {
   return icon === COMMANDER_DEFAULT.icon || color === COMMANDER_DEFAULT.color;
 }
 
+/** External selectors share the catalog's runtime identity mapping with Main. */
+function externalAvatarIcon(cli) {
+  return AVATAR_ICONS.find(icon => icon.external_cli === cli)?.id;
+}
+
 // Simple djb2 hash — sufficient to spread agent_id across the
 // non-commander icon / color pools.
 function _hash(str) {
@@ -126,8 +131,7 @@ function applyAvatarToElement(el, iconId, colorId, seed) {
 /** Generate an avatar HTML fragment. Used by cards, the detail view,
  *  chat rows, and the settings page.
  *  opts: { size=28, seed='', clickable=false, extraClass='', dataAttrs={}, letter='' }
- *  When `letter` is provided the avatar shows up to two letters instead of an
- *  icon (used for external CLI agents: e.g. "Claude" → "Cl"). */
+ *  `letter` is a fallback for glyph-only identities; product images always win. */
 function renderAvatarHtml(iconId, colorId, opts = {}) {
   const a = resolveAvatar(iconId, colorId, opts.seed || '');
   const size = opts.size || 28;
@@ -141,7 +145,7 @@ function renderAvatarHtml(iconId, colorId, opts = {}) {
   // 图片图标占满整个头像圆(原图自带透明留白)
   const imgSize = a.iconImage ? size : innerSize;
   let inner;
-  if (opts.letter) {
+  if (opts.letter && !a.iconImage) {
     // 字母头像：名称前两字母，字号随头像尺寸缩放
     const fontSize = Math.round(size * 0.42);
     inner = `<span class="avatar-letter" style="font-size:${fontSize}px;line-height:1">${String(opts.letter).slice(0, 2)}</span>`;
@@ -153,4 +157,16 @@ function renderAvatarHtml(iconId, colorId, opts = {}) {
         : '';
   }
   return `<span class="${cls.join(' ')}" style="--avatar-bg:${a.bg};--avatar-fg:${a.fg};width:${size}px;height:${size}px" ${data}>${inner}</span>`;
+}
+
+/** Shared image-bearing action. Button behavior and accessible name stay with
+ * uiButton; this seam owns only avatar content and optional visual label hiding. */
+function renderAvatarButtonHtml(iconId, colorId, opts = {}) {
+  const button = opts.button || {};
+  const html = uiButton({ ...button,
+    className: [button.className, 'avatar-button', opts.portraitOnly ? 'avatar-button--portrait-only' : ''].filter(Boolean).join(' '),
+  });
+  return html.replace('<span class="ui-button__label">',
+    renderAvatarHtml(iconId, colorId, { size: opts.avatarSize || 32, seed: opts.seed || '' })
+      + '<span class="ui-button__label">');
 }
