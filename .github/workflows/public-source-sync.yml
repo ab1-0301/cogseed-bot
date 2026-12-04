@@ -40,19 +40,19 @@ jobs:
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::A full lowercase source SHA is required'; exit 1; }
           [[ "$BASELINE_READY" == true && "$BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Public baseline is not activated'; exit 1; }
       - name: Check out reviewed tooling at the dispatch SHA
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           path: tooling
           persist-credentials: false
       - name: Check out the fixed private source commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.source_sha }}
           path: source
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
       - name: Validate repositories, source release gates and public base
@@ -93,7 +93,7 @@ jobs:
           [[ "$BASELINE_MERGE_BASE" == "$BASELINE_SHA" ]] || { echo '::error::Public main is outside the approved clean baseline'; exit 1; }
           echo "public_base=$PUBLIC_BASE" >> "$GITHUB_OUTPUT"
       - name: Check out public history for contribution attribution
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: bonc-ai/cogseed
           ref: ${{ steps.identity.outputs.public_base }}
@@ -288,19 +288,19 @@ jobs:
           BASELINE_MERGE_BASE="$(gh api "repos/bonc-ai/cogseed/compare/$BASELINE_SHA...$PUBLIC_BASE" --jq '.merge_base_commit.sha')"
           [[ "$BASELINE_MERGE_BASE" == "$BASELINE_SHA" ]] || { echo '::error::Public main is outside the approved clean baseline'; exit 1; }
       - name: Check out reviewed tooling at dispatch SHA
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           path: tooling
           persist-credentials: false
       - name: Check out exact selected private source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.source_sha }}
           path: source
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
       - name: Re-export the same immutable candidate
@@ -359,7 +359,7 @@ jobs:
           NODE
       - name: Create narrowly scoped public repository token
         id: public_token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         with:
           app-id: ${{ vars.PUBLIC_SOURCE_APP_ID }}
           private-key: ${{ secrets.PUBLIC_SOURCE_APP_PRIVATE_KEY }}
@@ -369,7 +369,7 @@ jobs:
           permission-pull-requests: write
           permission-workflows: write
       - name: Check out public main with the public-only token
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: bonc-ai/cogseed
           ref: main
