@@ -1,5 +1,14 @@
 # Renderer Structural Component Registry
 
+## Renderer-next conversation and workspace history
+
+| ID | Composition | Status | Scope | Owner |
+| --- | --- | --- | --- | --- |
+| THREAD-PV-001 | Live tool output and turn controls | Proposed | The message step owns its output disclosure. The composer owns guidance, queued messages and connector insertions through its existing controls and menu. | @bonc-ai/reviewers |
+| HIST-PV-001 | Inspector History | Proposed | Checkpoint diffs, inline revert confirmation and branch navigation compose the shared Button and Badge inside the existing inspector. | @bonc-ai/reviewers |
+| SEC-PV-002 | Security settings | Proposed | Rule scope and sandbox domains use the settings forms, Select, Button and Badge. | @bonc-ai/reviewers |
+| MCP-PV-002 | Connector discovery | Proposed | Resource and prompt lists open the shared Modal for reading, supplying arguments and copying content. | @bonc-ai/reviewers |
+
 ## Connector elicitation in the thread
 
 | ID | Composition | Status | Scope | Owner |

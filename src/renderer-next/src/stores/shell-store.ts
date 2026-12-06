@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { applyTheme, getSavedTheme, type ThemeMode } from '@/lib/theme';
 
 export type AppView = 'thread' | 'knowledge' | 'routines' | 'capabilities' | 'settings';
-export type InspectorTab = 'tasks' | 'rules' | 'routines' | 'artifacts';
+export type InspectorTab = 'tasks' | 'rules' | 'routines' | 'artifacts' | 'history';
 export type CapabilitiesTab = 'agents' | 'skills' | 'connectors';
 export type ThreadFilterMode = 'all-readable-spaces' | 'current-space';
 export type ReadingFontSize = 'sm' | 'md' | 'lg';
@@ -118,6 +118,7 @@ interface ShellState {
   setBotSpace: (botId: string, spaceId: string | null) => void;
   setBotFilterMode: (botId: string, mode: ThreadFilterMode) => void;
   setDraft: (scopeKey: string, text: string) => void;
+  appendToDraft: (scopeKey: string, text: string) => void;
   setQuote: (botId: string, quote: QuoteDraft | null) => void;
   setLastSent: (botId: string, text: string) => void;
   focusComposer: () => void;
@@ -216,6 +217,12 @@ export const useShellStore = create<ShellState>((set) => ({
       draftByScope: { ...s.draftByScope, [scopeKey]: text },
     })),
 
+  appendToDraft: (scopeKey, text) => set(s => {
+    const draft = s.draftByScope[scopeKey] ?? '';
+    const separator = draft && !draft.endsWith('\n') ? '\n' : '';
+    return { draftByScope: { ...s.draftByScope, [scopeKey]: draft + separator + text } };
+  }),
+
   setQuote: (botId, quote) =>
     set((s) => ({
       quoteByBot: { ...s.quoteByBot, [botId]: quote },
@@ -278,6 +285,7 @@ export const useShellStore = create<ShellState>((set) => ({
   resetOnAccountSwitch: () => {
     localStorage.removeItem(LAST_BOT_KEY);
     localStorage.removeItem(executionKey);
+    localStorage.removeItem(defaultExecutionKey);
     set({
       selectedBotId: null,
       spaceByBot: {},
@@ -287,6 +295,7 @@ export const useShellStore = create<ShellState>((set) => ({
       lastSentByBot: {},
       filesByScope: {},
       executionByBot: {},
+      defaultExecution: undefined,
       selectedTaskId: null,
       previewArtifact: null,
       editingBotId: null,

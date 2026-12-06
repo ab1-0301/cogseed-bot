@@ -3,24 +3,14 @@ import { cogseedApi } from './client';
 import { appendPreviewMessage } from './preview-thread';
 import type { ThreadSubmission } from './thread-types';
 import type { StreamHandle, ThreadPinReceipt } from './types';
+import type { StreamEvent } from '../../../shared/ipc-contract';
 
-type ToolStep = { id: string; actorId?: string; name: string; phase: string; isError?: boolean };
-type ToolOutput = { type: 'tool.output'; id: string; actorId?: string; name: string; stream: 'stdout' | 'stderr'; text: string };
+type GroupEvent = StreamEvent<'groupChat.events'>;
+type ToolStep = NonNullable<Extract<GroupEvent, { type: 'process' }>['data']['event']>['data'];
 export type TurnDelta =
   | { kind: 'text' | 'thinking' | 'message'; text: string }
-  | { kind: 'tool'; step: ToolStep };
-
-type GroupEvent =
-  | ToolOutput
-  | { type: 'process'; data: { type: string; text?: string; event?: { stream: string; data: ToolStep } } }
-  | { type: 'message'; turn_end?: boolean; msg: { text: string } }
-  | { type: 'error'; text: string };
-
-type SendEvent =
-  | ToolOutput
-  | { type: 'event'; event: { stream: 'group'; data: GroupEvent } | { stream: 'chat' } }
-  | { type: 'accepted' }
-  | { type: 'error'; text: string };
+  | { kind: 'tool'; step: ToolStep }
+  | { kind: 'tool-output'; id: string; name: string; stream: 'stdout' | 'stderr'; text: string };
 
 const stepId = ({ actorId, id }: Pick<ToolStep, 'actorId' | 'id'>) => actorId ? JSON.stringify([actorId, id]) : id;
 
@@ -42,8 +32,7 @@ export function dispatchThread(input: ThreadSubmission, pin: ThreadPinReceipt, r
   function onGroup(event: GroupEvent) {
     if (event.type === 'error') throw new Error(event.text);
     if (event.type === 'tool.output') {
-      const line = event.text.trimEnd().split(/[\r\n]/).at(-1);
-      if (line) receive({ kind: 'tool', step: { id: stepId(event), name: event.name + ' · ' + event.stream + ' · ' + line.slice(-240), phase: 'output' } });
+      receive({ kind: 'tool-output', id: stepId(event), name: event.name, stream: event.stream, text: event.text });
       return;
     }
     if (event.type === 'message' && event.turn_end) receive({ kind: 'message', text: event.msg.text });
@@ -56,7 +45,7 @@ export function dispatchThread(input: ThreadSubmission, pin: ThreadPinReceipt, r
 
   // Only the streaming group-chat entry accepts and revalidates execution_config.
   if (input.executionConfig) {
-    return ipcStream<SendEvent>('conversations.sendStream', {
+    return ipcStream<StreamEvent<'conversations.sendStream'>>('conversations.sendStream', {
       cid: pin.cid, content: input.content, attachments: pin.attachments,
       submit_request_id: pin.requestId, recipient_agent_id: input.botId, recipient_origin: 'user_selection',
       personal_bot_thread_request_id: pin.requestId, execution_config: input.executionConfig,

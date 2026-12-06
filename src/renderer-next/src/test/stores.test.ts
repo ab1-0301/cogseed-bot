@@ -24,6 +24,16 @@ describe('renderer-next stores', () => {
     expect(next.filterModeByBot['bot-b']).toBeUndefined();
   });
 
+  it('clears the default execution when switching accounts', () => {
+    useShellStore.getState().setDefaultExecution({ model: 'previous-account-model', effort: 'high' });
+    expect(useShellStore.getState().defaultExecution?.model).toBe('previous-account-model');
+
+    useShellStore.getState().resetOnAccountSwitch();
+
+    expect(useShellStore.getState().defaultExecution).toBeUndefined();
+    expect(localStorage.getItem('cogseed.renderer.default_execution')).toBeNull();
+  });
+
   it('deduplicates and resolves pending approvals', async () => {
     const store = useApprovalStore.getState();
     store.addApproval({

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -326,6 +326,7 @@ function SortableTableView({ data }: { data: TableData }) {
 
 function MermaidDiagram({ graph }: { graph: MermaidGraph }) {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const markerId = `cs-arrow-${useId().replace(/[^A-Za-z0-9_-]/g, '')}`;
   return (
     <svg
       viewBox={`0 0 ${graph.width} ${graph.height}`}
@@ -334,7 +335,7 @@ function MermaidDiagram({ graph }: { graph: MermaidGraph }) {
       aria-label="Diagram"
     >
       <defs>
-        <marker id="cs-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <marker id={markerId} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
           <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--accent)" />
         </marker>
       </defs>
@@ -360,7 +361,7 @@ function MermaidDiagram({ graph }: { graph: MermaidGraph }) {
               stroke="var(--border-strong)"
               strokeWidth="1.5"
               strokeDasharray={edge.dashed ? '4 4' : undefined}
-              markerEnd="url(#cs-arrow)"
+              markerEnd={`url(#${markerId})`}
             />
             {edge.label && (
               <text

@@ -103,12 +103,26 @@ describe('thread navigation', () => {
     await waitFor(() => expect(h.streams.has(channel)).toBe(true));
     const stream = h.streams.get(channel)!;
     act(() => stream.emit({ type: 'tool.output', actorId: 'builder', id: 'c', name: 'bash', stream: 'stderr', text: 'starting\nchecking types\n' }));
-    expect(await screen.findByText('bash · stderr · checking types')).toBeVisible();
+    const output = await screen.findByRole('button', { name: 'Output', expanded: true });
+    expect(screen.getByText('bash')).toBeVisible();
+    const consoleId = output.getAttribute('aria-controls')!;
+    expect(document.getElementById(consoleId)?.textContent).toBe('starting\nchecking types\n');
+    act(() => stream.emit({ type: 'tool.output', actorId: 'builder', id: 'c', name: 'bash', stream: 'stdout', text: 'working' }));
+    await waitFor(() => expect(document.getElementById(consoleId)?.textContent).toBe('starting\nchecking types\nworking'));
     const end = { type: 'process', data: { type: 'tool', event: { stream: 'tool',
       data: { actorId: 'builder', id: 'c', name: 'bash', phase: 'end', isError: true } } } };
     act(() => stream.emit(channel === 'groupChat.events' ? end : { type: 'event', event: { stream: 'group', data: end } }));
-    expect(await screen.findByText('bash')).toBeVisible();
-    expect(screen.queryByText('bash · stderr · checking types')).toBeNull();
+    await waitFor(() => expect(output).toHaveAttribute('aria-expanded', 'false'));
+    fireEvent.click(output);
+    expect(document.getElementById(consoleId)?.textContent).toBe('starting\nchecking types\nworking');
+    expect(screen.getAllByText('bash')).toHaveLength(1);
+    if (channel === 'groupChat.events') {
+      const chunk = (text: string) => stream.emit({ type: 'tool.output', actorId: 'builder', id: 'c', name: 'bash', stream: 'stdout', text });
+      act(() => chunk(Array.from({ length: 45 }, (_, i) => 'line-' + i + '\n').join('')));
+      await waitFor(() => expect(document.getElementById(consoleId)?.textContent?.split('\n')[0]).toBe('line-5'));
+      act(() => chunk('测'.repeat(2000)));
+      await waitFor(() => expect(document.getElementById(consoleId)?.textContent).toBe('测'.repeat(1365)));
+    }
   });
 
   it('searches active history, distinguishing all spaces from the default and named spaces', async () => {

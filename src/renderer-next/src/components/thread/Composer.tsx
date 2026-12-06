@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUp, AtSign, Mic, Paperclip, Quote, Slash, Square, Upload, X } from 'lucide-react';
+import { ArrowUp, AtSign, CornerUpRight, Mic, Paperclip, Quote, Slash, Square, Upload, X } from 'lucide-react';
 import type { PersonalBotSummary } from '@/api/types';
 import { useModelAuthorizations, useSpaces } from '@/api/queries';
 import { useDraftAttachments } from '@/lib/draft-attachments';
@@ -13,8 +13,10 @@ import { useShellStore } from '@/stores/shell-store';
 import { useStreamStore, type QueuedMessage } from '@/stores/stream-store';
 import { Button } from '@/components/ui/Button';
 import { Tooltip } from '@/components/ui/Tooltip';
+import { toast } from '@/stores/toast-store';
 
 const EMPTY_QUEUE: QueuedMessage[] = [];
+const EMPTY_BACKEND_QUEUE: Array<{ id: string; content: string }> = [];
 
 export function Composer({ bot }: { bot: PersonalBotSummary }) {
   const spaceId = useShellStore(s => s.spaceByBot[bot.agent_id] ?? null);
@@ -56,13 +58,21 @@ function ScopedComposer({ bot, spaceId, scopeKey }: { bot: PersonalBotSummary; s
   const menu = useComposerMenu(textareaRef, value => setDraft(scopeKey, value), spaces);
 
   const activeStatus = useStreamStore((s) => s.activeByBot[bot.agent_id]?.status);
+  const controlCid = useStreamStore(s => {
+    const turn = s.activeByBot[bot.agent_id];
+    return turn?.status === 'streaming' && turn.input.spaceId === spaceId ? turn.cid : undefined;
+  });
+  const backendQueue = useStreamStore(s => s.activeByBot[bot.agent_id]?.backendFollowUps ?? EMPTY_BACKEND_QUEUE);
+  const lastSteered = useStreamStore(s => s.activeByBot[bot.agent_id]?.steeredNotes?.at(-1));
   const queued = useStreamStore((s) => s.queueByBot[bot.agent_id] ?? EMPTY_QUEUE);
   const sendMessage = useStreamStore((s) => s.sendMessage);
   const stopBotTurn = useStreamStore((s) => s.stopBotTurn);
   const removeQueued = useStreamStore((s) => s.removeQueued);
 
   const canSend = bot.enabled && !!draft.trim() && !files.draft.busy && !dictating;
-  const handleSubmit = () => {
+  const direct = !!controlCid && !files.selection;
+  const sendLabel = t(direct ? 'thread.follow_up' : activeStatus ? 'thread.queue_message' : 'thread.send');
+  const handleSubmit = (steer = false) => {
     const trimmed = draft.trim();
     if (!canSend) return;
     const content = quote ? `> ${quote.excerpt}\n\n${trimmed}` : trimmed;
@@ -70,6 +80,15 @@ function ScopedComposer({ bot, spaceId, scopeKey }: { bot: PersonalBotSummary; s
     setLastSent(bot.agent_id, trimmed);
     setDraft(scopeKey, '');
     if (quote) setQuote(bot.agent_id, null);
+    if (direct) {
+      const { steerActiveTurn, followUpActiveTurn } = useStreamStore.getState();
+      const submit = steer ? steerActiveTurn : followUpActiveTurn;
+      void submit(bot.agent_id, content).catch((error: Error) => {
+        useShellStore.getState().appendToDraft(scopeKey, content);
+        toast.error(error.message);
+      });
+      return;
+    }
     files.clear();
     void sendMessage({ botId: bot.agent_id, spaceId, content, draftAttachments: files.selection, executionConfig: effectiveConfig });
   };
@@ -109,11 +128,18 @@ function ScopedComposer({ bot, spaceId, scopeKey }: { bot: PersonalBotSummary; s
   return (
     <div className="shrink-0 px-6 pb-5 pt-1 sm:px-10">
       <div className="relative mx-auto w-full max-w-[780px]">
-        {queued.length > 0 && (
+        {lastSteered && controlCid && <p role="status" className="mb-1 truncate text-xs text-[var(--text-muted)]">
+          {t('thread.steered', { text: lastSteered })}
+        </p>}
+        {(queued.length > 0 || backendQueue.length > 0) && (
           <div className="mb-2 flex flex-wrap items-center gap-1.5">
             <span className="text-[11.5px] font-medium text-[var(--text-muted)]">
-              {t('thread.queued', { n: queued.length })}:
+              {t('thread.queued', { n: queued.length + backendQueue.length })}
             </span>
+            {backendQueue.map(q => <span key={q.id} title={q.content}
+              className="max-w-56 truncate rounded-lg bg-[var(--accent-soft)] px-2 py-0.5 text-xs text-[var(--accent-text)]">
+              {q.content}
+            </span>)}
             {queued.map((q) => (
               <span
                 key={q.id}
@@ -332,21 +358,23 @@ function ScopedComposer({ bot, spaceId, scopeKey }: { bot: PersonalBotSummary; s
                   <span>{t(activeStatus === 'error' ? 'common.close' : 'thread.stop')}</span>
                 </Button>
               )}
-              <button
-                type="button"
+              {direct && canSend && <Tooltip label={t('thread.steer_hint')}>
+                <Button variant="secondary" size="sm" title={t('thread.steer_hint')} onClick={() => handleSubmit(true)}>
+                  <CornerUpRight size={14} />{t('thread.steer')}
+                </Button>
+              </Tooltip>}
+              <Tooltip label={sendLabel}>
+              <Button
+                variant="primary" size="icon"
                 disabled={!canSend}
-                onClick={handleSubmit}
-                title={t('thread.send')}
-                aria-label={t('thread.send')}
-                className={cn(
-                  'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors duration-140 ease-out',
-                  canSend
-                    ? 'bg-[var(--ink-cta)] text-[var(--ink-cta-text)] shadow-[var(--shadow-xs)] hover:bg-[var(--ink-cta-hover)]'
-                    : 'bg-[var(--bg-inset)] text-[var(--text-faint)] border border-[var(--border-subtle)] cursor-not-allowed',
-                )}
+                onClick={() => handleSubmit()}
+                title={sendLabel}
+                aria-label={sendLabel}
+                className="h-8 w-8 rounded-full"
               >
                 <ArrowUp className="h-4 w-4" strokeWidth={2.2} />
-              </button>
+              </Button>
+              </Tooltip>
             </div>
           </div>
         </div>

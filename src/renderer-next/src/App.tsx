@@ -7,7 +7,8 @@ import { I18nProvider, useI18n } from '@/lib/i18n';
 import { applyTheme, resolveTheme, subscribeSystemTheme } from '@/lib/theme';
 import { subscribeApprovalPushEvents } from '@/stores/approval-store';
 import { useShellStore, type AppView } from '@/stores/shell-store';
-import { useStreamStore } from '@/stores/stream-store';
+import { subscribeTurnControl, useStreamStore } from '@/stores/stream-store';
+import { toast } from '@/stores/toast-store';
 import { IconRail } from '@/components/layout/IconRail';
 import { BotRosterSidebar } from '@/components/layout/BotRosterSidebar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
@@ -108,6 +109,10 @@ function WorkspaceShell() {
   }, []);
 
   useEffect(() => {
+    return subscribeTurnControl(() => toast.info(t('thread.recovered')));
+  }, [t]);
+
+  useEffect(() => {
     const unsubApprovals = subscribeApprovalPushEvents();
     const onAccountChanged = () => {
       queryClient.clear();
@@ -131,6 +136,7 @@ function WorkspaceShell() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       const shell = useShellStore.getState();
 
       if (e.key === 'Escape' && !e.defaultPrevented) {

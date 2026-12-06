@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   BookmarkPlus,
@@ -22,6 +22,8 @@ import { StreamingMarkdown } from '@/components/markdown/StreamingMarkdown';
 import { BotAvatar } from '@/components/ui/Avatar';
 import { useShellStore } from '@/stores/shell-store';
 import { toast } from '@/stores/toast-store';
+import type { ActiveTurnStep } from '@/stores/stream-store';
+import { Button } from '@/components/ui/Button';
 
 export interface DisplayMessageProps {
   botId: string;
@@ -36,7 +38,25 @@ export interface DisplayMessageProps {
   timestamp?: string | null;
   spaceName?: string | null;
   streaming?: boolean;
-  steps?: Array<{ id: string; label: string; status: 'running' | 'done' | 'error' }>;
+  steps?: ActiveTurnStep[];
+}
+
+function ToolConsole({ step }: { step: ActiveTurnStep }) {
+  const { t } = useI18n();
+  const id = useId();
+  const [override, setOverride] = useState<boolean>();
+  const expanded = override ?? step.status === 'running';
+  const log = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [expanded, step.output]);
+  return <div>
+    <Button size="xs" variant="ghost" aria-controls={id} aria-expanded={expanded} onClick={() => setOverride(!expanded)}>
+      {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}{t('thread.tool_output')}
+    </Button>
+    {expanded && <pre id={id} ref={log} tabIndex={0}
+      className="max-h-32 overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[11px]">{step.output}</pre>}
+  </div>;
 }
 
 function formatTime(iso?: string | null): string {
@@ -228,8 +248,8 @@ export const MessageItem = React.memo(function MessageItem({
                 {steps && steps.length > 0 && (
                   <ol className="relative ml-1.5 space-y-2 border-l border-[var(--border-default)] pl-3.5">
                     {steps.map((st) => (
-                      <li key={st.id} className="relative flex items-center gap-2 text-[11.5px]">
-                        <span className="absolute -left-[20px] flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[var(--bg-code)]">
+                      <li key={st.id} className="relative min-w-0 text-[11.5px]">
+                        <span className="absolute -left-[20px] top-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[var(--bg-code)]">
                           {st.status === 'done' ? (
                             <CheckCircle2 className="h-3 w-3 text-[var(--status-success)]" />
                           ) : st.status === 'error' ? (
@@ -241,6 +261,7 @@ export const MessageItem = React.memo(function MessageItem({
                         <span className={cn(st.status === 'running' ? 'shimmer-text font-medium' : 'text-[var(--text-secondary)]')}>
                           {st.label}
                         </span>
+                        {st.output && <ToolConsole step={st} />}
                       </li>
                     ))}
                   </ol>

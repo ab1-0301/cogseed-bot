@@ -7,9 +7,10 @@ import {
   type AutoUpdateStatus,
   type DownloadState,
   type LocalExecMode,
+  type PermissionRuleItem,
   type UpdateState,
 } from '@/api/settings';
-import { queryKeys, useAppEnv, useUserProfile } from '@/api/queries';
+import { queryKeys, useAppEnv, useSpaces, useUserProfile } from '@/api/queries';
 import { cn } from '@/lib/cn';
 import { useI18n } from '@/lib/i18n';
 import { toast } from '@/stores/toast-store';
@@ -106,14 +107,17 @@ export function PermissionRulesSection() {
   const { t } = useI18n();
   const qc = useQueryClient();
   const queryKey = ['permission-rules'];
-  const { data: rules = [] } = useQuery({ queryKey, queryFn: cogseedApi.listPermissionRules });
+  const query = useQuery({ queryKey, queryFn: () => cogseedApi.listPermissionRules() });
+  const spaces = useSpaces();
+  const [spaceId, setSpaceId] = useState('');
 
-  const [tool, setTool] = useState('bash');
+  const [tool, setTool] = useState<PermissionRuleItem['tool']>('bash');
   const [pattern, setPattern] = useState('');
-  const [effect, setEffect] = useState<'allow' | 'deny'>('allow');
+  const [effect, setEffect] = useState<PermissionRuleItem['effect']>('allow');
 
   const add = useMutation({
-    mutationFn: () => cogseedApi.upsertPermissionRule({ tool, pattern: pattern.trim(), effect }),
+    mutationFn: () => cogseedApi.upsertPermissionRule({ tool, pattern: pattern.trim(), effect,
+      ...(spaceId ? { scope: 'space', scopeId: spaceId } : { scope: 'global' }) }),
     onSuccess: () => {
       setPattern('');
       toast.success(t('settings.saved_toast'));
@@ -134,58 +138,61 @@ export function PermissionRulesSection() {
       </div>
 
       <form
-        className="flex flex-col gap-2 sm:flex-row sm:items-center"
+        className="flex flex-wrap items-center gap-2"
         onSubmit={(e) => {
           e.preventDefault();
           if (pattern.trim()) add.mutate();
         }}
       >
-        <Select
-          className="w-full sm:w-28 shrink-0"
+        <Select<PermissionRuleItem['tool']>
+          className="w-32"
           ariaLabel={t('security.rule_tool')}
           value={tool}
-          options={[
-            { value: 'bash', label: 'Bash' },
-            { value: 'file', label: t('security.tool_file') },
-            { value: 'mcp', label: 'MCP' },
-          ]}
+          options={(['bash', 'file', 'delete_file', 'bridge', 'skill'] as const)
+            .map(value => ({ value, label: t(`security.tool_${value}`) }))}
           onChange={setTool}
         />
         <input
           value={pattern}
           onChange={(e) => setPattern(e.target.value)}
           placeholder={t('security.pattern_hint')}
-          className="field h-8 flex-1 font-mono text-[12.5px]"
+          aria-label={t('security.pattern')}
+          className="field h-8 min-w-28 flex-1 font-mono text-[12.5px]"
         />
-        <Select
+        <Select<PermissionRuleItem['effect']>
           className="w-full sm:w-28 shrink-0"
           ariaLabel={t('security.rule_effect')}
           value={effect}
-          options={[
-            { value: 'allow', label: t('security.effect_allow') },
-            { value: 'deny', label: t('security.effect_deny') },
-          ]}
-          onChange={(val) => setEffect(val as 'allow' | 'deny')}
+          options={(['allow', 'ask', 'deny'] as const).map(value => ({ value, label: t(`security.effect_${value}`) }))}
+          onChange={setEffect}
           align="right"
         />
+        <Select value={spaceId} onChange={setSpaceId} ariaLabel={t('security.rule_scope')} className="w-36"
+          options={[{ value: '', label: t('security.scope_global') }, ...(spaces.data ?? []).map(s => ({ value: s.space_id, label: s.name }))]} />
         <Button type="submit" variant="secondary" size="sm" className="h-8" disabled={!pattern.trim() || add.isPending}>
           <Plus size={13.5} />
           {t('security.add_rule')}
         </Button>
       </form>
 
-      {rules.length === 0 ? (
+      {query.isLoading && <p role="status">{t('common.loading')}</p>}
+      {[query.error, spaces.error, add.error, remove.error].map((error, i) => error &&
+        <p key={i} role="alert" className="text-xs text-[var(--status-danger)]">{error.message}</p>)}
+      {query.data?.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[var(--border-default)] py-7 text-center text-[12px] text-[var(--text-muted)]">
           {t('security.rules_empty')}
         </div>
       ) : (
         <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-code)]/55">
-          {rules.map((rule) => (
+          {query.data?.map((rule) => (
             <div key={rule.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <Badge tone={rule.effect === 'allow' ? 'success' : 'danger'}>
-                  {t(rule.effect === 'allow' ? 'security.effect_allow' : 'security.effect_deny')}
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <Badge tone={({ allow: 'success', ask: 'warn', deny: 'danger' } as const)[rule.effect]}>
+                  {t(`security.effect_${rule.effect}`)}
                 </Badge>
+                <Badge>{rule.scope === 'global' ? t('security.scope_global') : t(`security.scope_${rule.scope}`, {
+                  name: (rule.scope === 'space' && spaces.data?.find(s => s.space_id === rule.scopeId)?.name) || rule.scopeId || '—',
+                })}</Badge>
                 <span className="rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[10.5px] uppercase text-[var(--text-muted)]">
                   {rule.tool}
                 </span>

@@ -51,7 +51,8 @@ export function buildSandboxedHtml(source: string, dark: boolean): string {
   const scheme = dark ? 'dark' : 'light';
   const baseStyle = `<meta name="color-scheme" content="${scheme}"><style>:root{color-scheme:${scheme};font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;}body{margin:16px;background:Canvas;color:CanvasText;line-height:1.6;}</style>`;
   if (/<html[\s>]/i.test(source)) {
-    return source.replace(/<head([^>]*)>/i, `<head$1>${baseStyle}`);
+    if (/<head[\s>]/i.test(source)) return source.replace(/<head([^>]*)>/i, `<head$1>${baseStyle}`);
+    return source.replace(/(<html[^>]*>)/i, `$1<head>${baseStyle}</head>`);
   }
   return `<!doctype html><html><head><meta charset="utf-8">${baseStyle}</head><body>${source}</body></html>`;
 }

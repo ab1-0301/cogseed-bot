@@ -48,7 +48,11 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!boot?.tables) {
-      void window.cogseed?.getLocales().then(res => { if (res.tables) setTables(res.tables); });
+      let mounted = true;
+      void window.cogseed?.getLocales().then(res => {
+        if (mounted && res.tables) setTables(res.tables);
+      });
+      return () => { mounted = false; };
     }
   }, [boot]);
 

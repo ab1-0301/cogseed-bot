@@ -122,6 +122,14 @@ export function useModelAuthorizations() {
   return useQuery({ queryKey: queryKeys.models, queryFn: cogseedApi.listModelAuthorizations });
 }
 
+export function useConnectorResources(enabled = true) {
+  return useQuery({ queryKey: ['connectors', 'resources'], queryFn: cogseedApi.listConnectorResources, enabled });
+}
+
+export function useConnectorPrompts(enabled = true) {
+  return useQuery({ queryKey: ['connectors', 'prompts'], queryFn: cogseedApi.listConnectorPrompts, enabled });
+}
+
 export function useProviders() {
   return useQuery({ queryKey: queryKeys.providers, queryFn: cogseedApi.listProviders });
 }

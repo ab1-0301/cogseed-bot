@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plug, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import { cogseedApi } from '@/api/client';
+import { cogseedApi, hasElectronBridge } from '@/api/client';
+import { ConnectorDiscovery } from './ConnectorDiscovery';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
@@ -162,6 +163,8 @@ export function ConnectorsTab() {
           ))}
         </div>
       )}
+
+      {(!hasElectronBridge() || rows.some(row => row.enabled && row.status.kind === 'connected')) && <ConnectorDiscovery />}
 
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={t('connectors.add')} description={t('connectors.subtitle')}>
         <form

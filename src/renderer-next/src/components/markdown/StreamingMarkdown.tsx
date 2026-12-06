@@ -140,11 +140,11 @@ export const StreamingMarkdown = React.memo(function StreamingMarkdown({
 
   return (
     <div className="cogseed-prose">
-      {blocks.map((block, i) =>
+      {blocks.map((block) =>
         block.kind === 'code' ? (
-          <CodeBlock key={`code-${i}`} lang={block.lang || 'text'} code={block.code || ''} />
+          <CodeBlock key={block.id} lang={block.lang || 'text'} code={block.code || ''} />
         ) : (
-          <HtmlBlock key={`html-${i}`} html={block.html || ''} />
+          <HtmlBlock key={block.id} html={block.html || ''} />
         ),
       )}
       {streaming && (

@@ -4,7 +4,7 @@ import { Composer } from '@/components/thread/Composer';
 import { useShellStore } from '@/stores/shell-store';
 import { bot, coreReads, host, renderPage } from './renderer-host';
 
-function microphone() {
+function microphone(options: { addModule?: () => Promise<void> } = {}) {
   const track = { stop: vi.fn() };
   const getUserMedia = vi.fn(async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }));
   const close = vi.fn(async () => {});
@@ -15,7 +15,7 @@ function microphone() {
   };
   Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true });
   vi.stubGlobal('AudioContext', class {
-    audioWorklet = { addModule: async () => {} };
+    audioWorklet = { addModule: options.addModule ?? (async () => {}) };
     createMediaStreamSource() { return { connect: (node: AudioWorkletNode) => node }; }
     resume = async () => {};
     close = close;
@@ -76,4 +76,22 @@ it('cancels on a space switch and ignores late results from the old recording', 
   expect(mic.track.stop).toHaveBeenCalledOnce();
   act(() => stream.emit({ type: 'event', event: { final: 'old text' } }));
   expect(screen.getByRole('textbox')).toHaveValue('');
+});
+
+it('releases media resources when cancelled while the worklet is loading', async () => {
+  let finishModule!: () => void;
+  const mic = microphone({ addModule: () => new Promise(resolve => { finishModule = resolve; }) });
+  host({ ...coreReads, 'modelAuthorizations.list': () => ({ authorizations: [] }) });
+  renderPage(<Composer bot={bot} />);
+  fireEvent.click(screen.getByTitle('Start dictation'));
+  await waitFor(() => expect(mic.getUserMedia).toHaveBeenCalledOnce());
+  await waitFor(() => expect(finishModule).toEqual(expect.any(Function)));
+
+  act(() => useShellStore.getState().setBotSpace(bot.agent_id, 'lab'));
+  expect(mic.track.stop).toHaveBeenCalledOnce();
+  expect(mic.close).toHaveBeenCalledOnce();
+
+  await act(async () => finishModule());
+  expect(mic.track.stop).toHaveBeenCalledOnce();
+  expect(mic.close).toHaveBeenCalledOnce();
 });

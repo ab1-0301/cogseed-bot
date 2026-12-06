@@ -1,4 +1,5 @@
-import { hasElectronBridge, ipcInvoke } from './bridge';
+import type { InvokeInput, InvokeOutput } from '../../../shared/ipc-contract';
+import { hasElectronBridge, invokeContract, ipcInvoke } from './bridge';
 
 export interface Connector {
   id: string;
@@ -15,12 +16,20 @@ export type AddConnectorInput =
 export const localExecModes = ['workspace_approval', 'all_files_approval', 'all_files_auto'] as const;
 export type LocalExecMode = (typeof localExecModes)[number];
 
-export interface PermissionRuleItem {
+export type PermissionRuleItem = InvokeInput<'permissions.rules.upsert'> & {
   id: string;
-  tool: string;
-  pattern: string;
-  effect: 'allow' | 'deny';
-  scope?: string;
+  createdAt?: string;
+};
+export type ConnectorPrompt = InvokeOutput<'connectors.prompts.list'>['prompts'][number];
+export type ConnectorResource = InvokeOutput<'connectors.resources.list'>['resources'][number];
+
+export function connectorPromptText(prompt: InvokeOutput<'connectors.prompts.get'>) {
+  return prompt.messages.flatMap(({ content }) => {
+    if (content.type === 'text' && typeof content.text === 'string') return [content.text];
+    if (content.type === 'resource' && content.resource && typeof content.resource === 'object'
+      && 'text' in content.resource && typeof content.resource.text === 'string') return [content.resource.text];
+    return [];
+  }).join('\n\n');
 }
 
 export interface DownloadState {
@@ -57,6 +66,12 @@ let previewConnectors: Connector[] = [
   },
 ];
 let previewMode: LocalExecMode = 'workspace_approval';
+let previewDomains: string[] = [];
+const domainKey = 'sandbox.allowedDomains';
+const previewResource = { uri: 'docs://handbook/reviews', name: 'Review handbook', mimeType: 'text/plain' };
+const previewPrompt = { name: 'review-notes', description: 'Summarize review notes and action items.',
+  arguments: [{ name: 'topic', description: 'Focus of the review', required: false }] };
+const previewDocs = () => previewConnectors.filter(c => c.id === 'preview-docs' && c.enabled);
 let previewPermRules: PermissionRuleItem[] = [
   { id: 'pr-git-ro', tool: 'bash', pattern: 'git status / git diff / git log', effect: 'allow', scope: 'global' },
   { id: 'pr-rm-rf', tool: 'bash', pattern: 'rm -rf /*', effect: 'deny', scope: 'global' },
@@ -77,6 +92,23 @@ export function getPreviewUserName(): string | undefined {
 }
 
 export const settingsApi = {
+  async listConnectorResources(): Promise<ConnectorResource[]> {
+    if (!hasElectronBridge()) return previewDocs().map(c => ({ ...previewResource, connector_id: c.id, connector_name: c.display_name }));
+    return (await invokeContract('connectors.resources.list', {})).resources;
+  },
+  async readConnectorResource(id: string, uri: string): Promise<InvokeOutput<'connectors.resources.read'>> {
+    if (!hasElectronBridge()) return { contents: [{ uri, text: 'Review notes should record the decision, owner and next action.' }] };
+    return invokeContract('connectors.resources.read', { id, uri });
+  },
+  async listConnectorPrompts(): Promise<ConnectorPrompt[]> {
+    if (!hasElectronBridge()) return previewDocs().map(c => ({ ...previewPrompt, connector_id: c.id, connector_name: c.display_name }));
+    return (await invokeContract('connectors.prompts.list', {})).prompts;
+  },
+  async getConnectorPrompt(id: string, name: string, args?: Record<string, string>): Promise<InvokeOutput<'connectors.prompts.get'>> {
+    if (!hasElectronBridge()) return { messages: [{ role: 'user', content: { type: 'text',
+      text: 'Summarize decisions and next steps for ' + (args?.topic || 'the current review') + '.' } }] };
+    return invokeContract('connectors.prompts.get', { id, name, ...(args && { arguments: args }) });
+  },
   async listConnectors(verify = false): Promise<Connector[]> {
     if (!hasElectronBridge()) return previewConnectors;
     return (await ipcInvoke<{ instances: Connector[] }>(verify ? 'connectors.verify' : 'connectors.list')).instances;
@@ -124,29 +156,32 @@ export const settingsApi = {
     return { mode };
   },
 
-  async listPermissionRules(): Promise<PermissionRuleItem[]> {
-    if (!hasElectronBridge()) return previewPermRules;
-    try {
-      const res = await ipcInvoke<{ rules: PermissionRuleItem[] }>('permissions.rules.list', { scope: 'global' });
-      return res.rules ?? [];
-    } catch {
-      return [];
-    }
+  async listPermissionRules(scope?: PermissionRuleItem['scope'], scopeId?: string | null): Promise<PermissionRuleItem[]> {
+    if (!hasElectronBridge()) return previewPermRules.filter(r =>
+      (!scope || r.scope === scope) && (scopeId === undefined || (r.scopeId ?? null) === scopeId));
+    return (await invokeContract('permissions.rules.list', { ...(scope && { scope }), ...(scopeId !== undefined && { scopeId }) })).rules;
   },
 
-  async upsertPermissionRule(rule: Omit<PermissionRuleItem, 'id'> & { id?: string }): Promise<PermissionRuleItem> {
-    const id = rule.id || `pr-${Date.now().toString(36)}`;
+  async upsertPermissionRule(rule: InvokeInput<'permissions.rules.upsert'>): Promise<PermissionRuleItem> {
     if (!hasElectronBridge()) {
-      const next: PermissionRuleItem = { ...rule, id, scope: rule.scope ?? 'global' };
+      const id = rule.id ?? crypto.randomUUID();
+      const next = { ...rule, id, createdAt: new Date().toISOString() };
       previewPermRules = [next, ...previewPermRules.filter(r => r.id !== id)];
       return next;
     }
-    const res = await ipcInvoke<{ rule: PermissionRuleItem }>('permissions.rules.upsert', {
-      ...rule,
-      id,
-      scope: rule.scope ?? 'global',
-    });
-    return res.rule;
+    return (await invokeContract('permissions.rules.upsert', rule)).rule;
+  },
+
+  async getAllowedDomains(): Promise<string[]> {
+    if (!hasElectronBridge()) return previewDomains;
+    const { value } = await ipcInvoke<{ value?: string[] }>('settings.get', { key: domainKey });
+    return value ?? [];
+  },
+  async setAllowedDomains(domains: string[]): Promise<string[]> {
+    const normalized = domains.map(domain => domain.trim().toLowerCase());
+    if (hasElectronBridge()) await invokeContract('settings.set', { key: domainKey, value: domains });
+    else previewDomains = normalized;
+    return normalized;
   },
 
   async deletePermissionRule(id: string): Promise<void> {

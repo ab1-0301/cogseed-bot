@@ -1,4 +1,5 @@
-import { hasElectronBridge, ipcInvoke } from './bridge';
+import { hasElectronBridge, invokeContract, ipcInvoke } from './bridge';
+import { historyApi } from './history';
 import { catalogApi } from './catalog';
 import { workbenchApi } from './workbench';
 import { settingsApi } from './settings';
@@ -15,7 +16,7 @@ function browserFiles(): Promise<File[]> {
   input.type = 'file';
   input.multiple = true;
   return new Promise(resolve => {
-    input.onchange = () => resolve(Array.from(input.files!));
+    input.onchange = () => resolve(Array.from(input.files ?? []));
     input.oncancel = () => resolve([]);
     input.click();
   });
@@ -38,6 +39,7 @@ async function uploadFile(handle: DraftHandle, file: File): Promise<DraftFile> {
 export const cogseedApi = {
   ...catalogApi,
   ...workbenchApi,
+  ...historyApi,
   ...settingsApi,
 
   async getEnv() {
@@ -132,5 +134,15 @@ export const cogseedApi = {
 
   async abortConversation(cid: string) {
     if (hasElectronBridge()) await ipcInvoke('groupChat.abort', { cid });
+  },
+
+  async steerConversation(cid: string, content: string) {
+    if (!hasElectronBridge()) return { mode: 'steered' as const, runId: cid, messageId: crypto.randomUUID() };
+    return invokeContract('conversations.steer', { cid, content });
+  },
+
+  async followUpConversation(cid: string, content: string) {
+    if (!hasElectronBridge()) return { mode: 'queued' as const, runId: cid, id: crypto.randomUUID() };
+    return invokeContract('conversations.followUp', { cid, content });
   },
 };

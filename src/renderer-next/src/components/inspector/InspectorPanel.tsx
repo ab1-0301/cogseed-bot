@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   BookOpenCheck,
   ExternalLink,
@@ -25,11 +25,13 @@ import { Badge } from '@/components/ui/Badge';
 import { ArtifactPreview } from './ArtifactPreview';
 import { InspectorRoutines } from './InspectorRoutines';
 import { InspectorTask } from './InspectorTask';
+import { InspectorHistory } from './InspectorHistory';
 import { ResizeHandle } from '@/components/layout/ResizeHandle';
 import { Button } from '@/components/ui/Button';
 
 export function InspectorPanel({ bot }: { bot: PersonalBotSummary }) {
   const { t } = useI18n();
+  const client = useQueryClient();
   const inspectorTab = useShellStore((s) => s.inspectorTab);
   const setInspectorTab = useShellStore((s) => s.setInspectorTab);
   const inspectorWidth = useShellStore((s) => s.inspectorWidth);
@@ -72,9 +74,16 @@ export function InspectorPanel({ bot }: { bot: PersonalBotSummary }) {
     { id: 'rules', label: t('inspector.rules'), count: rules.filter((r) => !r.revokedAt).length },
     { id: 'routines', label: t('inspector.routines'), count: routines.length },
     { id: 'artifacts', label: t('inspector.artifacts'), count: allArtifacts.length },
+    { id: 'history', label: t('inspector.history') },
   ];
 
   const handleRefresh = () => {
+    if (inspectorTab === 'history') {
+      for (const key of ['checkpoints', 'branches']) void client.refetchQueries({ queryKey: [key], type: 'active' });
+      void client.invalidateQueries({ queryKey: ['thread-page', bot.agent_id] });
+      void tasksQuery.refetch();
+      return;
+    }
     void tasksQuery.refetch();
     void rulesQuery.refetch();
     void routinesQuery.refetch();
@@ -153,6 +162,7 @@ export function InspectorPanel({ bot }: { bot: PersonalBotSummary }) {
         />
       ) : (
         <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+          {inspectorTab === 'history' && <InspectorHistory botId={bot.agent_id} filter={filter} />}
           {inspectorTab === 'tasks' && (
             <>
               {tasksQuery.error ? <p role="alert">{tasksQuery.error.message}</p> : tasksQuery.isLoading

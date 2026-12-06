@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import type { PersonalBotSummary, PersonalBotThreadItem, PersonalBotThreadTaskItem } from '@/api/types';
 import type { PendingApproval } from '@/stores/approval-store';
+import type { ActiveTurnStep } from '@/stores/stream-store';
 import { InlineApprovalCard } from './InlineApprovalCard';
 import { useI18n } from '@/lib/i18n';
 import { MessageItem } from './MessageItem';
@@ -20,7 +21,7 @@ export type TimelineRow =
       kind: 'live-assistant';
       text: string;
       thinking: string;
-      steps: Array<{ id: string; label: string; status: 'running' | 'done' | 'error' }>;
+      steps: ActiveTurnStep[];
       error?: string;
     };
 

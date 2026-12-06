@@ -11,6 +11,7 @@ import { useShellStore, type InterfaceDensity, type ReadingFontSize } from '@/st
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { ProvidersSection } from './ProvidersSection';
+import { SandboxDomainsSection } from './SandboxDomainsSection';
 import {
   LocalExecutionControl,
   PermissionRulesSection,
@@ -294,6 +295,7 @@ export default function SettingsView() {
                 </div>
                 <LocalExecutionControl />
                 <PermissionRulesSection />
+                <SandboxDomainsSection />
               </div>
             )}
 

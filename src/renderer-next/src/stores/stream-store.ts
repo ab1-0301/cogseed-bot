@@ -1,14 +1,17 @@
 import { create } from 'zustand';
-import { cogseedApi } from '@/api/client';
+import { cogseedApi, hasElectronBridge, ipcOnPush } from '@/api/client';
 import { queryClient } from '@/api/queries';
 import { dispatchThread, type TurnDelta } from '@/api/turn-stream';
 import type { ThreadSubmission } from '@/api/thread-types';
 import type { StreamHandle } from '@/api/types';
+import type { PushEvent } from '../../../shared/ipc-contract';
+import { useShellStore } from './shell-store';
 
-interface ActiveTurnStep {
+export interface ActiveTurnStep {
   id: string;
   label: string;
   status: 'running' | 'done' | 'error';
+  output?: string;
 }
 
 interface ActiveTurn {
@@ -19,6 +22,8 @@ interface ActiveTurn {
   assistantText: string;
   thinkingText: string;
   steps: ActiveTurnStep[];
+  steeredNotes?: string[];
+  backendFollowUps?: Array<{ id: string; content: string }>;
   status: 'submitting' | 'streaming' | 'stopping' | 'error';
   error?: string;
 }
@@ -31,6 +36,8 @@ interface StreamState {
   activeByBot: Record<string, ActiveTurn | undefined>;
   queueByBot: Record<string, QueuedMessage[]>;
   sendMessage: (input: ThreadSubmission, requestId?: string) => Promise<void>;
+  steerActiveTurn: (botId: string, content: string) => Promise<void>;
+  followUpActiveTurn: (botId: string, content: string) => Promise<void>;
   removeQueued: (botId: string, id: string) => void;
   stopBotTurn: (botId: string) => Promise<void>;
   clearAll: () => void;
@@ -39,6 +46,54 @@ interface StreamState {
 const handles = new Map<string, StreamHandle>();
 const pendingDeltas = new Map<string, TurnDelta[]>();
 const flushFrames = new Map<string, number>();
+// A backend follow-up can outlive the stream that queued it, including after Stop.
+const controlScopes = new Map<string, Pick<ThreadSubmission, 'botId' | 'spaceId'>>();
+
+function scopeForConversation(cid: string) {
+  return Object.values(useStreamStore.getState().activeByBot).find(turn => turn?.cid === cid)?.input ?? controlScopes.get(cid);
+}
+
+export function subscribeTurnControl(onRecovered: () => void) {
+  const off = ipcOnPush<PushEvent<'conversations:turn-control'>>('conversations:turn-control', event => {
+    const scope = scopeForConversation(event.cid);
+    if (!scope) return;
+    const { botId, spaceId } = scope;
+    const turn = useStreamStore.getState().activeByBot[botId];
+    if (event.type === 'turn.steered') {
+      if (turn?.cid === event.cid) useStreamStore.setState(s => ({ activeByBot: { ...s.activeByBot,
+        [botId]: { ...turn, steeredNotes: [...turn.steeredNotes ?? [], event.content] } } }));
+      void queryClient.invalidateQueries({ queryKey: ['thread-page', botId] });
+      return;
+    }
+    const messages = [...event.steering, ...event.followUps];
+    if (!messages.length) return;
+    useShellStore.getState().appendToDraft(JSON.stringify([botId, spaceId]), messages.map(m => m.content).join('\n'));
+    if (turn?.cid === event.cid && turn.backendFollowUps?.length) {
+      const returned = new Set(event.followUps.map(m => m.id));
+      useStreamStore.setState(s => ({ activeByBot: { ...s.activeByBot, [botId]: { ...turn,
+        backendFollowUps: turn.backendFollowUps?.filter(m => !returned.has(m.id)) } } }));
+    }
+    onRecovered();
+  });
+  const offUpdated = ipcOnPush<PushEvent<'conversations:updated'>>('conversations:updated', ({ cid }) => {
+    const scope = controlScopes.get(cid);
+    if (!scope) return;
+    controlScopes.delete(cid);
+    void queryClient.invalidateQueries({ queryKey: ['thread-page', scope.botId] });
+  });
+  return () => { off(); offUpdated(); };
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+function outputTail(previous: string, chunk: string) {
+  const lines = (previous + chunk.slice(-4096)).slice(-4096).split(/(?<=\n)/).slice(-40).join('');
+  const bytes = encoder.encode(lines);
+  if (bytes.length <= 4096) return lines;
+  let first = bytes.length - 4096;
+  while ((bytes[first]! & 0xc0) === 0x80) first++;
+  return decoder.decode(bytes.subarray(first));
+}
 
 function applyDeltas(turn: ActiveTurn, deltas: TurnDelta[]): ActiveTurn {
   let assistantText = turn.assistantText;
@@ -48,18 +103,16 @@ function applyDeltas(turn: ActiveTurn, deltas: TurnDelta[]): ActiveTurn {
 
   for (let i = 0; i < deltas.length; i += 1) {
     const delta = deltas[i]!;
-    if (delta.kind === 'tool') {
-      const { id, name, phase, isError } = delta.step;
-      const step: ActiveTurnStep = {
-        id,
-        label: name,
-        status: phase === 'end' ? (isError ? 'error' : 'done') : 'running',
-      };
+    if (delta.kind === 'tool' || delta.kind === 'tool-output') {
+      const { id, name } = delta.kind === 'tool' ? delta.step : delta;
       if (!stepsCloned) {
         steps = steps.slice();
         stepsCloned = true;
       }
       const existing = steps.findIndex(s => s.id === id);
+      const step: ActiveTurnStep = { status: 'running', ...steps[existing], id, label: name };
+      if (delta.kind === 'tool-output') step.output = outputTail(step.output ?? '', delta.text);
+      else if (delta.step.phase === 'end') step.status = delta.step.isError ? 'error' : 'done';
       if (existing >= 0) steps[existing] = step;
       else steps.push(step);
     } else if (delta.kind === 'thinking') {
@@ -112,6 +165,11 @@ export const useStreamStore = create<StreamState>((set, get) => {
   };
 
   const finish = (botId: string) => {
+    const cid = get().activeByBot[botId]?.cid;
+    if (cid) {
+      void queryClient.invalidateQueries({ queryKey: ['checkpoints', cid] });
+      void queryClient.invalidateQueries({ queryKey: ['branches', cid] });
+    }
     cancelPendingFlush(botId);
     handles.delete(botId);
     put(botId);
@@ -125,8 +183,31 @@ export const useStreamStore = create<StreamState>((set, get) => {
     }
   };
 
+  async function directTurn(action: 'steerConversation' | 'followUpConversation', botId: string, content: string) {
+    const turn = get().activeByBot[botId];
+    if (!turn?.cid || !hasElectronBridge()) {
+      return get().sendMessage({ botId, spaceId: turn ? turn.input.spaceId : useShellStore.getState().spaceByBot[botId] ?? null,
+        content, executionConfig: turn?.input.executionConfig });
+    }
+    const cid = turn.cid;
+    controlScopes.set(cid, { botId, spaceId: turn.input.spaceId });
+    try {
+      const receipt = await cogseedApi[action](cid, content);
+      const current = get().activeByBot[botId];
+      if (receipt.mode === 'queued' && current?.requestId === turn.requestId) {
+        put(botId, { ...current, backendFollowUps: [...current.backendFollowUps ?? [], { id: receipt.id, content }] });
+      }
+      if (receipt.mode === 'started') void queryClient.invalidateQueries({ queryKey: ['thread-page', botId] });
+    } catch (error) {
+      controlScopes.delete(cid);
+      throw error;
+    }
+  }
+
   return {
     activeByBot: {}, queueByBot: {},
+    steerActiveTurn: (botId, content) => directTurn('steerConversation', botId, content),
+    followUpActiveTurn: (botId, content) => directTurn('followUpConversation', botId, content),
 
     removeQueued: (botId, id) => set(s => ({ queueByBot: {
       ...s.queueByBot, [botId]: (s.queueByBot[botId] ?? []).filter(item => item.id !== id),
@@ -140,7 +221,7 @@ export const useStreamStore = create<StreamState>((set, get) => {
         return;
       }
       const turn: ActiveTurn = {
-        input, requestId, startedAt: previous?.startedAt ?? new Date().toISOString(),
+        input, requestId, cid: previous?.cid, startedAt: previous?.startedAt ?? new Date().toISOString(),
         assistantText: '', thinkingText: '', steps: [], status: 'submitting',
       };
       const current = () => {
@@ -193,6 +274,7 @@ export const useStreamStore = create<StreamState>((set, get) => {
     },
 
     clearAll: () => {
+      controlScopes.clear();
       for (const botId of [...flushFrames.keys()]) cancelPendingFlush(botId);
       pendingDeltas.clear();
       for (const handle of handles.values()) handle.cancel();

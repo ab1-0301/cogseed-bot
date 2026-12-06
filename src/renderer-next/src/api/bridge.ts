@@ -1,4 +1,5 @@
 import type { StreamHandle } from './types';
+import type { InvokeChannel, InvokeInput, InvokeOutput } from '../../../shared/ipc-contract';
 
 export function hasElectronBridge() {
   return !!window.cogseed;
@@ -11,6 +12,8 @@ export async function ipcInvoke<T = unknown>(channel: string, payload: Record<st
   if (result?.ok === false) throw new Error(result.error ?? channel);
   return result;
 }
+
+export const invokeContract: <C extends InvokeChannel>(channel: C, payload: InvokeInput<C>) => Promise<InvokeOutput<C>> = ipcInvoke;
 
 export function ipcStream<T = Record<string, unknown>>(
   channel: string, payload: Record<string, unknown>, receive: (event: T) => void,

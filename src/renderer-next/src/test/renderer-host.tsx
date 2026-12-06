@@ -46,6 +46,8 @@ export const bot = { agent_id: 'assistant-a', name: 'Assistant A', description: 
 export const coreReads = {
   'spaces.list': () => ({ spaces: [{ space_id: 'lab', name: 'Lab' }] }),
   'skills.list': () => ({ skills: [] }),
+  'connectors.resources.list': () => ({ resources: [] }),
+  'connectors.prompts.list': () => ({ prompts: [] }),
   'personal_bot.thread_tasks': () => ({ items: [] }),
   'personal_bot.thread_page': () => ({ items: [], nextCursor: null }),
 };

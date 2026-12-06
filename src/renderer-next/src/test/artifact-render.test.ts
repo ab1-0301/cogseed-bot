@@ -55,5 +55,6 @@ describe('artifact-render', () => {
     expect(svg).not.toContain('<script>');
     expect(svg).toContain('<rect');
     expect(buildSandboxedHtml('<h1>Hi</h1>', true)).toContain('color-scheme:dark');
+    expect(buildSandboxedHtml('<html><body>Hi</body></html>', true)).toMatch(/<html><head>.*color-scheme:dark.*<\/head><body>/s);
   });
 });

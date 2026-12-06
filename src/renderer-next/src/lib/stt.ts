@@ -19,15 +19,18 @@ export function useStt() {
   const [state, setState] = useState<VoiceState>('idle');
   const [error, setError] = useState('');
   const active = useRef<Recording | null>(null);
+  const mounted = useRef(true);
 
   function release(r: Recording) {
-    if (!r.media) return;
-    r.media.getTracks().forEach(track => track.stop());
+    r.media?.getTracks().forEach(track => track.stop());
     r.media = undefined;
     r.node?.disconnect();
     r.node?.port.close();
+    r.node = undefined;
     if (r.audio && r.audio.state !== 'closed') void r.audio.close();
+    r.audio = undefined;
     r.flushed?.();
+    r.flushed = undefined;
   }
 
   function cancel() {
@@ -36,15 +39,21 @@ export function useStt() {
     active.current = null;
     release(r);
     r.results?.cancel();
-    if (r.id) void speech.cancel(r.id).catch(e => setError(e.message));
-    setState('idle');
+    if (r.id) void speech.cancel(r.id).catch(e => { if (mounted.current) setError(e.message); });
+    if (mounted.current) setState('idle');
   }
 
-  useEffect(() => cancel, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      cancel();
+    };
+  }, []);
 
   function fail(r: Recording, cause: Error) {
     if (active.current !== r) return;
-    setError(cause.message);
+    if (mounted.current) setError(cause.message);
     cancel();
   }
 
@@ -61,7 +70,7 @@ export function useStt() {
       const audio = new AudioContext({ sampleRate: 16000 });
       r.audio = audio;
       await audio.audioWorklet.addModule(workletUrl);
-      if (active.current !== r) return;
+      if (active.current !== r) { release(r); return; }
       const { sessionId } = await speech.start();
       if (active.current !== r) { await speech.cancel(sessionId); return; }
       r.id = sessionId;
