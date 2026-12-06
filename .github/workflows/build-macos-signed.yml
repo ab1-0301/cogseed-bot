@@ -17,6 +17,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm --prefix src/renderer-next ci
       - name: Create temporary keychain
         run: |
           KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
@@ -48,23 +49,23 @@ jobs:
           npx json -I -f package.json -e 'this.build.asarUnpack = this.build.asarUnpack || []'
           npx json -I -f package.json -e 'this.build.files.push("!**/archive/**")'
           npx json -I -f package.json -e 'this.build.files.push("!**/*.tar.gz")'
-          npx electron-builder --mac --publish never
+          npm run build:mac -- --publish never
       - name: Verify packaged build metadata
         run: |
           npm run verify:package:build-info -- \
             --channel=release \
-            --app=dist/mac-arm64/CogSeed.app \
-            --app=dist/mac/CogSeed.app
+            --app=dist/package/mac-arm64/CogSeed.app \
+            --app=dist/package/mac/CogSeed.app
       - name: Assert packaged Electron fuse baseline
-        run: node scripts/check-fuses.cjs dist/mac-arm64/CogSeed.app dist/mac/CogSeed.app
+        run: node scripts/check-fuses.cjs dist/package/mac-arm64/CogSeed.app dist/package/mac/CogSeed.app
       - name: Packaged launch smoke
         run: npm run verify:package:launch
       - uses: actions/upload-artifact@v4
         with:
           name: CogSeed-macOS-manual
           path: |
-            dist/*.dmg
-            dist/*.zip
+            dist/package/*.dmg
+            dist/package/*.zip
           if-no-files-found: error
           retention-days: 14
       - name: Cleanup keychain

@@ -28,7 +28,7 @@ function macAsarCandidates(root, arch) {
   const preferred = arch === 'arm64' ? ['mac-arm64', 'mac'] : ['mac', 'mac-arm64'];
   return preferred.map((directory) => path.join(
     root,
-    'dist',
+    'dist', 'package',
     directory,
     'CogSeed.app',
     'Contents',
@@ -60,7 +60,7 @@ function resolvePackagedAsar({
   }
 
   const candidates = platform === 'win32'
-    ? [path.join(base, 'dist', 'win-unpacked', 'resources', 'app.asar')]
+    ? [path.join(base, 'dist', 'package', 'win-unpacked', 'resources', 'app.asar')]
     : platform === 'darwin'
       ? macAsarCandidates(base, arch)
       : [];

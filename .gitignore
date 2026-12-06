@@ -1,6 +1,7 @@
 .DS_Store
 /data
 /node_modules
+/src/renderer-next/node_modules/
 /resources/embedding-model
 /resources/officecli
 /resources/sherpa-onnx

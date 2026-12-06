@@ -34,6 +34,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm --prefix src/renderer-next ci
       - name: Create temporary keychain
         run: |
           KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
@@ -65,23 +66,23 @@ jobs:
           npx json -I -f package.json -e 'this.build.asarUnpack = this.build.asarUnpack || []'
           npx json -I -f package.json -e 'this.build.files.push("!**/archive/**")'
           npx json -I -f package.json -e 'this.build.files.push("!**/*.tar.gz")'
-          npx electron-builder --mac --publish never
+          npm run build:mac -- --publish never
       - name: Verify packaged build metadata
         run: |
           npm run verify:package:build-info -- \
             --channel=release \
-            --app=dist/mac-arm64/CogSeed.app \
-            --app=dist/mac/CogSeed.app
+            --app=dist/package/mac-arm64/CogSeed.app \
+            --app=dist/package/mac/CogSeed.app
       - name: Verify macOS test package
         run: |
-          node scripts/check-fuses.cjs dist/mac-arm64/CogSeed.app dist/mac/CogSeed.app
+          node scripts/check-fuses.cjs dist/package/mac-arm64/CogSeed.app dist/package/mac/CogSeed.app
           npm run verify:package:launch
       - uses: actions/upload-artifact@v4
         with:
           name: CogSeed-${{ inputs.label }}-macOS
           path: |
-            dist/*.dmg
-            dist/*.zip
+            dist/package/*.dmg
+            dist/package/*.zip
           if-no-files-found: error
           retention-days: 14
       - name: Cleanup keychain
@@ -100,6 +101,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm --prefix src/renderer-next ci
       - run: node scripts/write-build-info.cjs --channel=release
         env:
           COGSEED_HUB_API_BASE: ${{ vars.COGSEED_HUB_API_BASE_URL }}
@@ -110,10 +112,10 @@ jobs:
         run: |
           npm run verify:package:launch
           npm run verify:package:stt:win
-          node scripts/check-fuses.cjs dist/win-unpacked/CogSeed.exe
+          node scripts/check-fuses.cjs dist/package/win-unpacked/CogSeed.exe
       - uses: actions/upload-artifact@v4
         with:
           name: CogSeed-${{ inputs.label }}-Windows
-          path: dist/CogSeed-*-win-x64.exe
+          path: dist/package/CogSeed-*-win-x64.exe
           if-no-files-found: error
           retention-days: 14

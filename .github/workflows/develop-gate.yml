@@ -39,10 +39,8 @@ jobs:
       # （typecheck 0.2 / lint 0.4 / 其余各 0.0）
       - run: npm run typecheck
       - run: npm run lint
-      - name: Design-token gate
-        run: npm run tokens:check
-      - name: Class-name consistency gate
-        run: npm run class-names:check
+      - run: npm --prefix src/renderer-next ci --ignore-scripts
+      - run: npm run renderer:typecheck
       - name: Builtin manifest gate
         run: npm run builtin:manifest:check
       - name: README link gate
@@ -51,8 +49,4 @@ jobs:
         run: npm run community:skills:check
       - name: Export and workflow contracts
         run: node --test scripts/opensource/*.test.mjs
-      # 2026-09-20 新增：硬跳过（it/test/describe.skip）必须逐条登记在
-      # test/skip-allowlist.json，未登记的一律判失败。放在 L1 是为了在**源头**
-      # 挡住"用 skip 静音"——nightly 里的同名步骤（同一份脚本）作为 L2 兜底。
-      - name: Skip 残留检查（硬跳过必须登记）
-        run: node scripts/check-skipped-tests.mjs --strict
+      - run: node scripts/check-clean-core.mjs

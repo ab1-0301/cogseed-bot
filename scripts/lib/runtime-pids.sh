@@ -4,7 +4,7 @@
 # 为什么单独成库：`.worktrees/` 嵌套在仓库内部，任何基于「路径前缀」或「子串包含」的
 # 宽松匹配都会把嵌套 worktree 的实例算成本 worktree 的运行时。本文件把匹配收成两个
 # 纯函数（stdin 读 `ps -ax -o pid= -o command=` 输出），让判定可被测试直接钉住：
-#   - worktree_runtime_pids：只返回**本 worktree** 的 Electron 主进程与 gateway 子进程；
+#   - worktree_runtime_pids：只返回**本 worktree** 的 Electron 主进程和启动器；
 #   - other_worktree_runtime_pids：返回**同 variant 但属于其它 worktree**的 Electron 主进程，
 #     用于诊断「单实例锁被别的 worktree 占用」这类启动假成功。
 
@@ -28,7 +28,7 @@ _runtime_app_command() {
 }
 
 # stdin: ps 输出。stdout: 本 worktree 的运行时 pid，每行一个。
-# Optional fourth argument `main` excludes gateways/renderers for readiness.
+# Optional fourth argument `main` excludes wrappers/renderers for readiness.
 worktree_runtime_pids() {
   local app_dir="$1"
   local variant="${2:-cogseed}"
@@ -49,7 +49,6 @@ worktree_runtime_pids() {
     resolved_linux_exe="$physical_dir/${linux_exe##*/}"
   fi
   local npm_exe="$app_dir/node_modules/.bin/electron"
-  local gateway="$app_dir/p3394-gateway/gateway.cjs"
   local pid command rest node_exe
   while read -r pid command; do
     [ -n "$pid" ] || continue
@@ -66,13 +65,10 @@ worktree_runtime_pids() {
           "$resolved_exe "*) command="${command#"$resolved_exe "}" ;;
           "$resolved_linux_exe "*) command="${command#"$resolved_linux_exe "}" ;;
         esac
-        case "$command" in
-          "$gateway"|"$gateway "*) if [ "$scope" != main ]; then printf '%s\n' "$pid"; fi ;;
-          *) if _runtime_app_command "$command" "$app_dir" "$variant"; then printf '%s\n' "$pid"; fi ;;
-        esac ;;
+        if _runtime_app_command "$command" "$app_dir" "$variant"; then printf '%s\n' "$pid"; fi ;;
       "./$_RUNTIME_EXE_SUFFIX "*)
         if _runtime_app_command "${command#"./$_RUNTIME_EXE_SUFFIX "}" "$app_dir" "$variant"; then printf '%s\n' "$pid"; fi ;;
-      # Electron 也用于 Vitest：只有带本工作区应用目录或网关入口的进程才可停止。
+      # Electron 也用于 Vitest：只有带本工作区应用目录的进程才可停止。
       # Wrappers belong to stop cleanup only; they can outlive Electron main.
       "$npm_exe "*|"node $npm_exe "*|*/node\ "$npm_exe "*)
         [ "$scope" != main ] || continue
@@ -89,14 +85,6 @@ worktree_runtime_pids() {
         if _runtime_app_command "$rest" "$app_dir" "$variant" || _runtime_app_command "$rest" . "$variant"; then
           printf '%s\n' "$pid"
         fi ;;
-      # 托管网关子进程：主进程停止后它若存活会成为孤儿。
-      "node $gateway"|"node $gateway "*|*/node\ "$gateway"|*/node\ "$gateway "*)
-        [ "$scope" != main ] || continue
-        node_exe="${command%% *}"
-        case "$node_exe" in node|/*/node) ;; *) continue ;; esac
-        case "$command" in
-          "$node_exe $gateway"|"$node_exe $gateway "*) printf '%s\n' "$pid" ;;
-        esac ;;
     esac
   done
 }

@@ -131,7 +131,7 @@ describe('Windows packaged STT smoke', () => {
 
   it('targets the unpacked Windows executable produced by build:win', () => {
     expect(verifier.expectedWindowsExecutable('C:\\repo')).toBe(
-      path.join('C:\\repo', 'dist', 'win-unpacked', 'CogSeed.exe'),
+      path.join('C:\\repo', 'dist', 'package', 'win-unpacked', 'CogSeed.exe'),
     );
   });
 

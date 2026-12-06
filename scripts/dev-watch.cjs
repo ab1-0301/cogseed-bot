@@ -1,151 +1,67 @@
 #!/usr/bin/env node
-/**
- * dev 主进程守护 —— `npm run dev`
- *
- * 解决什么：`bootstrap.cjs` 用 tsx 在**进程启动那一刻**加载 `src/main/**\/*.ts`，
- * 而渲染层是普通 `.js`、每次刷新窗口都会重读磁盘。只刷新窗口不重启进程，就会出现
- * "界面是新代码、主进程是旧代码"的半更新：新参数被旧主进程静默忽略（真机事故：
- * kb.mindmap 的 `doc` 参数被忽略 → 整库脑图冒充"本文档脑图"，见 util/source-stamp.ts）。
- *
- * 本脚本盯 `src/main`（+ bootstrap.cjs）：有改动就把 Electron 子进程重启，
- * 让"忘记重启"这件事不存在。渲染层改动不需要重启主进程——打印提示让你 ⌘R 刷新即可
- * （渲染层刷新会重读磁盘，本来就是新的）。
- *
- * 用法：
- *   npm run dev
- *   npm run dev -- --remote-debugging-port=9334   # 额外参数直接透传给 Electron
- *
- * 数据根：源运行时由 package.json 的 `cogseedSourceRuntimeVariant` 锁定（=cogseed），
- * 本脚本不传 `--cogseed-runtime-variant`，因此选中的数据根与 `npm start` / run.sh
- * 完全一致（`~/.cogseed/runtime-variants/cogseed`），不会看到"空库"。
- *
- * 说明：本脚本直接把 `node_modules/electron` 的二进制当子进程跑（而不是走
- * run.sh），这样重启时可以精确 kill 这一棵子进程树；run.sh 的依赖自愈逻辑
- * 仍由 `npm start` / 应用内「立即重启」通道保留。
- */
-
 'use strict';
+const { fork, spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { mkdirSync, watch } = require('node:fs');
+const { createRequire } = require('node:module');
+const { dirname, join } = require('node:path');
+const { pathToFileURL } = require('node:url');
 
-const fs = require('node:fs');
-const path = require('node:path');
-const { spawn } = require('node:child_process');
+async function main() {
+  const root = join(__dirname, '..'), out = join(root, 'dist/main'), renderer = join(root, 'src/renderer-next');
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  let devServer, compiler, watcher, electron, timer, restarting = false, stopping = false;
 
-const PC_ROOT = path.resolve(__dirname, '..');
-const DEBOUNCE_MS = 400;
-
-function log(msg) {
-  process.stdout.write(`[dev-watch] ${msg}\n`);
-}
-
-let electronBin;
-try {
-  electronBin = require('electron'); // 该包导出二进制绝对路径
-} catch {
-  log('找不到 electron 依赖，请先在仓库根目录执行 npm install');
-  process.exit(1);
-}
-if (typeof electronBin !== 'string') {
-  log('electron 依赖未返回二进制路径，请检查 node_modules/electron');
-  process.exit(1);
-}
-
-/** 参与判定的目录：主进程源码改动 ⇒ 必须重启进程。 */
-const MAIN_WATCH_DIRS = ['src/main'];
-/** 只需刷新窗口的目录（打印提示，不重启）。 */
-const RENDERER_WATCH_DIRS = ['src/renderer'];
-const MAIN_WATCH_FILES = ['bootstrap.cjs'];
-
-let child = null;
-let restarting = false;
-let timer = null;
-let pendingReason = '';
-let shuttingDown = false;
-
-function startApp() {
-  const passthrough = process.argv.slice(2);
-  log(`启动 electron . ${passthrough.join(' ')}`.trim());
-  // ELECTRON_RUN_AS_NODE 会让 Electron 退化成纯 Node，此时
-  // `require('electron').app` 为 undefined，主进程会在 src/main/index.ts
-  // 第一行就崩（app.isPackaged）。它常由外层 npm 脚本回写进环境（npm 会把
-  // 环境变量按 npm_config_* 规则还原），因此这里必须显式剔除，与 run.sh 一致。
-  const childEnv = { ...process.env };
-  delete childEnv.ELECTRON_RUN_AS_NODE;
-  child = spawn(electronBin, ['.', ...passthrough], {
-    cwd: PC_ROOT,
-    stdio: 'inherit',
-    env: childEnv,
-  });
-  child.on('exit', (code, signal) => {
-    if (restarting || shuttingDown) return;
-    // 用户自己退出了应用（⌘Q）→ 守护进程一起收工，不留后台孤儿
-    log(`应用已退出（code=${code} signal=${signal}），守护进程随之退出`);
-    process.exit(typeof code === 'number' ? code : 0);
-  });
-}
-
-function scheduleRestart(reason) {
-  pendingReason = reason;
-  if (timer) clearTimeout(timer);
-  timer = setTimeout(() => {
-    timer = null;
-    if (!child || shuttingDown) return;
-    restarting = true;
-    const pid = child.pid;
-    log(`检测到 ${pendingReason} 改动 → 重启主进程（pid ${pid}）`);
-    // ⚠️ 必须固定住"这一次要杀的实例"：done() 里会把 child 指向新实例，
-    // 若兜底计时器仍读模块级 child，就会在 3s 后拿 SIGKILL 打死刚起来的新实例
-    //（真机事故：新实例 0.3s 内 boot 成功，3s 后被兜底杀掉，守护进程随之退出）。
-    const dying = child;
-    const done = () => {
-      restarting = false;
-      if (child === dying) child = null;
-      if (shuttingDown) return;
-      startApp();
-    };
-    dying.once('exit', done);
-    try { dying.kill('SIGTERM'); } catch { done(); }
-    // 兜底：3s 内没退出就强杀，避免守护进程卡死（只杀这一次的实例）
-    setTimeout(() => {
-      if (dying.exitCode === null && dying.signalCode === null) {
-        try { dying.kill('SIGKILL'); } catch { /* already gone */ }
-      }
-    }, 3000);
-  }, DEBOUNCE_MS);
-}
-
-/** fs.watch 的 recursive 在 macOS / Windows 可用；Linux 需轮询，故这里给出明确提示。 */
-function watchDirs(dirs, onEvent) {
-  for (const rel of dirs) {
-    const abs = path.join(PC_ROOT, rel);
-    try {
-      if (!fs.existsSync(abs)) continue;
-      fs.watch(abs, { recursive: true }, () => onEvent(rel));
-    } catch (err) {
-      log(`无法监听 ${rel}（${err && err.message ? err.message : err}）；Linux 请改用文件数较少的子目录或手动重启`);
-    }
+  async function stop(code) {
+    if (stopping) return;
+    stopping = true;
+    clearTimeout(timer);
+    watcher?.close();
+    compiler?.kill();
+    electron?.kill();
+    await devServer?.close();
+    process.exitCode = code;
   }
-}
-
-startApp();
-
-watchDirs(MAIN_WATCH_DIRS, (rel) => scheduleRestart(rel));
-for (const rel of MAIN_WATCH_FILES) {
+  function startElectron() {
+    electron = spawn(require('electron'), ['.', ...process.argv.slice(2)], { cwd: root, env, stdio: 'inherit' });
+    electron.once('error', err => { process.stderr.write(err.message + '\n'); void stop(1); });
+    electron.once('exit', code => { if (!restarting) void stop(code ?? 0); });
+  }
+  async function restart() {
+    if (!electron || stopping || restarting) return;
+    restarting = true;
+    const old = electron, closed = once(old, 'close');
+    old.kill();
+    const force = setTimeout(() => old.kill('SIGKILL'), 5000);
+    try { await closed; } finally { clearTimeout(force); restarting = false; }
+    if (!stopping) startElectron();
+  }
+  process.once('SIGINT', () => { void stop(0); });
+  process.once('SIGTERM', () => { void stop(0); });
   try {
-    const abs = path.join(PC_ROOT, rel);
-    if (fs.existsSync(abs)) fs.watch(abs, () => scheduleRestart(rel));
-  } catch { /* 忽略：单个文件监听失败不影响主目录监听 */ }
+    if (!env.COGSEED_RENDERER_DEV_URL) {
+      const load = createRequire(join(renderer,'package.json'));
+      const vite = load('vite/package.json');
+      const { createServer } = await import(pathToFileURL(join(dirname(load.resolve('vite/package.json')), vite.exports['.'].import)).href);
+      devServer = await createServer({ root: renderer, server: { host: '127.0.0.1', strictPort: false } });
+      await devServer.listen();
+      env.COGSEED_RENDERER_DEV_URL = devServer.resolvedUrls.local[0];
+      process.stdout.write('Renderer listening at ' + env.COGSEED_RENDERER_DEV_URL + '\n');
+    }
+    if (stopping) { await devServer?.close(); return; }
+    mkdirSync(out, { recursive:true });
+    watcher = watch(out, (_event,file) => {
+      if (electron && file?.endsWith('.js')) {
+        clearTimeout(timer);
+        timer = setTimeout(() => { void restart().catch(() => stop(1)); }, 400);
+      }
+    });
+    compiler = fork(join(__dirname,'build-main.mjs'), ['--watch'], { cwd:root, env, stdio:['inherit','inherit','inherit','ipc'] });
+    compiler.once('message', message => { if (message === 'ready' && !stopping) startElectron(); });
+    compiler.once('error', err => { process.stderr.write(err.message + '\n'); void stop(1); });
+    compiler.once('exit', code => { if (!stopping) void stop(code ?? 1); });
+  } catch (err) { await stop(1); throw err; }
 }
-watchDirs(RENDERER_WATCH_DIRS, (rel) => {
-  if (timer || restarting) return; // 正在重启主进程时不必再提示
-  log(`${rel} 有改动：渲染层刷新窗口即可生效（⌘R / Ctrl+R），无需重启主进程`);
-});
 
-function shutdown(code) {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  log('收到退出信号，关闭应用…');
-  if (child) { try { child.kill('SIGTERM'); } catch { /* ignore */ } }
-  setTimeout(() => process.exit(code), 1500);
-}
-process.on('SIGINT', () => shutdown(0));
-process.on('SIGTERM', () => shutdown(0));
+main().catch(err => { process.stderr.write(err.message + '\n'); process.exitCode = 1; });

@@ -6,8 +6,6 @@ const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { slimRuntimeRoot } = require('./slim-runtime.cjs');
 const {
-  PACKAGED_RUNTIME_KINDS,
-  runtimeKey,
   verifyRuntimeRoot,
   verifyWindowsVcExtraFilesConfig,
 } = require('../bin/runtime-gate.cjs');
@@ -16,40 +14,9 @@ const {
   verifyMacLocalizedMetadataRoot,
 } = require('../bin/packaged-resource-gate.cjs');
 const { verifySourceEntrypointContract } = require('../bin/packaged-entrypoint-gate.cjs');
-const { verifyBuiltinExtraResourcesConfig, verifyBuiltinRoot } = require('../bin/builtin-resource-gate.cjs');
 
-const ARCH_MAP = new Map([
-  ['0', 'ia32'],
-  ['1', 'x64'],
-  ['2', 'armv7l'],
-  ['3', 'arm64'],
-  ['4', 'universal'],
-  ['ia32', 'ia32'],
-  ['x64', 'x64'],
-  ['armv7l', 'armv7l'],
-  ['arm64', 'arm64'],
-  ['universal', 'universal'],
-]);
-
-function normalizeArch(value) {
-  return ARCH_MAP.get(String(value)) || String(value || process.arch);
-}
-
-function pruneRuntimeRoot(root, keys) {
-  const allowed = new Set(keys);
-  for (const kind of PACKAGED_RUNTIME_KINDS) {
-    const kindDir = path.join(root, kind);
-    if (!fs.existsSync(kindDir) || !fs.statSync(kindDir).isDirectory()) {
-      continue;
-    }
-    for (const entry of fs.readdirSync(kindDir, { withFileTypes: true })) {
-      if (!entry.isDirectory() || allowed.has(entry.name)) {
-        continue;
-      }
-      fs.rmSync(path.join(kindDir, entry.name), { recursive: true, force: true });
-    }
-  }
-}
+const { targetArchitectures } = require('./lib/pack-target.cjs');
+const { stageNative } = require('./lib/stage-native.cjs');
 
 module.exports = async function ensureRuntimeBeforePack(context) {
   const pcRoot = path.resolve(__dirname, '..');
@@ -57,35 +24,25 @@ module.exports = async function ensureRuntimeBeforePack(context) {
   const platform = context && context.electronPlatformName
     ? String(context.electronPlatformName)
     : process.platform;
-  const arch = normalizeArch(context && context.arch);
-  const arches = arch === 'universal' ? ['x64', 'arm64'] : [arch];
-
-  for (const targetArch of arches) {
-    const addon = spawnSync(process.execPath, [
-      path.join(pcRoot, 'scripts', 'build-notification-permission-addon.cjs'),
-      '--platform', platform,
-      '--arch', targetArch,
-      ...(arches.length > 1 ? ['--keep-other-arches'] : []),
-    ], {
-      cwd: pcRoot,
-      encoding: 'utf8',
-      stdio: 'inherit',
-      env: process.env,
-    });
-    if (addon.error) throw addon.error;
-    if (addon.status !== 0) {
-      throw new Error(`notification permission addon failed for ${platform}-${targetArch} with status ${addon.status}`);
-    }
-  }
+  const arches = targetArchitectures(context?.arch);
 
   // Fail the actual packaging run, even when tests were skipped, if a new
   // extraResources destination has no declared verification owner.
   const packageJson = JSON.parse(fs.readFileSync(path.join(pcRoot, 'package.json'), 'utf8'));
+  const channel = context?.packager?.config?.extraMetadata?.cogseedBuildChannel ?? packageJson.build.extraMetadata.cogseedBuildChannel;
+  const infoFile = path.join(pcRoot, '.build/build-info.json');
+  const prepared = fs.existsSync(infoFile) ? JSON.parse(fs.readFileSync(infoFile, 'utf8')) : undefined;
+  const args = ['node', 'build-info', '--channel=' + channel];
+  if (!process.env.COGSEED_HUB_API_BASE && prepared?.channel === channel && prepared.hubApiBase) {
+    args.push('--hub-api-base=' + prepared.hubApiBase);
+  }
+  if (require('./write-build-info.cjs').main(args)) throw new Error('Build identity could not be written');
+  for (const entry of ['dist/main/index.js','dist/main/preload.js','dist/main/kernel-worker.js','dist/main/peer-bridge.js','dist/main/kb-embed-worker.js','dist/renderer/index.html']) {
+    if (!fs.statSync(path.join(pcRoot, entry)).isFile()) throw new Error('Missing build entry ' + entry);
+  }
   verifyExtraResourcesConfig(packageJson.build && packageJson.build.extraResources);
   verifyWindowsVcExtraFilesConfig(packageJson.build && packageJson.build.win);
   verifyMacLocalizedMetadataRoot(path.join(pcRoot, 'resources', 'mac-locales'));
-  verifyBuiltinExtraResourcesConfig(packageJson.build && packageJson.build.extraResources);
-  verifyBuiltinRoot(path.join(pcRoot, 'resources', 'builtin'), { allowIgnoredJunk: true });
   // Keep separately spawned production files synchronized with the actual bin
   // tree. A new runtime entrypoint or build-only helper cannot enter a package
   // until it is classified in the shared closed-world contract.
@@ -104,27 +61,26 @@ module.exports = async function ensureRuntimeBeforePack(context) {
     throw new Error(`fetch-embedding-model failed with status ${embedding.status}`);
   }
 
-  await require('./fetch-tmeet.cjs').provision({
-    keys: arches.map(targetArch => `${platform}-${targetArch}`), prune: true,
-  });
-
+  const speech = spawnSync(process.execPath, [path.join(pcRoot, 'scripts/fetch-sherpa-onnx.mjs')], { cwd: pcRoot, stdio: 'inherit' });
+  if (speech.error || speech.status !== 0) throw speech.error ?? new Error('Speech model preparation failed');
   // OfficeCLI is an external native engine shipped via extraResources. It is
   // gitignored, so every real package must provision the target asset here;
   // relying on a developer's prior `npm start` leaves CI and release packages
   // silently without document support.
-  const officeCli = spawnSync(process.execPath, [
-    path.join(pcRoot, 'scripts', 'fetch-officecli.cjs'),
-    ...arches.map(targetArch => `--platform=${platform}-${targetArch}`),
-    '--prune',
-  ], {
-    cwd: pcRoot,
-    encoding: 'utf8',
-    stdio: 'inherit',
-    env: process.env,
-  });
-  if (officeCli.error) throw officeCli.error;
-  if (officeCli.status !== 0) {
-    throw new Error(`fetch-officecli failed for ${platform}-${arches.join(',')} with status ${officeCli.status}`);
+  if (platform === 'darwin' || platform === 'win32') {
+    const officeCli = spawnSync(process.execPath, [
+      path.join(pcRoot, 'scripts', 'fetch-officecli.cjs'),
+      ...arches.map(targetArch => `--platform=${platform}-${targetArch}`),
+    ], {
+      cwd: pcRoot,
+      encoding: 'utf8',
+      stdio: 'inherit',
+      env: process.env,
+    });
+    if (officeCli.error) throw officeCli.error;
+    if (officeCli.status !== 0) {
+      throw new Error(`fetch-officecli failed for ${platform}-${arches.join(',')} with status ${officeCli.status}`);
+    }
   }
 
   for (const targetArch of arches) {
@@ -167,12 +123,13 @@ module.exports = async function ensureRuntimeBeforePack(context) {
     }
   }
 
-  slimRuntimeRoot(runtimeRoot, { platform, arch });
-  const allowedKeys = arches.map(targetArch => runtimeKey(platform, targetArch));
-  pruneRuntimeRoot(runtimeRoot, allowedKeys);
+  const manifest = JSON.parse(fs.readFileSync(path.join(runtimeRoot, 'manifest.json'), 'utf8'));
+  const allowedKeys = Object.keys(manifest.node.assets);
 
   const verified = [];
   for (const targetArch of arches) {
+    stageNative(pcRoot, platform, targetArch);
+    slimRuntimeRoot(runtimeRoot, { platform, arch: targetArch });
     verified.push(...verifyRuntimeRoot(runtimeRoot, platform, targetArch, { allowedKeys }));
   }
   console.log(`[runtime-gate] pre-pack verified: ${verified.join(', ')}`);

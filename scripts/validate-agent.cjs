@@ -3,12 +3,6 @@
 /**
  * Local validator for a builtin marketplace agent definition.
  *
- * Checks the constraints that are enforced in different places at build time
- * (bin/builtin-resource-gate.cjs) and at runtime (src/renderer/modules/avatar.js,
- * src/main/features/agents.ts). A definition can pass the manifest gate and still
- * render a fallback avatar or reference a skill that does not exist, so all of
- * them are checked here instead of only the gate.
- *
  * Usage: node validate-agent.cjs <agentId>
  */
 const fs = require('node:fs');
@@ -17,9 +11,6 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const agentsDir = path.join(root, 'resources', 'builtin', 'marketplace', 'agents');
 const skillsDir = path.join(root, 'resources', 'builtin', 'marketplace', 'skills');
-const avatarsFile = path.join(root, 'src', 'main', 'data', 'avatars.json');
-const gateFile = path.join(root, 'bin', 'builtin-resource-gate.cjs');
-
 const agentId = process.argv[2];
 if (!agentId) {
   console.error('usage: node validate-agent.cjs <agentId>');
@@ -62,24 +53,6 @@ if (agent.skill_list && agent.skill_list.length === 0) {
   notes.push('skill_list is empty [] which means "zero skills", not "no upper bound"');
 }
 
-// --- 3. avatar icon / color must come from the catalog -------------------
-let catalog = null;
-try {
-  catalog = JSON.parse(fs.readFileSync(avatarsFile, 'utf8'));
-} catch (err) {
-  fail(`cannot read avatar catalog: ${err.message}`);
-}
-if (catalog) {
-  const icons = new Set((catalog.icons || []).map((i) => i.id));
-  const colors = new Set((catalog.colors || []).map((c) => c.id));
-  if (!icons.has(agent.icon)) {
-    fail(`icon "${agent.icon}" is not in avatars.json (${icons.size} ids) — renders as the fallback bot icon`);
-  }
-  if (!colors.has(agent.color)) {
-    fail(`color "${agent.color}" is not in avatars.json — collapses to the seed default`);
-  }
-}
-
 // --- 4. every referenced skill must resolve ------------------------------
 // skill_list 在存量内置 agent 里两种写法并存：目录 id（61 处）与 SKILL.md 的
 // `name`（23 处），运行时的 resolveSkillAllowlistRefs 两者都认。这里同样两者都认，
@@ -102,15 +75,8 @@ for (const ref of agent.skill_list || []) {
   fail(`skill_list does not resolve to any bundled skill (neither a directory id nor a SKILL.md name): ${ref}`);
 }
 
-// --- 5. resource gate knows this agent -----------------------------------
-const gate = fs.readFileSync(gateFile, 'utf8');
-if (!gate.includes(`'${agentId}'`)) {
-  fail(`bin/builtin-resource-gate.cjs marketplace_agents does not list ${agentId}; npm run builtin:manifest will throw`);
-}
-
-// --- 6. the id must not collide with an existing marketplace dir ---------
-const siblings = fs.readdirSync(agentsDir).filter((n) => n !== agentId);
-if (siblings.includes(agentId)) fail(`duplicate agent directory ${agentId}`);
+const inventory = require('./lib/builtin-inventory.cjs');
+if (!inventory.marketplace_agents.includes(agentId)) fail('Agent is missing from the builtin inventory');
 
 // --- 7. 会议纪要场景的输出契约（验收标准："输出结论、待办、负责人、截止时间，
 //        缺失项标待确认；未确认不创建任务"）------------------------------------

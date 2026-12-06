@@ -1,4 +1,0 @@
-interface:
-  display_name: "MeshSeed 会议任务"
-  short_description: "Query meeting tasks and preview confirmed task creation"
-  default_prompt: "Use $meshseed-account to query MeshSeed and preview meeting action items. Ask for my confirmation before creating tasks."

@@ -6,7 +6,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const brand = require('../src/resources/brand.json');
 
-const RUNTIME_VARIANTS = Object.freeze(['main', 'cognition', 'expense', 'cogseed', 'cogseed', 'messaging', 'optimization']);
+const RUNTIME_VARIANTS = Object.freeze(['main', 'cognition', 'expense', 'cogseed', 'messaging', 'optimization']);
 const LABELS = Object.freeze({
   main: 'Main',
   cognition: 'Cognition',
@@ -258,8 +258,7 @@ function parseVariant(argv) {
 
 function parseCogSeedWorktreeVariant(argv, packageMeta = require('../package.json')) {
   const variant = parseVariant(argv);
-  const { selectRuntimeVariant } = require('../src/main/install-data-root.cjs');
-  const locked = selectRuntimeVariant({ sourceVariant: packageMeta.cogseedSourceRuntimeVariant });
+  const locked = sourceRuntimeIdentity(packageMeta.cogseedSourceRuntimeVariant).variant;
   if (variant !== locked) {
     throw new Error(`this source worktree is locked to ${locked}; requested ${variant} is not allowed`);
   }

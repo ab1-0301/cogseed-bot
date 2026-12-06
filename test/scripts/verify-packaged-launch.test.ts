@@ -16,15 +16,15 @@ const verifier = require('../../scripts/verify-packaged-launch.cjs') as {
 describe('packaged launch smoke', () => {
   it('resolves native unpacked executables for Windows and both macOS output directories', () => {
     const root = process.platform === 'win32' ? 'C:\\repo' : '/repo';
-    expect(verifier.executableForMacBundle('/repo/dist/mac/CogSeed.app')).toBe(
-      path.join('/repo/dist/mac/CogSeed.app', 'Contents', 'MacOS', 'CogSeed'),
+    expect(verifier.executableForMacBundle('/repo/dist/package/mac/CogSeed.app')).toBe(
+      path.join('/repo/dist/package/mac/CogSeed.app', 'Contents', 'MacOS', 'CogSeed'),
     );
     expect(verifier.resolvePackagedExecutable({
       root, platform: 'win32', exists: (candidate: string) => candidate.endsWith('CogSeed.exe'),
-    })).toBe(path.join(root, 'dist', 'win-unpacked', 'CogSeed.exe'));
+    })).toBe(path.join(root, 'dist','package', 'win-unpacked', 'CogSeed.exe'));
     expect(verifier.resolvePackagedExecutable({
       root, platform: 'darwin', arch: 'arm64', exists: (candidate: string) => candidate.includes('mac-arm64'),
-    })).toBe(path.join(root, 'dist', 'mac-arm64', 'CogSeed.app', 'Contents', 'MacOS', 'CogSeed'));
+    })).toBe(path.join(root, 'dist','package', 'mac-arm64', 'CogSeed.app', 'Contents', 'MacOS', 'CogSeed'));
   });
 
   it('accepts only the app-provided main/preload/renderer/IPC proof', () => {

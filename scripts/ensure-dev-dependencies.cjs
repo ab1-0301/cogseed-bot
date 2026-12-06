@@ -18,10 +18,6 @@ function run(label, script, args = []) {
 
 function main() {
   console.log(`[dev-deps] preparing built-in dependencies for ${process.platform}-${process.arch}`);
-  run('notification permission addon', 'scripts/build-notification-permission-addon.cjs', [
-    '--platform', process.platform,
-    '--arch', process.arch,
-  ]);
   run('SQLite Electron ABI', 'scripts/ensure-sqlite-electron-abi.mjs');
   run('runtime ensure', 'bin/ensure-runtime.cjs', [
     '--root', path.join(pcRoot, 'resources', 'runtime'),
@@ -30,9 +26,9 @@ function main() {
   ]);
   run('embedding model', 'scripts/fetch-embedding-model.mjs');
   run('sherpa-onnx ASR model', 'scripts/fetch-sherpa-onnx.mjs');
-  run('OfficeCLI', 'scripts/fetch-officecli.cjs');
-  run('Tencent Meeting', 'scripts/fetch-tmeet.cjs');
+  if (process.platform === 'darwin' || process.platform === 'win32') run('OfficeCLI', 'scripts/fetch-officecli.cjs');
   if (process.platform === 'win32') {
+    if (process.arch === 'x64') run('Windows speech addon', 'scripts/ensure-sherpa-windows-runtime.cjs');
     run('Windows VC runtime', 'scripts/fetch-win-vc-runtime.cjs', [
       '--platform', process.platform,
       '--arch', process.arch,

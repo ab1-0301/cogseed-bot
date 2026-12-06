@@ -1,5 +1,11 @@
 # Renderer Structural Component Registry
 
+## Connector elicitation in the thread
+
+| ID | Composition | Status | Scope | Owner |
+| --- | --- | --- | --- | --- |
+| MCP-PV-001 | InlineApprovalCard connector fields | Proposed | A connector supplies a flat form schema. The existing thread approval card collects the values and submits them with its approval buttons. The host validates the response. | @bonc-ai/reviewers |
+
 ## 2026-12-02 消息当前运行状态
 
 既有chat-stream消息执行过程增加只读当前状态，位于折叠body之外。复用uiStatusDot、

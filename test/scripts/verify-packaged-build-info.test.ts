@@ -25,10 +25,10 @@ describe('verify-packaged-build-info', () => {
     const root = path.resolve('/repo');
     expect(verifier.resolvePackagedAsar({
       root, platform: 'win32', exists: (candidate: string) => candidate.endsWith('app.asar'),
-    })).toBe(path.join(root, 'dist', 'win-unpacked', 'resources', 'app.asar'));
+    })).toBe(path.join(root, 'dist','package', 'win-unpacked', 'resources', 'app.asar'));
     expect(verifier.resolvePackagedAsar({
-      root, platform: 'darwin', arch: 'arm64', appPath: 'dist/mac-arm64/CogSeed.app',
-    })).toBe(path.join(root, 'dist', 'mac-arm64', 'CogSeed.app', 'Contents', 'Resources', 'app.asar'));
+      root, platform: 'darwin', arch: 'arm64', appPath: 'dist/package/mac-arm64/CogSeed.app',
+    })).toBe(path.join(root, 'dist','package', 'mac-arm64', 'CogSeed.app', 'Contents', 'Resources', 'app.asar'));
   });
 
   it('accepts a release identity with a real HTTPS origin', () => {

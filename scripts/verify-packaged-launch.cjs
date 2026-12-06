@@ -44,11 +44,11 @@ function resolvePackagedExecutable(options = {}) {
   }
 
   const candidates = platform === 'win32'
-    ? [path.join(root, 'dist', 'win-unpacked', 'CogSeed.exe')]
+    ? [path.join(root, 'dist', 'package', 'win-unpacked', 'CogSeed.exe')]
     : [
-      ...(arch === 'arm64' ? [path.join(root, 'dist', 'mac-arm64', 'CogSeed.app')] : []),
-      path.join(root, 'dist', 'mac', 'CogSeed.app'),
-      ...(arch !== 'arm64' ? [path.join(root, 'dist', 'mac-arm64', 'CogSeed.app')] : []),
+      ...(arch === 'arm64' ? [path.join(root, 'dist', 'package', 'mac-arm64', 'CogSeed.app')] : []),
+      path.join(root, 'dist', 'package', 'mac', 'CogSeed.app'),
+      ...(arch !== 'arm64' ? [path.join(root, 'dist', 'package', 'mac-arm64', 'CogSeed.app')] : []),
     ].map(executableForMacBundle);
 
   const executable = candidates.find(exists);
@@ -103,20 +103,23 @@ function waitForMarker(markerPath, child, timeoutMs = DEFAULT_TIMEOUT_MS) {
 
 function terminateChild(child, graceMs = 5_000) {
   if (!child || child.exitCode != null || child.signalCode != null) return Promise.resolve();
-  return new Promise((resolve) => {
-    let forceTimer;
-    const onClose = () => {
-      if (forceTimer) clearTimeout(forceTimer);
-      child.off('close', onClose);
-      resolve();
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(forceTimer);
+      child.off('close', finished);
+      child.off('error', failed);
     };
-    child.once('close', onClose);
-    forceTimer = setTimeout(() => {
-      if (child.exitCode == null && child.signalCode == null) {
-        try { child.kill('SIGKILL'); } catch (_) {}
-      }
+    const finished = () => { cleanup(); resolve(); };
+    const failed = err => { cleanup(); reject(err); };
+    const kill = signal => {
+      try { child.kill(signal); } catch (err) { failed(err); }
+    };
+    const forceTimer = setTimeout(() => {
+      if (child.exitCode == null && child.signalCode == null) kill('SIGKILL');
     }, graceMs);
-    try { child.kill('SIGTERM'); } catch (_) {}
+    child.once('close', finished);
+    child.once('error', failed);
+    kill('SIGTERM');
   });
 }
 
@@ -145,15 +148,19 @@ async function launchPackagedSmoke(executable, options = {}) {
   const launchEnv = { ...process.env, ...(options.env || {}) };
   delete launchEnv.COGSEED_WORKSPACE_ROOT;
   delete launchEnv.COGSEED_RUNTIME_CONTAINER;
-  const child = spawn(executable, [], {
+  const args = ['--user-data-dir=' + path.join(tempRoot, 'profile')];
+  // Ad-hoc dev bundles have different signatures on each rebuild. Keep their disposable IPC probe out of the login Keychain.
+  if (process.platform === 'darwin' && options.mockKeychain) args.push('--use-mock-keychain');
+  const child = spawn(executable, args, {
     cwd: options.cwd || ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...launchEnv,
-      HOME: tempRoot,
+      ...(process.platform !== 'darwin' && { HOME: tempRoot }),
       USERPROFILE: tempRoot,
       LOCALAPPDATA: path.join(tempRoot, 'local-app-data'),
       APPDATA: path.join(tempRoot, 'app-data'),
+      COGSEED_WORKSPACE_ROOT: path.join(tempRoot, 'data'),
       COGSEED_PACKAGED_LAUNCH_SMOKE_FILE: markerPath,
     },
   });

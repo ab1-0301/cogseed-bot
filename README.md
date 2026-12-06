@@ -253,31 +253,32 @@ CogSeed is an extensible Agent Workspace. Choose an entry point based on what yo
 | Direction | What you can do | Where to start | Maturity |
 |---|---|---|---|
 | **Skill** | Submit a reusable Skill candidate | [Community Skill pilot](./community/skills/README.md): directory template, evaluation cases, and submission process | Community pilot; contribution acceptance, app import, and distribution are separate stages |
-| **Agent Adapter** | Connect a new local agent | Existing implementations in `src/main/features/local_agents/backends/` | Source extension |
-| **MCP / connector** | Connect an external service | Configure it in the app; source extensions start in `src/main/features/connectors/` | In-app integration / source extension |
+| **Agent Adapter** | Connect a new local agent | Existing implementations in `src/main/runtime/executors/cli.ts` | Source extension |
+| **MCP / connector** | Connect an external service | Configure it in the app. Transport adapters live in `src/main/domains/mcp-client.ts`. | In-app integration / source extension |
 | **Product contribution** | Fix features or improve the experience | [`good first issue`](https://github.com/bonc-ai/cogseed/labels/good%20first%20issue) · [`help wanted`](https://github.com/bonc-ai/cogseed/labels/help%20wanted) · [`documentation`](https://github.com/bonc-ai/cogseed/labels/documentation) | Actively maintained |
 
 Skill and MCP extensions do not require forking the main repository. Fork it for source changes, adapter implementations, or customized internal builds.
 
 ### Run from source
 
-These commands run the source code for the v1.2.0 release.
+Install the desktop and renderer dependencies in the Clean-Core checkout.
 
 ```bash
-git clone --branch v1.2.0 https://github.com/bonc-ai/cogseed.git
+git clone https://github.com/bonc-ai/cogseed.git
 cd cogseed
 npm ci
+npm --prefix src/renderer-next ci
 ./run.sh        # macOS / Linux
 ```
 
 On Windows, use `run.cmd`. See the [Development Guide](./docs/DEVELOPMENT.md) for requirements (Node.js 24.x and npm 11.11.0), development commands, and packaging instructions, including its engineering boundaries.
 
-Developer contract: the renderer reaches main only through the allow-listed
-`window.cogseed` bridge, development launchers keep source-build state under an
-isolated `.cogseed` root, and validated application deep links use the
-`cogseed://` protocol. Run `npm test` before submitting a source change; the
-[Development Guide](./docs/DEVELOPMENT.md) documents the full boundaries and
-verification commands.
+The React renderer communicates with the Electron main process through the allow-listed
+`window.cogseed` bridge. Use `npm run dev` for watched development, `npm run test:backend`
+for backend tests and `npm run renderer:test` for renderer tests. `npm run build` writes
+the application to `dist/main` and `dist/renderer`. Platform packaging writes to `dist/package`.
+For offline embeddings, speech recognition and bundled skill runtimes in a source checkout,
+run `npm run runtime:prepare:dev` once. The packaging hook provisions these resources for its target.
 
 ### Contributing
 
@@ -315,7 +316,7 @@ Yes. Install Skills for agents, connect MCP connectors and external services, an
 - Share product ideas and experiences in [Discussions](https://github.com/bonc-ai/cogseed/discussions).
 - Do not open public Issues for security problems. Report them privately through GitHub Private Vulnerability Reporting; see [SECURITY.md](./SECURITY.md).
 
-CogSeed provides a P3394 Gateway for agent interoperability. See [p3394-gateway/README.md](./p3394-gateway/README.md) for implementation scope, connection methods, and review guidance.
+The desktop peer bridge exchanges P3394 envelopes. [Peer protocol](./src/main/runtime/executors/peer-protocol.ts)
 
 ---
 

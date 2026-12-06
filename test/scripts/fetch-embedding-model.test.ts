@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -6,7 +7,8 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
-const { verifyEmbeddingModelRoot } = require('../../bin/packaged-resource-gate.cjs');
+const gatePath = require.resolve('../../bin/packaged-resource-gate.cjs');
+const { EMBEDDING_MODEL_CONTRACT, verifyResourceContract } = require(gatePath);
 const roots: string[] = [];
 
 afterEach(() => {
@@ -19,12 +21,21 @@ function fixture() {
   fs.mkdirSync(path.join(root, 'scripts'));
   fs.mkdirSync(path.join(root, 'bin'));
   fs.copyFileSync('scripts/fetch-embedding-model.mjs', path.join(root, 'scripts/fetch-embedding-model.mjs'));
-  for (const file of ['packaged-resource-gate.cjs', 'runtime-gate.cjs']) {
-    fs.copyFileSync(path.join('bin', file), path.join(root, 'bin', file));
-  }
+  const fixtureDir = path.join(root, 'source', EMBEDDING_MODEL_CONTRACT.id);
+  fs.mkdirSync(fixtureDir, { recursive: true });
+  const files = EMBEDDING_MODEL_CONTRACT.files.map(({ name }: { name: string }) => {
+    const bytes = Buffer.from('Fixture content for ' + name);
+    fs.writeFileSync(path.join(fixtureDir, name), bytes);
+    return { name, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  });
+  const contract = { ...EMBEDDING_MODEL_CONTRACT, files };
+  fs.writeFileSync(path.join(root, 'bin/packaged-resource-gate.cjs'), [
+    'const gate = require(' + JSON.stringify(gatePath) + ');',
+    'const contract = ' + JSON.stringify(contract) + ';',
+    'module.exports = { ...gate, EMBEDDING_MODEL_CONTRACT: contract, verifyEmbeddingModelRoot: root => gate.verifyResourceContract(root, contract) };'
+  ].join('\n'));
   const preload = path.join(root, 'network.cjs');
-  // Replace only the HTTPS boundary. Real pinned bytes and production verifiers
-  // exercise the CLI's installation and integrity behavior without live HTTP.
+  // Exercise staging and SHA-256 verification with small pinned files on a fresh checkout.
   fs.writeFileSync(preload, `
     const fs = require('node:fs');
     const path = require('node:path');
@@ -72,7 +83,7 @@ function fixture() {
       return req;
     };
   `);
-  return { root, preload, resourceRoot: path.join(root, 'resources/embedding-model') };
+  return { root, preload, resourceRoot: path.join(root, 'resources/embedding-model'), contract };
 }
 
 function run(root: string, preload: string, mode = '') {
@@ -82,7 +93,7 @@ function run(root: string, preload: string, mode = '') {
     cwd: root,
     env: {
       ...process.env,
-      COGSEED_MODEL_FIXTURE_DIR: path.resolve('resources/embedding-model/fast-bge-small-zh-v1.5'),
+      COGSEED_MODEL_FIXTURE_DIR: path.join(root, 'source', EMBEDDING_MODEL_CONTRACT.id),
       COGSEED_MODEL_TEST_MODE: mode,
     },
     encoding: 'utf8',
@@ -92,18 +103,18 @@ function run(root: string, preload: string, mode = '') {
 
 describe('fetch-embedding-model CLI', () => {
   it('installs the same pinned model when the archive source returns 403', () => {
-    const { root, preload, resourceRoot } = fixture();
+    const { root, preload, resourceRoot, contract } = fixture();
     const result = run(root, preload);
     expect(result.status, result.stderr).toBe(0);
-    expect(verifyEmbeddingModelRoot(resourceRoot))
+    expect(verifyResourceContract(resourceRoot, contract))
       .toBe('resource:embedding-model:fast-bge-small-zh-v1.5');
   });
 
   it('follows a relative redirect from the pinned fallback source', () => {
-    const { root, preload, resourceRoot } = fixture();
+    const { root, preload, resourceRoot, contract } = fixture();
     const result = run(root, preload, 'redirect');
     expect(result.status, result.stderr).toBe(0);
-    expect(verifyEmbeddingModelRoot(resourceRoot))
+    expect(verifyResourceContract(resourceRoot, contract))
       .toBe('resource:embedding-model:fast-bge-small-zh-v1.5');
   });
 
@@ -134,12 +145,12 @@ describe('fetch-embedding-model CLI', () => {
   });
 
   it('reuses a verified installation without downloading any files', () => {
-    const { root, preload, resourceRoot } = fixture();
-    fs.cpSync(path.resolve('resources/embedding-model'), resourceRoot, { recursive: true });
+    const { root, preload, resourceRoot, contract } = fixture();
+    fs.cpSync(path.join(root, 'source'), resourceRoot, { recursive: true });
     const result = run(root, preload, 'corrupt');
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('already present');
-    expect(verifyEmbeddingModelRoot(resourceRoot))
+    expect(verifyResourceContract(resourceRoot, contract))
       .toBe('resource:embedding-model:fast-bge-small-zh-v1.5');
   });
 });

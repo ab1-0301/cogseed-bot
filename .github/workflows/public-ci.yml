@@ -32,11 +32,13 @@ jobs:
       - run: npm run lint
       - run: npm run reuse:check
       - run: npm run sbom:check
-      - run: npm run tokens:check
+      - run: npm --prefix src/renderer-next ci --ignore-scripts
+      - run: npm run renderer:typecheck
+      - run: npm run renderer:test
       - run: npm run builtin:manifest:check
       - run: npm run readme:check
       - run: npm run community:skills:check
-      - run: node scripts/check-skipped-tests.mjs --strict
+      - run: node scripts/check-clean-core.mjs
       # Exercise the same artifact service used by Release before signing.
       # Only this tiny public file is stored, and only for one day.
       - name: Record public artifact checksum
@@ -130,12 +132,6 @@ jobs:
       - run: npm run test:js -- --maxWorkers=1 --retry=1 --shard=${{ matrix.shard }}/4
       - if: matrix.shard == 1
         run: npm run test:resources
-      - if: matrix.shard == 1
-        run: npm run test:platform-native
-      - if: matrix.shard == 1
-        run: npm run test:p3394:windows
-      - if: matrix.shard == 1
-        run: node p3394-gateway/test/smoke.cjs
 
   verify-macos:
     if: github.repository == 'bonc-ai/cogseed'
@@ -150,6 +146,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm --prefix src/renderer-next ci
       - run: npm run package:dev:mac && npm run verify:package:dev:mac
 
   verify-windows-package:
@@ -166,11 +163,11 @@ jobs:
           cache: npm
       - run: npm ci --foreground-scripts
         timeout-minutes: 10
-      - run: node scripts/write-build-info.cjs --channel=ci
-      - run: npm run build:win
+      - run: npm --prefix src/renderer-next ci
+      - run: npm run build:win -- --config.extraMetadata.cogseedBuildChannel=ci
       - run: npm run verify:package:build-info -- --channel=ci
       - name: Packaged launch smoke
         run: npm run verify:package:launch
       - name: Packaged STT smoke
         run: npm run verify:package:stt:win
-      - run: node scripts/check-fuses.cjs dist/win-unpacked/CogSeed.exe
+      - run: node scripts/check-fuses.cjs dist/package/win-unpacked/CogSeed.exe

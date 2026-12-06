@@ -6,7 +6,7 @@ const path = require('node:path');
 const {
   BUILTIN_MANIFEST_NAME,
   createBuiltinManifest,
-} = require('../bin/builtin-resource-gate.cjs');
+} = require('./lib/builtin-manifest.cjs');
 
 const pcRoot = path.resolve(__dirname, '..');
 const builtinRoot = path.join(pcRoot, 'resources', 'builtin');

@@ -35,11 +35,11 @@ jobs:
       - run: npm run lint
       - name: Export and workflow contracts (no native runtime)
         run: node --test scripts/opensource/*.test.mjs
-      - run: node scripts/check-skipped-tests.mjs --strict
+      - run: node scripts/check-clean-core.mjs
       - run: npm run readme:check
       - run: npm run community:skills:check
-      - run: npm run tokens:check
-      - run: npm run class-names:check
+      - run: npm --prefix src/renderer-next ci --ignore-scripts
+      - run: npm run renderer:typecheck
       - run: npm run builtin:manifest:check
       - name: Email hygiene gate (release gate)
         if: github.event_name == 'push' || github.base_ref == 'cicd'
