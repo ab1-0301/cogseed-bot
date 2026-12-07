@@ -20,8 +20,8 @@ jobs:
     outputs:
       peeled-sha: ${{ steps.verify.outputs.peeled-sha }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - name: Verify exact public main tip and required workflow attempts
@@ -29,7 +29,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/verify-release-gates.mjs
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ steps.verify.outputs.peeled-sha }}
       - name: Verify source version matches tag
@@ -41,10 +41,10 @@ jobs:
     environment: release-signing
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.gate.outputs.peeled-sha }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -95,7 +95,7 @@ jobs:
         run: node scripts/check-fuses.cjs dist/package/mac-arm64/CogSeed.app dist/package/mac/CogSeed.app
       - name: Packaged launch smoke
         run: npm run verify:package:launch
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: CogSeed-macOS-${{ needs.gate.outputs.peeled-sha }}
           path: |
@@ -112,10 +112,10 @@ jobs:
     needs: gate
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.gate.outputs.peeled-sha }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -145,7 +145,7 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $release = @{ version = $version; platform = 'win32'; arch = 'x64'; file = $exe[0].Name; size = $exe[0].Length; sha256 = $hash; notes = $env:GITHUB_REF_NAME; mandatory = $false; released_at = [DateTime]::UtcNow.ToString('o') }
           @{ releases = @($release) } | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 dist/package/win-feed.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: CogSeed-windows-x64-${{ needs.gate.outputs.peeled-sha }}
           path: dist/package/CogSeed-*-win-x64.exe
@@ -159,7 +159,7 @@ jobs:
       # external dependency), so today the artifact is consumed manually or
       # expires with the artifact retention window.
       - name: Upload Windows update feed metadata
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: updates-win-feed-${{ needs.gate.outputs.peeled-sha }}
           path: |
@@ -176,10 +176,10 @@ jobs:
       actions: read
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.gate.outputs.peeled-sha }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: CogSeed-*-${{ needs.gate.outputs.peeled-sha }}
           path: artifacts
@@ -213,7 +213,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/verify-release-gates.mjs --publish-target
       - name: Upload draft GitHub Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           draft: true
           generate_release_notes: false
