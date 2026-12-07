@@ -25,7 +25,7 @@ import { toast } from '@/stores/toast-store';
 import type { ActiveTurnStep } from '@/stores/stream-store';
 import { Button } from '@/components/ui/Button';
 
-export interface DisplayMessageProps {
+interface DisplayMessageProps {
   botId: string;
   role: 'user' | 'assistant';
   authorName: string;

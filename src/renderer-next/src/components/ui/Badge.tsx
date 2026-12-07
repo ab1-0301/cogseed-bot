@@ -1,7 +1,7 @@
 import React from 'react';
 import { cn } from '@/lib/cn';
 
-export type BadgeTone = 'neutral' | 'accent' | 'success' | 'warn' | 'danger' | 'info';
+type BadgeTone = 'neutral' | 'accent' | 'success' | 'warn' | 'danger' | 'info';
 
 const TONE_MAP: Record<BadgeTone, string> = {
   neutral: 'bg-[var(--bg-inset)] text-[var(--text-secondary)] border-[var(--border-subtle)]',

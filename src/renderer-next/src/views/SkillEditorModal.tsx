@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RotateCcw, Trash2 } from 'lucide-react';
 import { cogseedApi } from '@/api/client';
@@ -10,86 +10,77 @@ import { cn } from '@/lib/cn';
 import { useI18n } from '@/lib/i18n';
 import { toast } from '@/stores/toast-store';
 
-export function SkillEditorModal({ skillId, onClose }: { skillId: string | 'new' | null; onClose: () => void }) {
+async function skillContent(content: string, name: string, description: string, edits: { name?: string; description?: string }) {
+  const front = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
+  if (!front) return `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description)}\n---\n${content}`;
+  if (edits.name === undefined && edits.description === undefined) return content;
+  const { parseDocument } = await import('yaml');
+  const header = parseDocument(front[1]!);
+  if (header.errors.length) throw header.errors[0];
+  if (edits.name !== undefined) header.set('name', name);
+  if (edits.description !== undefined) header.set('description', description);
+  const newline = front[0].includes('\r\n') ? '\r\n' : '\n';
+  return '---' + newline + header.toString().replace(/\n/g, newline) + '---' + newline + content.slice(front[0].length);
+}
+
+export function SkillEditorModal({ skillId, onClose }: { skillId: string; onClose: () => void }) {
   const { t, lang } = useI18n();
   const qc = useQueryClient();
   const isNew = skillId === 'new';
 
   const doc = useQuery({
     queryKey: ['skill-doc', skillId],
-    queryFn: () => cogseedApi.getSkill(skillId!),
-    enabled: Boolean(skillId && !isNew),
+    queryFn: () => cogseedApi.getSkill(skillId),
+    enabled: !isNew,
   });
 
   const versions = useQuery({
     queryKey: ['skill-versions', skillId],
-    queryFn: () => cogseedApi.listSkillVersions(skillId!),
-    enabled: Boolean(skillId && !isNew),
+    queryFn: () => cogseedApi.listSkillVersions(skillId),
+    enabled: !isNew,
   });
 
-  const [id, setId] = useState('');
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [content, setContent] = useState('');
+  const [id] = useState(() => isNew ? `skill-${crypto.randomUUID()}` : skillId);
+  const [edits, setEdits] = useState<{ name?: string; description?: string; content?: string }>({});
+  const name = edits.name ?? doc.data?.name ?? '';
+  const description = edits.description ?? doc.data?.description ?? '';
+  const content = edits.content ?? doc.data?.content ?? (isNew ? '# Skill\n\n' : '');
   const [mode, setMode] = useState<'write' | 'preview'>('write');
-  const hydratedKey = useRef<string | null>(null);
 
-  useEffect(() => {
-    if (!skillId) {
-      hydratedKey.current = null;
-      return;
-    }
-    if (isNew) {
-      if (hydratedKey.current === 'new') return;
-      hydratedKey.current = 'new';
-      setMode('write');
-      setId(`skill-${Date.now().toString(36)}`);
-      setName('');
-      setDescription('');
-      setContent('# Skill\n\n');
-    } else if (doc.data && hydratedKey.current !== skillId) {
-      hydratedKey.current = skillId;
-      setMode('write');
-      setId(doc.data.id);
-      setName(doc.data.name);
-      setDescription(doc.data.description ?? '');
-      setContent(doc.data.content);
-    }
-  }, [skillId, isNew, doc.data]);
-
-  const invalidate = () => {
-    void qc.invalidateQueries({ queryKey: queryKeys.skills });
-    if (skillId && !isNew) {
-      void qc.invalidateQueries({ queryKey: ['skill-doc', skillId] });
-      void qc.invalidateQueries({ queryKey: ['skill-versions', skillId] });
-    }
-  };
+  const invalidate = () => Promise.all([
+    qc.invalidateQueries({ queryKey: queryKeys.skills }),
+    qc.invalidateQueries({ queryKey: ['skill-doc', id] }),
+    qc.invalidateQueries({ queryKey: ['skill-versions', id] }),
+  ]);
 
   const save = useMutation({
-    mutationFn: () => cogseedApi.saveSkill({ id: id.trim(), name: name.trim(), description: description.trim(), content, enabled: true, source: 'custom' }),
+    mutationFn: async () => cogseedApi.saveSkill({ enabled: doc.data?.enabled ?? true, source: 'custom',
+      id, name: name.trim(), description: description.trim(), content: await skillContent(content, name.trim(), description.trim(), edits) }),
     onSuccess: () => {
-      invalidate();
+      void invalidate();
       toast.success(t('skills.saved_toast'));
-      onClose();
     },
   });
 
   const remove = useMutation({
-    mutationFn: () => cogseedApi.deleteSkill(skillId!),
+    mutationFn: () => cogseedApi.deleteSkill(skillId),
     onSuccess: () => {
-      invalidate();
-      onClose();
+      qc.removeQueries({ queryKey: ['skill-doc', id] });
+      qc.removeQueries({ queryKey: ['skill-versions', id] });
+      void qc.invalidateQueries({ queryKey: queryKeys.skills });
     },
   });
 
   const rollback = useMutation({
-    mutationFn: (version: string) => cogseedApi.rollbackSkill(skillId!, version),
+    mutationFn: (version: string) => cogseedApi.rollbackSkill(skillId, version),
     onSuccess: invalidate,
   });
+  const busy = save.isPending || remove.isPending || rollback.isPending;
+  const canSave = !busy && (isNew || doc.isSuccess) && !!name.trim() && !!content.trim();
 
   return (
     <Modal
-      open={Boolean(skillId)}
+      open
       onClose={onClose}
       title={t(isNew ? 'skills.new_title' : 'skills.edit_title')}
       description={isNew ? t('skills.new_desc') : id}
@@ -99,23 +90,26 @@ export function SkillEditorModal({ skillId, onClose }: { skillId: string | 'new'
         className="space-y-3.5"
         onSubmit={e => {
           e.preventDefault();
-          if (name.trim()) save.mutate();
+          if (canSave) save.mutate(undefined, { onSuccess: onClose });
         }}
       >
+        {doc.error && <p role="alert" className="text-xs">{doc.error.message}
+          <Button size="xs" onClick={() => void doc.refetch()}>{t('common.retry')}</Button></p>}
+        <fieldset disabled={busy || (!isNew && !doc.isSuccess)} className="space-y-3.5">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="block">
             <span className="field-label">{t('skills.name')}</span>
-            <input required value={name} onChange={e => setName(e.target.value)} className="field w-full" />
+            <input required value={name} onChange={e => setEdits({ ...edits, name: e.target.value })} className="field w-full" />
           </label>
           <label className="block">
             <span className="field-label">{t('skills.desc')}</span>
-            <input value={description} onChange={e => setDescription(e.target.value)} className="field w-full" />
+            <input value={description} onChange={e => setEdits({ ...edits, description: e.target.value })} className="field w-full" />
           </label>
         </div>
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <span className="field-label mb-0">{t('skills.content')}</span>
+            <label htmlFor="skill-instructions" className="field-label mb-0">{t('skills.content')}</label>
             <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5">
               {(['write', 'preview'] as const).map((m) => (
                 <button
@@ -135,10 +129,11 @@ export function SkillEditorModal({ skillId, onClose }: { skillId: string | 'new'
 
           {mode === 'write' ? (
             <textarea
+              id="skill-instructions"
               required
               rows={9}
               value={content}
-              onChange={e => setContent(e.target.value)}
+              onChange={e => setEdits({ ...edits, content: e.target.value })}
               className="field w-full font-mono text-[12.5px] leading-relaxed"
             />
           ) : (
@@ -158,7 +153,7 @@ export function SkillEditorModal({ skillId, onClose }: { skillId: string | 'new'
                 <span className="font-mono text-[var(--text-secondary)]">
                   {ver.digest.slice(0, 12)} · {new Date(ver.createdAt).toLocaleString(lang)}
                 </span>
-                <Button variant="ghost" size="xs" disabled={rollback.isPending} onClick={() => rollback.mutate(ver.digest)}>
+                <Button variant="ghost" size="xs" onClick={() => rollback.mutate(ver.digest, { onSuccess: () => setEdits({}) })}>
                   <RotateCcw size={11} />
                   {t('skills.rollback')}
                 </Button>
@@ -167,6 +162,7 @@ export function SkillEditorModal({ skillId, onClose }: { skillId: string | 'new'
           </div>
         )}
 
+        </fieldset>
         {(save.error || remove.error || rollback.error) && (
           <p role="alert" className="text-xs">{(save.error ?? remove.error ?? rollback.error)?.message}</p>
         )}
@@ -174,7 +170,7 @@ export function SkillEditorModal({ skillId, onClose }: { skillId: string | 'new'
         <div className="flex items-center justify-between pt-2">
           <div>
             {!isNew && (
-              <Button variant="ghost" size="xs" className="text-[var(--status-danger)]" disabled={remove.isPending} onClick={() => remove.mutate()}>
+              <Button variant="ghost" size="xs" className="text-[var(--status-danger)]" disabled={busy} onClick={() => remove.mutate(undefined, { onSuccess: onClose })}>
                 <Trash2 size={13} />
                 {t('common.delete')}
               </Button>
@@ -182,7 +178,7 @@ export function SkillEditorModal({ skillId, onClose }: { skillId: string | 'new'
           </div>
           <div className="flex items-center gap-2">
             <Button variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
-            <Button type="submit" variant="primary" disabled={!name.trim() || save.isPending}>{t('common.save')}</Button>
+            <Button type="submit" variant="primary" disabled={!canSave}>{t('common.save')}</Button>
           </div>
         </div>
       </form>

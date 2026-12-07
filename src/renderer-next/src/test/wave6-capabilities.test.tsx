@@ -48,6 +48,7 @@ it('steers and queues into the pinned conversation, then recovers late messages 
   expect(await screen.findByText('Send the summary')).toBeVisible();
   expect(h.invoke).toHaveBeenCalledWith('conversations.followUp', { cid: 'work', content: 'Send the summary' });
   expect(useStreamStore.getState().queueByBot[bot.agent_id] ?? []).toHaveLength(0);
+  act(() => h.pushes.get('conversations:updated')!({ cid: 'work' }));
   write('Existing draft');
   act(() => useShellStore.getState().setBotSpace(bot.agent_id, null));
   write('Other space');
@@ -58,6 +59,10 @@ it('steers and queues into the pinned conversation, then recovers late messages 
   expect(await screen.findByText('Unconsumed messages were restored to your draft.')).toBeVisible();
   expect(input()).toHaveValue('Other space');
   act(() => useShellStore.getState().setBotSpace(bot.agent_id, 'lab'));
+  expect(input()).toHaveValue('Existing draft\nCheck costs\nSend the summary');
+  await act(async () => h.streams.get('groupChat.events')!.end());
+  act(() => push({ type: 'turn.unconsumed', cid: 'work', runId: 'obsolete', steering: [],
+    followUps: [{ id: 'obsolete', content: 'stale' }] }));
   expect(input()).toHaveValue('Existing draft\nCheck costs\nSend the summary');
   app.unmount();
   expect(h.pushes.has('conversations:turn-control')).toBe(false);

@@ -1,11 +1,11 @@
 import type { DraftFile, DraftHandle, ExecutionConfig } from '@/api/thread-types';
 import { create } from 'zustand';
-import { applyTheme, getSavedTheme, type ThemeMode } from '@/lib/theme';
+import { applyTheme, getSavedTheme, saveTheme, type ThemeMode } from '@/lib/theme';
 
 export type AppView = 'thread' | 'knowledge' | 'routines' | 'capabilities' | 'settings';
 export type InspectorTab = 'tasks' | 'rules' | 'routines' | 'artifacts' | 'history';
-export type CapabilitiesTab = 'agents' | 'skills' | 'connectors';
-export type ThreadFilterMode = 'all-readable-spaces' | 'current-space';
+type CapabilitiesTab = 'agents' | 'skills' | 'connectors';
+type ThreadFilterMode = 'all-readable-spaces' | 'current-space';
 export type ReadingFontSize = 'sm' | 'md' | 'lg';
 export type InterfaceDensity = 'comfortable' | 'compact';
 
@@ -20,12 +20,12 @@ export interface PreviewArtifact {
   filePath?: string;
 }
 
-export interface KnowledgeFocus {
+interface KnowledgeFocus {
   tab: 'knowledge' | 'library';
   id: string;
 }
 
-export interface QuoteDraft {
+interface QuoteDraft {
   author: string;
   excerpt: string;
 }
@@ -110,6 +110,7 @@ interface ShellState {
   editingBotId: string | null;
   spaceModalOpen: boolean;
   theme: ThemeMode;
+  dark: boolean;
   fontSize: ReadingFontSize;
   density: InterfaceDensity;
 
@@ -145,6 +146,17 @@ interface ShellState {
   resetOnAccountSwitch: () => void;
 }
 
+const initialTheme = getSavedTheme();
+
+export function executionForBot(botId: string): ExecutionConfig | undefined {
+  const { executionByBot, defaultExecution } = useShellStore.getState();
+  const override = executionByBot[botId];
+  if (!override) return defaultExecution;
+  if (!defaultExecution) return override;
+  const { model, provider } = override.model ? override : defaultExecution;
+  return { model, provider, effort: override.effort ?? defaultExecution.effort };
+}
+
 export const useShellStore = create<ShellState>((set) => ({
   executionByBot: savedExecution(),
   setExecution: (id, config) => set(s => {
@@ -154,12 +166,13 @@ export const useShellStore = create<ShellState>((set) => ({
   }),
   defaultExecution: savedDefaultExecution(),
   setDefaultExecution: (defaultExecution) => {
-    if (defaultExecution?.model || defaultExecution?.effort) {
-      localStorage.setItem(defaultExecutionKey, JSON.stringify(defaultExecution));
+    const config = defaultExecution?.model || defaultExecution?.effort ? defaultExecution : undefined;
+    if (config) {
+      localStorage.setItem(defaultExecutionKey, JSON.stringify(config));
     } else {
       localStorage.removeItem(defaultExecutionKey);
     }
-    set({ defaultExecution: defaultExecution?.model || defaultExecution?.effort ? defaultExecution : undefined });
+    set({ defaultExecution: config });
   },
   sendWithModEnter: savedSendModEnter(),
   setSendWithModEnter: (sendWithModEnter) => {
@@ -191,7 +204,8 @@ export const useShellStore = create<ShellState>((set) => ({
   createBotModalOpen: false,
   editingBotId: null,
   spaceModalOpen: false,
-  theme: getSavedTheme(),
+  theme: initialTheme,
+  dark: applyTheme(initialTheme) === 'dark',
   fontSize: savedFontSize(),
   density: savedDensity(),
 
@@ -237,10 +251,10 @@ export const useShellStore = create<ShellState>((set) => ({
 
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setSidebarWidth: (width) => set({ sidebarWidth: Math.max(panelWidths.sidebar[0], Math.min(panelWidths.sidebar[1], width)) }),
-  toggleZenMode: (on) => set((s) => ({ zenMode: typeof on === 'boolean' ? on : !s.zenMode })),
+  toggleZenMode: (on) => set((s) => ({ zenMode: on ?? !s.zenMode })),
 
   toggleInspector: (open) =>
-    set((s) => ({ inspectorOpen: typeof open === 'boolean' ? open : !s.inspectorOpen })),
+    set((s) => ({ inspectorOpen: open ?? !s.inspectorOpen })),
 
   setInspectorTab: (inspectorTab) => set({ inspectorTab, inspectorOpen: true, previewArtifact: null }),
   setInspectorWidth: (width) => set({ inspectorWidth: Math.max(panelWidths.inspector[0], Math.min(panelWidths.inspector[1], width)) }),
@@ -268,8 +282,8 @@ export const useShellStore = create<ShellState>((set) => ({
   setSpaceModalOpen: (spaceModalOpen) => set({ spaceModalOpen }),
 
   setTheme: (mode) => {
-    applyTheme(mode);
-    set({ theme: mode });
+    saveTheme(mode);
+    set({ theme: mode, dark: applyTheme(mode) === 'dark' });
   },
 
   setFontSize: (fontSize) => {
@@ -293,12 +307,18 @@ export const useShellStore = create<ShellState>((set) => ({
       draftByScope: {},
       quoteByBot: {},
       lastSentByBot: {},
+      composerFocusTick: 0,
       filesByScope: {},
       executionByBot: {},
       defaultExecution: undefined,
       selectedTaskId: null,
       previewArtifact: null,
       editingBotId: null,
+      knowledgeFocus: null,
+      commandPaletteOpen: false,
+      shortcutsOpen: false,
+      createBotModalOpen: false,
+      spaceModalOpen: false,
     });
   },
 }));

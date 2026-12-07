@@ -26,18 +26,19 @@ function takeFirstLines(text: string, maxLines: number): string {
   return text.slice(0, idx);
 }
 
-const CodeBlock = React.memo(function CodeBlock({ lang, code }: { lang: string; code: string }) {
+const CodeBlock = React.memo(function CodeBlock({ lang, code, streaming }: { lang: string; code: string; streaming: boolean }) {
   const { t } = useI18n();
   const openArtifactPreview = useShellStore((s) => s.openArtifactPreview);
   const { copied, copy } = useCopyFeedback(1600);
   const lineCount = useMemo(() => countLines(code), [code]);
   const isLong = lineCount > COLLAPSE_THRESHOLD;
-  const [collapsed, setCollapsed] = useState(isLong);
+  const [collapseOverride, setCollapsed] = useState<boolean>();
+  const collapsed = isLong && (collapseOverride ?? true);
   const displayCode = useMemo(
     () => (collapsed ? takeFirstLines(code, PREVIEW_LINES) : code),
     [code, collapsed],
   );
-  const tokens = useMemo(() => tokenizeCode(displayCode, lang), [displayCode, lang]);
+  const tokens = useMemo(() => tokenizeCode(displayCode, lang, !streaming), [displayCode, lang, streaming]);
 
   const artifactKind = useMemo(() => detectArtifactKind(lang, code), [lang, code]);
   const livePreviewable = isLivePreviewable(artifactKind);
@@ -58,7 +59,7 @@ const CodeBlock = React.memo(function CodeBlock({ lang, code }: { lang: string; 
           {isLong && (
             <button
               type="button"
-              onClick={() => setCollapsed((v) => !v)}
+              onClick={() => setCollapsed(!collapsed)}
               className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] transition-colors"
             >
               {collapsed ? <ChevronDown className="h-3 w-3" /> : <ChevronUp className="h-3 w-3" />}
@@ -70,7 +71,7 @@ const CodeBlock = React.memo(function CodeBlock({ lang, code }: { lang: string; 
             onClick={() =>
               openArtifactPreview({
                 id: `${artifactKind}-${lang}-${code.length}`,
-                title: `snippet.${lang || 'txt'}`,
+                title: `snippet.${lang}`,
                 kind: artifactKind,
                 language: lang,
                 content: code,
@@ -136,15 +137,15 @@ export const StreamingMarkdown = React.memo(function StreamingMarkdown({
   content: string;
   streaming?: boolean;
 }) {
-  const blocks = useMemo(() => parseMarkdownBlocks(content), [content]);
+  const blocks = useMemo(() => parseMarkdownBlocks(content, streaming), [content, streaming]);
 
   return (
     <div className="cogseed-prose">
-      {blocks.map((block) =>
+      {blocks.map((block, index) =>
         block.kind === 'code' ? (
-          <CodeBlock key={block.id} lang={block.lang || 'text'} code={block.code || ''} />
+          <CodeBlock key={block.id} lang={block.lang} code={block.code} streaming={streaming && index === blocks.length - 1} />
         ) : (
-          <HtmlBlock key={block.id} html={block.html || ''} />
+          <HtmlBlock key={block.id} html={block.html} />
         ),
       )}
       {streaming && (

@@ -32,6 +32,9 @@ describe('artifact-render', () => {
     expect(json?.columns).toEqual(['id', 'name', 'extra']);
     expect(json?.rows[0]).toEqual(['1', 'A', '']);
     expect(json?.rows[1]).toEqual(['2', 'B', 'true']);
+    expect(parseTableData('[Id],Notes\r\n1,"line one\r\nline ""two"""', 'csv')?.rows)
+      .toEqual([['1', 'line one\r\nline "two"']]);
+    expect(parseTableData('Id,Notes\n1,"unfinished', 'csv')).toBeNull();
   });
 
   it('parses flowchart mermaid graphs into positioned nodes and edges', () => {
@@ -48,6 +51,11 @@ describe('artifact-render', () => {
     expect(graph!.edges[1]?.label).toBe('Research');
     expect(graph!.edges[2]?.dashed).toBe(true);
     expect(parseMermaidGraph('pie title Pets\n"Dogs": 50')).toBeNull();
+    for (const [dir, axis] of [['RL', 'x'], ['BT', 'y']] as const) {
+      const reversed = parseMermaidGraph(`flowchart ${dir}\nA --> B\nB --> A`)!;
+      const [a, b] = reversed.nodes;
+      expect(a![axis]).toBeGreaterThan(b![axis]);
+    }
   });
 
   it('sanitizes unsafe SVG scripts and builds color-scheme-aware sandboxed HTML', () => {

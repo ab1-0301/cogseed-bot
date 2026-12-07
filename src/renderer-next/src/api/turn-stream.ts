@@ -14,7 +14,12 @@ export type TurnDelta =
 
 const stepId = ({ actorId, id }: Pick<ToolStep, 'actorId' | 'id'>) => actorId ? JSON.stringify([actorId, id]) : id;
 
-export function dispatchThread(input: ThreadSubmission, pin: ThreadPinReceipt, receive: (delta: TurnDelta) => void): StreamHandle {
+// The group event stream spans queued follow-ups. The configured send stream ends with its own run.
+export interface TurnHandle extends StreamHandle {
+  untilIdle?: StreamHandle;
+}
+
+export function dispatchThread(input: ThreadSubmission, pin: ThreadPinReceipt, receive: (delta: TurnDelta) => void): TurnHandle {
   if (!hasElectronBridge()) {
     let cancelled = false;
     const reply = `已收到：${input.content}`;
@@ -58,5 +63,5 @@ export function dispatchThread(input: ThreadSubmission, pin: ThreadPinReceipt, r
   const stream = ipcStream<GroupEvent>('groupChat.events', { cid: pin.cid, untilIdle: true }, onGroup);
   const sent = cogseedApi.sendGroupChat({ cid: pin.cid, content: input.content, attachments: pin.attachments,
     submitRequestId: pin.requestId, recipientAgentId: input.botId });
-  return { cancel: stream.cancel, promise: Promise.all([sent, stream.promise]).then(() => {}) };
+  return { untilIdle: stream, cancel: stream.cancel, promise: Promise.all([sent, stream.promise]).then(() => {}) };
 }

@@ -28,6 +28,9 @@ it('verifies MCP status on entry and persists the per-instance enabled flag', as
 
 it.each(['windows','win32'])('tests security, models and the Windows installer on %s', async platform => {
   let mode: LocalExecMode = 'workspace_approval';
+  let displayName = 'Original name';
+  let finishProfile!: () => void;
+  const profileReady = new Promise<void>(resolve => { finishProfile = resolve; });
   let finishDownload!: () => void;
   const state: UpdateState = { current_version: '1.0', has_update: false, install_ready: false, state: {}, boot_guard: null,
     download: { phase: 'idle', percent: 0, received: 0, total: 0 } };
@@ -35,6 +38,8 @@ it.each(['windows','win32'])('tests security, models and the Windows installer o
     'models.providers.list': () => ({ providers: [{ providerId: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', models: ['gpt-5.4'] }] }),
     'models.test': () => ({ ok: true, latencyMs: 112 }),
     'modelAuthorizations.list': () => ({ authorizations: [] }), 'personal_bot.background': () => ({}),
+    'user.init': async () => { await profileReady; return { name: displayName }; },
+    'settings.set': p => { displayName = String(p.value); return { ok: true }; },
     'permissions.getLocalExec': () => ({ mode }),
     'permissions.setLocalExecMode': p => p.mode === 'all_files_auto' ? { ok: false, error: 'Mode rejected' }
       : { mode: mode = p.mode as LocalExecMode },
@@ -66,6 +71,13 @@ it.each(['windows','win32'])('tests security, models and the Windows installer o
 
   // System & updates section
   fireEvent.click(screen.getAllByRole('button', { name: 'General & Background' })[0]!);
+  const profile = screen.getByRole('textbox', { name: 'Profile & Display Name' });
+  fireEvent.change(profile, { target: { value: 'New name' } });
+  await act(async () => finishProfile());
+  await waitFor(() => expect(page.client.getQueryData(['user'])).toEqual({ name: 'Original name' }));
+  expect(profile).toHaveValue('New name');
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(h.invoke).toHaveBeenCalledWith('settings.set', { key: 'user.name', value: 'New name' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Check for updates' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Download update' }));
   await waitFor(() => expect(finishDownload).toBeTypeOf('function'));

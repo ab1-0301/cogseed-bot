@@ -12,6 +12,7 @@ export function ShortcutsModal() {
 
 function ShortcutsDialog({ onClose }: { onClose: () => void }) {
   const { t } = useI18n();
+  const sendWithModEnter = useShellStore(s => s.sendWithModEnter);
 
   const navShortcuts = [
     { label: t('shortcuts.cmdk'), keys: [shortcut('K')] },
@@ -25,7 +26,7 @@ function ShortcutsDialog({ onClose }: { onClose: () => void }) {
   ];
 
   const threadShortcuts = [
-    { label: t('thread.send'), keys: ['Enter'] },
+    { label: t('thread.send'), keys: [sendWithModEnter ? shortcut('Enter') : 'Enter'] },
     { label: t('composer.skills'), keys: ['/'] },
     { label: t('composer.mentions'), keys: ['@'] },
     { label: t('shortcuts.recall'), keys: ['↑'] },

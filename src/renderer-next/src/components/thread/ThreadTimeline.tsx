@@ -57,16 +57,18 @@ export function ThreadTimeline({ bot }: { bot: PersonalBotSummary }) {
     [filterMode, spaceId],
   );
 
-  const { data: spaces = [] } = useSpaces();
+  const { data: spaces } = useSpaces();
   const spaceNameMap = useMemo(() => {
     const m = new Map<string, string>();
-    for (const sp of spaces) m.set(sp.space_id, sp.name);
+    for (const sp of spaces ?? []) m.set(sp.space_id, sp.name);
     return m;
   }, [spaces]);
 
   const pageQuery = useThreadPage(bot.agent_id, filter);
   const tasksQuery = useThreadTasks(bot.agent_id, filter);
-  const activeTurn = useStreamStore((s) => s.activeByBot[bot.agent_id]);
+  const input = useStreamStore(s => s.activeByBot[bot.agent_id]?.input);
+  const requestId = useStreamStore(s => s.activeByBot[bot.agent_id]?.requestId);
+  const startedAt = useStreamStore(s => s.activeByBot[bot.agent_id]?.startedAt);
   const approvals = useApprovalStore((s) => s.items);
 
   const relevantApprovals = useMemo(
@@ -121,26 +123,23 @@ export function ThreadTimeline({ bot }: { bot: PersonalBotSummary }) {
   }, [pageQuery.data, tasksQuery.data, lang, t]);
 
   const rows = useMemo<TimelineRow[]>(() => {
-    const showLive = activeTurn && (filter.kind === 'all-readable-spaces' || activeTurn.input.spaceId === filter.spaceId);
+    const showLive = input && (filter.kind === 'all-readable-spaces' || input.spaceId === filter.spaceId);
     if (!showLive && relevantApprovals.length === 0) return historyRows;
 
     const merged = historyRows.slice();
-    if (showLive) {
+    if (showLive && requestId && startedAt) {
       merged.push({
-        id: `live-u-${activeTurn.requestId}`,
-        startedAt: activeTurn.startedAt,
+        id: `live-u-${requestId}`,
+        startedAt,
         kind: 'live-user',
-        text: activeTurn.input.content,
-        files: activeTurn.input.draftAttachments?.selected.map(file => file.name),
-        spaceId: activeTurn.input.spaceId,
+        text: input.content,
+        files: input.draftAttachments?.selected.map(file => file.name),
+        spaceId: input.spaceId,
       });
       merged.push({
-        id: `live-a-${activeTurn.requestId}`,
+        id: `live-a-${requestId}`,
         kind: 'live-assistant',
-        text: activeTurn.assistantText,
-        thinking: activeTurn.thinkingText,
-        steps: activeTurn.steps,
-        error: activeTurn.error,
+        requestId,
       });
     }
 
@@ -153,7 +152,7 @@ export function ThreadTimeline({ bot }: { bot: PersonalBotSummary }) {
     }
 
     return merged;
-  }, [historyRows, activeTurn, relevantApprovals, filter]);
+  }, [historyRows, input, requestId, startedAt, relevantApprovals, filter]);
 
   if (pageQuery.isLoading && rows.length === 0) {
     return (

@@ -6,7 +6,7 @@ export interface TableData {
   rows: string[][];
 }
 
-export interface MermaidNode {
+interface MermaidNode {
   id: string;
   label: string;
   shape: 'rect' | 'round' | 'diamond';
@@ -16,7 +16,7 @@ export interface MermaidNode {
   h: number;
 }
 
-export interface MermaidEdge {
+interface MermaidEdge {
   from: string;
   to: string;
   label?: string;
@@ -33,9 +33,8 @@ export interface MermaidGraph {
 
 export function detectArtifactKind(lang: string, content: string): PreviewArtifact['kind'] {
   const lower = lang.trim().toLowerCase();
-  const trimmed = content.trim();
   if (lower === 'html' || lower === 'htm') return 'html';
-  if (lower === 'svg' || (lower === 'xml' && /^<svg[\s>]/i.test(trimmed))) return 'svg';
+  if (lower === 'svg' || (lower === 'xml' && /^\s*<svg[\s>]/i.test(content))) return 'svg';
   if (lower === 'mermaid') return 'mermaid';
   if (lower === 'md' || lower === 'markdown') return 'markdown';
   if ((lower === 'csv' || lower === 'tsv') && parseTableData(content, lower)) return 'table';
@@ -61,28 +60,41 @@ export function sanitizeSvg(source: string): string {
   return DOMPurify.sanitize(source, { USE_PROFILES: { svg: true, svgFilters: true } });
 }
 
-function splitDelimitedLine(line: string, delimiter: string): string[] {
-  const cells: string[] = [];
-  let cur = '';
+function delimitedTable(source: string, delimiter: string): TableData | null {
+  const records: string[][] = [];
+  let cells: string[] = [];
+  let field = '';
   let inQuotes = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i]!;
+  let start = 0;
+  for (let i = 0; i <= source.length && records.length < 201; i++) {
+    const ch = source[i];
     if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        cur += '"';
-        i += 1;
+      if (inQuotes && source[i + 1] === '"') {
+        field += '"';
+        i++;
       } else {
         inQuotes = !inQuotes;
       }
-    } else if (ch === delimiter && !inQuotes) {
-      cells.push(cur.trim());
-      cur = '';
+    } else if (!inQuotes && ch === delimiter) {
+      cells.push(field.trim());
+      field = '';
+    } else if (ch === undefined || (!inQuotes && (ch === '\n' || ch === '\r'))) {
+      if (inQuotes) return null;
+      if (cells.length || source.slice(start, i).trim()) {
+        cells.push(field.trim());
+        records.push(cells);
+      }
+      if (ch === '\r' && source[i + 1] === '\n') i++;
+      cells = [];
+      field = '';
+      start = i + 1;
     } else {
-      cur += ch;
+      field += ch;
     }
   }
-  cells.push(cur.trim());
-  return cells;
+  const [columns, ...values] = records;
+  if (!columns || columns.length < 2 || !values.length) return null;
+  return { columns, rows: values.map(cells => columns.map((_, i) => cells[i] ?? '')) };
 }
 
 export function parseTableData(content: string, lang?: string): TableData | null {
@@ -90,20 +102,19 @@ export function parseTableData(content: string, lang?: string): TableData | null
   if (!trimmed) return null;
   const lower = (lang || '').toLowerCase();
 
-  if (lower === 'json' || trimmed.startsWith('[')) {
+  if (lower === 'json' || (!lower && trimmed.startsWith('['))) {
     try {
       const parsed: unknown = JSON.parse(trimmed);
-      if (!Array.isArray(parsed) || parsed.length === 0) return null;
-      const first = parsed[0];
-      if (!first || typeof first !== 'object' || Array.isArray(first)) return null;
+      if (!Array.isArray(parsed)) return null;
+      const entries = parsed.slice(0, 200);
       const colSet = new Set<string>();
-      for (const entry of parsed.slice(0, 200)) {
+      for (const entry of entries) {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
         for (const key of Object.keys(entry as Record<string, unknown>)) colSet.add(key);
       }
       const columns = Array.from(colSet);
       if (columns.length === 0) return null;
-      const rows = parsed.slice(0, 200).map((entry) => {
+      const rows = entries.map((entry) => {
         const rec = entry as Record<string, unknown>;
         return columns.map((col) => {
           const val = rec[col];
@@ -117,16 +128,8 @@ export function parseTableData(content: string, lang?: string): TableData | null
     }
   }
 
-  const lines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  if (lines.length < 2) return null;
-  const delimiter = lower === 'tsv' || (lines[0]!.includes('\t') && !lines[0]!.includes(',')) ? '\t' : ',';
-  const columns = splitDelimitedLine(lines[0]!, delimiter);
-  if (columns.length < 2) return null;
-  const rows = lines.slice(1, 201).map((line) => {
-    const cells = splitDelimitedLine(line, delimiter);
-    return columns.map((_, idx) => cells[idx] ?? '');
-  });
-  return { columns, rows };
+  const tabSeparated = lower === 'tsv' || (lower !== 'csv' && /^[^,\r\n]*\t[^,\r\n]*(?:\r|\n|$)/.test(trimmed));
+  return delimitedTable(trimmed, tabSeparated ? '\t' : ',');
 }
 
 function parseNodeToken(raw: string): { id: string; label: string; shape: MermaidNode['shape'] } | null {
@@ -151,7 +154,9 @@ export function parseMermaidGraph(source: string): MermaidGraph | null {
 
   const header = /^(?:flowchart|graph)\s+(TD|TB|LR|RL|BT)\b/i.exec(lines[0]!);
   if (!header) return null;
-  const direction: 'TD' | 'LR' = header[1]!.toUpperCase() === 'LR' || header[1]!.toUpperCase() === 'RL' ? 'LR' : 'TD';
+  const orientation = header[1]!.toUpperCase();
+  const direction = orientation === 'LR' || orientation === 'RL' ? 'LR' : 'TD';
+  const reverse = orientation === 'RL' || orientation === 'BT';
 
   const nodeMap = new Map<string, { id: string; label: string; shape: MermaidNode['shape'] }>();
   const edges: MermaidEdge[] = [];
@@ -186,7 +191,6 @@ export function parseMermaidGraph(source: string): MermaidGraph | null {
 
   if (nodeMap.size === 0) return null;
 
-  // Assign topological ranks via BFS
   const inDegree = new Map<string, number>();
   const adj = new Map<string, string[]>();
   for (const id of nodeMap.keys()) {
@@ -194,28 +198,27 @@ export function parseMermaidGraph(source: string): MermaidGraph | null {
     adj.set(id, []);
   }
   for (const edge of edges) {
-    adj.get(edge.from)?.push(edge.to);
-    inDegree.set(edge.to, (inDegree.get(edge.to) ?? 0) + 1);
+    adj.get(edge.from)!.push(edge.to);
+    inDegree.set(edge.to, inDegree.get(edge.to)! + 1);
   }
 
   const rank = new Map<string, number>();
-  const queue = Array.from(nodeMap.keys()).filter((id) => (inDegree.get(id) ?? 0) === 0);
-  if (queue.length === 0) queue.push(Array.from(nodeMap.keys())[0]!);
-  for (const id of queue) rank.set(id, 0);
-
-  for (let head = 0; head < queue.length; head += 1) {
+  const remaining = new Set(nodeMap.keys());
+  const queue = Array.from(remaining).filter(id => inDegree.get(id) === 0);
+  for (let head = 0; remaining.size; head++) {
+    // A component containing a cycle may have no zero-indegree node.
+    if (head === queue.length) queue.push(remaining.values().next().value!);
     const u = queue[head]!;
     const r = rank.get(u) ?? 0;
-    for (const v of adj.get(u) ?? []) {
-      const nextRank = r + 1;
-      if ((rank.get(v) ?? -1) < nextRank && nextRank < nodeMap.size) {
-        rank.set(v, nextRank);
-        queue.push(v);
-      }
+    remaining.delete(u);
+    rank.set(u, r);
+    for (const v of adj.get(u)!) {
+      if (!remaining.has(v)) continue;
+      rank.set(v, Math.max(rank.get(v) ?? 0, r + 1));
+      const degree = inDegree.get(v)! - 1;
+      inDegree.set(v, degree);
+      if (!degree) queue.push(v);
     }
-  }
-  for (const id of nodeMap.keys()) {
-    if (!rank.has(id)) rank.set(id, 0);
   }
 
   const layers = new Map<number, string[]>();
@@ -230,12 +233,15 @@ export function parseMermaidGraph(source: string): MermaidGraph | null {
   const nodeH = 44;
   const gapX = 52;
   const gapY = 58;
-  const sortedRanks = Array.from(layers.keys()).sort((a, b) => a - b);
-  const maxLane = Math.max(...Array.from(layers.values()).map((l) => l.length), 1);
+  let maxRank = 0, maxLane = 0;
+  for (const [r, ids] of layers) {
+    maxRank = Math.max(maxRank, r);
+    maxLane = Math.max(maxLane, ids.length);
+  }
 
   const nodes: MermaidNode[] = [];
-  for (const r of sortedRanks) {
-    const ids = layers.get(r)!;
+  for (const [rank, ids] of layers) {
+    const r = reverse ? maxRank - rank : rank;
     ids.forEach((id, laneIdx) => {
       const info = nodeMap.get(id)!;
       const offset = ((maxLane - ids.length) / 2);
@@ -249,7 +255,7 @@ export function parseMermaidGraph(source: string): MermaidGraph | null {
     });
   }
 
-  const width = Math.max(...nodes.map((n) => n.x + n.w)) + pad;
-  const height = Math.max(...nodes.map((n) => n.y + n.h)) + pad;
+  const width = 2 * pad + nodeW + (direction === 'TD' ? maxLane - 1 : maxRank) * (nodeW + gapX);
+  const height = 2 * pad + nodeH + (direction === 'TD' ? maxRank : maxLane - 1) * (nodeH + gapY);
   return { direction, width, height, nodes, edges };
 }

@@ -56,6 +56,7 @@ afterEach(() => {
   cleanup();
   useStreamStore.getState().clearAll();
   useShellStore.getState().resetOnAccountSwitch();
+  useShellStore.setState(useShellStore.getInitialState());
   delete window.cogseed;
   delete window.__cogseedI18nBoot;
   vi.restoreAllMocks();

@@ -22,12 +22,21 @@ export function InspectorHistory({ botId, filter }: { botId: string; filter: Thr
   const [segment, setSegment] = useState<Segment>('checkpoints');
   const page = useThreadPage(botId, filter);
   const tasks = useThreadTasks(botId, filter);
-  const active = useStreamStore(s => s.activeByBot[botId]);
-  const turn = filter.kind === 'all-readable-spaces' || active?.input.spaceId === filter.spaceId ? active : undefined;
+  const scopedTurn = (s: ReturnType<typeof useStreamStore.getState>) => {
+    const turn = s.activeByBot[botId];
+    return filter.kind === 'all-readable-spaces' || turn?.input.spaceId === filter.spaceId ? turn : undefined;
+  };
+  const liveCid = useStreamStore(s => scopedTurn(s)?.cid);
+  const status = useStreamStore(s => scopedTurn(s)?.status);
   // Thread pages and tasks are both ordered newest first.
-  const latestMessage = page.data?.pages.flatMap(p => p.items).find(item => item.kind === 'message');
-  const cid = turn?.cid ?? latestMessage?.origin.conversationId ?? (page.isPending ? undefined : tasks.data?.[0]?.cid);
-  const busy = (!!turn && turn.status !== 'error') || !!tasks.data?.some(task => task.cid === cid &&
+  const latestCid = useMemo(() => {
+    for (const p of page.data?.pages ?? []) {
+      const item = p.items.find(item => item.kind === 'message');
+      if (item) return item.origin.conversationId;
+    }
+  }, [page.data]);
+  const cid = liveCid ?? latestCid ?? (page.isPending ? undefined : tasks.data?.[0]?.cid);
+  const busy = (!!status && status !== 'error') || !!tasks.data?.some(task => task.cid === cid &&
     ['created', 'queued', 'running', 'waiting_approval'].includes(task.status));
   const qc = useQueryClient();
   function refresh() {

@@ -12,16 +12,14 @@ import { Tooltip } from '@/components/ui/Tooltip';
 import { cn } from '@/lib/cn';
 import { useI18n } from '@/lib/i18n';
 import { shortcut } from '@/lib/shortcut';
-import { resolveTheme } from '@/lib/theme';
 import { useShellStore, type AppView } from '@/stores/shell-store';
 
 export function IconRail({ onPrefetch }: { onPrefetch?: (view: AppView) => void } = {}) {
   const { t } = useI18n();
   const activeView = useShellStore((s) => s.activeView);
   const setActiveView = useShellStore((s) => s.setActiveView);
-  const theme = useShellStore((s) => s.theme);
+  const dark = useShellStore((s) => s.dark);
   const setTheme = useShellStore((s) => s.setTheme);
-  const dark = resolveTheme(theme) === 'dark';
   const { data: candidates = [] } = useKnowledgeCandidates();
 
   const primaryItems: Array<{ id: AppView; label: string; icon: React.ReactNode; dot?: boolean }> = [

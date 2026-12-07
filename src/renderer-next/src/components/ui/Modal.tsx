@@ -1,8 +1,47 @@
-import React, { useEffect, useId } from 'react';
+import React, { useId, useLayoutEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/cn';
 import { Button } from './Button';
+
+export function DialogLayer({ onClose, children, ...props }: React.HTMLAttributes<HTMLDivElement> & { onClose: () => void }) {
+  const container = useRef<HTMLDivElement>(null);
+  const opener = useRef(document.activeElement);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useLayoutEffect(() => {
+    const node = container.current!;
+    const previous = opener.current;
+    if (!node.contains(document.activeElement)) node.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || (e.key !== 'Escape' && e.key !== 'Tab')) return;
+      const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+      if (dialogs[dialogs.length - 1] !== node) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close.current();
+        return;
+      }
+      const controls = node.querySelectorAll<HTMLElement>(
+        'button:enabled, input:enabled:not([type="hidden"]), textarea:enabled, select:enabled, a[href], [tabindex="0"]',
+      );
+      const first = controls[0] ?? node;
+      const last = controls[controls.length - 1] ?? node;
+      if (!node.contains(document.activeElement) || document.activeElement === (e.shiftKey ? first : last) ||
+          (e.shiftKey && document.activeElement === node)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+  return <div {...props} ref={container} role="dialog" aria-modal="true" tabIndex={-1}
+    onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>{children}</div>;
+}
 
 export function Modal({
   open,
@@ -21,30 +60,13 @@ export function Modal({
 }) {
   const { t } = useI18n();
   const titleId = useId();
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229) {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
-
   if (!open) return null;
 
   return (
-    <div
+    <DialogLayer
       className="fixed inset-0 z-[var(--z-overlay)] flex items-center justify-center bg-black/40 backdrop-blur-[3px] p-4"
-      role="dialog"
       aria-labelledby={titleId}
-      aria-modal="true"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      onClose={onClose}
     >
       <div
         className={cn(
@@ -67,6 +89,6 @@ export function Modal({
         </div>
         <div className="max-h-[75vh] overflow-y-auto p-5">{children}</div>
       </div>
-    </div>
+    </DialogLayer>
   );
 }

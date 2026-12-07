@@ -2,7 +2,7 @@ import { QueryClient, useInfiniteQuery, useMutation, useQuery, useQueryClient } 
 import { cogseedApi } from './client';
 import type { ThreadFilter } from './types';
 
-export const queryClient = new QueryClient({
+const queryOptions = {
   defaultOptions: {
     queries: {
       staleTime: 15_000,
@@ -11,7 +11,15 @@ export const queryClient = new QueryClient({
       refetchOnWindowFocus: false,
     },
   },
-});
+};
+
+export let queryClient = new QueryClient(queryOptions);
+
+export function resetAccountQueries() {
+  queryClient.clear();
+  // Pending mutation callbacks still hold their original QueryClient.
+  queryClient = new QueryClient(queryOptions);
+}
 
 export const queryKeys = {
   env: ['env'] as const,
@@ -56,7 +64,7 @@ export function useThreadPage(assistantId: string | null, filter: ThreadFilter) 
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => cogseedApi.getThreadPage({ assistantId: assistantId!, filter, cursor: pageParam }),
     getNextPageParam: page => page.nextCursor,
-    enabled: Boolean(assistantId && assistantId !== 'commander'),
+    enabled: !!assistantId,
   });
 }
 
@@ -64,12 +72,11 @@ export function useThreadTasks(assistantId: string | null, filter: ThreadFilter)
   return useQuery({
     queryKey: queryKeys.threadTasks(assistantId || '', filter),
     queryFn: () => cogseedApi.getThreadTasks({ assistantId: assistantId!, filter, limit: 50 }),
-    enabled: Boolean(assistantId && assistantId !== 'commander'),
+    enabled: !!assistantId,
   });
 }
 
 export function prefetchBotThread(assistantId: string, filter: ThreadFilter) {
-  if (!assistantId || assistantId === 'commander') return;
   void queryClient.prefetchInfiniteQuery({
     queryKey: queryKeys.threadPage(assistantId, filter),
     initialPageParam: undefined as string | undefined,
@@ -86,7 +93,7 @@ export function useBotRules(agentId: string | null) {
   return useQuery({
     queryKey: queryKeys.rules(agentId || ''),
     queryFn: () => cogseedApi.listRules(agentId!),
-    enabled: Boolean(agentId && agentId !== 'commander'),
+    enabled: !!agentId,
   });
 }
 
@@ -94,7 +101,7 @@ export function useBotRoutines(agentId: string | null) {
   return useQuery({
     queryKey: queryKeys.botRoutines(agentId || ''),
     queryFn: () => cogseedApi.listBotRoutines(agentId!),
-    enabled: Boolean(agentId && agentId !== 'commander'),
+    enabled: !!agentId,
   });
 }
 

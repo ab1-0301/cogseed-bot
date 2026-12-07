@@ -184,7 +184,7 @@
   }
 
   /* Allow macOS native Electron vibrancy to bleed softly through shell */
-  .is-macos html,
+  html.is-macos,
   .is-macos body,
   .is-macos #root {
     background: transparent;
@@ -469,10 +469,6 @@
 .syn-cmt { color: var(--syn-comment); font-style: italic; }
 .syn-typ { color: var(--syn-type); }
 .syn-fn { color: var(--syn-fn); }
-
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
 
 @keyframes fadeInCrisp {
   from { opacity: 0; transform: translateY(3px); }

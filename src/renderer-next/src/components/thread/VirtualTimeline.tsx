@@ -21,27 +21,28 @@ export function VirtualTimeline({ rows, hasOlder, loadOlder, loading, refresh, e
     anchorTo: 'end', followOnAppend: true, scrollEndThreshold: 48, useFlushSync: false,
   });
   const height = list.getTotalSize();
+  const maxScroll = Math.max(0, height - (list.scrollRect?.height ?? 0));
   const syncJump = useCallback(() => {
     const viewport = scroll.current;
     if (!viewport) return;
-    const maxScroll = viewport.scrollHeight - viewport.clientHeight;
-    const next = maxScroll - viewport.scrollTop > 160;
+    const top = viewport.scrollTop;
+    const next = maxScroll - top > 160;
     if (next !== showJumpRef.current) {
       showJumpRef.current = next;
       setShowJump(next);
     }
     const bar = progressBar.current;
     if (bar) {
-      if (maxScroll > 120 && viewport.scrollTop > 8) {
+      if (maxScroll > 120 && top > 8) {
         bar.style.opacity = '1';
-        bar.style.transform = `scaleX(${Math.min(1, Math.max(0.02, viewport.scrollTop / maxScroll))})`;
+        bar.style.transform = `scaleX(${Math.min(1, Math.max(0.02, top / maxScroll))})`;
       } else {
         bar.style.opacity = '0';
       }
     }
-  }, []);
+  }, [maxScroll]);
   useLayoutEffect(() => { list.scrollToEnd(); }, [list]);
-  useLayoutEffect(syncJump, [syncJump, height, list.scrollRect?.height]);
+  useLayoutEffect(syncJump, [syncJump]);
 
   return (
     <div className="relative min-h-0 flex-1">

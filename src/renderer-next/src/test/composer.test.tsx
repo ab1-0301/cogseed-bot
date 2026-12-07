@@ -17,6 +17,22 @@ const reads = {
   }),
 };
 
+it.each([
+  { override: { effort: 'high' }, expected: { provider: 'cp:work', model: 'large', effort: 'high' } },
+  { override: { model: 'local-model', provider: 'local' }, expected: { provider: 'local', model: 'local-model', effort: 'low' } },
+] as const)('inherits the remaining global execution settings when sending with $override', async ({ override, expected }) => {
+  const h = host(reads);
+  const shell = useShellStore.getState();
+  shell.setDefaultExecution({ provider: 'cp:work', model: 'large', effort: 'low' });
+  shell.setExecution(bot.agent_id, override);
+  renderPage(<Composer bot={bot} />);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Use my settings' } });
+  fireEvent.click(screen.getByTitle('Send'));
+  await waitFor(() => expect(h.bridge.stream).toHaveBeenCalledWith('conversations.sendStream',
+    expect.objectContaining({ execution_config: expected }), expect.any(Function)));
+  expect(h.invoke).toHaveBeenCalledWith('personal_bot.thread_pin', expect.objectContaining({ executionConfig: expected }));
+});
+
 it('pins only selected native files with their revisions and dispatches the persisted model and effort', async () => {
   const h = host({ ...reads, 'personal_bot.thread_draft_pick': () => ({
     items: [item, { name: 'remove.csv', attachmentId: 'a2', revision: 'v1' }], errors: [],

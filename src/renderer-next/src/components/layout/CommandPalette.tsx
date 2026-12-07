@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Blocks,
   BookOpen,
@@ -27,12 +27,12 @@ import {
 } from '@/api/queries';
 import { StreamingMarkdown } from '@/components/markdown/StreamingMarkdown';
 import { Badge } from '@/components/ui/Badge';
+import { DialogLayer } from '@/components/ui/Modal';
 import { BotAvatar } from '@/components/ui/Avatar';
 import { cn } from '@/lib/cn';
 import { useI18n } from '@/lib/i18n';
 import { shortcut } from '@/lib/shortcut';
-import { resolveTheme } from '@/lib/theme';
-import { useShellStore } from '@/stores/shell-store';
+import { executionForBot, useShellStore } from '@/stores/shell-store';
 import { useStreamStore } from '@/stores/stream-store';
 
 interface PalettePreview {
@@ -75,7 +75,7 @@ function CommandPaletteDialog() {
   const toggleInspector = useShellStore((s) => s.toggleInspector);
   const toggleZenMode = useShellStore((s) => s.toggleZenMode);
   const zenMode = useShellStore((s) => s.zenMode);
-  const dark = resolveTheme(useShellStore((s) => s.theme)) === 'dark';
+  const dark = useShellStore(s => s.dark);
   const setTheme = useShellStore((s) => s.setTheme);
 
   const { data: botsRes } = useBots();
@@ -86,7 +86,6 @@ function CommandPaletteDialog() {
   const { data: skills = [] } = useSkillsDirectory();
 
   const [query, setQuery] = useState('');
-  const deferredQuery = useDeferredValue(query);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const activeItemRef = useRef<HTMLButtonElement>(null);
@@ -101,16 +100,16 @@ function CommandPaletteDialog() {
     [bots, selectedBotId],
   );
 
-  const actions = useMemo<PaletteAction[]>(() => {
-    const raw = deferredQuery.trim();
+  const raw = query.trim();
+  const quickPrompt = raw.startsWith('>') ? raw.slice(1).trim() : null;
+  const searching = !!raw;
+  const candidates = useMemo<PaletteAction[]>(() => {
     const list: PaletteAction[] = [];
 
     // Direct Quick Dispatch mode: "> prompt..."
-    if (raw.startsWith('>') && targetBot) {
-      const prompt = raw.slice(1).trim();
+    if (quickPrompt !== null && targetBot) {
+      const prompt = quickPrompt;
       if (prompt) {
-        const spaceId = useShellStore.getState().spaceByBot[targetBot.agent_id] ?? null;
-        const executionConfig = useShellStore.getState().executionByBot[targetBot.agent_id];
         list.push({
           id: 'quick:dispatch',
           group: t('cmdk.group_quick'),
@@ -127,19 +126,18 @@ function CommandPaletteDialog() {
           },
           run: () => {
             selectBot(targetBot.agent_id);
+            const shell = useShellStore.getState();
             void useStreamStore.getState().sendMessage({
               botId: targetBot.agent_id,
-              spaceId,
+              spaceId: shell.spaceByBot[targetBot.agent_id] ?? null,
               content: prompt,
-              executionConfig,
+              executionConfig: executionForBot(targetBot.agent_id),
             });
           },
         });
       }
       return list;
     }
-
-    const q = raw.toLowerCase();
 
     bots.forEach((bot, idx) => {
       list.push({
@@ -191,7 +189,7 @@ function CommandPaletteDialog() {
     }
 
     // Cross-domain Knowledge & Library search
-    const knowledgeSlice = q ? knowledge : knowledge.slice(0, 3);
+    const knowledgeSlice = searching ? knowledge : knowledge.slice(0, 3);
     for (const item of knowledgeSlice) {
       const plain = item.body.replace(/[#*`>|_-]+/g, ' ').replace(/\s+/g, ' ').trim();
       list.push({
@@ -209,7 +207,7 @@ function CommandPaletteDialog() {
       });
     }
 
-    if (q) {
+    if (searching) {
       for (const file of libraryFiles) {
         list.push({
           id: `lib:${file.id}`,
@@ -364,14 +362,7 @@ function CommandPaletteDialog() {
       },
     );
 
-    if (!q) return list;
-    return list.filter(
-      (a) =>
-        a.label.toLowerCase().includes(q) ||
-        (a.hint || '').toLowerCase().includes(q) ||
-        (a.preview.markdown || '').toLowerCase().includes(q) ||
-        a.group.toLowerCase().includes(q),
-    );
+    return list;
   }, [
     bots,
     targetBot,
@@ -381,7 +372,8 @@ function CommandPaletteDialog() {
     routines,
     skills,
     selectedBotId,
-    deferredQuery,
+    quickPrompt,
+    searching,
     dark,
     zenMode,
     t,
@@ -398,12 +390,18 @@ function CommandPaletteDialog() {
     setTheme,
   ]);
 
+  const actions = useMemo(() => {
+    if (!raw || (quickPrompt !== null && targetBot)) return candidates;
+    const q = raw.toLowerCase();
+    return candidates.filter(a => a.label.toLowerCase().includes(q) || a.hint?.toLowerCase().includes(q)
+      || a.preview.markdown?.toLowerCase().includes(q) || a.group.toLowerCase().includes(q));
+  }, [raw, quickPrompt, targetBot, candidates]);
   const safeIndex = actions.length ? Math.min(activeIndex, actions.length - 1) : 0;
   const activeAction = actions[safeIndex];
 
   useEffect(() => {
-    activeItemRef.current?.scrollIntoView?.({ block: 'nearest' });
-  }, [safeIndex, deferredQuery]);
+    activeItemRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [safeIndex, raw]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, Array<{ action: PaletteAction; flatIndex: number }>>();
@@ -422,11 +420,10 @@ function CommandPaletteDialog() {
   };
 
   return (
-    <div
+    <DialogLayer
       className="fixed inset-0 z-[var(--z-overlay)] flex items-start justify-center bg-black/40 backdrop-blur-[4px] pt-[11vh] px-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) setOpen(false);
-      }}
+      aria-label={t('nav.command_palette')}
+      onClose={() => setOpen(false)}
     >
       <div className="animate-appear w-full max-w-[760px] overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-elevated)]/96 shadow-[var(--shadow-lg)] backdrop-blur-xl">
         <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3.5">
@@ -440,11 +437,7 @@ function CommandPaletteDialog() {
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                e.stopPropagation();
-                setOpen(false);
-              } else if (e.key === 'ArrowDown' && actions.length > 0) {
+              if (e.key === 'ArrowDown' && actions.length > 0) {
                 e.preventDefault();
                 setActiveIndex((i) => Math.min(actions.length - 1, i + 1));
               } else if (e.key === 'ArrowUp' && actions.length > 0) {
@@ -560,6 +553,6 @@ function CommandPaletteDialog() {
           </div>
         </div>
       </div>
-    </div>
+    </DialogLayer>
   );
 }

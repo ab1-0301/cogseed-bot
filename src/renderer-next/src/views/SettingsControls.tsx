@@ -4,7 +4,6 @@ import { Check, Plus, Shield, ShieldAlert, ShieldCheck, Trash2, User } from 'luc
 import { cogseedApi, ipcOnPush } from '@/api/client';
 import {
   localExecModes,
-  type AutoUpdateStatus,
   type DownloadState,
   type LocalExecMode,
   type PermissionRuleItem,
@@ -219,18 +218,15 @@ export function PermissionRulesSection() {
 export function ProfileControl() {
   const { t } = useI18n();
   const qc = useQueryClient();
-  const { data: user } = useUserProfile();
-  const [name, setName] = useState(user?.name ?? '');
-
-  useEffect(() => {
-    if (user?.name !== undefined) setName(user.name);
-  }, [user?.name]);
+  const { data: user, error: readError } = useUserProfile();
+  const [draft, setDraft] = useState<string>();
+  const name = draft ?? user?.name ?? '';
 
   const save = useMutation({
-    mutationFn: () => cogseedApi.saveUserName(name),
+    mutationFn: cogseedApi.saveUserName,
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: queryKeys.user });
       toast.success(t('settings.saved_toast'));
+      return qc.invalidateQueries({ queryKey: queryKeys.user });
     },
   });
 
@@ -252,12 +248,14 @@ export function ProfileControl() {
         className="flex flex-col gap-2.5 sm:flex-row sm:items-center"
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate();
+          if (dirty && !save.isPending) save.mutate(name.trim(), { onSuccess: () => setDraft(undefined) });
         }}
       >
         <input
           value={name}
-          onChange={(e) => setName(e.target.value)}
+          disabled={save.isPending}
+          aria-label={t('settings.profile_title')}
+          onChange={(e) => setDraft(e.target.value)}
           placeholder={t('roster.local_workspace')}
           className="field h-8 flex-1"
         />
@@ -266,6 +264,7 @@ export function ProfileControl() {
           {t('common.save')}
         </Button>
       </form>
+      {(readError || save.error) && <p role="alert" className="text-xs">{(readError ?? save.error)?.message}</p>}
     </div>
   );
 }
@@ -293,14 +292,14 @@ export function UpdateControls() {
     };
     const off = [
       ipcOnPush('updates:available', refresh),
-      ipcOnPush<Pick<DownloadState, 'received' | 'total' | 'percent'>>('updates:progress', progress => {
+      ipcOnPush('updates:progress', progress => {
         updateDownload({ ...progress, phase: 'downloading' });
       }),
-      ipcOnPush<DownloadState>('updates:download', download => {
+      ipcOnPush('updates:download', download => {
         updateDownload(download);
         if (download.phase === 'idle') refresh();
       }),
-      ipcOnPush<AutoUpdateStatus>('updates:auto', status => { client.setQueryData(autoKey, status); }),
+      ipcOnPush('updates:auto', status => { client.setQueryData(autoKey, status); }),
     ];
     return () => off.forEach(unsubscribe => unsubscribe());
   }, [client]);

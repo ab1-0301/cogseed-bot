@@ -43,10 +43,9 @@ export function Select<T extends string>({
       } else if (placement === 'bottom') {
         setOpenUp(false);
       } else {
-        const rect = trigger.current?.getBoundingClientRect();
-        const spaceBelow = rect ? window.innerHeight - rect.bottom : 300;
-        const spaceAbove = rect ? rect.top : 0;
-        setOpenUp(spaceBelow < 220 && spaceAbove > spaceBelow);
+        const rect = trigger.current!.getBoundingClientRect();
+        const spaceBelow = window.innerHeight - rect.bottom;
+        setOpenUp(spaceBelow < 220 && rect.top > spaceBelow);
       }
     }
     setOpen(!open);
@@ -102,6 +101,7 @@ export function Select<T extends string>({
                   onClick={() => {
                     onChange(opt.value);
                     setOpen(false);
+                    trigger.current?.focus({ preventScroll: true });
                   }}
                   className={cn(
                     'flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors',

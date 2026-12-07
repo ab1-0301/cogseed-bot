@@ -20,7 +20,7 @@ export default function CapabilitiesView() {
   const tab = useShellStore((s) => s.capabilitiesTab);
   const setTab = useShellStore((s) => s.openCapabilitiesTab);
   const [query, setQuery] = useState('');
-  const [editingSkill, setEditingSkill] = useState<string | 'new' | null>(null);
+  const [editingSkill, setEditingSkill] = useState<string | null>(null);
 
   const { data: agents = [] } = useAgentsDirectory();
   const { data: skills = [] } = useSkillsDirectory();
@@ -41,8 +41,9 @@ export default function CapabilitiesView() {
   const q = deferredQuery.trim().toLowerCase();
 
   const visibleAgents = useMemo(
-    () => (q ? agents.filter(a => a.name.toLowerCase().includes(q) || (a.description_zh || a.description || '').toLowerCase().includes(q)) : agents),
-    [agents, q],
+    () => (q ? agents.filter(a => a.name.toLowerCase().includes(q) ||
+      ((lang === 'zh' ? a.description_zh : a.description_en) || a.description || '').toLowerCase().includes(q)) : agents),
+    [agents, q, lang],
   );
 
   const visibleSkills = useMemo(
@@ -252,7 +253,7 @@ export default function CapabilitiesView() {
         </div>
       </section>
 
-      <SkillEditorModal skillId={editingSkill} onClose={() => setEditingSkill(null)} />
+      {editingSkill && <SkillEditorModal key={editingSkill} skillId={editingSkill} onClose={() => setEditingSkill(null)} />}
     </main>
   );
 }

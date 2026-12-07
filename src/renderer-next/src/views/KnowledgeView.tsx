@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, Check, Edit3, FileText, Maximize2, MessageSquareShare, Plus, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { cogseedApi } from '@/api/client';
@@ -61,6 +61,11 @@ export default function KnowledgeView() {
 
   const [tab, setTab] = useState<'knowledge' | 'library'>(() => knowledgeFocus?.tab ?? 'knowledge');
   const [query, setQuery] = useState('');
+  const [search, setSearch] = useState('');
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(query.trim()), 180);
+    return () => window.clearTimeout(timer);
+  }, [query]);
   const [kindFilter, setKindFilter] = useState<KnowledgeKind | 'all'>('all');
   const [selectedKnowledgeId, setSelectedKnowledgeId] = useState<string | null>(() =>
     knowledgeFocus?.tab === 'knowledge' ? knowledgeFocus.id : null,
@@ -74,6 +79,8 @@ export default function KnowledgeView() {
 
   useEffect(() => {
     if (!knowledgeFocus) return;
+    setQuery('');
+    setSearch('');
     setTab(knowledgeFocus.tab);
     if (knowledgeFocus.tab === 'knowledge') {
       setKindFilter('all');
@@ -91,10 +98,9 @@ export default function KnowledgeView() {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
 
-  const deferredQuery = useDeferredValue(query);
-  const { data: items = [] } = useKnowledge(tab === 'knowledge' ? deferredQuery : '');
+  const { data: items = [] } = useKnowledge(tab === 'knowledge' ? search : '');
   const { data: candidates = [] } = useKnowledgeCandidates();
-  const { data: files = [] } = useLibraryFiles(tab === 'library' ? deferredQuery : '');
+  const { data: files = [] } = useLibraryFiles(tab === 'library' ? search : '');
 
   const visibleItems = useMemo(
     () => (kindFilter === 'all' ? items : items.filter((item) => item.kind === kindFilter)),
@@ -631,9 +637,9 @@ export default function KnowledgeView() {
           className="space-y-3.5"
           onSubmit={e => {
             e.preventDefault();
-            if (!title.trim() || !body.trim()) return;
+            if (upsert.isPending || !title.trim() || !body.trim()) return;
             upsert.mutate({
-              id: `kn-${Date.now().toString(36)}`,
+              id: `kn-${crypto.randomUUID()}`,
               kind,
               title: title.trim(),
               body: body.trim(),

@@ -1,4 +1,4 @@
-import { hasElectronBridge, ipcInvoke } from './bridge';
+import { hasElectronBridge, invokeContract, ipcInvoke } from './bridge';
 import { DEMO_AGENTS, DEMO_BOTS, DEMO_MODELS, DEMO_SKILLS, DEMO_SPACES } from './demo-data';
 import { getPreviewUserName } from './settings';
 import type {
@@ -55,7 +55,7 @@ export const catalogApi = {
     return { bots: res.bots, hiddenIds: res.hidden_agent_ids };
   },
 
-  async addBotToShelf(agentId: string): Promise<PersonalBotSummary | null> {
+  async addBotToShelf(agentId: string): Promise<PersonalBotSummary> {
     if (!hasElectronBridge()) {
       hidden.delete(agentId);
       const existing = demoBotsMemory.find(bot => bot.agent_id === agentId);
@@ -73,7 +73,7 @@ export const catalogApi = {
         demoBotsMemory = [next, ...demoBotsMemory];
         return next;
       }
-      return null;
+      throw new Error('Agent not found');
     }
     const res = await ipcInvoke<{ bot: PersonalBotSummary }>('personal_bot.add_to_shelf', { agentId });
     return res.bot;
@@ -103,7 +103,7 @@ export const catalogApi = {
       demoAgentsMemory = [{ ...created, description_zh: input.description, source: 'custom', runtime: input.runtime }, ...demoAgentsMemory];
       return created;
     }
-    const created = await ipcInvoke<{ agent?: AgentDirectoryItem; agent_id?: string }>('agents.create', {
+    const { agent } = await invokeContract('agents.create', {
       name: input.name,
       description_zh: input.description,
       description_en: input.description,
@@ -112,10 +112,7 @@ export const catalogApi = {
       ...(input.icon && { icon: input.icon }),
       ...(input.runtime && { runtime: input.runtime }),
     });
-    const agentId = created?.agent?.agent_id || created?.agent_id;
-    if (!agentId) throw new Error('Agent creation returned no agent_id');
-    const shelfBot = await catalogApi.addBotToShelf(agentId);
-    return shelfBot || { agent_id: agentId, name: input.name, description: input.description, enabled: true };
+    return catalogApi.addBotToShelf(agent.agent_id);
   },
 
   async updateBot(agentId: string, updates: BotUpdateInput): Promise<void> {
@@ -163,20 +160,6 @@ export const catalogApi = {
       return next;
     }
     const res = await ipcInvoke<{ space: SpaceItem }>('spaces.create', input);
-    return res.space;
-  },
-
-  async updateSpace(spaceId: string, updates: { name?: string; description?: string; path?: string }): Promise<SpaceItem> {
-    if (!hasElectronBridge()) {
-      let updated: SpaceItem = { space_id: spaceId, name: updates.name ?? spaceId };
-      demoSpacesMemory = demoSpacesMemory.map(s => {
-        if (s.space_id !== spaceId) return s;
-        updated = { ...s, ...updates };
-        return updated;
-      });
-      return updated;
-    }
-    const res = await ipcInvoke<{ space: SpaceItem }>('spaces.update', { spaceId, ...updates });
     return res.space;
   },
 

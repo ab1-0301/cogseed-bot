@@ -1,4 +1,4 @@
-export interface SyntaxSegment {
+interface SyntaxSegment {
   text: string;
   cls?: string;
 }
@@ -14,54 +14,43 @@ const KEYWORDS = new Set([
 ]);
 
 const TOKEN_RE =
-  /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Z][A-Za-z0-9_]*\b|\b[a-zA-Z_$][A-Za-z0-9_$]*(?=\s*\()|\b[a-zA-Z_$][A-Za-z0-9_$]*\b)/g;
+  /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|([a-zA-Z_$][\w$]*)(?=\s*\()|[a-zA-Z_$][\w$]*/g;
+const HASH_TOKEN_RE = new RegExp('#[^\\n]*|' + TOKEN_RE.source, 'g');
 
 const HASH_COMMENT_LANGS = new Set(['py', 'python', 'sh', 'bash', 'zsh', 'yaml', 'yml', 'toml', 'rb', 'ruby', 'shell']);
 
 const TOKEN_CACHE_LIMIT = 128;
 const tokenCache = new Map<string, SyntaxSegment[]>();
 
-function isFollowedByParen(code: string, offset: number): boolean {
-  const limit = Math.min(code.length, offset + 6);
-  for (let j = offset; j < limit; j += 1) {
-    const ch = code.charCodeAt(j);
-    if (ch === 40) return true; // '('
-    if (ch !== 32 && ch !== 9) return false; // space or tab
-  }
-  return false;
-}
-
-export function tokenizeCode(code: string, lang: string): SyntaxSegment[] {
+export function tokenizeCode(code: string, lang: string, cacheable = true): SyntaxSegment[] {
   const lower = lang.toLowerCase();
   if (!code || lower === 'text' || lower === 'txt' || lower === 'plain') {
     return [{ text: code }];
   }
 
-  const cacheKey = `${lower}\0${code}`;
-  const cached = tokenCache.get(cacheKey);
+  const cacheKey = cacheable ? `${lower}\0${code}` : '';
+  const cached = cacheable && tokenCache.get(cacheKey);
   if (cached) {
     tokenCache.delete(cacheKey);
     tokenCache.set(cacheKey, cached);
     return cached;
   }
 
-  const allowHashComment = HASH_COMMENT_LANGS.has(lower);
+  const tokens = HASH_COMMENT_LANGS.has(lower) ? HASH_TOKEN_RE : TOKEN_RE;
   const out: SyntaxSegment[] = [];
   let last = 0;
 
-  TOKEN_RE.lastIndex = 0;
+  tokens.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = TOKEN_RE.exec(code)) !== null) {
+  while ((match = tokens.exec(code)) !== null) {
     const start = match.index;
     const text = match[0];
     if (start > last) out.push({ text: code.slice(last, start) });
 
     const first = text.charCodeAt(0);
     let cls: string | undefined;
-    if (first === 47 && (text.charCodeAt(1) === 47 || text.charCodeAt(1) === 42)) {
+    if (first === 47 || first === 35) {
       cls = 'syn-cmt';
-    } else if (first === 35) {
-      cls = allowHashComment ? 'syn-cmt' : undefined;
     } else if (first === 34 || first === 39 || first === 96) {
       cls = 'syn-str';
     } else if (first >= 48 && first <= 57) {
@@ -70,7 +59,7 @@ export function tokenizeCode(code: string, lang: string): SyntaxSegment[] {
       cls = 'syn-kw';
     } else if (first >= 65 && first <= 90) {
       cls = 'syn-typ';
-    } else if (isFollowedByParen(code, start + text.length)) {
+    } else if (match[1]) {
       cls = 'syn-fn';
     }
 
@@ -80,10 +69,9 @@ export function tokenizeCode(code: string, lang: string): SyntaxSegment[] {
 
   if (last < code.length) out.push({ text: code.slice(last) });
 
-  if (tokenCache.size >= TOKEN_CACHE_LIMIT) {
-    const oldest = tokenCache.keys().next().value;
-    if (oldest !== undefined) tokenCache.delete(oldest);
+  if (cacheable) {
+    if (tokenCache.size >= TOKEN_CACHE_LIMIT) tokenCache.delete(tokenCache.keys().next().value!);
+    tokenCache.set(cacheKey, out);
   }
-  tokenCache.set(cacheKey, out);
   return out;
 }

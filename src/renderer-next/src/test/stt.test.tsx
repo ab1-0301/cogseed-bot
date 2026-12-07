@@ -95,3 +95,20 @@ it('releases media resources when cancelled while the worklet is loading', async
   expect(mic.track.stop).toHaveBeenCalledOnce();
   expect(mic.close).toHaveBeenCalledOnce();
 });
+
+it('ignores a delayed cancellation error once another recording has started', async () => {
+  microphone();
+  let rejectCancel!: (error: Error) => void;
+  let id = 0;
+  host({ ...coreReads, 'modelAuthorizations.list': () => ({ authorizations: [] }),
+    'stt.start': () => ({ sessionId: String(++id) }),
+    'stt.cancel': () => new Promise((_, reject) => { rejectCancel = reject; }) });
+  renderPage(<Composer bot={bot} />);
+  fireEvent.click(screen.getByTitle('Start dictation'));
+  await screen.findByTitle('Finish dictation');
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' });
+  fireEvent.click(screen.getByTitle('Start dictation'));
+  await screen.findByTitle('Finish dictation');
+  await act(async () => rejectCancel(new Error('old cancel')));
+  expect(screen.queryByRole('alert')).toBeNull();
+});

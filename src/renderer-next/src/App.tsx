@@ -1,14 +1,14 @@
-import React, { Suspense, useEffect, useMemo, useRef } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { AlertTriangle, Plus } from 'lucide-react';
 import { ipcOnPush } from '@/api/client';
-import { queryClient, useAppEnv, useBots } from '@/api/queries';
+import { queryClient, resetAccountQueries, useAppEnv, useBots } from '@/api/queries';
 import { I18nProvider, useI18n } from '@/lib/i18n';
-import { applyTheme, resolveTheme, subscribeSystemTheme } from '@/lib/theme';
-import { subscribeApprovalPushEvents } from '@/stores/approval-store';
+import { applyTheme, subscribeSystemTheme } from '@/lib/theme';
+import { subscribeApprovalPushEvents, useApprovalStore } from '@/stores/approval-store';
 import { useShellStore, type AppView } from '@/stores/shell-store';
 import { subscribeTurnControl, useStreamStore } from '@/stores/stream-store';
-import { toast } from '@/stores/toast-store';
+import { toast, useToastStore } from '@/stores/toast-store';
 import { IconRail } from '@/components/layout/IconRail';
 import { BotRosterSidebar } from '@/components/layout/BotRosterSidebar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
@@ -59,7 +59,6 @@ function WorkspaceShell() {
   const theme = useShellStore((s) => s.theme);
   const fontSize = useShellStore((s) => s.fontSize);
   const density = useShellStore((s) => s.density);
-  const resetOnAccountSwitch = useShellStore((s) => s.resetOnAccountSwitch);
 
   const bots = useMemo(() => botsRes?.bots ?? [], [botsRes]);
   const botsRef = useRef(bots);
@@ -74,9 +73,12 @@ function WorkspaceShell() {
   }, [activeView, bots, selectedBotId, selectBot]);
 
   useEffect(() => {
-    applyTheme(theme);
     if (theme !== 'system') return;
-    return subscribeSystemTheme(() => applyTheme('system'));
+    const sync = () => {
+      if (useShellStore.getState().theme === 'system') useShellStore.setState({ dark: applyTheme('system') === 'dark' });
+    };
+    sync();
+    return subscribeSystemTheme(sync);
   }, [theme]);
 
   // Warm inspector & secondary view chunks on idle so first open has zero loading flash
@@ -112,34 +114,17 @@ function WorkspaceShell() {
     return subscribeTurnControl(() => toast.info(t('thread.recovered')));
   }, [t]);
 
-  useEffect(() => {
-    const unsubApprovals = subscribeApprovalPushEvents();
-    const onAccountChanged = () => {
-      queryClient.clear();
-      useStreamStore.getState().clearAll();
-      resetOnAccountSwitch();
-    };
-    const unsubState = ipcOnPush('hub-account:state-changed', (ev) => {
-      if (ev.reason === 'signed_out' || ev.reason === 'account_deleted') onAccountChanged();
-    });
-    const unsubLogin = ipcOnPush('hub-account:login-result', (ev) => {
-      if (ev.result === 'success') onAccountChanged();
-    });
-    return () => {
-      unsubApprovals();
-      unsubState();
-      unsubLogin();
-    };
-  }, [resetOnAccountSwitch]);
+  useEffect(subscribeApprovalPushEvents, []);
 
   // Global keyboard shortcuts & layered Escape dismissal (registered once)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || (!mod && e.key !== 'Escape')) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"], .popover')) return;
       const shell = useShellStore.getState();
 
-      if (e.key === 'Escape' && !e.defaultPrevented) {
+      if (e.key === 'Escape') {
         if (shell.previewArtifact) {
           e.preventDefault();
           shell.closeArtifactPreview();
@@ -153,8 +138,6 @@ function WorkspaceShell() {
         return;
       }
 
-      const mod = e.metaKey || e.ctrlKey;
-      if (!mod) return;
       const key = e.key.toLowerCase();
       if (key === 'k' && !e.shiftKey && !e.altKey) {
         e.preventDefault();
@@ -167,8 +150,7 @@ function WorkspaceShell() {
         shell.setCreateBotModalOpen(true);
       } else if (e.shiftKey && key === 'l') {
         e.preventDefault();
-        const dark = resolveTheme(shell.theme) === 'dark';
-        shell.setTheme(dark ? 'light' : 'dark');
+        shell.setTheme(shell.dark ? 'light' : 'dark');
       } else if (e.shiftKey && key === 'f') {
         e.preventDefault();
         shell.toggleZenMode();
@@ -292,10 +274,28 @@ function WorkspaceShell() {
 }
 
 export function App() {
+  const [accountVersion, setAccountVersion] = useState(0);
+  useEffect(() => {
+    const reset = () => {
+      useStreamStore.getState().clearAll();
+      useApprovalStore.getState().clearAll();
+      useShellStore.getState().resetOnAccountSwitch();
+      useToastStore.getState().clearAll();
+      resetAccountQueries();
+      setAccountVersion(version => version + 1);
+    };
+    const offState = ipcOnPush('hub-account:state-changed', event => {
+      if (event.reason === 'signed_out' || event.reason === 'account_deleted') reset();
+    });
+    const offLogin = ipcOnPush('hub-account:login-result', event => {
+      if (event.result === 'success') reset();
+    });
+    return () => { offState(); offLogin(); };
+  }, []);
   return (
     <QueryClientProvider client={queryClient}>
       <I18nProvider>
-        <WorkspaceShell />
+        <WorkspaceShell key={accountVersion} />
       </I18nProvider>
     </QueryClientProvider>
   );

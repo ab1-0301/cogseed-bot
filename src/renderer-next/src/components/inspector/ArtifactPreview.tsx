@@ -28,7 +28,6 @@ import { useCopyFeedback } from '@/lib/clipboard';
 import { cn } from '@/lib/cn';
 import { useI18n } from '@/lib/i18n';
 import { tokenizeCode } from '@/lib/syntax';
-import { resolveTheme } from '@/lib/theme';
 import { useShellStore, type PreviewArtifact } from '@/stores/shell-store';
 
 export function ArtifactPreview({
@@ -44,7 +43,7 @@ export function ArtifactPreview({
   const canRender = isLivePreviewable(artifact.kind);
   const [mode, setMode] = useState<'rendered' | 'source'>(canRender ? 'rendered' : 'source');
   const [viewport, setViewport] = useState<'desktop' | 'mobile'>('desktop');
-  const dark = resolveTheme(useShellStore((s) => s.theme)) === 'dark';
+  const dark = useShellStore(s => s.dark);
   const { copied, copy } = useCopyFeedback();
 
   const mermaidGraph = useMemo(
@@ -341,13 +340,13 @@ function MermaidDiagram({ graph }: { graph: MermaidGraph }) {
       </defs>
 
       {graph.edges.map((edge, idx) => {
-        const a = byId.get(edge.from);
-        const b = byId.get(edge.to);
-        if (!a || !b) return null;
-        const x1 = graph.direction === 'TD' ? a.x + a.w / 2 : a.x + a.w;
-        const y1 = graph.direction === 'TD' ? a.y + a.h : a.y + a.h / 2;
-        const x2 = graph.direction === 'TD' ? b.x + b.w / 2 : b.x;
-        const y2 = graph.direction === 'TD' ? b.y : b.y + b.h / 2;
+        const a = byId.get(edge.from)!;
+        const b = byId.get(edge.to)!;
+        const vertical = graph.direction === 'TD';
+        const x1 = a.x + (vertical ? a.w / 2 : a.x <= b.x ? a.w : 0);
+        const y1 = a.y + (vertical ? (a.y <= b.y ? a.h : 0) : a.h / 2);
+        const x2 = b.x + (vertical ? b.w / 2 : a.x <= b.x ? 0 : b.w);
+        const y2 = b.y + (vertical ? (a.y <= b.y ? 0 : b.h) : b.h / 2);
         const mx = (x1 + x2) / 2;
         const my = (y1 + y2) / 2;
         const d = graph.direction === 'TD'

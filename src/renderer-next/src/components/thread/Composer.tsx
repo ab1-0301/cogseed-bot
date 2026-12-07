@@ -9,14 +9,13 @@ import { useComposerMenu } from './useComposerMenu';
 import { cn } from '@/lib/cn';
 import { useI18n } from '@/lib/i18n';
 import { shortcut } from '@/lib/shortcut';
-import { useShellStore } from '@/stores/shell-store';
+import { executionForBot, useShellStore } from '@/stores/shell-store';
 import { useStreamStore, type QueuedMessage } from '@/stores/stream-store';
 import { Button } from '@/components/ui/Button';
 import { Tooltip } from '@/components/ui/Tooltip';
 import { toast } from '@/stores/toast-store';
 
 const EMPTY_QUEUE: QueuedMessage[] = [];
-const EMPTY_BACKEND_QUEUE: Array<{ id: string; content: string }> = [];
 
 export function Composer({ bot }: { bot: PersonalBotSummary }) {
   const spaceId = useShellStore(s => s.spaceByBot[bot.agent_id] ?? null);
@@ -52,9 +51,7 @@ function ScopedComposer({ bot, spaceId, scopeKey }: { bot: PersonalBotSummary; s
   const { data: spaces = [] } = useSpaces();
   const { data: models = [] } = useModelAuthorizations();
   const config = useShellStore(s => s.executionByBot[bot.agent_id]);
-  const defaultExecution = useShellStore(s => s.defaultExecution);
   const sendWithModEnter = useShellStore(s => s.sendWithModEnter);
-  const effectiveConfig = config ?? defaultExecution;
   const menu = useComposerMenu(textareaRef, value => setDraft(scopeKey, value), spaces);
 
   const activeStatus = useStreamStore((s) => s.activeByBot[bot.agent_id]?.status);
@@ -62,8 +59,8 @@ function ScopedComposer({ bot, spaceId, scopeKey }: { bot: PersonalBotSummary; s
     const turn = s.activeByBot[bot.agent_id];
     return turn?.status === 'streaming' && turn.input.spaceId === spaceId ? turn.cid : undefined;
   });
-  const backendQueue = useStreamStore(s => s.activeByBot[bot.agent_id]?.backendFollowUps ?? EMPTY_BACKEND_QUEUE);
-  const lastSteered = useStreamStore(s => s.activeByBot[bot.agent_id]?.steeredNotes?.at(-1));
+  const backendQueue = useStreamStore(s => s.activeByBot[bot.agent_id]?.backendFollowUps ?? EMPTY_QUEUE);
+  const lastSteered = useStreamStore(s => s.activeByBot[bot.agent_id]?.lastSteered);
   const queued = useStreamStore((s) => s.queueByBot[bot.agent_id] ?? EMPTY_QUEUE);
   const sendMessage = useStreamStore((s) => s.sendMessage);
   const stopBotTurn = useStreamStore((s) => s.stopBotTurn);
@@ -90,7 +87,7 @@ function ScopedComposer({ bot, spaceId, scopeKey }: { bot: PersonalBotSummary; s
       return;
     }
     files.clear();
-    void sendMessage({ botId: bot.agent_id, spaceId, content, draftAttachments: files.selection, executionConfig: effectiveConfig });
+    void sendMessage({ botId: bot.agent_id, spaceId, content, draftAttachments: files.selection, executionConfig: executionForBot(bot.agent_id) });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -348,10 +345,11 @@ function ScopedComposer({ bot, spaceId, scopeKey }: { bot: PersonalBotSummary; s
                   {t('common.retry')}
                 </Button>
               )}
-              {activeStatus && (
+              {activeStatus && activeStatus !== 'refreshing' && (
                 <Button
                   variant="danger"
                   size="sm"
+                  disabled={activeStatus === 'stopping'}
                   onClick={() => void stopBotTurn(bot.agent_id)}
                 >
                   <Square className="h-3 w-3 fill-current" />

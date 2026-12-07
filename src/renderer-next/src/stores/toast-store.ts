@@ -1,8 +1,8 @@
 import { create } from 'zustand';
 
-export type ToastTone = 'success' | 'info' | 'error';
+type ToastTone = 'success' | 'info' | 'error';
 
-export interface ToastItem {
+interface ToastItem {
   id: string;
   message: string;
   tone: ToastTone;
@@ -12,6 +12,7 @@ interface ToastState {
   items: ToastItem[];
   push: (message: string, tone?: ToastTone) => void;
   dismiss: (id: string) => void;
+  clearAll: () => void;
 }
 
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -19,7 +20,7 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>();
 export const useToastStore = create<ToastState>((set) => ({
   items: [],
   push: (message, tone = 'success') => {
-    const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const id = crypto.randomUUID();
     set((s) => {
       const evicted = s.items.length >= 4 ? s.items.slice(0, s.items.length - 3) : [];
       for (const old of evicted) {
@@ -44,6 +45,11 @@ export const useToastStore = create<ToastState>((set) => ({
       timers.delete(id);
     }
     set((s) => ({ items: s.items.filter((item) => item.id !== id) }));
+  },
+  clearAll: () => {
+    for (const timer of timers.values()) clearTimeout(timer);
+    timers.clear();
+    set({ items: [] });
   },
 }));
 

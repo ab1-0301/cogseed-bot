@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { QueryObserver } from '@tanstack/react-query';
+import { queryClient } from '@/api/queries';
 import { useApprovalStore } from '@/stores/approval-store';
 import { useShellStore } from '@/stores/shell-store';
 import { useStreamStore } from '@/stores/stream-store';
@@ -43,7 +45,6 @@ describe('renderer-next stores', () => {
       title: 'Run ls',
       detail: '/tmp',
       command: 'ls -la',
-      createdAt: 1,
     });
     store.addApproval({
       id: 'req-1',
@@ -51,7 +52,6 @@ describe('renderer-next stores', () => {
       botId: 'bot-a',
       title: 'Duplicate',
       detail: '',
-      createdAt: 2,
     });
     expect(useApprovalStore.getState().items).toHaveLength(1);
 
@@ -111,10 +111,65 @@ describe('renderer-next stores', () => {
 
       unsub();
       useStreamStore.getState().clearAll();
-      await promise.catch(() => {});
+      await promise;
     } finally {
       rafSpy.mockRestore();
       cafSpy.mockRestore();
+    }
+  });
+
+  it('keeps the next turn’s pending frame when a stopped send settles late', async () => {
+    let finishOld!: () => void;
+    const h = host({
+      'personal_bot.thread_pin': p => ({ cid: p.content, requestId: p.requestId, attachments: [] }),
+      'groupChat.send': p => p.content === 'old' ? new Promise(resolve => { finishOld = () => resolve({ ok: true }); }) : { ok: true },
+      'groupChat.abort': () => ({ ok: true }),
+    });
+    let frame!: FrameRequestCallback;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { frame = cb; return 1; });
+    const { sendMessage, stopBotTurn } = useStreamStore.getState();
+    const old = sendMessage({ botId: 'bot', spaceId: null, content: 'old' });
+    await vi.waitFor(() => expect(finishOld).toBeTypeOf('function'));
+    await stopBotTurn('bot');
+    const next = sendMessage({ botId: 'bot', spaceId: null, content: 'next' });
+    await vi.waitFor(() => expect(useStreamStore.getState().activeByBot.bot?.cid).toBe('next'));
+    const stream = h.streams.get('groupChat.events')!;
+    stream.emit({ type: 'process', data: { type: 'delta', text: 'fresh' } });
+    finishOld();
+    await old;
+    frame(16);
+    expect(useStreamStore.getState().activeByBot.bot?.assistantText).toBe('fresh');
+    stream.end();
+    await next;
+  });
+
+  it('keeps the final reply until the mounted history has loaded', async () => {
+    let publish!: () => void;
+    const history = new QueryObserver(queryClient, {
+      queryKey: ['thread-page', 'bot'], initialData: 'earlier', staleTime: Infinity,
+      queryFn: () => new Promise<string>(resolve => { publish = () => resolve('final'); }),
+    });
+    const off = history.subscribe(() => {});
+    const h = host({
+      'personal_bot.thread_pin': p => ({ cid: 'work', requestId: p.requestId, attachments: [] }),
+      'groupChat.send': () => ({ ok: true }),
+    });
+    try {
+      const send = useStreamStore.getState().sendMessage({ botId: 'bot', content: 'go', spaceId: null });
+      await vi.waitFor(() => expect(h.streams.has('groupChat.events')).toBe(true));
+      const stream = h.streams.get('groupChat.events')!;
+      stream.emit({ type: 'message', turn_end: true, msg: { text: 'final' } });
+      stream.end();
+      await vi.waitFor(() => expect(publish).toBeTypeOf('function'));
+      expect(useStreamStore.getState().activeByBot.bot?.assistantText).toBe('final');
+      expect(history.getCurrentResult().data).toBe('earlier');
+      publish();
+      await send;
+      expect(history.getCurrentResult().data).toBe('final');
+      expect(useStreamStore.getState().activeByBot.bot).toBeUndefined();
+    } finally {
+      off();
+      queryClient.clear();
     }
   });
 });

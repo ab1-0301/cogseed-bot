@@ -23,12 +23,12 @@ function measureTimeline() {
 }
 
 describe('thread navigation', () => {
-  it('prepends cursor pages in chronological order and preserves the viewport anchor', async () => {
+  it('prepends Commander’s cursor pages in chronological order and preserves the viewport anchor', async () => {
     measureTimeline();
     const h = host({ ...coreReads, 'personal_bot.thread_page': p => p.cursor
       ? { items: [message(2), message(1)], nextCursor: null }
       : { items: [message(6), message(5), message(4), message(3)], nextCursor: 'signed/older' } });
-    renderPage(<ThreadTimeline bot={bot} />);
+    renderPage(<ThreadTimeline bot={{ ...bot, agent_id: 'commander' }} />);
     const older = await screen.findByRole('button', { name: 'Load older messages' });
     const viewport = screen.getByRole('region', { name: 'Thread timeline' });
     viewport.scrollTo = (leftOrOptions?: number | ScrollToOptions, top?: number) => {
@@ -47,7 +47,7 @@ describe('thread navigation', () => {
       [1, 2, 3, 4, 5, 6].map(n => `Message ${n}`));
     expect(offset()).toBe(original);
     expect(h.invoke).toHaveBeenCalledWith('personal_bot.thread_page',
-      { assistantId: bot.agent_id, filter: { kind: 'all-readable-spaces' }, limit: 50, cursor: 'signed/older' });
+      { assistantId: 'commander', filter: { kind: 'all-readable-spaces' }, limit: 50, cursor: 'signed/older' });
     expect(older).not.toBeInTheDocument();
   });
 
@@ -196,13 +196,15 @@ it('collects typed connector input and keeps file approvals compatible with pers
   try {
     renderPage(<ThreadTimeline bot={bot} />);
     const push = h.pushes.get('action-approval:request')!;
-    act(() => push({ request_id: 'form', agent_name: 'Local connector', title: 'Choose a destination',
+    act(() => push({ request_id: 'form', agent_name: 'Local connector', title: 'Choose a destination', persistable: true,
       requestedSchema: { type: 'object', properties: { city: { type: 'string', title: 'City' }, days: { type: 'integer', default: 3 } }, required: ['city'] } }));
     const city = await screen.findByRole('textbox', { name: /City/ });
-    fireEvent.click(screen.getByRole('button', { name: 'Allow Once' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Always Allow' }));
     expect(h.invoke.mock.calls.some(([channel]) => channel === 'actionApproval.respond')).toBe(false);
     fireEvent.change(city, { target: { value: 'Paris' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Allow Once' }));
+    const allowOnce = screen.getByRole<HTMLButtonElement>('button', { name: 'Allow Once' });
+    expect(allowOnce.form).toBe(city.closest('form'));
+    act(() => allowOnce.form!.requestSubmit());
     await waitFor(() => expect(h.invoke).toHaveBeenCalledWith('actionApproval.respond', {
       request_id: 'form', approved: true, decision: 'allow_once', content: { city: 'Paris', days: 3 }
     }));

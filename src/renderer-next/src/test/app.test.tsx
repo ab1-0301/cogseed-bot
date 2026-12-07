@@ -35,6 +35,12 @@ describe('App shell', () => {
     fireEvent.keyDown(window, { key: 'k', metaKey: true });
     expect(await screen.findByPlaceholderText(/Switch BOT/)).toBeInTheDocument();
     expect(screen.getByText('Preferences')).toBeVisible();
+    const result = within(screen.getByRole('dialog', { name: 'Command Palette' })).getAllByRole('button')[0]!;
+    result.focus();
+    fireEvent.keyDown(result, { key: 'n', metaKey: true, shiftKey: true });
+    expect(useShellStore.getState().createBotModalOpen).toBe(false);
+    fireEvent.keyDown(result, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('opens an assistant response in the Floating Artifact Canvas and saves insights to Knowledge with toast feedback', async () => {
@@ -57,9 +63,6 @@ describe('App shell', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(useShellStore.getState().previewArtifact).toBeNull();
     expect(useShellStore.getState().inspectorOpen).toBe(true);
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(useShellStore.getState().inspectorOpen).toBe(false);
-
     // Nested Select inside CreateBotModal: Escape closes Select only, keeping Modal open
     fireEvent.keyDown(window, { key: 'n', metaKey: true, shiftKey: true });
     const dialog = await screen.findByRole('dialog');
@@ -71,6 +74,9 @@ describe('App shell', () => {
     expect(screen.getByRole('dialog')).toBeVisible();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
+    expect(useShellStore.getState().inspectorOpen).toBe(true);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useShellStore.getState().inspectorOpen).toBe(false);
 
     // Save assistant message directly into Cognitive Knowledge and confirm toast
     fireEvent.click(screen.getByRole('button', { name: '存入知识' }));

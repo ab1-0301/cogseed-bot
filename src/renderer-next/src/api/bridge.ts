@@ -1,5 +1,5 @@
 import type { StreamHandle } from './types';
-import type { InvokeChannel, InvokeInput, InvokeOutput } from '../../../shared/ipc-contract';
+import type { InvokeChannel, InvokeInput, InvokeOutput, PushEvent, pushChannels } from '../../../shared/ipc-contract';
 
 export function hasElectronBridge() {
   return !!window.cogseed;
@@ -22,6 +22,6 @@ export function ipcStream<T = Record<string, unknown>>(
     ?? { promise: Promise.resolve(), cancel() {} };
 }
 
-export function ipcOnPush<T = Record<string, unknown>>(channel: string, receive: (event: T) => void) {
-  return window.cogseed?.onPushEvent(channel, event => receive(event as T)) ?? (() => {});
+export function ipcOnPush<C extends keyof typeof pushChannels>(channel: C, receive: (event: PushEvent<C>) => void) {
+  return window.cogseed?.onPushEvent(channel, event => receive(event as PushEvent<C>)) ?? (() => {});
 }

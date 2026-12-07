@@ -17,7 +17,10 @@ export function useCopyFeedback(durationMs = 1500) {
   }, []);
 
   const copy = useCallback((text: string) => {
-    if (!navigator.clipboard) return;
+    if (!navigator.clipboard) {
+      toast.error(t('toast.copy_failed'));
+      return;
+    }
     void navigator.clipboard.writeText(text).then(() => {
       if (!mounted.current) return;
       setCopied(true);
@@ -25,11 +28,10 @@ export function useCopyFeedback(durationMs = 1500) {
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(() => {
         timer.current = null;
-        if (!mounted.current) return;
         setCopied(false);
       }, durationMs);
     }, () => {
-      toast.error(t('common.error'));
+      if (mounted.current) toast.error(t('toast.copy_failed'));
     });
   }, [durationMs, t]);
 

@@ -1,10 +1,10 @@
 import { create } from 'zustand';
 import { cogseedApi, hasElectronBridge, ipcOnPush } from '@/api/client';
+import { ipcStream } from '@/api/bridge';
 import { queryClient } from '@/api/queries';
-import { dispatchThread, type TurnDelta } from '@/api/turn-stream';
+import { dispatchThread, type TurnDelta, type TurnHandle } from '@/api/turn-stream';
 import type { ThreadSubmission } from '@/api/thread-types';
 import type { StreamHandle } from '@/api/types';
-import type { PushEvent } from '../../../shared/ipc-contract';
 import { useShellStore } from './shell-store';
 
 export interface ActiveTurnStep {
@@ -22,9 +22,9 @@ interface ActiveTurn {
   assistantText: string;
   thinkingText: string;
   steps: ActiveTurnStep[];
-  steeredNotes?: string[];
+  lastSteered?: string;
   backendFollowUps?: Array<{ id: string; content: string }>;
-  status: 'submitting' | 'streaming' | 'stopping' | 'error';
+  status: 'submitting' | 'streaming' | 'stopping' | 'refreshing' | 'error';
   error?: string;
 }
 
@@ -43,30 +43,47 @@ interface StreamState {
   clearAll: () => void;
 }
 
-const handles = new Map<string, StreamHandle>();
-const pendingDeltas = new Map<string, TurnDelta[]>();
-const flushFrames = new Map<string, number>();
-// A backend follow-up can outlive the stream that queued it, including after Stop.
-const controlScopes = new Map<string, Pick<ThreadSubmission, 'botId' | 'spaceId'>>();
+const handles = new Map<string, TurnHandle>();
+const pendingFrames = new Map<string, { frame: number; deltas: TurnDelta[] }>();
+let accountVersion = 0;
+// A follow-up may run after the primary stream ends or its UI is stopped.
+type ControlScope = Pick<ThreadSubmission, 'botId' | 'spaceId'> & {
+  watch: StreamHandle;
+  pending: number;
+  accepted: boolean;
+  returned: Set<string>;
+};
+const controlScopes = new Map<string, ControlScope>();
 
-function scopeForConversation(cid: string) {
-  return Object.values(useStreamStore.getState().activeByBot).find(turn => turn?.cid === cid)?.input ?? controlScopes.get(cid);
+function observeControls(cid: string, input: ThreadSubmission): ControlScope {
+  const existing = controlScopes.get(cid);
+  if (existing) return existing;
+  const { botId, spaceId } = input;
+  const watch = handles.get(botId)?.untilIdle ?? ipcStream('groupChat.events', { cid, untilIdle: true }, () => {});
+  const scope = { botId, spaceId, watch, pending: 0, accepted: false, returned: new Set<string>() };
+  controlScopes.set(cid, scope);
+  const release = () => {
+    if (controlScopes.get(cid) === scope) controlScopes.delete(cid);
+  };
+  void watch.promise.then(release, release);
+  return scope;
 }
 
 export function subscribeTurnControl(onRecovered: () => void) {
-  const off = ipcOnPush<PushEvent<'conversations:turn-control'>>('conversations:turn-control', event => {
-    const scope = scopeForConversation(event.cid);
+  const off = ipcOnPush('conversations:turn-control', event => {
+    const controls = controlScopes.get(event.cid);
+    const scope = controls ?? Object.values(useStreamStore.getState().activeByBot).find(turn => turn?.cid === event.cid)?.input;
     if (!scope) return;
     const { botId, spaceId } = scope;
     const turn = useStreamStore.getState().activeByBot[botId];
     if (event.type === 'turn.steered') {
       if (turn?.cid === event.cid) useStreamStore.setState(s => ({ activeByBot: { ...s.activeByBot,
-        [botId]: { ...turn, steeredNotes: [...turn.steeredNotes ?? [], event.content] } } }));
-      void queryClient.invalidateQueries({ queryKey: ['thread-page', botId] });
+        [botId]: { ...turn, lastSteered: event.content } } }));
       return;
     }
     const messages = [...event.steering, ...event.followUps];
     if (!messages.length) return;
+    if (controls?.pending) for (const item of event.followUps) controls.returned.add(item.id);
     useShellStore.getState().appendToDraft(JSON.stringify([botId, spaceId]), messages.map(m => m.content).join('\n'));
     if (turn?.cid === event.cid && turn.backendFollowUps?.length) {
       const returned = new Set(event.followUps.map(m => m.id));
@@ -75,11 +92,10 @@ export function subscribeTurnControl(onRecovered: () => void) {
     }
     onRecovered();
   });
-  const offUpdated = ipcOnPush<PushEvent<'conversations:updated'>>('conversations:updated', ({ cid }) => {
-    const scope = controlScopes.get(cid);
+  const offUpdated = ipcOnPush('conversations:updated', ({ cid }) => {
+    const scope = controlScopes.get(cid) ?? Object.values(useStreamStore.getState().activeByBot).find(turn => turn?.cid === cid)?.input;
     if (!scope) return;
-    controlScopes.delete(cid);
-    void queryClient.invalidateQueries({ queryKey: ['thread-page', scope.botId] });
+    void queryClient.invalidateQueries({ queryKey: ['thread-page', scope.botId] }, { cancelRefetch: false });
   });
   return () => { off(); offUpdated(); };
 }
@@ -126,56 +142,50 @@ function applyDeltas(turn: ActiveTurn, deltas: TurnDelta[]): ActiveTurn {
 }
 
 export const useStreamStore = create<StreamState>((set, get) => {
-  const put = (id: string, turn?: ActiveTurn) => set(s => ({ activeByBot: { ...s.activeByBot, [id]: turn } }));
+  const put = (id: string, turn?: ActiveTurn) => set(s => {
+    const activeByBot = { ...s.activeByBot };
+    if (turn) activeByBot[id] = turn;
+    else delete activeByBot[id];
+    return { activeByBot };
+  });
 
   const cancelPendingFlush = (botId: string) => {
-    const frameId = flushFrames.get(botId);
-    if (frameId !== undefined) {
-      cancelAnimationFrame(frameId);
-      flushFrames.delete(botId);
-    }
-    pendingDeltas.delete(botId);
+    const pending = pendingFrames.get(botId);
+    if (pending) cancelAnimationFrame(pending.frame);
+    pendingFrames.delete(botId);
   };
 
   const flushDeltas = (botId: string, requestId: string) => {
-    const frameId = flushFrames.get(botId);
-    if (frameId !== undefined) {
-      cancelAnimationFrame(frameId);
-      flushFrames.delete(botId);
-    }
-    const batch = pendingDeltas.get(botId);
-    if (!batch?.length) return;
-    pendingDeltas.delete(botId);
     const active = get().activeByBot[botId];
-    if (active?.requestId === requestId && active.status !== 'stopping') {
-      put(botId, applyDeltas(active, batch));
-    }
+    const pending = pendingFrames.get(botId);
+    if (!pending || active?.requestId !== requestId || active.status !== 'streaming') return;
+    cancelPendingFlush(botId);
+    put(botId, applyDeltas(active, pending.deltas));
   };
 
   const enqueueDelta = (botId: string, requestId: string, delta: TurnDelta) => {
-    let batch = pendingDeltas.get(botId);
-    if (!batch) {
-      batch = [];
-      pendingDeltas.set(botId, batch);
-    }
-    batch.push(delta);
-    if (!flushFrames.has(botId)) {
-      flushFrames.set(botId, requestAnimationFrame(() => flushDeltas(botId, requestId)));
-    }
+    const pending = pendingFrames.get(botId);
+    if (pending) pending.deltas.push(delta);
+    else pendingFrames.set(botId, { deltas: [delta], frame: requestAnimationFrame(() => flushDeltas(botId, requestId)) });
   };
 
-  const finish = (botId: string) => {
-    const cid = get().activeByBot[botId]?.cid;
+  const finish = async (botId: string, cid = get().activeByBot[botId]?.cid) => {
+    const active = get().activeByBot[botId]!;
+    const requestId = active.requestId;
     if (cid) {
       void queryClient.invalidateQueries({ queryKey: ['checkpoints', cid] });
       void queryClient.invalidateQueries({ queryKey: ['branches', cid] });
     }
     cancelPendingFlush(botId);
     handles.delete(botId);
-    put(botId);
-    for (const prefix of ['thread-page', 'thread-tasks', 'thread-search']) {
+    put(botId, { ...active, cid, status: 'refreshing' });
+    for (const prefix of ['thread-tasks', 'thread-search']) {
       void queryClient.invalidateQueries({ queryKey: [prefix, botId] });
     }
+    // Keep the final reply visible while the mounted history reloads.
+    await queryClient.invalidateQueries({ queryKey: ['thread-page', botId] });
+    if (get().activeByBot[botId]?.requestId !== requestId) return;
+    put(botId);
     const [next, ...rest] = get().queueByBot[botId] ?? [];
     if (next) {
       set(s => ({ queueByBot: { ...s.queueByBot, [botId]: rest } }));
@@ -190,17 +200,25 @@ export const useStreamStore = create<StreamState>((set, get) => {
         content, executionConfig: turn?.input.executionConfig });
     }
     const cid = turn.cid;
-    controlScopes.set(cid, { botId, spaceId: turn.input.spaceId });
+    const version = accountVersion;
+    const scope = observeControls(cid, turn.input);
+    scope.pending++;
     try {
       const receipt = await cogseedApi[action](cid, content);
+      if (version !== accountVersion) return;
+      scope.accepted = true;
       const current = get().activeByBot[botId];
-      if (receipt.mode === 'queued' && current?.requestId === turn.requestId) {
+      if (receipt.mode === 'queued' && current?.requestId === turn.requestId && !scope.returned.has(receipt.id)) {
         put(botId, { ...current, backendFollowUps: [...current.backendFollowUps ?? [], { id: receipt.id, content }] });
       }
       if (receipt.mode === 'started') void queryClient.invalidateQueries({ queryKey: ['thread-page', botId] });
     } catch (error) {
-      controlScopes.delete(cid);
-      throw error;
+      if (version === accountVersion) throw error;
+    } finally {
+      if (--scope.pending === 0) {
+        scope.returned.clear();
+        if (!scope.accepted && handles.get(botId)?.untilIdle !== scope.watch) scope.watch.cancel();
+      }
     }
   }
 
@@ -226,7 +244,7 @@ export const useStreamStore = create<StreamState>((set, get) => {
       };
       const current = () => {
         const active = get().activeByBot[botId];
-        return active?.requestId === requestId && active.status !== 'stopping' ? active : undefined;
+        return active?.requestId === requestId && (active.status === 'submitting' || active.status === 'streaming') ? active : undefined;
       };
       cancelPendingFlush(botId);
       put(botId, turn);
@@ -234,7 +252,7 @@ export const useStreamStore = create<StreamState>((set, get) => {
         if (previous?.status === 'error') {
           const accepted = await cogseedApi.acceptedThreadRequest(requestId);
           if (!current()) return;
-          if (accepted) { finish(botId); return; }
+          if (accepted) return finish(botId);
         }
         const pin = await cogseedApi.pinThreadSubmission({ ...input, requestId, assistantId: botId });
         if (!current()) return;
@@ -245,13 +263,14 @@ export const useStreamStore = create<StreamState>((set, get) => {
           });
           handles.set(botId, handle);
           await handle.promise;
+          if (!current()) return;
           flushDeltas(botId, requestId);
         }
-        if (current()) finish(botId);
+        if (current()) await finish(botId, pin.cid);
       } catch (error) {
+        if (!current()) return;
         flushDeltas(botId, requestId);
-        const active = current();
-        if (!active) return;
+        const active = current()!;
         handles.get(botId)?.cancel();
         handles.delete(botId);
         put(botId, { ...active, status: 'error', error: (error as Error).message });
@@ -260,23 +279,27 @@ export const useStreamStore = create<StreamState>((set, get) => {
 
     stopBotTurn: async botId => {
       const active = get().activeByBot[botId];
-      if (!active || active.status === 'stopping') return;
-      cancelPendingFlush(botId);
-      put(botId, { ...active, status: 'stopping' });
-      handles.get(botId)?.cancel();
+      if (!active || active.status === 'stopping' || active.status === 'refreshing') return;
+      flushDeltas(botId, active.requestId);
+      const stopping = { ...get().activeByBot[botId]!, status: 'stopping' as const };
+      put(botId, stopping);
+      const handle = handles.get(botId);
+      // The abort ends the shared watch after the backend has returned any unconsumed messages.
+      if (!handle?.untilIdle || !active.cid || controlScopes.get(active.cid)?.watch !== handle.untilIdle) handle?.cancel();
       try {
         if (active.cid && active.status !== 'error') await cogseedApi.abortConversation(active.cid);
-        if (get().activeByBot[botId]?.requestId === active.requestId) finish(botId);
+        if (get().activeByBot[botId]?.requestId === active.requestId) await finish(botId);
       } catch (error) {
         if (get().activeByBot[botId]?.requestId === active.requestId)
-          put(botId, { ...active, status: 'error', error: (error as Error).message });
+          put(botId, { ...stopping, status: 'error', error: (error as Error).message });
       }
     },
 
     clearAll: () => {
+      accountVersion++;
+      for (const scope of controlScopes.values()) scope.watch.cancel();
       controlScopes.clear();
-      for (const botId of [...flushFrames.keys()]) cancelPendingFlush(botId);
-      pendingDeltas.clear();
+      for (const botId of pendingFrames.keys()) cancelPendingFlush(botId);
       for (const handle of handles.values()) handle.cancel();
       handles.clear();
       set({ activeByBot: {}, queueByBot: {} });

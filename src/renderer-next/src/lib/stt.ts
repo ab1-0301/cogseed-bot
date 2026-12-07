@@ -19,6 +19,7 @@ export function useStt() {
   const [state, setState] = useState<VoiceState>('idle');
   const [error, setError] = useState('');
   const active = useRef<Recording | null>(null);
+  const take = useRef(0);
   const mounted = useRef(true);
 
   function release(r: Recording) {
@@ -39,7 +40,12 @@ export function useStt() {
     active.current = null;
     release(r);
     r.results?.cancel();
-    if (r.id) void speech.cancel(r.id).catch(e => { if (mounted.current) setError(e.message); });
+    if (r.id) {
+      const cancelledTake = take.current;
+      void speech.cancel(r.id).catch(e => {
+        if (mounted.current && take.current === cancelledTake) setError(e.message);
+      });
+    }
     if (mounted.current) setState('idle');
   }
 
@@ -53,12 +59,13 @@ export function useStt() {
 
   function fail(r: Recording, cause: Error) {
     if (active.current !== r) return;
-    if (mounted.current) setError(cause.message);
+    setError(cause.message);
     cancel();
   }
 
   async function start(receive: (text: string) => void) {
     if (active.current) return;
+    take.current++;
     const r: Recording = { receive, pushes: Promise.resolve() };
     active.current = r;
     setError('');
@@ -70,7 +77,7 @@ export function useStt() {
       const audio = new AudioContext({ sampleRate: 16000 });
       r.audio = audio;
       await audio.audioWorklet.addModule(workletUrl);
-      if (active.current !== r) { release(r); return; }
+      if (active.current !== r) return;
       const { sessionId } = await speech.start();
       if (active.current !== r) { await speech.cancel(sessionId); return; }
       r.id = sessionId;

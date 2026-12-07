@@ -10,14 +10,14 @@ export interface PendingApproval {
   botId?: string;
   cid?: string;
   agentName?: string;
-  title: string;
-  detail: string;
+  title?: string;
+  detail?: string;
   command?: string;
   persistable?: boolean;
   requestedSchema?: ElicitRequestFormParams['requestedSchema'];
   arguments?: Record<string, unknown>;
-  createdAt: number;
   submitting?: boolean;
+  error?: string;
 }
 
 interface ApprovalState {
@@ -43,9 +43,8 @@ export const useApprovalStore = create<ApprovalState>((set, get) => ({
   resolveApproval: async (id, decision, content) => {
     const item = get().items.find((x) => x.id === id);
     if (!item || item.submitting) return;
-    set((s) => ({
-      items: s.items.map((x) => (x.id === id ? { ...x, submitting: true } : x)),
-    }));
+    const pending = { ...item, submitting: true, error: undefined };
+    set(s => ({ items: s.items.map(x => x === item ? pending : x) }));
     try {
       if (item.kind === 'bash') {
         await cogseedApi.respondBashPermission(id, decision);
@@ -53,14 +52,12 @@ export const useApprovalStore = create<ApprovalState>((set, get) => ({
         await cogseedApi.respondBridgePermission(id, decision);
       } else if (item.kind === 'action') {
         await cogseedApi.respondActionApproval(id, decision !== 'deny', decision, content);
-      } else if (item.kind === 'delete_file') {
+      } else {
         await cogseedApi.respondDeleteFile(id, decision !== 'deny');
       }
-      set((s) => ({ items: s.items.filter((x) => x.id !== id) }));
-    } catch {
-      set((s) => ({
-        items: s.items.map((x) => (x.id === id ? { ...x, submitting: false } : x)),
-      }));
+      set(s => ({ items: s.items.filter(x => x !== pending) }));
+    } catch (error) {
+      set(s => ({ items: s.items.map(x => x === pending ? { ...item, error: (error as Error).message } : x) }));
     }
   },
 
@@ -76,78 +73,65 @@ export function subscribeApprovalPushEvents(): () => void {
 
   unsubs.push(
     ipcOnPush('bash:permission', (info) => {
-      const id = String(info.request_id || '');
-      if (!id) return;
       useApprovalStore.getState().addApproval({
-        id,
+        id: info.request_id,
         kind: 'bash',
         persistable: info.persistable !== false,
-        botId: typeof info.agent_id === 'string' ? info.agent_id : undefined,
-        cid: typeof info.cid === 'string' ? info.cid : undefined,
-        agentName: String(info.agent_name || info.agent_id || ''),
-        title: String(info.operation || 'Run local shell command'),
-        detail: String(info.reason || info.cwd || ''),
-        command: typeof info.command === 'string' ? info.command : undefined,
-        createdAt: Date.now(),
+        botId: info.agent_id,
+        cid: info.cid,
+        agentName: info.agent_name || info.agent_id,
+        title: info.operation,
+        detail: info.reason || info.cwd,
+        command: info.command,
       });
     }),
   );
 
   unsubs.push(
     ipcOnPush('bash:permission-closed', (info) => {
-      const id = String(info.request_id || '');
-      if (id) useApprovalStore.getState().dismissApproval(id);
+      useApprovalStore.getState().dismissApproval(info.request_id);
     }),
   );
 
   unsubs.push(
     ipcOnPush('bridge:permission', (info) => {
-      const id = String(info.request_id || '');
-      if (!id) return;
       useApprovalStore.getState().addApproval({
-        id,
+        id: info.request_id,
         kind: 'bridge',
-        cid: typeof info.cid === 'string' ? info.cid : undefined,
-        arguments: info.arguments && typeof info.arguments === 'object' && !Array.isArray(info.arguments) ? info.arguments as Record<string, unknown> : undefined,
-        botId: typeof info.agent_id === 'string' ? info.agent_id : undefined,
-        agentName: String(info.agent_name || info.agent_id || ''),
-        title: String(info.tool_name || 'External service call'),
-        detail: String(info.connector_name || info.connector_id || ''),
-        createdAt: Date.now(),
+        cid: info.cid,
+        arguments: info.arguments,
+        botId: info.agent_id,
+        agentName: info.agent_name || info.agent_id,
+        title: info.tool_name,
+        detail: info.connector_name || info.connector_id,
       });
     }),
   );
 
   unsubs.push(
     ipcOnPush('action-approval:request', (info) => {
-      const id = String(info.request_id || info.id || '');
-      if (!id) return;
       useApprovalStore.getState().addApproval({
-        id,
+        id: info.request_id,
         kind: 'action',
         persistable: info.persistable === true,
         requestedSchema: info.requestedSchema as PendingApproval['requestedSchema'],
-        botId: typeof info.agent_id === 'string' ? info.agent_id : undefined,
-        cid: typeof info.cid === 'string' ? info.cid : undefined,
-        agentName: String(info.agent_name || ''),
-        title: String(info.title || info.action || 'Action approval'),
-        detail: String(info.summary || info.description || ''),
-        createdAt: Date.now(),
+        botId: info.agent_id,
+        cid: info.cid,
+        agentName: info.agent_name,
+        title: info.title,
+        detail: info.summary || info.description,
       });
     }),
   );
 
   unsubs.push(
     ipcOnPush('delete_file.confirm_required', (info) => {
-      const id = String(info.confirm_id || '');
-      if (!id) return;
       useApprovalStore.getState().addApproval({
-        id,
+        id: info.confirm_id,
         kind: 'delete_file',
-        cid: typeof info.cid === 'string' ? info.cid : undefined,
-        title: String(info.path || info.target || 'Delete file'),
-        detail: String(info.reason || ''),
-        createdAt: Date.now(),
+        cid: info.cid,
+        title: info.path,
+        detail: info.reason,
       });
     }),
   );

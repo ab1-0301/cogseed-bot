@@ -21,7 +21,7 @@ export function useDashboardWatch(botId: string) {
     }
     function subscribe() {
       dispose();
-      if (document.hidden || botId === 'commander') return;
+      if (document.hidden) return;
       const stream = ipcStream('cogseed.dashboard.watch', {}, event => {
         if (watch === stream && event.type === 'change' && timer === undefined) {
           timer = window.setTimeout(refresh, 200);

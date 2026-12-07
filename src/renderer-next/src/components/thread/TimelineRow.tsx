@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import type { PersonalBotSummary, PersonalBotThreadItem, PersonalBotThreadTaskItem } from '@/api/types';
 import type { PendingApproval } from '@/stores/approval-store';
-import type { ActiveTurnStep } from '@/stores/stream-store';
+import { useStreamStore } from '@/stores/stream-store';
 import { InlineApprovalCard } from './InlineApprovalCard';
 import { useI18n } from '@/lib/i18n';
 import { MessageItem } from './MessageItem';
@@ -16,14 +16,20 @@ export type TimelineRow =
   | { id: string; kind: 'date-divider'; label: string }
   | { id: string; kind: 'approval'; approval: PendingApproval }
   | { id: string; kind: 'live-user'; startedAt: string; text: string; files?: string[]; spaceId: string | null }
-  | {
-      id: string;
-      kind: 'live-assistant';
-      text: string;
-      thinking: string;
-      steps: ActiveTurnStep[];
-      error?: string;
-    };
+  | { id: string; kind: 'live-assistant'; requestId: string };
+
+function LiveReply({ bot, requestId }: { bot: PersonalBotSummary; requestId: string }) {
+  const turn = useStreamStore(s => s.activeByBot[bot.agent_id]);
+  if (turn?.requestId !== requestId) return null;
+  if (turn.error) return (
+    <div role="alert" className="rounded-xl border border-[var(--status-danger)]/35 bg-[var(--status-danger-soft)] px-4 py-3 text-[13px] text-[var(--status-danger)]">
+      {turn.error}
+    </div>
+  );
+  return <MessageItem botId={bot.agent_id} role="assistant" authorName={bot.name}
+    authorSeed={bot.agent_id} authorColor={bot.color} authorIcon={bot.icon}
+    content={turn.assistantText} thinking={turn.thinkingText} steps={turn.steps} streaming />;
+}
 
 export const TimelineContent = React.memo(function TimelineContent({ row, bot, spaceNameMap }: {
   row: TimelineRow; bot: PersonalBotSummary; spaceNameMap: Map<string, string>;
@@ -92,25 +98,7 @@ export const TimelineContent = React.memo(function TimelineContent({ row, bot, s
         />
       )}
 
-      {row.kind === 'live-assistant' &&
-        (row.error ? (
-          <div role="alert" className="rounded-xl border border-[var(--status-danger)]/35 bg-[var(--status-danger-soft)] px-4 py-3 text-[13px] text-[var(--status-danger)]">
-            {row.error}
-          </div>
-        ) : (
-          <MessageItem
-            botId={bot.agent_id}
-            role="assistant"
-            authorName={bot.name}
-            authorSeed={bot.agent_id}
-            authorColor={bot.color}
-            authorIcon={bot.icon}
-            content={row.text || ' '}
-            thinking={row.thinking}
-            steps={row.steps}
-            streaming
-          />
-        ))}
+      {row.kind === 'live-assistant' && <LiveReply bot={bot} requestId={row.requestId} />}
     </>
   );
 });

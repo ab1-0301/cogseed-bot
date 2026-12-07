@@ -9,10 +9,6 @@ export interface Connector {
   transport?: { kind: 'stdio' | 'streamable-http' | 'sse'; summary: string };
 }
 
-export type AddConnectorInput =
-  | { display_name: string; transport: { kind: 'stdio'; command: string; args: string[] } }
-  | { display_name: string; transport: { kind: 'streamable-http' | 'sse'; url: string } };
-
 export const localExecModes = ['workspace_approval', 'all_files_approval', 'all_files_auto'] as const;
 export type LocalExecMode = (typeof localExecModes)[number];
 
@@ -119,10 +115,10 @@ export const settingsApi = {
     previewConnectors = previewConnectors.map(row => row.id === id ? { ...row, enabled } : row);
   },
 
-  async addConnector(input: AddConnectorInput): Promise<Connector> {
+  async addConnector(input: InvokeInput<'connectors.add'>): Promise<Connector> {
     if (!hasElectronBridge()) {
       const summary = input.transport.kind === 'stdio'
-        ? [input.transport.command, ...input.transport.args].join(' ')
+        ? [input.transport.command, ...input.transport.args ?? []].join(' ')
         : input.transport.url;
       const next: Connector = {
         id: `conn-${Date.now().toString(36)}`,

@@ -12,8 +12,8 @@ import {
 import type { BotRuntimeKind } from '@/api/types';
 import { cn } from '@/lib/cn';
 
-export const BOT_ICON_NAMES = ['compass', 'terminal', 'feather', 'languages', 'orbit', 'cpu', 'layers', 'sparkles'] as const;
-export const BOT_COLOR_NAMES = ['jade', 'sky', 'violet', 'amber', 'rose', 'slate'] as const;
+const BOT_ICON_NAMES = ['compass', 'terminal', 'feather', 'languages', 'orbit', 'cpu', 'layers', 'sparkles'] as const;
+const BOT_COLOR_NAMES = ['jade', 'sky', 'violet', 'amber', 'rose', 'slate'] as const;
 export const BOT_RUNTIMES: BotRuntimeKind[] = ['native', 'claude', 'codex', 'opencode', 'hermes', 'peer'];
 export const SPACE_DOTS = [
   'bg-emerald-500',

@@ -1,10 +1,82 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import { InspectorPanel } from '@/components/inspector/InspectorPanel';
 import { BotRosterSidebar } from '@/components/layout/BotRosterSidebar';
+import { BotEditorModal } from '@/views/BotEditorModal';
 import CapabilitiesView from '@/views/CapabilitiesView';
+import KnowledgeView from '@/views/KnowledgeView';
 import { useShellStore } from '@/stores/shell-store';
 import { bot, host, renderPage } from './renderer-host';
+
+it('keeps a typed BOT name through a late directory read and saves only the edited field', async () => {
+  const agent = { ...bot, description_zh: '中文简介', description_en: 'English overview', runtime: { kind: 'codex' } };
+  let finishDirectory!: (data: { agents: typeof agent[] }) => void;
+  const directory = new Promise<{ agents: typeof agent[] }>(resolve => { finishDirectory = resolve; });
+  const h = host({
+    'agents.list': () => directory,
+    'personal_bot.list_bots': () => ({ bots: [bot], hidden_agent_ids: [] }),
+    'user.init': () => ({ name: 'User' }),
+    'agents.update': () => ({ agent }),
+  });
+  renderPage(<><BotRosterSidebar /><BotEditorModal /></>);
+  fireEvent.contextMenu(await screen.findByText(bot.name));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Edit BOT' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Configure Personal BOT' }));
+  const name = dialog.getByRole('textbox', { name: 'BOT name' });
+  fireEvent.change(name, { target: { value: 'Renamed BOT' } });
+  await act(async () => finishDirectory({ agents: [agent] }));
+  await waitFor(() => expect(dialog.getByLabelText('Role in one sentence')).toHaveValue(agent.description_en));
+  expect(name).toHaveValue('Renamed BOT');
+  fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(h.invoke).toHaveBeenCalledWith('agents.update', {
+    agent_id: bot.agent_id, updates: { name: 'Renamed BOT' },
+  }));
+});
+
+it('saves the rolled-back skill body with edited metadata and preserves its disabled state', async () => {
+  let content = '---\nname: Notes\ncategory: work\n---\nCurrent body';
+  const restored = content.replace('Current body', 'Restored body');
+  const skill = { id: 'notes', name: 'Notes', enabled: false, source: 'custom' };
+  const h = host({
+    'agents.list': () => ({ agents: [] }), 'personal_bot.list_bots': () => ({ bots: [], hidden_agent_ids: [] }),
+    'skills.list': () => ({ skills: [skill] }), 'skills.get': () => ({ skill: { ...skill, content } }),
+    'skills.versions': () => ({ versions: [{ digest: 'rev1', createdAt: '2026-01-01' }] }),
+    'skills.rollback': () => { content = restored; return { ok: true }; },
+    'skills.save': () => ({ skill }),
+  });
+  useShellStore.getState().openCapabilitiesTab('skills');
+  renderPage(<CapabilitiesView />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Edit Skill' });
+  const body = within(dialog).getByLabelText('Skill Instructions (Markdown)');
+  await waitFor(() => expect(body).toHaveValue(content));
+  fireEvent.change(body, { target: { value: 'unsaved body' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Rollback' }));
+  await waitFor(() => expect(body).toHaveValue(restored));
+  fireEvent.change(within(dialog).getByLabelText('Skill Name'), { target: { value: 'Weekly notes' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(h.invoke).toHaveBeenCalledWith('skills.save', expect.objectContaining({
+    enabled: false, name: 'Weekly notes', content: restored.replace('name: Notes', 'name: Weekly notes'),
+  })));
+});
+
+it('coalesces knowledge searches and clears the filter when opening a command-palette result', async () => {
+  const note = { id: 'owners', title: 'Owners', body: 'The team leads', kind: 'note' };
+  const h = host({
+    'personal_bot.list_bots': () => ({ bots: [], hidden_agent_ids: [] }),
+    'knowledge.list': () => ({ items: [note] }), 'knowledge.search': () => ({ items: [] }),
+    'knowledge.candidates.list': () => ({ candidates: [] }), 'library.list': () => ({ items: [] }),
+  });
+  renderPage(<KnowledgeView />);
+  await screen.findByRole('heading', { name: 'Owners' });
+  const input = screen.getByRole('searchbox');
+  for (const value of ['x', 'xy', 'xyz']) fireEvent.change(input, { target: { value } });
+  await waitFor(() => expect(h.invoke).toHaveBeenCalledWith('knowledge.search', { query: 'xyz' }));
+  expect(h.invoke.mock.calls.filter(([key]) => key === 'knowledge.search')).toHaveLength(1);
+  act(() => useShellStore.getState().openKnowledgeItem('knowledge', note.id));
+  expect(input).toHaveValue('');
+  expect(await screen.findByRole('heading', { name: 'Owners' })).toBeVisible();
+});
 
 it('reads evidence on expansion, confirms the exact asset version and delegates against the displayed task', async () => {
   const task = { id: 'task', title: 'Review results', status: 'running', presentedState: 'running', cid: 'cid' };

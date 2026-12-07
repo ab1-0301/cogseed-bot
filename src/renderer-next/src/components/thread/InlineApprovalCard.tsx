@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import type { FormEvent } from 'react';
 import { elicitationContent, ElicitationFields } from './ElicitationFields';
 import { ShieldAlert, Terminal, Trash2, Plug } from 'lucide-react';
 import { useI18n } from '@/lib/i18n';
@@ -9,7 +9,13 @@ export function InlineApprovalCard({ item }: { item: PendingApproval }) {
   const { t } = useI18n();
   const resolveApproval = useApprovalStore((s) => s.resolveApproval);
 
-  const form = useRef<HTMLFormElement>(null);
+  function approve(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    const decision = submitter?.getAttribute('value') === 'allow_always' ? 'allow_always' : 'allow_once';
+    const content = item.requestedSchema && elicitationContent(event.currentTarget, item.requestedSchema);
+    void resolveApproval(item.id, decision, content);
+  }
   const kindMeta = {
     bash: { icon: <Terminal className="h-4 w-4" />, label: t('approval.title_bash'), allowAlways: item.persistable !== false },
     bridge: { icon: <Plug className="h-4 w-4" />, label: t('approval.title_bridge'), allowAlways: true },
@@ -23,7 +29,7 @@ export function InlineApprovalCard({ item }: { item: PendingApproval }) {
         <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--status-warn)]/15 text-[var(--status-warn)]">
           {kindMeta.icon}
         </span>
-        <div className="min-w-0 flex-1">
+        <form className="min-w-0 flex-1" onSubmit={approve}>
           <div className="flex items-center justify-between gap-2">
             <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
               {kindMeta.label}
@@ -32,9 +38,9 @@ export function InlineApprovalCard({ item }: { item: PendingApproval }) {
               <span className="text-[11px] text-[var(--text-muted)]">{item.agentName}</span>
             )}
           </div>
-          <p className="mt-1 text-[13px] font-medium text-[var(--text-primary)] break-words">
+          {item.title && item.title !== item.command && <p className="mt-1 text-[13px] font-medium text-[var(--text-primary)] break-words">
             {item.title}
-          </p>
+          </p>}
           {item.command && (
             <pre className="mt-2 rounded-lg bg-[var(--bg-surface)] px-3 py-2 text-[12px] font-mono text-[var(--text-primary)] border border-[var(--border-subtle)] overflow-x-auto">
               {item.command}
@@ -43,19 +49,13 @@ export function InlineApprovalCard({ item }: { item: PendingApproval }) {
           {item.detail && (
             <p className="mt-1 text-[12px] text-[var(--text-secondary)]">{item.detail}</p>
           )}
-          {item.requestedSchema && <form ref={form} onSubmit={event => event.preventDefault()}>
-            <fieldset disabled={item.submitting}><ElicitationFields schema={item.requestedSchema} /></fieldset>
-          </form>}
+          {item.requestedSchema && <fieldset disabled={item.submitting}><ElicitationFields schema={item.requestedSchema} /></fieldset>}
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Button
               variant="primary"
               size="xs"
               disabled={item.submitting}
-              onClick={() => {
-                if (form.current && !form.current.reportValidity()) return;
-                const content = form.current && item.requestedSchema ? elicitationContent(form.current, item.requestedSchema) : undefined;
-                void resolveApproval(item.id, 'allow_once', content);
-              }}
+              type="submit"
             >
               {t('approval.allow_once')}
             </Button>
@@ -64,7 +64,8 @@ export function InlineApprovalCard({ item }: { item: PendingApproval }) {
                 variant="secondary"
                 size="xs"
                 disabled={item.submitting}
-                onClick={() => void resolveApproval(item.id, 'allow_always')}
+                type="submit"
+                value="allow_always"
               >
                 {t('approval.allow_always')}
               </Button>
@@ -78,7 +79,8 @@ export function InlineApprovalCard({ item }: { item: PendingApproval }) {
               {t('approval.deny')}
             </Button>
           </div>
-        </div>
+          {item.error && <p role="alert" className="mt-2 text-xs text-[var(--status-danger)]">{item.error}</p>}
+        </form>
       </div>
     </div>
   );
