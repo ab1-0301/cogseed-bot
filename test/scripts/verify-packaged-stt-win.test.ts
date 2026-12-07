@@ -30,7 +30,7 @@ describe('Windows packaged STT smoke', () => {
     const buildIndex = steps.findIndex((step) => step.run === 'npm run build:win');
     const launchIndex = steps.findIndex((step) => step.run === 'npm run verify:package:launch');
     const smokeIndex = steps.findIndex((step) => step.run === 'npm run verify:package:stt:win');
-    const uploadIndex = steps.findIndex((step) => step.uses === 'actions/upload-artifact@v4');
+    const uploadIndex = steps.findIndex((step) => step.uses?.startsWith('actions/upload-artifact@'));
 
     expect(fs.existsSync(scriptPath)).toBe(true);
     expect(packageJson.scripts?.['verify:package:stt:win']).toBe('node scripts/verify-packaged-stt-win.cjs');
