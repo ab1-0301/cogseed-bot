@@ -113,7 +113,7 @@ export function BotRosterSidebar() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('nav.search_placeholder')}
-            className="h-8.5 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 pl-8 pr-11 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--border-strong)] focus:bg-[var(--bg-surface)] focus:outline-none transition-colors"
+            className="h-8.5 w-full rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-surface)] pl-8 pr-11 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--border-strong)] focus:outline-none transition-colors"
           />
           <button
             type="button"

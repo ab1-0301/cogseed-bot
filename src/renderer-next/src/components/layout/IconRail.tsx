@@ -32,7 +32,7 @@ export function IconRail({ onPrefetch }: { onPrefetch?: (view: AppView) => void 
   return (
     <nav
       aria-label={t('app.name')}
-      className="shell-chrome drag-region macos-rail-top flex w-[50px] shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)]/75 pb-3.5 select-none"
+      className="shell-chrome drag-region macos-rail-top flex w-[50px] shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] pb-3.5 select-none"
     >
       <div className="no-drag flex flex-col items-center">
         <div className="flex h-[var(--titlebar-h)] items-center justify-center pt-1">

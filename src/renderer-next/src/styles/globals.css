@@ -9,7 +9,7 @@
  */
 :root {
   --bg-shell: #f2f4f7;
-  --bg-shell-vibrant: rgba(242, 244, 247, 0.72);
+  --bg-shell-vibrant: #f2f4f7;
   --ambient-tint: rgba(13, 148, 104, 0.085);
   --bg-shell-glow: radial-gradient(560px circle at 0% 0%, var(--ambient-tint), transparent 62%),
     radial-gradient(640px circle at 100% 0%, rgba(148, 163, 184, 0.08), transparent 55%);
@@ -80,36 +80,36 @@
 }
 
 .dark {
-  --bg-shell: #0a0c0e;
-  --bg-shell-vibrant: rgba(10, 12, 14, 0.74);
-  --ambient-tint: rgba(34, 197, 139, 0.095);
+  --bg-shell: #0b0e13;
+  --bg-shell-vibrant: #0b0e13;
+  --ambient-tint: rgba(34, 197, 139, 0.085);
   --bg-shell-glow: radial-gradient(560px circle at 0% 0%, var(--ambient-tint), transparent 60%),
-    radial-gradient(640px circle at 100% 0%, rgba(56, 189, 248, 0.045), transparent 55%);
-  --bg-canvas: #121519;
-  --bg-surface: #181c21;
-  --bg-surface-hover: rgba(255, 255, 255, 0.055);
-  --bg-surface-active: rgba(255, 255, 255, 0.09);
-  --bg-elevated: #1c2128;
-  --bg-inset: #191e24;
-  --bg-code: #0d1014;
+    radial-gradient(640px circle at 100% 0%, rgba(56, 189, 248, 0.04), transparent 55%);
+  --bg-canvas: #12161d;
+  --bg-surface: #1a2029;
+  --bg-surface-hover: rgba(255, 255, 255, 0.075);
+  --bg-surface-active: rgba(255, 255, 255, 0.12);
+  --bg-elevated: #212834;
+  --bg-inset: #181e27;
+  --bg-code: #0d1117;
 
-  --border-subtle: rgba(255, 255, 255, 0.065);
-  --border-default: rgba(255, 255, 255, 0.095);
-  --border-strong: rgba(255, 255, 255, 0.17);
+  --border-subtle: rgba(255, 255, 255, 0.09);
+  --border-default: rgba(255, 255, 255, 0.13);
+  --border-strong: rgba(255, 255, 255, 0.24);
 
-  --text-primary: #f1f5f9;
-  --text-secondary: #a5b2c2;
-  --text-muted: #748296;
-  --text-faint: #4c5869;
+  --text-primary: #f4f7fb;
+  --text-secondary: #c7d1df;
+  --text-muted: #99a7ba;
+  --text-faint: #7c8ca1;
 
-  --ink-cta: #f1f5f9;
+  --ink-cta: #f4f7fb;
   --ink-cta-hover: #ffffff;
-  --ink-cta-text: #0a0c0e;
+  --ink-cta-text: #0b0e13;
 
   --accent: #22c58b;
   --accent-hover: #34d399;
-  --accent-soft: rgba(34, 197, 139, 0.14);
-  --accent-ring: rgba(34, 197, 139, 0.28);
+  --accent-soft: rgba(34, 197, 139, 0.15);
+  --accent-ring: rgba(34, 197, 139, 0.32);
   --accent-text: #5eead4;
 
   --status-success: #34d399;
@@ -124,7 +124,7 @@
   --syn-keyword: #c084fc;
   --syn-string: #34d399;
   --syn-number: #fbbf24;
-  --syn-comment: #64748b;
+  --syn-comment: #8797ac;
   --syn-type: #60a5fa;
   --syn-fn: #38bdf8;
 
@@ -183,11 +183,11 @@
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
-  /* Allow macOS native Electron vibrancy to bleed softly through shell */
+  /* Keep solid themed shell on macOS so OS light/dark vibrancy never washes out in-app theme */
   html.is-macos,
   .is-macos body,
   .is-macos #root {
-    background: transparent;
+    background: var(--bg-shell);
   }
 
   * {
@@ -226,15 +226,14 @@
   background-color: var(--bg-shell-vibrant);
 }
 
-/* Native macOS window-inactive dimming on shell chrome */
+/* Subtle macOS window-inactive dimming on shell chrome while preserving readability */
 .window-inactive .shell-chrome {
-  opacity: 0.68;
-  filter: saturate(0.75);
-  transition: opacity 180ms ease-out, filter 180ms ease-out;
+  opacity: 0.88;
+  transition: opacity 180ms ease-out;
 }
 
 .shell-chrome {
-  transition: opacity 180ms ease-out, filter 180ms ease-out;
+  transition: opacity 180ms ease-out;
 }
 
 .floating-canvas {
