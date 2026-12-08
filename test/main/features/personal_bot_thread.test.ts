@@ -710,3 +710,21 @@ describe('T01 personal assistant main thread: original-store read-only contract'
     expect(diskBytes()).toEqual(before);
   });
 });
+
+it('reads the original timeline through the shared IPC contract and rejects a conflicting space filter', async () => {
+  const source = await seed(UID, { agentId: assistantId, personalBotAgentId: assistantId }, [message('existing-message')]);
+  const { invokeHandlers } = await import('../../../src/main/ipc/personal-bot');
+  const page = await invokeHandlers['personal_bot.thread_page']({
+    assistantId, filter: { kind: 'all-readable-spaces' }, limit: 1,
+  }, { userId: UID });
+  expect(page).toMatchObject({
+    items: [{
+      origin: { conversationId: source.conversation_id, assistantId, messageId: 'existing-message' },
+      message: { id: 'existing-message', text: 'existing-message' },
+    }],
+    nextCursor: null,
+  });
+  await expect(invokeHandlers['personal_bot.thread_page']({
+    assistantId, filter: { kind: 'all-readable-spaces', spaceId: null },
+  }, { userId: UID })).rejects.toThrow('invalid personal thread request');
+});

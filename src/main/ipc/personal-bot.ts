@@ -5,6 +5,7 @@ import * as appConfig from '../features/config';
 import { backgroundRunAvailable, describeBackgroundCapability } from '../features/background_run';
 import type { PersonalDraftHandle } from '../features/chat_attachments';
 import { captureSessionAccountGuard } from '../model/core-agent/session-store';
+import { personalBotThreadPageContract } from '../../shared/personal-bot-thread-contract';
 
 /**
  * 个人 Bot 工作台的 IPC 表（P0-A1）。
@@ -25,13 +26,24 @@ export function readPersonalDraftHandle(input: unknown): PersonalDraftHandle {
 }
 
 export const invokeHandlers: Record<string, Handler> = {
-  'personal_bot.thread_page': async (payload, ctx) => {
+  [personalBotThreadPageContract.channel]: async (payload, ctx) => {
+    const request = personalBotThreadPageContract.request.safeParse(payload);
+    if (!request.success) throw new Error('invalid personal thread request');
+    const { assistantId, filter, cursor, limit } = request.data;
+
     const account = captureSessionAccountGuard(ctx.userId);
     const { readPersonalBotThreadPage } = await import('../features/personal_bot_thread');
     account();
-    const page = await readPersonalBotThreadPage(ctx.userId, payload as unknown as Parameters<typeof readPersonalBotThreadPage>[1]);
+    const page = await readPersonalBotThreadPage(ctx.userId, {
+      assistantId,
+      filter: filter.kind === 'current-space'
+        ? { kind: filter.kind, spaceId: filter.spaceId }
+        : { kind: filter.kind },
+      cursor,
+      limit,
+    });
     account();
-    return page;
+    return personalBotThreadPageContract.result.parse(page);
   },
 
   'personal_bot.thread_pin': async (payload, ctx) => {
