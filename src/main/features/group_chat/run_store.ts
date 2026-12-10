@@ -1199,6 +1199,15 @@ export interface StopRunInput {
   agentIds?: string[];
   reason?: string;
   terminal?: 'stopped' | 'removed';
+  /** The bus still owns the unpublished terminal handoff for this run. */
+  finishInProgress?: boolean;
+}
+
+export function canStopRun(record: RunRecord, fullRun: boolean, finishInProgress = false): boolean {
+  return record.status === 'running' || (fullRun && (
+    record.status === 'blocked'
+    || (finishInProgress && record.status === 'completed' && record.summary_publication?.status === 'pending')
+  ));
 }
 
 /** 停止整个 run 或其中指定 actor；已完成的贡献永不回滚。 */
@@ -1214,6 +1223,7 @@ export async function stopRun(
   const terminal = input.terminal || 'stopped';
   const reason = input.reason || (terminal === 'removed' ? 'member_removed' : 'user_stopped');
   return updateRun(uid, cid, runId, (record) => {
+    if (!canStopRun(record, fullRun, input.finishInProgress)) return null;
     const targets = new Set(scopedIds);
     if (fullRun) record.status = 'stopped';
     else {
@@ -1221,7 +1231,6 @@ export async function stopRun(
       // 活跃成员 run」指针，用户取消勾选成员时会发一次按成员的移除。若此时 run
       // 已经终态，那次调用会把一个从未参与该 run 的 agent 塞成 removed，并删掉
       // 已发布的权威汇总，最终在无关消息上冒出一条假「有未完成/被移除」卡片。
-      if (record.status !== 'running') return record;
       for (const agentId of scopedIds) {
         if (record.actors.some((actor) => actor.agent_id === agentId)) continue;
         record.actors.push({

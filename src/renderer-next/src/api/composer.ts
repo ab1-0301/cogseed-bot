@@ -1,0 +1,78 @@
+import {
+  personalBotDraftCreateContract,
+  personalBotDraftPickContract,
+  personalBotThreadPinContract,
+  personalBotThreadStatusContract,
+  type PersonalBotThreadPinResult,
+  type PersonalBotThreadStatusResult,
+} from '../../../shared/personal-bot-thread-contract';
+import { invokeContract, streamChannel } from './bridge';
+import type { BotExecutionConfig } from '../components/BotComposerTools';
+
+export interface ComposerTarget {
+  assistantId: string;
+  spaceId: string | null;
+}
+
+export interface ComposerIntent {
+  collaboratorId?: string;
+  executionConfig?: BotExecutionConfig;
+}
+
+export interface DraftEntry {
+  name: string;
+  attachmentId: string;
+  revision: string;
+}
+
+export interface DraftSelection {
+  draftCid: string;
+  bindingToken: string;
+  selected: DraftEntry[];
+}
+
+export async function createComposerDraft(assistantId: string, spaceId: string | null) {
+  const result = await invokeContract(personalBotDraftCreateContract, { assistantId, spaceId });
+  return { ...result, assistantId, spaceId };
+}
+
+export async function pickComposerDraft(
+  handle: { draftCid: string; bindingToken: string; assistantId: string; spaceId: string | null },
+  kind: 'file' | 'directory',
+) {
+  return invokeContract(personalBotDraftPickContract, { ...handle, kind });
+}
+
+export async function pinComposerSubmission(requestId: string, content: string, target: ComposerTarget, draftAttachments?: DraftSelection, intent?: ComposerIntent) {
+  return invokeContract(personalBotThreadPinContract, {
+    requestId,
+    target: { kind: 'new-work', assistantId: target.assistantId, spaceId: target.spaceId },
+    content,
+    ...(draftAttachments?.selected.length ? { draftAttachments } : {}),
+    ...(intent?.collaboratorId ? { mentionAgentIds: [intent.collaboratorId] } : {}),
+    ...(intent?.executionConfig ? { executionConfig: intent.executionConfig } : {}),
+  }) as Promise<PersonalBotThreadPinResult>;
+}
+
+export async function readComposerStatus(requestId: string) {
+  return invokeContract(personalBotThreadStatusContract, { requestId }) as Promise<PersonalBotThreadStatusResult>;
+}
+
+export function sendComposerStream(
+  cid: string,
+  content: string,
+  requestId: string,
+  attachments: string[],
+  onEvent: (event: Record<string, unknown>) => void,
+  intent?: ComposerIntent,
+) {
+  return streamChannel('conversations.sendStream', {
+    cid,
+    content,
+    submit_request_id: requestId,
+    personal_bot_thread_request_id: requestId,
+    ...(attachments.length ? { attachments } : {}),
+    ...(intent?.collaboratorId ? { mention_agent_ids: [intent.collaboratorId] } : {}),
+    ...(intent?.executionConfig ? { execution_config: intent.executionConfig } : {}),
+  }, onEvent);
+}

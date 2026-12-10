@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { prepareTaskOwnedReview, continueTaskOwnedDraft, type TaskOwnedReviewDispatch } from './task-owned-review';
 import { reusableReviewLesson } from './review-lesson';
 import { createLogger } from '../../logger';
@@ -510,6 +511,14 @@ export interface ConfirmKstarReviewInput {
   actualResult?: string;
   reason?: string;
   attributionDetails?: unknown;
+  expectedRevision?: string;
+  isCurrent?: () => boolean;
+}
+
+export class KstarReviewChangedError extends Error {}
+
+export function kstarReviewRevision(episode: KstarEpisodeRecord, review: KstarReviewRecord): string {
+  return createHash('sha256').update(JSON.stringify([episode, review])).digest('hex');
 }
 
 function confirmationReviewInput(
@@ -694,7 +703,15 @@ export async function confirmKstarReview(
     if (!episode) throw new Error('kstar episode not found');
     const current = await readKstarReview(userId, episodeId);
     if (!current) throw new Error('kstar review not found');
-    const review = await saveKstarReview(userId, episode, confirmationReviewInput(episode, current, input));
+    const checkRevision = input.expectedRevision !== undefined;
+    if (checkRevision && (current.reviewState !== 'needs_confirmation'
+      || current.reviewStatus === 'skipped'
+      || kstarReviewRevision(episode, current) !== input.expectedRevision)) {
+      throw new KstarReviewChangedError('kstar review changed since it was opened');
+    }
+    const review = await saveKstarReview(userId, episode, confirmationReviewInput(episode, current, input), checkRevision
+      ? { expectedReview: current, isCurrent: input.isCurrent }
+      : undefined);
     const { notifyCognitionWrite } = await import('../recall/store-events');
     notifyCognitionWrite(userId, 'kstar-reviews', 'update', review.id);
     const result = await reconcileKstarExtraction(userId, episode, review);

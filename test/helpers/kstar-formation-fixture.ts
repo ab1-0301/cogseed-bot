@@ -1,12 +1,30 @@
 /** Synthetic persisted sources only; callers must own a temporary workspace. */
 import * as os from 'node:os';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { SaveRecallCandidateInput } from '../../src/main/features/recall/candidate-service';
 
 export const UID = 'user-evolution-ontology';
 export const MODULE_ID = 'mod-evolution';
-export async function seedKstarFormation(options: { workspaceId?: string; projectId?: string; grant?: boolean } = {}) {
+export async function seedKstarFormation(options: { workspaceId?: string; projectId?: string; grant?: boolean; formalGroupSource?: boolean } = {}) {
   if (!fs.realpathSync(process.env.COGSEED_WORKSPACE_ROOT!).startsWith(fs.realpathSync(os.tmpdir()))) throw new Error('temp fixtures only');
+  const assistantId = 'assistant-evolution';
+  const runId = 'run-evolution-formal';
+  if (options.formalGroupSource) {
+    (await import('../../src/main/features/users')).initActiveUser({ defaultLocalId: UID });
+    const { userAgentsDir } = await import('../../src/main/paths');
+    const agentDir = path.join(userAgentsDir(UID), assistantId);
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.writeFileSync(path.join(agentDir, 'agent.json'), JSON.stringify({
+      agent_id: assistantId, name: 'Synthetic review assistant', workflow: 'Verify the report.', skill_list: [],
+    }));
+    if (options.workspaceId) {
+      const result = await (await import('../../src/main/features/spaces')).createSpace(UID, {
+        space_id: options.workspaceId, name: 'Synthetic review space', extra_agents: [assistantId],
+      });
+      if (!result.ok || result.space.space_id !== options.workspaceId) throw new Error('fixture workspace unavailable');
+    }
+  }
   const requirements = await import('../../src/main/features/kstar/requirement-store');
   const episodes = await import('../../src/main/features/kstar/episode-store');
   const reviews = await import('../../src/main/features/kstar/review-service');
@@ -25,12 +43,40 @@ export async function seedKstarFormation(options: { workspaceId?: string; projec
   const layout = conversationLayout(UID, cid, options.projectId || null);
   const conversation = { ownerId: UID, conversation_id: cid, title: 'Synthetic KSTAR source', kind: 'normal', agent_id: '', skill_id: '',
     session_id: `gconv-${cid}`, created_at: now, updated_at: now,
+    ...(options.formalGroupSource ? { personal_bot_agent_id: assistantId } : {}),
     ...(options.projectId ? { project_id: options.projectId } : {}), ...(options.workspaceId ? { space_id: options.workspaceId } : {}) };
   await writeJson(layout.metaFile, conversation);
   await writeJson(layout.indexFile, [conversation]);
-  const message = { id: mid, ts: now, from: 'user', to: ['commander'], text: 'Deliver a report including a verification section.' };
+  const submitRequestId = 'submit-evolution-formal';
+  const message = { id: mid, ts: now, from: 'user', to: ['commander'], text: 'Deliver a report including a verification section.',
+    ...(options.formalGroupSource ? { run_id: runId, action_request_id: submitRequestId } : {}) };
   await appendJsonlAtomic(layout.messageFile, message);
   const source = cognitionMessageSourceRef(cid, message);
+  const terminal = { id: 'msg-evolution-formal', ts: now, from: assistantId, to: ['user'],
+    text: 'Synthetic report missed verification.', run_id: runId, turn_id: 'turn-evolution-formal', turn_end: true,
+    source_scope: { version: 1, assistant_id: assistantId, workspace_id: options.workspaceId ?? null,
+      ...(options.projectId ? { project_id: options.projectId } : {}) } };
+  if (options.formalGroupSource) {
+    const runs = await import('../../src/main/features/group_chat/run_store');
+    const group = await import('../../src/main/features/group_chat');
+    await (await import('../../src/main/features/group_chat/state')).ensureAgentMember(UID, cid, assistantId);
+    const run = await runs.createRun({ uid: UID, cid, runId, submittedText: message.text,
+      memberAgentIds: [assistantId], mentionAgentIds: [assistantId], personalBotRoot: true, personalBotOwnerId: assistantId });
+    if (!run) throw new Error('fixture run unavailable');
+    await group._writeSubmitClaim(UID, cid, submitRequestId, { version: 1, request_id: submitRequestId,
+      payload_hash: 'a'.repeat(64), state: 'accepted', updated_at: now, run_id: runId, message_id: mid,
+      recipient_ids: [assistantId], dispatch_turn_ids: { [assistantId]: terminal.turn_id } });
+    const { task: rootTask } = await (await import('../../src/main/features/cogseed_backend/task-store'))
+      .createCogSeedTask(UID, { requestId: `req-${submitRequestId}`, task: message.text, conversationId: cid,
+        agentId: assistantId, executionKind: 'group-chat', groupChatRunId: runId });
+    const { transitionCogSeedTask } = await import('../../src/main/features/cogseed_backend/lifecycle');
+    for (const state of ['queued', 'running', 'completed'] as const) await transitionCogSeedTask(UID, rootTask.taskId, state);
+    await runs.recordRunDispatch(UID, cid, runId, assistantId, terminal.turn_id);
+    await appendJsonlAtomic(layout.messageFile, terminal);
+    await runs.recordRunActorTerminal(UID, cid, runId, assistantId, { terminal: 'done', messages: 1 });
+    await runs.recordPersonalBotFinalDelivery(UID, cid, runId, assistantId, terminal.id);
+    await runs.updateRun(UID, cid, runId, row => ({ ...row, status: 'completed' }));
+  }
   const task = requirements.createKstarTaskRecord(UID, { conversationId: cid, title: 'Synthetic task', ...options });
   let requirement = requirements.createKstarRequirementRecord(UID, { taskId: task.id, conversationId: cid,
     userMessageIds: [mid], title: 'Synthetic requirement', goalText: message.text });
@@ -43,10 +89,12 @@ export async function seedKstarFormation(options: { workspaceId?: string; projec
     ...(options.projectId ? { projectId: options.projectId } : {}), purpose: 'report', authorization: 'not_required',
     assetIds: [], sourceRefs: [source], omittedRefs: [], status: 'confirmed', createdAt: now });
   const episode = await episodes.writeKstarEpisode(UID, { schemaVersion: 1, ownerId: UID, id: 'kse-evolution-1', sessionId: cid,
+    ...(options.formalGroupSource ? { sessionKind: 'group_chat' as const, taskRunId: runId } : {}),
     taskId: task.id, requirementId: requirement.id, projectionId: 'proj-evolution',
     k: { memoryRefs: [], contextRefs: [], abilityAssetRefs: [] }, s: options.workspaceId ? { workspaceId: options.workspaceId } : {},
     t: { userGoal: requirement.goalText, constraints: [] }, a: { toolCalls: [], agentActions: [] },
-    r: { status: 'completed', finalText: 'Synthetic report missed verification.', producedFiles: [] }, evidenceRefs: [source], createdAt: now, updatedAt: now });
+    r: { status: 'completed', finalText: terminal.text, producedFiles: [] },
+    evidenceRefs: options.formalGroupSource ? [source, cognitionMessageSourceRef(cid, terminal)] : [source], createdAt: now, updatedAt: now });
   const review = await reviews.saveKstarReviewRecord(UID, { ...reviews.createInitialKstarReview(episode), outcome: 'worse_than_expected', attribution: 'rule_gap',
     reason: 'Missing verification.', confidence: 0.9, reviewState: 'confirmed', reviewStatus: 'confirmed',
     lesson: 'Always include the verification section before delivery.' });
@@ -70,9 +118,10 @@ export async function formationInput(f: Awaited<ReturnType<typeof seedKstarForma
   const captureKey = proof.kstarFormationCaptureKey(captured.provenance);
   const { candidateIdForCaptureKey } = await import('../../src/main/features/recall/candidate-service');
   const plan = formation.parseOntologyFormationProposal(readOntologyDocument(UID), candidateIdForCaptureKey(captureKey), ruleProposal(f.review.id, f.episode.id), f.review.lesson, undefined, 'ontology')!;
+  const refs = captured.provenance.sourceOrigin ? captured.sourceRefs : [f.source];
   return { rawStatement: true, proposalTarget: 'ontology', judgment: f.review.lesson!, value: f.review.lesson!, summary: 'Verification discipline',
     suggestedType: 'rule', suggestedScope: captured.workspaceId ? `space:${captured.workspaceId}` : 'report', suggestedAction: 'create', risk: 'low',
-    sourceRefs: [f.source], evidenceRefs: [f.source], kstarProvenance: captured.provenance, captureKey, scopePolicy: captured.scopePolicy,
+    sourceRefs: refs, evidenceRefs: refs, kstarProvenance: captured.provenance, captureKey, scopePolicy: captured.scopePolicy,
     ...(captured.workspaceId ? { spaceId: captured.workspaceId } : {}), ontologyFormation: plan,
     learningProvenance: { episodeId: f.episode.id, projectionId: f.episode.projectionId!, ruleRefs: [], attribution: f.review.attribution } };
 }

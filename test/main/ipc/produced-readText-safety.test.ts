@@ -13,7 +13,10 @@ import { drainMainRuntimeForTest } from '../../helpers/drain-main-runtime';
 vi.mock('electron', () => ({
   app: { isPackaged: false, getPath: () => os.tmpdir() },
   ipcMain: { handle: vi.fn(), on: vi.fn() },
-  dialog: { showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })) },
+  dialog: {
+    showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })),
+    showSaveDialog: vi.fn(async () => ({ canceled: true })),
+  },
   BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => null },
   shell: { showItemInFolder: vi.fn(), openPath: vi.fn(async () => '') },
   systemPreferences: {
@@ -108,6 +111,83 @@ function expectOutside(result: ReadResult): void {
   expect(result.error).toMatch(/outside the user workspace/);
   expect(result.text).toBeUndefined();
 }
+
+it('lists registered assistant outputs and rechecks the workspace before file actions', async () => {
+  const { cid, spaceId } = await makePersonalConversation();
+  const { getConversationWorkspacePath } = await import('../../../src/main/features/group_chat/conv_workspace');
+  const root = await getConversationWorkspacePath(UID, cid);
+  fs.mkdirSync(root, { recursive: true });
+  const report = path.join(root, 'expense-review.md');
+  const outside = path.join(unrelatedDir, 'private.md');
+  fs.writeFileSync(report, 'Verified total: 1000.00');
+  fs.writeFileSync(outside, 'Private text');
+  const { conversationLayout } = await import('../../../src/main/util/project-layout');
+  const { appendJsonlAtomic } = await import('../../../src/main/storage');
+  await appendJsonlAtomic(conversationLayout(UID, cid).messageFile, {
+    id: 'produced-review', ts: '2026-12-10T00:00:00.000Z', from: ASSISTANT, to: ['user'],
+    text: 'Review complete', produced: [report, outside],
+  });
+  const scope = { assistantId: ASSISTANT, spaceId };
+  const request = <T>(channel: string, payload: object) =>
+    invoke({ sender: trustedIpcSender() }, { channel, payload }) as unknown as Promise<T>;
+  const list = await request<{ artifacts: Array<{ id: string; cid: string; name: string; kind: string }> }>('personal_bot.artifacts_list', scope);
+  expect(list.artifacts).toEqual([expect.objectContaining({ cid, name: 'expense-review.md', kind: 'file' })]);
+  expect(JSON.stringify(list)).not.toContain(report);
+  const target = { ...scope, cid, id: list.artifacts[0].id };
+  expect(await request('personal_bot.artifact_action', { ...target, action: 'preview' })).toMatchObject({
+    ok: true, preview: { kind: 'text', text: 'Verified total: 1000.00' },
+  });
+  const { dialog, shell } = await import('electron');
+  expect(await request('personal_bot.artifact_action', { ...target, action: 'open' })).toMatchObject({ ok: true, opened: true });
+  expect(shell.openPath).toHaveBeenCalledWith(report);
+  const saved = path.join(unrelatedDir, 'user-chosen-download.md');
+  vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: saved });
+  expect(await request('personal_bot.artifact_action', { ...target, action: 'download' })).toMatchObject({ ok: true, canceled: false });
+  expect(fs.readFileSync(saved, 'utf8')).toBe('Verified total: 1000.00');
+  const spaces = await import('../../../src/main/features/spaces');
+  vi.mocked(dialog.showSaveDialog).mockImplementationOnce(async () => {
+    await spaces.removeSpaceResource(UID, spaceId, 'agent', ASSISTANT);
+    return { canceled: false, filePath: saved + '.revoked' };
+  });
+  expect(await request('personal_bot.artifact_action', { ...target, action: 'download' })).toMatchObject({ ok: false });
+  expect(fs.existsSync(saved + '.revoked')).toBe(false);
+  expect(await request('personal_bot.artifact_action', { ...target, action: 'preview' })).toMatchObject({ ok: false });
+});
+
+it('exports a recorded web output with its dependent assets intact', async () => {
+  const { cid, spaceId } = await makePersonalConversation();
+  const { warmConversationSpace } = await import('../../../src/main/features/chat_attachments');
+  await warmConversationSpace(UID, cid);
+  const { createArtifact } = await import('../../../src/main/features/chat_artifacts');
+  const packageEntry = createArtifact(UID, cid, ASSISTANT, { title: 'Expense summary', files: [
+    { path: 'index.html', content: '<link rel="stylesheet" href="assets/report.css"><p>Expense summary</p>' },
+    { path: 'assets/report.css', content: 'p { color: green; }' },
+  ] });
+  if (!packageEntry.ok) throw new Error('web output fixture did not save');
+  const { conversationLayout } = await import('../../../src/main/util/project-layout');
+  const { appendJsonlAtomic } = await import('../../../src/main/storage');
+  await appendJsonlAtomic(conversationLayout(UID, cid).messageFile, {
+    id: 'interactive-review', ts: '2026-12-10T00:00:00.000Z', from: ASSISTANT, to: ['user'],
+    text: 'Summary attached', artifacts: [{ id: packageEntry.artifactId, title: packageEntry.title, agent_id: ASSISTANT }],
+  });
+  const scope = { assistantId: ASSISTANT, spaceId };
+  const request = <T>(channel: string, payload: object) =>
+    invoke({ sender: trustedIpcSender() }, { channel, payload }) as unknown as Promise<T>;
+  const list = await request<{ artifacts: Array<{ id: string; cid: string; name: string; kind: string }> }>('personal_bot.artifacts_list', scope);
+  expect(list.artifacts).toEqual([expect.objectContaining({ cid, name: 'Expense summary', kind: 'web' })]);
+  const target = { ...scope, cid, id: list.artifacts[0].id };
+  expect(await request('personal_bot.artifact_action', { ...target, action: 'preview' })).toMatchObject({ ok: true, preview: {
+    kind: 'frame', url: `chat-app://cid/${cid}/${packageEntry.artifactId}/index.html`,
+  } });
+  const { dialog } = await import('electron');
+  const saved = path.join(unrelatedDir, 'Expense summary.zip');
+  vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: saved });
+  expect(await request('personal_bot.artifact_action', { ...target, action: 'download' })).toMatchObject({ ok: true, canceled: false });
+  const { default: AdmZip } = await import('adm-zip');
+  const zip = new AdmZip(saved);
+  expect(zip.getEntries().map(entry => entry.entryName).sort()).toEqual(['assets/report.css', 'index.html']);
+  expect(zip.readAsText('assets/report.css')).toBe('p { color: green; }');
+});
 
 describe('produced.readText original owner safety', () => {
   it.runIf(DIRECTORY_LINKS_SUPPORTED).each(['space imports', 'conversation workspace'] as const)(

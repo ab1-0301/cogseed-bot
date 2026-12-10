@@ -5,11 +5,12 @@ const envelope = { sender: { agent_id: 'peer' }, task_id: 'task', session_id: 's
 const binding = { protocolMessageId: 'request', protocolSessionId: 'session', protocolSenderId: 'caller' } as never;
 function fixture() {
   const find = vi.fn(async () => binding);
+  const findByWire = vi.fn(async () => null);
   const records = vi.fn(() => [] as any[]);
   const admit = vi.fn(() => ({ ok: true } as const));
   const consume = vi.fn(async () => true);
   const assertCurrent = vi.fn();
-  return { find, records, admit, consume, assertCurrent };
+  return { find, findByWire, records, admit, consume, assertCurrent };
 }
 it('known peer/task with wrong or absent session/reply/recipient never falls through', async () => {
   for (const patch of [{ session_id: 'wrong' }, { reply_to: undefined }, { reply_to: 'wrong' }, { recipients: [{ agent_id: 'wrong' }] }]) {
@@ -50,5 +51,17 @@ it('owned service receipts retain public sender/recipient ids without confusing 
   expect(deps.consume).toHaveBeenCalledWith('uid', incoming);
   deps.consume.mockClear();
   expect(await consumeDelegationIngress('uid', { ...incoming as object, recipients: [{ agent_id: sender }] } as never, deps)).toMatchObject({ ok: false });
+  expect(deps.consume).not.toHaveBeenCalled();
+});
+
+
+it('rejects a protocol task retained by another peer before admission', async () => {
+  const deps = fixture();
+  deps.find.mockResolvedValue(null as never);
+  deps.findByWire.mockResolvedValue({ ...binding as object, peerId: 'other-peer' } as never);
+  expect(await consumeDelegationIngress('uid', envelope, deps)).toMatchObject({
+    ok: false, error: { message: 'p3394_delegation_peer_mismatch' },
+  });
+  expect(deps.admit).not.toHaveBeenCalled();
   expect(deps.consume).not.toHaveBeenCalled();
 });

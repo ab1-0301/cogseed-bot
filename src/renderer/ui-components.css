@@ -1,3 +1,5 @@
+@import "./composer-chrome.css";
+
 /* Shared open-source design-system components. Load after style.css so the
  * production contract wins without moving business logic into the UI layer. */
 
@@ -11,15 +13,6 @@
 .ai-select-popover,
 .skill-picker { z-index: var(--z-modal-popover); }
 
-/* Composer-attached choosers keep their feature-specific content while
- * sharing one surface contract. Their open/close ownership is coordinated by
- * modules/composer-popovers.js. */
-.composer-popover {
-  border: 1px solid var(--line-field);
-  border-radius: var(--radius-popover);
-  background: var(--surface-raised);
-  box-shadow: var(--shadow-card);
-}
 .search-overlay { z-index: var(--z-command); }
 .ui-toast-host { z-index: var(--z-toast); }
 

@@ -1,3 +1,5 @@
+import { cidFromProjectSessionId } from '../../util/project-layout';
+import type { KstarEpisodeRecord } from './types';
 import { nowIso, safeId } from '../../storage';
 import { listAssetUsageReceipts, type AssetUsageReceipt } from '../recall/asset-usage-receipt';
 import { listInjectionReceipts, type InjectionReceipt } from '../recall/injection-receipt';
@@ -46,6 +48,18 @@ function candidateStatus(value: unknown): TraceStatus {
   if (value === 'deferred' || value === 'paused') return 'degraded';
   if (value === 'ignored' || value === 'expired' || value === 'superseded') return 'skipped';
   return 'degraded';
+}
+
+export async function resolveKstarEpisodeTraceRef(
+  userId: string,
+  episode: KstarEpisodeRecord,
+): Promise<{ taskId: string } | { conversationId: string } | undefined> {
+  if (episode.ownerId !== userId) throw new Error('kstar episode owner mismatch');
+  if (episode.taskId && safeId(episode.taskId) && await readKstarTask(userId, episode.taskId)) {
+    return { taskId: episode.taskId };
+  }
+  const conversationId = cidFromProjectSessionId(userId, episode.sessionId || '');
+  return conversationId ? { conversationId } : undefined;
 }
 
 export async function readKstarTrace(

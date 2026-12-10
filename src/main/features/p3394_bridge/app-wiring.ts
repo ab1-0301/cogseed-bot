@@ -27,17 +27,17 @@ import { getActiveUserId } from '../users';
 import { p3394StateFile, variantRoot } from './runtime-paths';
 import { P3394BridgeKernel } from './bridge';
 import { P3394BridgeExecutor, isP3394LoopbackEndpoint } from './executor';
-import { buildP3394BridgeManifest } from './manifest';
+import { buildP3394BridgeManifest, type P3394BridgeManifest } from './manifest';
 import { P3394CogseedRuntimeAdapter } from './cogseed-runtime-adapter';
 import { P3394ConversationRuntimeAdapter, p3394PeerActorId, stableCid } from './conversation-runtime';
 import { recoverP3394ConversationRequest } from './conversation-native-recovery';
 import { P3394HttpChannel } from './http-channel';
-import { missingP3394ChannelCapabilities } from './channel-adapter';
+import { missingP3394ChannelCapabilities, type P3394ChannelAdapter } from './channel-adapter';
 import { createServiceHttpIdentity } from './service-admission';
 import { P3394ServiceReceiver, consumeAuthenticatedServiceIngress } from './service-receiver';
 import { publicServiceAgentId, isPublicServiceAgentId } from './service-identity';
 import { getServicePeerPin } from '../contacts/service-authorizations';
-import { findDelegationByProtocolTask, consumePersonalBotDelegationEnvelope } from '../personal_bot_delegation';
+import { findDelegationByProtocolTask, findDelegationByProtocolWire, consumePersonalBotDelegationEnvelope } from '../personal_bot_delegation';
 import { outboxListRecords } from './outbound-outbox';
 import { consumeDelegationIngress } from './delegation-ingress';
 import { P3394OutboundHub, type P3394BackgroundResultInput } from './outbound-hub';
@@ -73,11 +73,27 @@ export const P3394_REQUIRED_CHANNEL_CAPABILITIES = {
   identity_proofs: ['bearer-token'],
 };
 
+type P3394AppIngressChannel = Pick<P3394ChannelAdapter, 'descriptor' | 'subscribe' | 'close'>;
+
+/** Native composition. The transport authenticates frames before delivering them to the bridge. */
+type P3394AppTransportFactory = (context: {
+  userId: string;
+  assertCurrentAccount: () => void;
+  manifest: P3394BridgeManifest;
+  audit: P3394BridgeKernel['audit'];
+}) => {
+  endpoint: string;
+  port: number;
+  token: string;
+  channel: P3394AppIngressChannel;
+  connect: () => Promise<void>;
+};
+
 export interface P3394AppBridgeHandle {
   endpoint: string;
   port: number;
   token: string;
-  channel: P3394HttpChannel;
+  channel: P3394AppIngressChannel;
   registry: P3394PeerRegistry;
   /** 出站会话绑定：conversation 模式下把 session 绑定到发起对话，对端
    *  回复路由回同一对话（不新建 [P3394] peer 独立对话）。 */
@@ -192,7 +208,24 @@ function backgroundResultTurnId(jobId: string): string {
   return 'bgjob_' + readable + '_' + Math.abs(hash).toString(36);
 }
 
-async function buildBridge(port: number, token: string, conversation: boolean): Promise<P3394AppBridgeHandle | null> {
+function legacyHttpTransport(port: number, token: string): P3394AppTransportFactory {
+  const host = process.env.COGSEED_P3394_HOST || '127.0.0.1';
+  const endpoint = `http://${host}:${port}`;
+  return ({ userId, assertCurrentAccount, manifest, audit }) => {
+    const channel = new P3394HttpChannel('cogseed-app', {
+      listen: { host, port },
+      authToken: token,
+      serviceIdentity: createServiceHttpIdentity(userId, () => process.env.COGSEED_P3394_SERVICE_ENDPOINT || endpoint, assertCurrentAccount),
+      audit: record => { audit.append({ ...record, actor_id: 'http-listener' }); },
+    });
+    channel.setLocalManifest(manifest);
+    return { endpoint, port, token, channel, connect: () => channel.listen() };
+  };
+}
+
+export async function startP3394AppBridge(createTransport: P3394AppTransportFactory, conversation: boolean): Promise<{
+  handle: P3394AppBridgeHandle; hub: P3394OutboundHub;
+} | null> {
   const resultFile = path.join(variantRoot(), 'p3394-bridge-result.jsonl');
 
   const userId = getActiveUserId();
@@ -208,7 +241,19 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
   // 本地 Cell：peer 注册表持久化到 Agent Home（重启不丢节点）。
   const registry = new P3394PeerRegistry({ filePath: p3394StateFile('p3394-peers.json') });
   const bridge = new P3394BridgeKernel({ registry });
-  bridge.registry.register({ identity: { agent_id: 'cogseed', display_name: 'CogSeed' }, manifest: manifestOf('cogseed') });
+  const manifest = manifestOf('cogseed');
+  bridge.registry.register({ identity: { agent_id: 'cogseed', display_name: 'CogSeed' }, manifest });
+  const { channel, endpoint, port, token, connect } = createTransport({
+    userId, assertCurrentAccount: bridgeAccount, manifest, audit: bridge.audit,
+  });
+  const missingCapabilities = missingP3394ChannelCapabilities(channel.descriptor, P3394_REQUIRED_CHANNEL_CAPABILITIES);
+  if (missingCapabilities.length > 0) {
+    log.error('P3394 bridge refused to start: channel cannot carry required semantics', {
+      missing: missingCapabilities, channel: channel.descriptor.id,
+    });
+    await channel.close();
+    return null;
+  }
   // H-01：不再硬编码注册 hermes→9000 类的"假节点"。外部/其他 CLI 节点一律
   // 通过 hello 自注册（loopback 端点）或用户外接流程建立；硬编码会让
   // @hermes 在 9000 无人监听时表现为"貌似在线实则误路由"（9000 可能被
@@ -257,19 +302,6 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
       })
     : new P3394CogseedRuntimeAdapter({ userId: () => userId });
 
-  // 跨机器：COGSEED_P3394_HOST 可绑定局域网地址（默认回环，安全优先）。
-  const listenHost = process.env.COGSEED_P3394_HOST || '127.0.0.1';
-  const channel = new P3394HttpChannel('cogseed-app', {
-    listen: { host: listenHost, port },
-    authToken: token,
-    serviceIdentity: createServiceHttpIdentity(userId, () => process.env.COGSEED_P3394_SERVICE_ENDPOINT || `http://${listenHost}:${port}`, bridgeAccount),
-    // C-04：认证失败进入内核审计（可追溯；入站速率限制兜底审计量）。
-    audit: (record) => {
-      bridge.audit.append({ ...record, actor_id: 'http-listener' });
-    },
-  });
-  channel.setLocalManifest(manifestOf('cogseed'));
-
   // 决策 2 两段式（第二段）：后台结果走独立通道落回发起会话——按 job_id
   // 幂等（`appendProjectedAgentMessage` 的 turn_id 即 job_id），不触发额外模型
   // 回合；会话已被删除时返回 null → 上层按「丢弃不重试」处理。
@@ -314,7 +346,7 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
     });
     return appended ? 'delivered' : 'discarded';
   };
-  outboundHub = new P3394OutboundHub({
+  const hub = new P3394OutboundHub({
     captureAccountGuard:uid=>{bridgeAccount();const guard=captureSessionAccountGuard(uid);return()=>{bridgeAccount();guard();};},
     // Service peers are visible to the host sender only; the hub requires a
     // per-call signed serviceDelivery and refuses every legacy svc send.
@@ -334,9 +366,8 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
     ),
   });
 
-  const serviceOutboundHub = outboundHub;
   const serviceReceiver = new P3394ServiceReceiver({ userId,assertCurrent:bridgeAccount,bus:groupChatBus,
-    sendOnce:(peer,envelope,cancelFor,delegation,serviceDelivery) => serviceOutboundHub.sendOnce(peer,envelope,cancelFor,delegation,serviceDelivery) });
+    sendOnce:(peer,envelope,cancelFor,delegation,serviceDelivery) => hub.sendOnce(peer,envelope,cancelFor,delegation,serviceDelivery) });
 
   // 事件游标（R-06/S-05）：记录最后确认写入 resultFile 的事件序列，
   // 断线恢复按游标续读，不重放已确认事件。
@@ -346,7 +377,7 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
   const executor = new P3394BridgeExecutor({
     bridge,
     runtime: adapter,
-    outboundHub,
+    outboundHub: hub,
     // 会话状态持久化（SDK §6/§7）：六态状态机落盘到 Agent Home 风格
     // sessions/<id>/session.json——桥/应用重启后 open() 恢复同一状态。
     sessionFileFor: (sessionId) => {
@@ -393,8 +424,7 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
       log.info('P3394 recovery attempt', { task_id: taskId, ok, ...(error ? { error } : {}) });
     },
   });
-  void serviceReceiver.recover().catch(() => { log.warn('Service receiver recovery deferred'); });
-  const recoveryTimer = setInterval(() => {
+  const recover = () => {
     void recoveryController.sweep().then(async (result) => {
       await serviceReceiver.recover();
       if (result.recovered.length > 0 || result.pending.length > 0) {
@@ -404,14 +434,14 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
     // Peer 健康 sweep：长期无活动的节点自动清理（僵尸防堆积），与任务恢复
     // 共用同一个低频定时器，不额外起定时器。
     void sweepP3394Peers();
-  }, 30_000);
-  if (typeof recoveryTimer.unref === 'function') recoveryTimer.unref();
+  };
+  let recoveryTimer: ReturnType<typeof setInterval> | undefined;
   const consumeOwnedDelegation = (envelope: P3394Envelope, admitted?: import('./channel-adapter').P3394ChannelListenerResult) => consumeDelegationIngress(userId, envelope, {
-    find: findDelegationByProtocolTask, records: outboxListRecords,
+    find: findDelegationByProtocolTask, findByWire: findDelegationByProtocolWire, records: outboxListRecords,
     admit: input => admitted ?? bridge.send(input), consume: consumePersonalBotDelegationEnvelope,
     assertCurrent: bridgeAccount,
   });
-  channel.subscribe(async (envelope, authentication) => {
+  const unsubscribe = channel.subscribe(async (envelope, authentication) => {
     bridgeAccount();
     // Only the existing local bearer lane may bootstrap hello identities.
     // It is not an account/BOT identity and cannot impersonate a pinned peer.
@@ -450,10 +480,18 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
       return consumeAuthenticatedServiceIngress(envelope,service,{
         admit:input => bridge.send(input),
         receive:(input,principal) => serviceReceiver.receive(input,principal),
-        tryResolveReply:input => serviceOutboundHub.tryResolveReply(input),
+        tryResolveReply:input => hub.tryResolveReply(input),
         delegation:(input,admitted) => consumeOwnedDelegation(input,admitted),
         assertCurrent:bridgeAccount,
       });
+    }
+    if (envelope.reply_to) {
+      const ownedDelegation = await consumeOwnedDelegation(envelope);
+      bridgeAccount();
+      if (ownedDelegation) {
+        if (ownedDelegation.ok) bridge.registry.touch(envelope.sender.agent_id);
+        return ownedDelegation;
+      }
     }
     // 自举接入：本机已通过 Bearer 认证但尚未注册的 sender，自报身份即注册
     // （minimal manifest）。这样任何本机智能体/自研 Agent 无需预配置即可入网。
@@ -575,19 +613,21 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
     // 并把目标回复回发给原 sender。不进入本地 executor（不本地执行）。
     // 安全：sender/target 都必须已注册；幂等按 (target, idempotency_key)；
     // 审计每条转发。gateway 永远只与本桥通信，不暴露其他节点端点。
-    const ownedDelegation = await consumeOwnedDelegation(envelope);
-    bridgeAccount();
-    if (ownedDelegation) return ownedDelegation;
+    if (!envelope.reply_to) {
+      const ownedDelegation = await consumeOwnedDelegation(envelope);
+      bridgeAccount();
+      if (ownedDelegation) return ownedDelegation;
+    }
     const rawForwardTo = ext && typeof ext.forward_to === 'string' ? ext.forward_to.trim() : '';
     if (rawForwardTo && ext?.background === undefined) {
       const { forwardEnvelopeToPeer } = await import('./peer-forward');
       try {
         const outcome = await forwardEnvelopeToPeer(envelope, rawForwardTo, {
           resolveAgent: (id) => bridge.registry.resolve(id),
-          sendAndWait: (agentId, env) => outboundHub.sendAndWait(agentId, env),
+          sendAndWait: (agentId, env) => hub.sendAndWait(agentId, env),
           // P1-3: relay legs are terminal — delivery receipt only, no reply
           // waiter, no lingering outbox replay.
-          sendOnce: (agentId, env) => outboundHub.sendOnce(agentId, env),
+          sendOnce: (agentId, env) => hub.sendOnce(agentId, env),
           audit: (record) => { bridge.audit.append(record); },
           // P1-2: pending/completed/failed 状态机——isDuplicate 只在 key 处于
           // in-flight 或已成功完成时返回 true；失败后 markFailed 释放 pending，
@@ -605,7 +645,7 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
             persistForwardIdempotency(forwardedIdempotency);
           },
           markFailed: (key) => { forwardedPending.delete(key); },
-          bridgeInfo: { endpoint: `http://${listenHost}:${port}`, token },
+          bridgeInfo: { endpoint, token },
         });
         if (outcome.ok === false) {
           log.warn('P3394 peer forward rejected', { from: senderId, to: rawForwardTo, error: outcome.error });
@@ -631,7 +671,7 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
             // P1-3: 错误信封同样是终端消息——sender 不会对它再回复，用
             // delivery-only 的 sendOnce（送达即 completed），避免登记回复
             // waiter 与 outbox 残留重放。
-            await outboundHub.sendOnce(senderId, errReply);
+            await hub.sendOnce(senderId, errReply);
           } catch (relayError) {
             log.warn('P3394 forward error relay failed', { from: senderId, to: rawForwardTo, error: relayError instanceof Error ? relayError.message : String(relayError) });
           }
@@ -648,7 +688,7 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
   });
 
   const handle: P3394AppBridgeHandle = {
-    endpoint: `http://${listenHost}:${port}`,
+    endpoint,
     port,
     token,
     channel,
@@ -664,41 +704,32 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
         }
       : {}),
     close: async () => {
+      unsubscribe();
       serviceReceiver.close();
       clearInterval(recoveryTimer);
-      await channel.close();
+      await Promise.all([channel.close(), hub.close()]);
     },
   };
-  // 启动门（SDK §5.4）：桥承诺的语义必须被所选 channel 完整承载，
-  // 必需能力缺失 → 拒绝启动（fail-loud，绝不静默降级）。
-  const missingCapabilities = missingP3394ChannelCapabilities(channel.descriptor, P3394_REQUIRED_CHANNEL_CAPABILITIES);
-  if (missingCapabilities.length > 0) {
-    log.error('P3394 bridge refused to start: channel cannot carry required semantics', {
-      missing: missingCapabilities,
-      channel: channel.descriptor.id,
-    });
-    return null;
-  }
-
-  // 入站监听失败（如默认端口被本机其它实例占用）→ 立即失败返回 null，由
-  // maybeStartP3394Bridge 换空闲端口重试。绝不让 bridge 以"监听失败但 handle
-  // 存在"的假成功状态对外——否则对端网关按 bridgeInfo.endpoint 回发的回复
-  // 无人应答（此前 8444 被安装版占用时正是如此，回复 401 丢失 → 5 分钟超时）。
   try {
-    await channel.listen();
+    bridgeAccount();
+    await connect();
+    bridgeAccount();
   } catch (error) {
-    log.error('P3394 bridge listen failed', { error: error instanceof Error ? error.message : String(error) });
-    try { await channel.close(); } catch { /* ignore */ }
+    log.error('P3394 bridge transport start failed', { error: error instanceof Error ? error.message : String(error) });
+    await handle.close();
     return null;
   }
-  log.info('P3394 bridge listening', {
+  void serviceReceiver.recover().catch(() => { log.warn('Service receiver recovery deferred'); });
+  recoveryTimer = setInterval(recover, 30_000);
+  recoveryTimer.unref();
+  log.info('P3394 bridge transport ready', {
     endpoint: handle.endpoint,
     result_file: resultFile,
   });
   // §12 Transactional Outbox：启动重放上次运行未确认的出站信封
   // （at-least-once；对端按 idempotency_key 幂等）。
   try {
-    const outcome = await outboundHub.replayOutbox();
+    const outcome = await hub.replayOutbox();
     if (outcome.replayed > 0 || outcome.failed > 0) {
       log.info('P3394 outbox replay done', outcome);
     }
@@ -708,27 +739,29 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
   // 决策 2 · 第 4 步：扫未投递的后台作业——已完成的补发一次，未完成未超时
   // 的重挂 watchdog，超时的补发 timeout。job_id 幂等，重复不会二次入站。
   try {
-    const outcome = await outboundHub.replayBackgroundJobs();
+    const outcome = await hub.replayBackgroundJobs();
     if (outcome.replayed || outcome.timedOut || outcome.delivered || outcome.isolated) {
       log.info('P3394 background job replay done', outcome);
     }
   } catch (error) {
     log.warn('P3394 background job replay failed', { error: error instanceof Error ? error.message : String(error) });
   }
-  // 托管网关恢复：应用重启会清掉所有托管网关（quit/boot 清理），这里按
-  // state 文件逐 CLI respawn，否则「外接」agent 依赖手动起的网关进程，
-  // 重启后必然"接入失败"。startExternalGateway 幂等（存活实例直接复用）。
-  // P1-1：bridgeInfo 必须显式传入——此处仍在 buildBridge 内部，activeHandle
-  // 要等 maybeStartP3394Bridge 拿到 handle 之后才赋值，getP3394BridgeInfo()
-  // 此刻一定返回 null；若让 respawn 回退到全局 bridgeInfo，重启恢复会全部
-  // 以 p3394_bridge_unavailable 失败。显式带上本桥自己的 endpoint/token。
+  return { handle, hub };
+}
+
+/** Restore the managed CLI gateways against the connected legacy endpoint before publishing it. */
+async function recoverLegacyGateways(handle: P3394AppBridgeHandle): Promise<void> {
+  const { endpoint, token, ownerUserId, assertCurrentAccount } = handle;
+  if (!ownerUserId || !assertCurrentAccount) return;
   try {
     const { respawnManagedGateways } = await import('./external-gateways');
-    const outcome = await respawnManagedGateways({ bridgeInfo: { endpoint: `http://${listenHost}:${port}`, token },
-      captureBackgroundBootstrap:async peer=>{
-        bridgeAccount();
-        const proof=await captureManagedBackgroundBootstrap(userId,peer);bridgeAccount();
-        return {associations:proof.associations,isCurrent:()=>{bridgeAccount();proof.isCurrent();}};
+    assertCurrentAccount();
+    const outcome = await respawnManagedGateways({ bridgeInfo: { endpoint, token },
+      captureBackgroundBootstrap: async peer => {
+        assertCurrentAccount();
+        const proof = await captureManagedBackgroundBootstrap(ownerUserId, peer);
+        assertCurrentAccount();
+        return { associations: proof.associations, isCurrent: () => { assertCurrentAccount(); proof.isCurrent(); } };
       },
     });
     if (outcome.restarted.length > 0 || outcome.failed.length > 0) {
@@ -737,7 +770,6 @@ async function buildBridge(port: number, token: string, conversation: boolean): 
   } catch (error) {
     log.warn('P3394 managed gateway respawn failed', { error: error instanceof Error ? error.message : String(error) });
   }
-  return handle;
 }
 
 /** Finds a free loopback port (bind-0 style allocation). */
@@ -755,6 +787,7 @@ function freeLoopbackPort(): Promise<number> {
 
 /** Boot hook (serial task 'p3394:bridge'). Always starts; env only overrides. */
 export async function maybeStartP3394Bridge(): Promise<P3394AppBridgeHandle | null> {
+  let started: Awaited<ReturnType<typeof startP3394AppBridge>> = null;
   try {
     const envPort = process.env.COGSEED_P3394_PORT;
     const port = envPort !== undefined ? Number(envPort) : P3394_DEFAULT_PORT;
@@ -764,17 +797,20 @@ export async function maybeStartP3394Bridge(): Promise<P3394AppBridgeHandle | nu
     }
     const token = resolveToken();
     const conversation = process.env.COGSEED_P3394_CONVERSATION !== '0';
-    let handle = await buildBridge(port, token, conversation);
+    started = await startP3394AppBridge(legacyHttpTransport(port, token), conversation);
     // 默认端口被本机其它实例（安装版 CogSeed / DSH 网关等）占用时，自动换
     // 空闲端口，保证 P3394 入站（对端网关回发地址）始终可用；显式配置的
     // COGSEED_P3394_PORT 不兜底（fail-loud，让配置错误暴露）。
-    if (!handle && envPort === undefined) {
+    if (!started && envPort === undefined) {
       const fallback = await freeLoopbackPort();
       log.warn('P3394 bridge default port in use — falling back to a free port', { desired: port, fallback });
-      handle = await buildBridge(fallback, token, conversation);
+      started = await startP3394AppBridge(legacyHttpTransport(fallback, token), conversation);
     }
+    const handle = started?.handle ?? null;
+    if (handle) await recoverLegacyGateways(handle);
     handle?.assertCurrentAccount?.();
     activeHandle = handle;
+    outboundHub = started?.hub ?? null;
     if(handle)await resumePublishedBackgroundContinuations(handle.ownerUserId!,handle);
     // 运行时 wiring 事实落盘：CLI p3394:doctor 读这份导出反映真实 14 项
     // 检查（V-01/A15——此前 CLI 只能读到磁盘布局 3 项）。
@@ -782,6 +818,13 @@ export async function maybeStartP3394Bridge(): Promise<P3394AppBridgeHandle | nu
     return handle;
   } catch (error) {
     log.warn('P3394 bridge start failed', { error: error instanceof Error ? error.message : String(error) });
+    if (started) {
+      if (activeHandle === started.handle) {
+        activeHandle = null;
+        outboundHub = null;
+      }
+      await started.handle.close();
+    }
     return null;
   }
 }
@@ -996,14 +1039,10 @@ export function fetchP3394ObjectFromEndpoint(endpoint: string, digest: string, b
 
 /** Shuts the bridge down (app quit). */
 export async function stopP3394Bridge(): Promise<void> {
-  if (outboundHub) {
-    await outboundHub.close();
-    outboundHub = null;
-  }
-  if (activeHandle) {
-    await activeHandle.close();
-    activeHandle = null;
-  }
+  const handle = activeHandle;
+  activeHandle = null;
+  outboundHub = null;
+  await handle?.close();
 }
 
 /** Outbound hub for host tools (p3394_send); null when the bridge is off. */

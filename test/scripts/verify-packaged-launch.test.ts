@@ -28,10 +28,11 @@ describe('packaged launch smoke', () => {
   });
 
   it('accepts only the app-provided main/preload/renderer/IPC proof', () => {
-    expect(verifier.verifySmokeMarker({
-      status: 'ready', appIsPackaged: true, appAsar: true, preloadLoaded: true, rendererLoaded: true, ipcPing: 'pong',
-    })).toEqual([]);
     expect(verifier.verifySmokeMarker({ status: 'ready', appIsPackaged: false }).join('\n')).toContain('appIsPackaged');
+    const classic = { status: 'ready', appIsPackaged: true, appAsar: true, preloadLoaded: true,
+      rendererLoaded: true, ipcPing: 'pong', rendererEntry: 'classic' };
+    expect(verifier.verifySmokeMarker(classic)).toHaveLength(2);
+    expect(verifier.verifySmokeMarker({ ...classic, rendererEntry: 'react', assistantDirectoryReady: true })).toEqual([]);
   });
 
   it('cleans up timers after a child launch failure', async () => {

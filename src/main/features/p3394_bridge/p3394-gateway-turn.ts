@@ -21,33 +21,14 @@ import { t } from '../../i18n';
 import { validateHostExecutionBinding, type P3394HostExecutionBinding, type P3394ParentInvocationBinding } from './outbound-outbox';
 import { captureSessionAccountGuard, verifyStoredToolInvocation } from '../../model/core-agent/session-store';
 import type { P3394BackgroundAccepted } from './background-jobs';
+import { p3394GatewayErrorDetail } from './envelope';
 
 const log = createLogger('p3394-bridge:gateway-turn');
-
-/**
- * 网关错误信前缀。托管网关在 CLI/运行时异常时用
- * `postReply(envelope, '[p3394_gateway_error] ' + message)` 回一条**普通回复**
- * （见 p3394-gateway/gateway.cjs；那里的注释写明「让 CogSeed 快速失败、不空等」）。
- * 宿主侧不识别它，就会把执行失败当成一次成功回合：actor 记 done、
- * produced.messages=1 → 汇总计入贡献、missing 为空、整体「全部完成」。
- */
-const GATEWAY_ERROR_PREFIX = '[p3394_gateway_error]';
-
-/** 从网关回信里取出错误详情；不是错误信时返回空串。
- *
- *  只有**以标记开头**（允许前导空白）的回信才算错误信——网关是唯一生产者，
- *  它总是把标记放在最前面。正文里引用/讨论这个标记（例如 agent 讲解这条协议）
- *  不改判失败，避免把正常回复误判成执行错误。 */
-function gatewayErrorDetail(text: string): string {
-  const raw = String(text || '').trimStart();
-  if (!raw.startsWith(GATEWAY_ERROR_PREFIX)) return '';
-  return raw.slice(GATEWAY_ERROR_PREFIX.length).trim() || 'p3394_gateway_error';
-}
 
 /** Shared actual foreground business mapper. Historical callers must supply
  * independently retained known plaintext, never child prose as authority. */
 export function mapP3394ForegroundResult(text: string): P3394GatewayTurnResult {
-  const error=gatewayErrorDetail(text);
+  const error = p3394GatewayErrorDetail(text);
   return error ? {text:'',error,failureKind:'runtime',failureCode:'p3394_gateway_error',infrastructureFailure:true} : {text:text.trim()};
 }
 

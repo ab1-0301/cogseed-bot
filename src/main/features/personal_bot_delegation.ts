@@ -23,7 +23,7 @@ import { assertAssistantLifecycleAvailable } from './assistant_lifecycle/admissi
 import { assistantLifecycleGateFile } from './assistant_lifecycle/store';
 import { getConversationSourceSnapshot } from './chats';
 import { resolvePersonalBotAgent, validatePersonalBotSpace } from './personal_bot';
-import { validateP3394Envelope, type P3394Envelope } from './p3394_bridge/envelope';
+import { p3394GatewayErrorDetail, validateP3394Envelope, type P3394Envelope } from './p3394_bridge/envelope';
 import { parseBackgroundPhase, backgroundJobId } from './p3394_bridge/background-jobs';
 
 const log = createLogger('personal_bot_delegation');
@@ -342,18 +342,12 @@ export async function sendDelegation(
   }
 }
 
-/**
- * 按协议任务号反查委派（入站回执只带对端与协议任务号，不带本机父任务）。
- *
- * 扫描本用户的委派文件即可：单用户同时进行的委派是个位数，目录扫描比维护
- * 第二份索引更不容易失真。对端不匹配时不返回，避免把别人的回执套到这条上。
- */
-export async function findDelegationByProtocolTask(
+async function findRetainedDelegation(
   userId: string,
-  peerId: string,
   protocolTaskId: string,
+  matches: (delegation: PersonalBotDelegation) => boolean,
 ): Promise<PersonalBotDelegation | null> {
-  if (!safeId(peerId) || !protocolTaskId) return null;
+  if (!protocolTaskId) return null;
   const dir = userPersonalBotDelegationsDir(userId);
   let names: string[];
   try {
@@ -367,10 +361,28 @@ export async function findDelegationByProtocolTask(
     const parentTaskId = name.slice(0, -'.json'.length);
     if (!safeId(parentTaskId)) continue;
     const delegation = await readDelegation(userId, parentTaskId).catch(() => null);
-    if (!delegation) continue;
-    if (delegation.peerId === peerId && delegation.protocolTaskId === protocolTaskId) return delegation;
+    if (delegation?.protocolTaskId === protocolTaskId && matches(delegation)) return delegation;
   }
   return null;
+}
+
+/** Exact account/peer lookup used by the receipt owner. */
+export async function findDelegationByProtocolTask(
+  userId: string,
+  peerId: string,
+  protocolTaskId: string,
+): Promise<PersonalBotDelegation | null> {
+  if (!safeId(peerId)) return null;
+  return findRetainedDelegation(userId, protocolTaskId, delegation => delegation.peerId === peerId);
+}
+
+/** Wire correlation used only to reject replies from a different peer. */
+export function findDelegationByProtocolWire(
+  userId: string,
+  protocolTaskId: string,
+  sessionId: string,
+): Promise<PersonalBotDelegation | null> {
+  return findRetainedDelegation(userId, protocolTaskId, delegation => delegation.protocolSessionId === sessionId);
 }
 
 /**
@@ -526,9 +538,10 @@ function terminalOutcome(envelope: P3394Envelope): DelegationReceiptOutcome | nu
     return phase.outcome === 'completed' ? 'delivered' : 'failed';
   }
   if (envelope.kind === 'error' && envelope.performative === 'error') return 'failed';
-  return envelope.kind === 'message' && ['inform', 'response'].includes(envelope.performative)
-    && envelope.payload.parts.length > 0 && envelope.payload.parts.every(part => part.type === 'text')
-    && envelope.payload.parts.some(part => part.text?.trim()) ? 'delivered' : null;
+  if (envelope.kind !== 'message' || !['inform', 'response'].includes(envelope.performative)
+    || !envelope.payload.parts.length || !envelope.payload.parts.every(part => part.type === 'text')) return null;
+  const text = envelope.payload.parts.find(part => part.text?.trim())?.text;
+  return text ? p3394GatewayErrorDetail(text) ? 'failed' : 'delivered' : null;
 }
 
 /** Called only by the admitted bridge subscriber. True means the original
@@ -546,8 +559,10 @@ export async function consumePersonalBotDelegationEnvelope(userId: string, envel
     await markDelegationAwaitingReconciliation(userId, binding.parentTaskId, 'remote_execution_uncertain', () => { account(); return true; });
   }
   if (outcome) {
+    const text = envelope.payload.parts.find(part => part.type === 'text' && part.text?.trim())?.text;
+    const errorCode = outcome === 'failed' && text && p3394GatewayErrorDetail(text) ? 'p3394_gateway_error' : undefined;
     const applied = await applyDelegationReceipt(userId, { parentTaskId: binding.parentTaskId, peerId: binding.peerId,
-      protocolTaskId: binding.protocolTaskId, eventId: envelope.message_id, outcome }, envelope, () => { account(); return true; });
+      protocolTaskId: binding.protocolTaskId, eventId: envelope.message_id, outcome, errorCode }, envelope, () => { account(); return true; });
     if (!applied.ok) throw new Error('personal_bot_delegation_receipt_not_retained');
   }
   return true;

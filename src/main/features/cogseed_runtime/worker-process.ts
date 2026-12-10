@@ -2,12 +2,13 @@ import type { PersistedOutput } from '../../util/persisted-output';
 import type { ToolExecutionResult } from '../tool-execution-contract';
 import type { TranscriptToolResult } from '../transcript-tool-contract';
 import { spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
+import { app, MessageChannelMain, utilityProcess, type UtilityProcess } from 'electron';
 
 import { WS_ROOT } from '../../paths';
 import { createLogger } from '../../logger';
 import { logErrorRef } from '../../util/log-redact';
 import { childWorkerScriptPath, typescriptChildEnv } from '../../util/packaged-child-env';
+import { createJsonlHostTransport, createMessagePortHostTransport, type RuntimeHostTransport } from './host-transport';
 import { buildChildProxyEnvironment } from '../../util/proxy-dispatcher';
 import {
   COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION,
@@ -33,6 +34,12 @@ export interface RuntimeWorkerChild {
   on(event: string, listener: (...args: any[]) => void): this;
   once(event: string, listener: (...args: any[]) => void): this;
   off?(event: string, listener: (...args: any[]) => void): this;
+}
+
+interface RuntimeWorkerConnection {
+  child: RuntimeWorkerChild | UtilityProcess;
+  transport: RuntimeHostTransport;
+  stdin?: NodeJS.WritableStream;
 }
 
 export interface RuntimeWorkerService {
@@ -72,32 +79,47 @@ interface PendingRun {
   hostAbort: AbortController;
 }
 
-async function defaultSpawnWorker(): Promise<RuntimeWorkerChild> {
+function connectJsonl(child: RuntimeWorkerChild): RuntimeWorkerConnection {
+  return { child, transport: createJsonlHostTransport(child), stdin: child.stdin };
+}
+
+async function defaultSpawnWorker(): Promise<RuntimeWorkerConnection> {
   const script = childWorkerScriptPath('cogseed-runtime-worker.cjs');
   // A persistent worker may change provider endpoints between requests.
   const proxyEnv = await buildChildProxyEnvironment({ systemProxy: 'per-request' });
-  return spawn(process.execPath, [script], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      ...typescriptChildEnv(),
-      ...proxyEnv,
-      COGSEED_WORKSPACE_ROOT: WS_ROOT,
-      // Keep the worker's stdout reserved for protocol frames.
-      COGSEED_LOG_CONSOLE_TARGET: 'stderr',
-    },
-  });
-}
-
-function writeJsonl(child: RuntimeWorkerChild, value: unknown): void {
-  child.stdin.write(`${JSON.stringify(value)}\n`);
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...typescriptChildEnv(),
+    ...proxyEnv,
+    COGSEED_WORKSPACE_ROOT: WS_ROOT,
+    COGSEED_LOG_CONSOLE_TARGET: 'stderr',
+  };
+  // Exercise the original host in source Electron. Packaged startup still
+  // uses JSONL until the production transport cutover is reviewed.
+  if (process.env.COGSEED_RUNTIME_ACCEPTANCE_TRANSPORT === 'message-port' && app?.isPackaged === false) {
+    await app.whenReady();
+    delete env.ELECTRON_RUN_AS_NODE;
+    const { port1, port2 } = new MessageChannelMain();
+    let utility: UtilityProcess | undefined;
+    try {
+      utility = utilityProcess.fork(script, [], { env, stdio: ['ignore', 'ignore', 'pipe'], serviceName: 'CogSeed Runtime' });
+      utility.postMessage({ type: 'connect-runtime' }, [port2]);
+      return { child: utility, transport: createMessagePortHostTransport(port1) };
+    } catch (error) {
+      port1.close();
+      port2.close();
+      utility?.kill();
+      throw error;
+    }
+  }
+  return connectJsonl(spawn(process.execPath, [script], { stdio: ['pipe', 'pipe', 'pipe'], env }));
 }
 
 export function createRuntimeWorkerService(options: RuntimeWorkerServiceOptions = {}): RuntimeWorkerService {
-  const spawnWorker = options.spawnWorker || defaultSpawnWorker;
+  const spawnWorker = options.spawnWorker;
   const handshakeTimeoutMs = options.handshakeTimeoutMs ?? 10_000;
-  let child: RuntimeWorkerChild | null = null;
-  let handshake: Promise<RuntimeWorkerChild> | null = null;
+  let worker: RuntimeWorkerConnection | null = null;
+  let handshake: Promise<RuntimeWorkerConnection> | null = null;
   const pending = new Map<string, PendingRun>();
   let helloWaiters: Array<{ resolve: () => void; reject: (err: Error) => void; timer: NodeJS.Timeout }> = [];
 
@@ -113,9 +135,28 @@ export function createRuntimeWorkerService(options: RuntimeWorkerServiceOptions 
     for (const run of pending.values()) {
       run.error = error;
       run.done = true;
+      run.hostAbort.abort(error);
       wake(run);
     }
     pending.clear();
+  }
+
+  function workerStopped(next: RuntimeWorkerConnection, error: Error): void {
+    if (worker !== next) return;
+    worker = null;
+    handshake = null;
+    next.transport.close();
+    rejectAll(error);
+    try { next.child.kill(); } catch {}
+  }
+
+  function sendFrame(target: RuntimeWorkerConnection, value: unknown): void {
+    try { target.transport.send(value); }
+    catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      workerStopped(target, failure);
+      throw failure;
+    }
   }
 
   function handleMessage(parsed: any): void {
@@ -141,7 +182,7 @@ export function createRuntimeWorkerService(options: RuntimeWorkerServiceOptions 
     }
     if (parsed.type === 'host_tool_call') {
       const call = parsed as RuntimeHostToolCall;
-      const target = child;
+      const target = worker;
       if (!target || typeof call.call_id !== 'string' || !call.call_id || run.seenCalls.has(call.call_id)) return;
       run.seenCalls.add(call.call_id);
       const callController = new AbortController();
@@ -162,7 +203,10 @@ export function createRuntimeWorkerService(options: RuntimeWorkerServiceOptions 
           type: 'host_tool_result', request_id: call.request_id, runtime_session_id: call.runtime_session_id,
           call_id: call.call_id, content: result.content, ...(result.persistedOutput ? { persistedOutput: result.persistedOutput } : {}), ...(result.execution ? { execution: result.execution } : {}), ...(result.correction ? { correction: result.correction } : {}), ...(result.isError ? { is_error: true } : {}),
         };
-        if (child === target && !target.killed) writeJsonl(target, response);
+        if (worker === target) {
+          try { sendFrame(target, response); }
+          catch { /* The transport failure has already settled the run. */ }
+        }
       })();
       return;
     }
@@ -174,75 +218,69 @@ export function createRuntimeWorkerService(options: RuntimeWorkerServiceOptions 
     wake(run);
   }
 
-  function attach(next: RuntimeWorkerChild): void {
-    child = next;
-    const rl = createInterface({ input: next.stdout });
-    let consecutiveInvalidJsonl = 0;
-    rl.on('line', (line) => {
-      if (child !== next || !line.trim()) return;
-      try {
-        handleMessage(JSON.parse(line));
-        consecutiveInvalidJsonl = 0;
-      } catch (err) {
-        consecutiveInvalidJsonl += 1;
-        log.warn('invalid runtime worker json', {
-          error: logErrorRef(err),
-          invalidCount: consecutiveInvalidJsonl,
-          raw: String(line || '').replace(/\s+/g, ' ').slice(0, MAX_INVALID_JSONL_PREVIEW),
-          ...((next as { pid?: number }).pid ? { pid: (next as { pid?: number }).pid } : {}),
-        });
-        if (consecutiveInvalidJsonl >= MAX_CONSECUTIVE_INVALID_JSONL) {
-          const error = new Error('CogSeed Runtime worker emitted invalid JSON protocol output');
-          workerStopped(error);
-          try { next.kill(); } catch {}
-        }
+  function attach(next: RuntimeWorkerConnection): void {
+    worker = next;
+    let consecutiveInvalidFrames = 0;
+    next.transport.start((parsed) => {
+      if (worker !== next) return;
+      handleMessage(parsed);
+      consecutiveInvalidFrames = 0;
+    }, (line, err) => {
+      if (worker !== next) return;
+      consecutiveInvalidFrames += 1;
+      log.warn('invalid runtime worker json', {
+        error: logErrorRef(err),
+        invalidCount: consecutiveInvalidFrames,
+        raw: String(line || '').replace(/\s+/g, ' ').slice(0, MAX_INVALID_JSONL_PREVIEW),
+        ...((next.child as { pid?: number }).pid ? { pid: (next.child as { pid?: number }).pid } : {}),
+      });
+      if (consecutiveInvalidFrames >= MAX_CONSECUTIVE_INVALID_JSONL) {
+        workerStopped(next, new Error('CogSeed Runtime worker emitted invalid JSON protocol output'));
       }
+    }, () => {
+      workerStopped(next, new Error('CogSeed Runtime worker MessagePort disconnected'));
     });
-    next.stderr.on?.('data', (chunk: Buffer) => {
+    next.child.stderr?.on('data', (chunk: Buffer) => {
       const text = String(chunk || '').trim();
       if (text) log.warn('runtime worker stderr', { text: text.slice(0, 500) });
     });
-    function workerStopped(error: Error): void {
-      if (child !== next) return;
-      child = null;
-      handshake = null;
-      rejectAll(error);
-    }
-    next.once('error', workerStopped);
-    next.stdin.on('error', (error: Error) => {
-      workerStopped(error);
-      try { next.kill(); } catch {}
+    next.child.once('error', (error: unknown) => {
+      workerStopped(next, error instanceof Error ? error : new Error('CogSeed Runtime Utility Process fatal error'));
     });
-    next.once('exit', (code: number | null, signal: string | null) => {
-      workerStopped(new Error(`CogSeed Runtime worker exited code=${code ?? ''} signal=${signal ?? ''}`.trim()));
+    next.stdin?.on('error', (error: Error) => workerStopped(next, error));
+    next.child.once('exit', (code: number | null, signal?: string | null) => {
+      workerStopped(next, new Error(`CogSeed Runtime worker exited code=${code ?? ''} signal=${signal ?? ''}`.trim()));
     });
   }
 
-  function ensureWorker(): Promise<RuntimeWorkerChild> {
+  function ensureWorker(): Promise<RuntimeWorkerConnection> {
     if (handshake) return handshake;
     const shutdownError = new Error('CogSeed Runtime worker stopped by shutdown');
     const startup = Promise.resolve().then(async () => {
       if (handshake !== startup) throw shutdownError;
-      const next = await spawnWorker();
+      const next = spawnWorker ? connectJsonl(await spawnWorker()) : await defaultSpawnWorker();
       if (handshake !== startup) {
-        next.once('error', () => {});
-        try { next.kill(); } catch {}
+        next.child.once('error', () => {});
+        next.transport.close();
+        try { next.child.kill(); } catch {}
         throw shutdownError;
       }
       attach(next);
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('CogSeed Runtime worker handshake timed out')), handshakeTimeoutMs);
         helloWaiters.push({ resolve, reject, timer });
-        writeJsonl(next, { type: 'hello', protocol_version: COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION, capabilities: ['host-call-cancel-v1'] });
+        sendFrame(next, { type: 'hello', protocol_version: COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION, capabilities: ['host-call-cancel-v1'] });
       });
       return next;
     }).catch((error: Error) => {
       if (handshake === startup) {
-        const failed = child;
-        child = null;
-        handshake = null;
-        rejectAll(error);
-        try { failed?.kill(); } catch {}
+        const failed = worker;
+        if (failed) {
+          workerStopped(failed, error);
+        } else {
+          handshake = null;
+          rejectAll(error);
+        }
       }
       throw error;
     });
@@ -252,7 +290,7 @@ export function createRuntimeWorkerService(options: RuntimeWorkerServiceOptions 
 
   async function* run(request: RuntimeRunRequest, opts: { signal?: AbortSignal | null; beforeDispatch?: () => void } = {}): AsyncGenerator<RuntimeEventEnvelope, void, unknown> {
     const target = await ensureWorker();
-    if (child !== target) throw new Error('CogSeed Runtime worker unavailable');
+    if (worker !== target) throw new Error('CogSeed Runtime worker unavailable');
     if (opts.signal?.aborted) {
       yield {
         type: 'error',
@@ -272,15 +310,16 @@ export function createRuntimeWorkerService(options: RuntimeWorkerServiceOptions 
     };
     pending.set(request.request_id, pendingRun);
     const onAbort = () => {
-      if (child !== target || pendingRun.done) return;
+      if (worker !== target || pendingRun.done) return;
       pendingRun.hostAbort.abort();
-      writeJsonl(target, { type: 'cancel', protocol_version: COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION, request_id: request.request_id });
+      try { sendFrame(target, { type: 'cancel', protocol_version: COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION, request_id: request.request_id }); }
+      catch { /* The transport failure has already settled the run. */ }
     };
     if (opts.signal) {
       opts.signal.addEventListener('abort', onAbort, { once: true });
     }
-    writeJsonl(target, request);
     try {
+      sendFrame(target, request);
       while (!pendingRun.done || pendingRun.queue.length) {
         if (pendingRun.queue.length) {
           yield pendingRun.queue.shift()!;
@@ -300,13 +339,14 @@ export function createRuntimeWorkerService(options: RuntimeWorkerServiceOptions 
   }
 
   async function shutdown(): Promise<void> {
-    const target = child;
-    child = null;
+    const target = worker;
+    worker = null;
     handshake = null;
     rejectAll(new Error('CogSeed Runtime worker stopped by shutdown'));
     if (!target) return;
-    try { writeJsonl(target, { type: 'shutdown' }); } catch {}
-    try { target.kill(); } catch {}
+    try { sendFrame(target, { type: 'shutdown' }); } catch {}
+    try { target.child.kill(); } catch {}
+    try { target.transport.close(); } catch {}
     try { await options.onShutdown?.(); }
     catch (error) { log.warn('runtime shutdown cleanup failed', { error: logErrorRef(error) }); }
   }

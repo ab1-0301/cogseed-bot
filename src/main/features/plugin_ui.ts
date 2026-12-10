@@ -47,11 +47,13 @@ import {
   listPackageSkills,
   buildPackageCommandEnv,
   runPackageProcessForTest,
+  type PackageEntry,
 } from './packages';
 import { platformApiBase, validatePlatformServerUrl } from './plugin_platform_url';
 import { selectedServices } from './service_origins';
 import { readPluginOAuth } from './plugin_oauth_store';
 import { resolvePluginCredential, getPluginAuthStatus } from './plugin_oauth_flow';
+import { getActiveUserGeneration } from './users';
 
 const log = createLogger('plugin-ui');
 
@@ -79,6 +81,7 @@ export const PLUGIN_BRIDGE_JS = `(function(){
     });
   }
   function onMessage(ev){
+    if (!ev || ev.source !== parent) return;
     var data = ev && ev.data;
     if (!data || typeof data !== 'object' || data.__cogseedPlugin !== true) return;
     if (data.type === 'invoke-result' && data.id && pending[data.id]) {
@@ -228,19 +231,20 @@ export function resolvePluginUiFile(uid: string, name: string, relPath: string):
     return { ok: false, code: 'bad_ext', error: `extension not allowed: ${ext || '(none)'}` };
   }
   let real: string;
+  let realRoot: string;
+  let packageRoot: string;
   let st: fs.Stats;
   try {
+    packageRoot = fs.realpathSync(pkgDir);
+    realRoot = fs.realpathSync(uiRootAbs);
     real = fs.realpathSync(candidate);
     st = fs.statSync(real);
   } catch {
     return { ok: false, code: 'not_found', error: 'file not found' };
   }
   if (!st.isFile()) return { ok: false, code: 'not_file', error: 'not a regular file' };
-  // The realpath must still live inside the (symlink-resolved) UI root.
-  const realRoot = (() => {
-    try { return fs.realpathSync(uiRootAbs); } catch { return uiRootAbs; }
-  })();
-  if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
+  if ((realRoot !== packageRoot && !realRoot.startsWith(packageRoot + path.sep))
+    || (real !== realRoot && !real.startsWith(realRoot + path.sep))) {
     return { ok: false, code: 'bad_path', error: 'symlink escapes UI root' };
   }
   return { ok: true, absPath: real, mime: PLUGIN_UI_MIME[ext] || 'application/octet-stream' };
@@ -332,6 +336,10 @@ export async function savePluginRuntimeConfig(
   if (!isSafePackageName(name)) return { ok: false, error: 'invalid package name' };
   const pkg = readPackagesRegistry(uid).packages.find((p) => p.name === name);
   if (!pkg) return { ok: false, error: 'package not installed' };
+  // A disabled package's panel may still be open; it must not persist new
+  // runtime credentials until the owner re-enables it.
+  if (pkg.enabled === false) return { ok: false, error: 'package disabled' };
+  const generation = getActiveUserGeneration();
   if (!raw || typeof raw !== 'object') return { ok: false, error: 'invalid config' };
   const input = raw as Record<string, unknown>;
 
@@ -439,6 +447,12 @@ export async function savePluginRuntimeConfig(
     }
   }
 
+  if (generation !== getActiveUserGeneration()) return { ok: false, error: 'session account generation changed' };
+  const current = readPackagesRegistry(uid).packages.find(p => p.name === name);
+  if (!current) return { ok: false, error: 'package not installed' };
+  if (!current.enabled) return { ok: false, error: 'package disabled' };
+  if (!samePluginInstallation(pkg, current)) return { ok: false, error: 'package installation changed' };
+
   try {
     const dir = userPackageSecretsDir(uid);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -469,7 +483,7 @@ export interface PluginUiInfoResult {
   license?: { model?: string; unit?: string };
   skill_count: number;
   skills: string[];
-  ui?: { entry: string; commands: string[] };
+  ui?: { entry: string; commands: string[]; entryAvailable: boolean };
   config: {
     configured: boolean;
     key_format?: 'v2' | 'legacy';
@@ -574,7 +588,7 @@ export async function pluginUiInfo(uid: string, name: string): Promise<{ ok: boo
     ...(manifest?.license ? { license: manifest.license } : {}),
     skill_count: listPackageSkills(uid, pkg).length,
     skills: listPackageSkills(uid, pkg),
-    ...(uiInfo ? { ui: { entry: uiInfo.entry, commands: uiInfo.commands } } : {}),
+    ...(uiInfo ? { ui: { entry: uiInfo.entry, commands: uiInfo.commands, entryAvailable: resolvePluginUiFile(uid, name, uiInfo.entry).ok } } : {}),
     config: {
       configured: !!config.api_key,
       // v2 密钥自带平台地址 → 前端隐藏地址输入框；老格式 key 才显示。
@@ -634,12 +648,24 @@ export interface PluginRuntimeInvoke {
   needs_reauth?: boolean;
 }
 
-function lastJsonLine(stdout: string): { parsed: unknown; raw: string } | null {
+function samePluginInstallation(previous: PackageEntry, current: PackageEntry): boolean {
+  return previous.installed_at === current.installed_at && previous.commit === current.commit
+    && previous.updated_at === current.updated_at;
+}
+
+function lastJsonLine(stdout: string, redact: (value: string) => string): { parsed: unknown; raw: string } | null {
   const lines = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
     if (!line.startsWith('{') && !line.startsWith('[')) continue;
-    try { return { parsed: JSON.parse(line), raw: line }; } catch { /* keep scanning */ }
+    try {
+      const parsed = JSON.parse(line, (_key, value: unknown) => {
+        if (typeof value === 'string') return redact(value);
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [redact(key), item]));
+      });
+      return { parsed, raw: line };
+    } catch { /* keep scanning */ }
   }
   return null;
 }
@@ -665,6 +691,7 @@ export async function invokePluginRuntime(
   if (!isSafePackageName(name)) return { ok: false, error: 'invalid package name' };
   const pkg = readPackagesRegistry(uid).packages.find((p) => p.name === name);
   if (!pkg || !pkg.enabled) return { ok: false, error: 'package not installed or disabled' };
+  const generation = getActiveUserGeneration();
   const uiInfo = resolvePluginUiInfo(uid, name);
   if (!uiInfo) return { ok: false, error: 'package UI not available' };
   if (!(params && typeof params === 'object')) return { ok: false, error: 'params required' };
@@ -701,6 +728,10 @@ export async function invokePluginRuntime(
     apiKey: config.api_key,
     serverUrl: config.server_url,
   });
+  if (generation !== getActiveUserGeneration()) return { ok: false, error: 'session account generation changed' };
+  const current = readPackagesRegistry(uid).packages.find(p => p.name === name);
+  if (!current?.enabled) return { ok: false, error: 'package not installed or disabled' };
+  if (!samePluginInstallation(pkg, current)) return { ok: false, error: 'package installation changed' };
   if (credential.ok === false) {
     // 不静默失败：把原因与"要不要重新连接"一并回给界面（契约 §4）。
     log.warn('plugin credential unavailable', {
@@ -750,9 +781,10 @@ export async function invokePluginRuntime(
   const secretValues = [credential.apiKey, config.api_key].filter(
     (s): s is string => typeof s === 'string' && s.length >= 8,
   );
+  const secretForms = [...new Set(secretValues.flatMap(secret => [secret, JSON.stringify(secret).slice(1, -1)]))];
   const redact = (text: string): string => {
     let out = text ?? '';
-    for (const s of secretValues) out = out.split(s).join('***REDACTED***');
+    for (const s of secretForms) out = out.split(s).join('***REDACTED***');
     return out;
   };
 
@@ -766,16 +798,18 @@ export async function invokePluginRuntime(
     timeoutMs: RUNTIME_COMMAND_TIMEOUT_MS,
     maxOutputBytes: RUNTIME_COMMAND_MAX_OUTPUT_BYTES,
   });
-  if (result.error) return { ok: false, stdout: redact(result.stdout), error: redact(result.error) };
+  if (generation !== getActiveUserGeneration()) return { ok: false, error: 'session account generation changed' };
+  const stdout = redact(result.stdout);
+  if (result.error) return { ok: false, stdout, error: redact(result.error) };
   if (result.code === 0) {
-    const parsed = lastJsonLine(result.stdout);
-    return { ok: true, stdout: redact(result.stdout), result: parsed ? parsed.parsed : null };
+    const parsed = lastJsonLine(stdout, redact);
+    return { ok: true, stdout, result: parsed ? parsed.parsed : null };
   }
-  const parsedErr = lastJsonLine(result.stderr || result.stdout);
+  const parsedErr = lastJsonLine(redact(result.stderr) || stdout, redact);
   const error = parsedErr && typeof parsedErr.parsed === 'object'
     ? String((parsedErr.parsed as Record<string, unknown>).error || parsedErr.raw)
     : (result.stderr.trim() || `run-skill exited ${result.code}`);
-  return { ok: false, stdout: redact(result.stdout), error: redact(error).slice(0, 4096) };
+  return { ok: false, stdout, error: redact(error).slice(0, 4096) };
 }
 
 /**

@@ -1017,8 +1017,9 @@ async function _allSkillListingsCached(userId = getActiveUserId()): Promise<Skil
   } else {
     out = [];
     const seen = new Set<string>();
-    // Platform/builtin first so product-owned skills win id conflicts.
-    const sources: Array<[SkillSource, string]> = [['marketplace', userMarketplaceSkillsDir(userId)], ['custom', CUSTOM_SKILLS_DIR(userId)]];
+    // Custom cloud skills are the explicit user override; marketplace/builtin
+    // is the fallback when the custom directory is absent/empty.
+    const sources: Array<[SkillSource, string]> = [['custom', CUSTOM_SKILLS_DIR(userId)], ['marketplace', userMarketplaceSkillsDir(userId)]];
     for (const [source, baseDir] of sources) {
       if (!fs.existsSync(baseDir)) continue;
       const names = fs.readdirSync(baseDir, { withFileTypes: true })
@@ -1027,8 +1028,8 @@ async function _allSkillListingsCached(userId = getActiveUserId()): Promise<Skil
         .sort();
       for (const name of names) {
         if (seen.has(name)) {
-          if (normalizeSkillSource(source) === 'custom') {
-            log.warn(`id conflict: marketplace and custom both define "${name}" — marketplace wins, rename one`);
+          if (normalizeSkillSource(source) === 'marketplace') {
+            log.warn(`id conflict: custom and marketplace both define "${name}" — custom wins, rename one`);
           }
           continue;
         }

@@ -7871,7 +7871,7 @@ async function runActorTurnBody(
   // description normalisation / cache invalidation / the "view detail"
   // chip, so the sandbox-level lock keeps the LLM honest even if the
   // prompt strays. Keep these roots aligned with the trusted skill registry.
-  const skillRoots = [userMarketplaceSkillsDir(uid), userSkillsDir(uid)];
+  const skillRoots = [userSkillsDir(uid), userMarketplaceSkillsDir(uid)];
   // OPEN-tier roots (external packages + global skill dirs) are rendered for
   // commander + in-process agent sessions, so their read scope follows the
   // same actor set.
@@ -15527,18 +15527,16 @@ export async function abort(uid: string, cid: string, options?: AbortRunOptions)
     const runId = options.runId;
     if (!safeId(runId)) throw new Error('invalid run id');
     const agentIds = Array.from(new Set((options.agentIds || []).filter((id) => safeId(id))));
+    const fullRun = agentIds.length === 0;
     const targets = new Set(agentIds);
     const targetsActor = (actorId: string) => targets.size === 0 || targets.has(actorId);
-    if (state?.taskRun?.runId === runId) {
-      const pending = state.taskRun;
-      pending.terminalRevoked = true;
-      invalidateOriginalKstarSource(pending, 'ambiguous_source');
-      if (!targets.size || pending.kstarSource && targets.has(pending.kstarSource.actorId)) {
-        _recordTaskRunOutcome(state, 'cancelled');
-      }
-    }
+    const { canStopRun, readRun, stopRun } = await import('./run_store');
+    const record = await readRun(uid, cid, runId);
+    if (!record) throw new Error(`collaboration durable stop persistence failed: ${runId}`);
+    const finishInProgress = state?.finalizingMemberRuns.has(runId) ?? false;
+    // A replay of a full stop may need to finish the original run's cleanup.
+    if (!canStopRun(record, fullRun, finishInProgress) && !(fullRun && record.status === 'stopped')) return;
     const deliverOriginalStop=await(await import('../p3394_bridge/background-recovery')).captureOriginalBackgroundStop(uid,cid,runId,targets);
-    const { stopRun } = await import('./run_store');
     const stopReason = options.reason || (agentIds.length ? 'member_removed' : 'user_stopped');
     // 先拒 Wake、再停 run：唤醒对账会把「run 已终态 / actor 已终态」的请求判成
     // expired（那是系统自动判死的语义），若先停 run 就会盖掉这里更准确的用户决定
@@ -15553,8 +15551,18 @@ export async function abort(uid: string, cid: string, options?: AbortRunOptions)
       ...(agentIds.length ? { agentIds } : {}),
       reason: stopReason,
       terminal: options.reason === 'member_removed' ? 'removed' : 'stopped',
+      finishInProgress,
     });
     if (!stopped) throw new Error(`collaboration durable stop persistence failed: ${runId}`);
+    if (stopped.status !== (fullRun ? 'stopped' : 'running')) return;
+    if (state?.taskRun?.runId === runId) {
+      const pending = state.taskRun;
+      pending.terminalRevoked = true;
+      invalidateOriginalKstarSource(pending, 'ambiguous_source');
+      if (fullRun || pending.kstarSource && targets.has(pending.kstarSource.actorId)) {
+        _recordTaskRunOutcome(state, 'cancelled');
+      }
+    }
     await deliverOriginalStop();
 
     let cleared = 0;
@@ -15618,7 +15626,7 @@ export async function abort(uid: string, cid: string, options?: AbortRunOptions)
     }
 
     const reconcileState = state || getOrInitCid(uid, cid);
-    reconcileState.memberRunId = runId;
+    reconcileState.memberRunId ??= runId;
     reconcileState.memberRunIds.add(runId);
     if (state) await emitStateChanged(state);
     await _syncStateStatus(reconcileState).catch((err) => {
@@ -15691,7 +15699,7 @@ export async function abort(uid: string, cid: string, options?: AbortRunOptions)
         log.warn('session abort durable run stop failed', { run_id: maskId(runId) });
         continue;
       }
-      await deliverOriginalStop();
+      if (stopped.status === 'stopped') await deliverOriginalStop();
     }
   } catch (err) {
     log.warn('session abort durable run stop failed', { error: logErrorRef(err) });

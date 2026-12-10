@@ -32,6 +32,7 @@ import type { SnapshotWorkflowHints, TaskDeliveryState, TaskPresentedExecutionSt
 export interface PersonalBotThreadTasksRequest {
   assistantId: string;
   filter: PersonalBotThreadFilter;
+  includeConversationRuns?: boolean;
   limit?: number;
 }
 
@@ -74,6 +75,7 @@ export interface PersonalBotThreadTaskItem {
   collaborators?: PersonalBotThreadTaskCollaborator[];
   steps?: PersonalBotThreadTaskStep[];
   artifacts?: string[];
+  conversationRun?: true;
   delegation?: PersonalBotThreadTaskDelegation;
 }
 
@@ -111,7 +113,7 @@ export async function readPersonalBotThreadTasks(
 
   const sourceGuards = new Map<string, (() => void) | null>();
   const runs = new Map<string, RunRecord | null>();
-  const candidates: Array<{ item: PersonalBotThreadTaskItem; groupRun?: string }> = [];
+  const candidates: Array<{ item: PersonalBotThreadTaskItem; groupRun?: string; showConversationRun: boolean }> = [];
   const groupEvidence = new Set<string>();
   const rowsById = new Map(rows.map(row => [row.task.taskId, row.task]));
   let routineReceipts: Map<string, RoutineRunV2> | undefined;
@@ -204,8 +206,8 @@ export async function readPersonalBotThreadTasks(
     const collaborators = collectTaskCollaborators(assistantId, run, workflowDetails.steps);
     const steps = collectTaskSteps(workflowDetails.steps, run);
     const artifacts = collectTaskArtifacts(task, run);
-    // Ordinary conversation runs have projection records for accounting.
-    // A work card needs independently recorded work or an original wait.
+    // Work cards retain the original task-evidence threshold. The assistant
+    // inspector can also request the single original root of its own text runs.
     if (group && runKey && (run!.input_snapshot.routine_submission || run!.execution_ledger?.executions.length
       || run!.actors.some(actor => actor.produced?.artifacts?.length) || task.kstarTaskId
       || task.groupChatWorkflowRunId || status === 'waiting_user' || status === 'unknown'
@@ -229,7 +231,9 @@ export async function readPersonalBotThreadTasks(
         routineRun = { routineId: routine.routineId, runKey: routine.runKey };
       }
     }
-    candidates.push({ ...(group && runKey ? { groupRun: runKey } : {}), item: {
+    const showConversationRun = request.includeConversationRuns === true && group
+      && !task.parentTaskId && !task.groupChatTurnId && run?.input_snapshot.personal_bot_owner_id === assistantId;
+    candidates.push({ showConversationRun, ...(group && runKey ? { groupRun: runKey } : {}), item: {
       id: task.taskId, title: conversation.title || 'CogSeed task', cid, spaceId,
       ...(projectId ? { projectId } : {}), ...(runId ? { runId } : {}), ...(parentTaskId ? { parentTaskId } : {}),
       ...(task.executionKind ? { executionKind: task.executionKind } : {}),
@@ -249,8 +253,12 @@ export async function readPersonalBotThreadTasks(
   for (const guard of sourceGuards.values()) guard?.();
   proof.assertCurrent();
   account();
-  return { items: candidates.filter(row => !row.groupRun || groupEvidence.has(row.groupRun)).map(row => row.item)
-    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id)).slice(0, limit) };
+  return { items: candidates.flatMap(({ item, groupRun, showConversationRun }): PersonalBotThreadTaskItem[] => {
+    if (!groupRun || groupEvidence.has(groupRun)) return [item];
+    return showConversationRun ? [{ ...item, conversationRun: true }] : [];
+  })
+    .sort((left, right) => Number(Boolean(left.conversationRun)) - Number(Boolean(right.conversationRun))
+      || right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id)).slice(0, limit) };
 }
 
 async function readTaskWorkflowHints(

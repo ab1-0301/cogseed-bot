@@ -11,7 +11,7 @@ import * as path from 'node:path';
 // Post-refactor layout:
 //   platform/builtin skills → `<WS_ROOT>/<uid>/local/marketplace/skills/<id>/SKILL.md`
 //   custom skills           → `<WS_ROOT>/<uid>/cloud/skills/<id>/SKILL.md`
-// The loader scans marketplace first so same-id platform/builtin overrides custom.
+// A custom cloud skill overrides a marketplace skill with the same directory id.
 
 let tmpDir: string;
 let prevWs: string | undefined;
@@ -98,6 +98,22 @@ describe('skill-registry › getSystemPromptBlock(allowlist)', () => {
     expect(text).toContain('translate');
     expect(text).toContain('search');
     expect(text).not.toContain('summarize');
+  });
+
+  it('advertises the custom same-id skill and falls back to the platform copy after removal', async () => {
+    writeSkill(builtinDir(), 'shared-review', 'Platform reviewer', 'Platform instructions');
+    writeSkill(customDir(), 'shared-review', 'Custom reviewer', 'Custom instructions');
+    const { getSystemPromptBlock, invalidateSkills } = await loadRegistry();
+    const options = { allowlist: ['shared-review'] };
+    const overridden = await getSystemPromptBlock(options);
+    expect(overridden).toContain('**Custom reviewer** (Source: custom; internal read id: shared-review)');
+    expect(overridden).not.toContain('Platform instructions');
+
+    fs.rmSync(path.join(customDir(), 'shared-review'), { recursive: true });
+    invalidateSkills();
+    const fallback = await getSystemPromptBlock(options);
+    expect(fallback).toContain('**Platform reviewer** (Source: platform; internal read id: shared-review)');
+    expect(fallback).not.toContain('Custom instructions');
   });
 
   it('matches allowlist entries by display name when marketplace id differs', async () => {

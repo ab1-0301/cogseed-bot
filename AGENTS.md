@@ -4,17 +4,17 @@ Prompt context only: keep hard constraints, short rationale, and traps already h
 
 ## Repo
 
-CogSeed desktop companion agent (Electron). Main is TypeScript under `src/main`, renderer is vanilla HTML/CSS/JS under `src/renderer`.
+CogSeed desktop companion agent (Electron). Main is TypeScript under `src/main`. The BOT Renderer is React/Vite under `src/renderer-next`. Shared source assets and reference-only classic code live under `src/renderer`.
 
 - Available checks, not an automatic checklist: `npm run typecheck` (tsc --noEmit), targeted `npm run test:js -- <test paths>`, full `npm test` (js + resources). Start with `./run.sh`. Every verification run must first pass the necessity and cost assessment below. Line-ending diagnostics are available through `npm run check:line-endings`; existing violations are frozen in `scripts/line-endings-baseline.json`.
 
 ## Boundary
 
-Single-process Electron app. Main is a Node backend, renderer is vanilla HTML/CSS/JS, and IPC is the only app communication path.
+Main is a Node backend. IPC is the only app communication path for the BOT Renderer.
 
 - No HTTP server, no occupied port, and no local auth layer in main.
 - Renderer access goes through the canonical `contextBridge` allow-list API `window.cogseed.{invoke, stream}`.
-- No TypeScript/JSX/bundler in the renderer; classic scripts only.
+- The only desktop Renderer entry is `src/renderer-next/dist/index.html`, built from React 19, TypeScript and Vite. Package Renderer locales from `src/renderer/locales` for Main's language bootstrap.
 - `src/main/preload.js` must remain `.js`; preload does not run the tsx hook.
 - LLM calls use the in-process `core-agent` loaded dynamically through `import('#core-agent')`.
 - Local CLI agents are the explicit child-process exception. `features/local_agents/runner.ts` is the only CLI dispatch spawn path.
@@ -22,7 +22,7 @@ Single-process Electron app. Main is a Node backend, renderer is vanilla HTML/CS
 - MCP stdio connectors spawn only through `features/connectors/mcp-client.ts`.
 - User data is mostly JSON/JSONL for readability and sync friendliness; sqlite is reserved for the KB vector store.
 - macOS and Windows are primary. Platform branches need platform-specific verification.
-- New npm dependencies require prior discussion; renderer third-party JS/CSS goes under `src/renderer/vendor/`, not npm.
+- Keep third-party assets for `src/renderer` in `src/renderer/vendor/`. The approved React/Vite candidate manages its required frontend and build dependencies in its own manifest and lockfile. Other new npm dependencies require prior discussion.
 
 ## Runtime Kernel
 
@@ -165,7 +165,7 @@ Attachments:
 
 - Assistant avatars follow `docs/assistant-avatar-policy.md`: native assistants use the image-backed portrait catalog; local CLI and P3394 gateway Agents retain their existing identities. Never apply portrait replacement by display name. Keep the default seed pool stable when adding selectable portraits. Reuse `renderAvatarHtml`, `renderAvatarButtonHtml` and `openAvatarPicker` across real pages.
 
-- Classic scripts only. Add new script files to `index.html`.
+- Build the React Renderer from its own entry and reuse the production preload, IPC contracts and applicable shared design tokens.
 - New `window.cogseed.*` APIs require a main IPC handler; renderer shim routes are centralized.
 - Markdown rendering uses `renderMarkdown`; dashboard directives and schema references change together.
 - Do not append cache-busting query strings to renderer resources.

@@ -324,6 +324,19 @@ describe('BOT09 durable exact delegation ownership', () => {
     await reloaded.markDelegationAwaitingReconciliation(TEST_UID,PARENT,'late_timeout');
     expect((await reloaded.readDelegationByParent(TEST_UID,PARENT)).state).toBe('delivered');
   });
+  it.each([
+    ['   [p3394_gateway_error] provider unavailable', 'failed'],
+    ['I documented the [p3394_gateway_error] marker.', 'delivered'],
+  ] as const)('classifies the legacy gateway reply without changing duplicate behavior (%s)', async (text, expected) => {
+    const { api, reply } = await sentWire();
+    reply.payload.parts[0].text = text;
+    expect(await api.consumePersonalBotDelegationEnvelope(TEST_UID, reply as any)).toBe(true);
+    expect(await api.consumePersonalBotDelegationEnvelope(TEST_UID, reply as any)).toBe(true);
+    expect(await api.readDelegationByParent(TEST_UID, PARENT)).toMatchObject({
+      state: expected, appliedEventIds: [reply.message_id],
+      ...(expected === 'failed' ? { errorCode: 'p3394_gateway_error' } : {}),
+    });
+  });
   it.each(['accept','stream','background'])('does not complete from %s progress',async kind=>{
     const {api,reply}=await sentWire(); const interim:any=structuredClone(reply);
     if(kind==='accept')interim.performative='accept';

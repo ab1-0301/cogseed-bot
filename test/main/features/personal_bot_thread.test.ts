@@ -25,6 +25,7 @@ vi.mock('../../../src/main/model/client', () => ({
 type ThreadRequest = {
   assistantId: string;
   filter: { kind: 'all-readable-spaces' } | { kind: 'current-space'; spaceId: string | null };
+  conversationId?: string;
   limit?: number;
   cursor?: string;
 };
@@ -410,6 +411,17 @@ describe('T01 personal assistant main thread: original-store read-only contract'
     await expect(readPage(UID, { ...request, cursor: first.nextCursor!,
       filter: { kind: 'current-space', spaceId: null } })).rejects.toThrow(/cursor/i);
     expect(diskBytes()).toEqual(before);
+  });
+
+  it('opens an exact source without mixing other history and binds its pagination cursor', async () => {
+    const binding = { agentId: assistantId, personalBotAgentId: assistantId };
+    const first = await seed(UID, { ...binding }, ['m1', 'm2'].map(id => message(id)));
+    const other = await seed(UID, { ...binding }, [message('foreign-source')]);
+    const request = { assistantId, filter: allSpaces, limit: 1, conversationId: first.conversation_id };
+    const page = await readPage(UID, request);
+    expect((await collect(request)).map(item => item.origin.conversationId)).toEqual([first.conversation_id, first.conversation_id]);
+    await expect(readPage(UID, { ...request, cursor: page.nextCursor!, conversationId: other.conversation_id }))
+      .rejects.toThrow(/cursor/i);
   });
 
   it('rejects a late real-owner read after account A switches to B and back to A', async () => {

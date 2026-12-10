@@ -5,7 +5,22 @@ import * as appConfig from '../features/config';
 import { backgroundRunAvailable, describeBackgroundCapability } from '../features/background_run';
 import type { PersonalDraftHandle } from '../features/chat_attachments';
 import { captureSessionAccountGuard } from '../model/core-agent/session-store';
-import { personalBotThreadPageContract } from '../../shared/personal-bot-thread-contract';
+import { workspaceCreationSchema } from '../../shared/workspace-creation-contract';
+import {
+  personalBotDraftCreateContract,
+  personalBotDraftUploadContract,
+  personalBotThreadContinuationContract,
+  personalBotThreadContinuationStatusContract,
+  personalBotThreadPageContract,
+  personalBotThreadPinContract,
+  personalBotThreadSearchContract,
+  personalBotThreadStatusContract,
+  personalBotThreadTasksContract,
+} from '../../shared/personal-bot-thread-contract';
+import {
+  personalBotCollaborationAvailabilityContract,
+  personalBotListBotsContract,
+} from '../../shared/personal-bot-directory-contract';
 
 /**
  * 个人 Bot 工作台的 IPC 表（P0-A1）。
@@ -15,6 +30,12 @@ import { personalBotThreadPageContract } from '../../shared/personal-bot-thread-
  */
 interface PersonalBotContext { userId: string }
 type Handler = (payload: Record<string, unknown>, ctx: PersonalBotContext) => Promise<unknown> | unknown;
+
+function workspaceField(payload: Record<string, unknown>, key: string): string {
+  const value = payload?.[key];
+  if (typeof value !== 'string' || !value.trim()) throw new Error(`invalid ${key}`);
+  return value.trim();
+}
 
 export function readPersonalDraftHandle(input: unknown): PersonalDraftHandle {
   const { draftCid, bindingToken, assistantId, spaceId } = (input ?? {}) as Record<string, unknown>;
@@ -29,7 +50,7 @@ export const invokeHandlers: Record<string, Handler> = {
   [personalBotThreadPageContract.channel]: async (payload, ctx) => {
     const request = personalBotThreadPageContract.request.safeParse(payload);
     if (!request.success) throw new Error('invalid personal thread request');
-    const { assistantId, filter, cursor, limit } = request.data;
+    const { assistantId, filter, cursor, limit, conversationId } = request.data;
 
     const account = captureSessionAccountGuard(ctx.userId);
     const { readPersonalBotThreadPage } = await import('../features/personal_bot_thread');
@@ -41,86 +62,117 @@ export const invokeHandlers: Record<string, Handler> = {
         : { kind: filter.kind },
       cursor,
       limit,
+      conversationId,
     });
     account();
     return personalBotThreadPageContract.result.parse(page);
   },
 
-  'personal_bot.thread_pin': async (payload, ctx) => {
+  [personalBotThreadPinContract.channel]: async (payload, ctx) => {
     const account = captureSessionAccountGuard(ctx.userId);
     const { pinPersonalBotThreadSubmission } = await import('../features/personal_bot_thread_submission');
+    // Host-only account fence: never accepted from IPC JSON. Strip it before
+    // the contract so a renderer cannot supply its own fence.
     const { isCurrent: _hostOnly, ...input } = payload;
+    const request = personalBotThreadPinContract.request.safeParse(input);
     account();
-    return pinPersonalBotThreadSubmission(ctx.userId, {
-      ...input as unknown as Parameters<typeof pinPersonalBotThreadSubmission>[1],
+    // The feature owner keeps target/content/space errors on an envelope miss.
+    const result = await pinPersonalBotThreadSubmission(ctx.userId, {
+      ...((request.success ? request.data : input) as unknown as Parameters<typeof pinPersonalBotThreadSubmission>[1]),
       isCurrent: () => { account(); return true; },
     });
+    account();
+    return personalBotThreadPinContract.result.parse(result);
   },
 
-  'personal_bot.thread_status': async ({ requestId }, ctx) => {
+  [personalBotThreadStatusContract.channel]: async (payload, ctx) => {
     const account = captureSessionAccountGuard(ctx.userId);
+    const request = personalBotThreadStatusContract.request.safeParse(payload);
+    // Preserve the original generic error for a non-string/missing id; an
+    // empty or unsafe string still reaches the feature owner and keeps its
+    // E_PERSONAL_BOT_THREAD_INVALID_ID business error.
+    if (!request.success) throw new Error('invalid request id');
+    const { requestId } = request.data;
     const { readPersonalBotThreadSubmission } = await import('../features/personal_bot_thread_submission');
-    if (typeof requestId !== 'string') throw new Error('invalid request id');
     account();
     const result = await readPersonalBotThreadSubmission(ctx.userId, requestId);
     account();
-    return result;
+    return personalBotThreadStatusContract.result.parse(result);
   },
 
-  'personal_bot.thread_search': async ({ assistantId, query, spaceId }, ctx) => {
+  [personalBotThreadSearchContract.channel]: async (payload, ctx) => {
     const account = captureSessionAccountGuard(ctx.userId);
-    if (typeof assistantId !== 'string' || typeof query !== 'string'
-      || (spaceId !== undefined && spaceId !== null && typeof spaceId !== 'string')) {
-      throw new Error('invalid personal thread search');
-    }
+    const request = personalBotThreadSearchContract.request.safeParse(payload);
+    if (!request.success) throw new Error('invalid personal thread search');
+    const { assistantId, query, spaceId } = request.data;
     const { searchPersonalBotThreadMessages } = await import('../features/search');
     account();
-    const result = await searchPersonalBotThreadMessages(ctx.userId, assistantId, query, spaceId as string | null | undefined);
+    // `spaceId` stays absent for all readable spaces; an explicit null keeps
+    // the legacy no-space scope. Do not coalesce the two.
+    const result = await searchPersonalBotThreadMessages(ctx.userId, assistantId, query, spaceId);
     account();
-    return result;
+    return personalBotThreadSearchContract.result.parse(result);
   },
 
-  'personal_bot.thread_tasks': async (payload, ctx) => {
+  [personalBotThreadTasksContract.channel]: async (payload, ctx) => {
     const account = captureSessionAccountGuard(ctx.userId);
+    const request = personalBotThreadTasksContract.request.safeParse(payload);
     const { readPersonalBotThreadTasks } = await import('../features/personal_bot_thread_tasks');
     account();
-    const result = await readPersonalBotThreadTasks(ctx.userId, payload as unknown as Parameters<typeof readPersonalBotThreadTasks>[1]);
+    // The feature owner keeps the authoritative filter/limit/id errors. On an
+    // envelope miss, forward the original payload instead of replacing those
+    // errors with a generic IPC error.
+    const input = (request.success ? request.data : payload) as unknown as Parameters<typeof readPersonalBotThreadTasks>[1];
+    const result = await readPersonalBotThreadTasks(ctx.userId, input);
     account();
-    return result;
+    return personalBotThreadTasksContract.result.parse(result);
   },
 
-  'personal_bot.thread_continue': async (payload, ctx) => {
+  [personalBotThreadContinuationContract.channel]: async (payload, ctx) => {
     const account = captureSessionAccountGuard(ctx.userId);
+    const request = personalBotThreadContinuationContract.request.safeParse(payload);
     const { continuePersonalBotThreadTask } = await import('../features/personal_bot_thread_continuation');
     account();
-    const result = await continuePersonalBotThreadTask(ctx.userId, payload as unknown as Parameters<typeof continuePersonalBotThreadTask>[1]);
+    // The feature owner returns `action:unavailable` receipts (including
+    // invalid_request) and is the authority for task/run/token errors. Forward
+    // the original payload on an envelope miss instead of throwing earlier.
+    const input = (request.success ? request.data : payload) as unknown as Parameters<typeof continuePersonalBotThreadTask>[1];
+    const result = await continuePersonalBotThreadTask(ctx.userId, input);
     account();
-    return result;
+    return personalBotThreadContinuationContract.result.parse(result);
   },
 
-  'personal_bot.thread_continuation_status': async (payload, ctx) => {
+  [personalBotThreadContinuationStatusContract.channel]: async (payload, ctx) => {
     const account = captureSessionAccountGuard(ctx.userId);
+    const request = personalBotThreadContinuationStatusContract.request.safeParse(payload);
     const { readPersonalBotThreadContinuationReceipt } = await import('../features/personal_bot_thread_continuation');
     account();
-    const result = await readPersonalBotThreadContinuationReceipt(ctx.userId,
-      payload as unknown as Parameters<typeof readPersonalBotThreadContinuationReceipt>[1]);
+    const input = (request.success ? request.data : payload) as unknown as Parameters<typeof readPersonalBotThreadContinuationReceipt>[1];
+    const result = await readPersonalBotThreadContinuationReceipt(ctx.userId, input);
     account();
-    return result;
+    return personalBotThreadContinuationStatusContract.result.parse(result);
   },
 
-  'personal_bot.thread_draft_create': async ({ assistantId, spaceId }, ctx) => {
+  [personalBotDraftCreateContract.channel]: async (payload, ctx) => {
     const account = captureSessionAccountGuard(ctx.userId);
+    const request = personalBotDraftCreateContract.request.safeParse(payload);
     const { createPersonalDraft } = await import('../features/chat_attachments');
+    // Keep the original scope error when the envelope is invalid.
+    const input = request.success ? request.data : payload as { assistantId?: unknown; spaceId?: unknown };
+    const { assistantId, spaceId } = input;
     if (typeof assistantId !== 'string' || (spaceId !== null && typeof spaceId !== 'string')) {
       throw new Error('invalid personal draft scope');
     }
     account();
-    return createPersonalDraft(ctx.userId, { assistantId, spaceId: spaceId as string | null });
+    const result = await createPersonalDraft(ctx.userId, { assistantId, spaceId: spaceId as string | null });
+    return personalBotDraftCreateContract.result.parse(result);
   },
 
-  'personal_bot.thread_draft_upload': async (input, ctx) => {
+  [personalBotDraftUploadContract.channel]: async (payload, ctx) => {
     const account = captureSessionAccountGuard(ctx.userId);
     const { uploadAttachment } = await import('../features/chat_attachments');
+    const request = personalBotDraftUploadContract.request.safeParse(payload);
+    const input = (request.success ? request.data : payload) as Record<string, unknown>;
     const handle = readPersonalDraftHandle(input);
     const { name, data } = input;
     if (typeof name !== 'string' || !(data instanceof Uint8Array || data instanceof ArrayBuffer || typeof data === 'string')) {
@@ -129,7 +181,8 @@ export const invokeHandlers: Record<string, Handler> = {
     const bytes = typeof data === 'string' ? Buffer.from(data, 'base64')
       : data instanceof ArrayBuffer ? new Uint8Array(data) : data;
     account();
-    return uploadAttachment(ctx.userId, handle.draftCid, name, bytes, handle);
+    const result = await uploadAttachment(ctx.userId, handle.draftCid, name, bytes, handle);
+    return personalBotDraftUploadContract.result.parse(result);
   },
 
   'personal_bot.open': async (payload, ctx) => personalBot.openPersonalBotConversation(ctx.userId, {
@@ -138,16 +191,57 @@ export const invokeHandlers: Record<string, Handler> = {
     spaceId: payload.spaceId,
   }),
 
-  'personal_bot.list_bots': async (_payload, ctx) => ({
-    bots: await personalBot.listPersonalBotBots(ctx.userId),
+  [personalBotListBotsContract.channel]: async (payload, ctx) => {
+    const account = captureSessionAccountGuard(ctx.userId);
+    const request = personalBotListBotsContract.request.safeParse(payload);
+    if (!request.success) throw new Error('invalid personal bot list request');
+    const bots = await personalBot.listPersonalBotBots(ctx.userId);
+    // The hidden set is a second async read; neither result may cross into a
+    // newer account. Recheck the original generation after each await.
+    account();
     // Additive: the renderer needs the hidden set only to keep a workbench
     // binding readable without re-adding it to the common rail.
-    hidden_agent_ids: await (await import('../features/personal_bot_shelf')).readHiddenPersonalBotShelfIds(ctx.userId),
-  }),
+    const hidden_agent_ids = await (await import('../features/personal_bot_shelf')).readHiddenPersonalBotShelfIds(ctx.userId);
+    account();
+    return personalBotListBotsContract.result.parse({ bots, hidden_agent_ids });
+  },
 
   'personal_bot.add_to_shelf': async (payload, ctx) => ({
     bot: await personalBot.addPersonalBotToShelf(ctx.userId, payload.agentId),
   }),
+
+  'personal_bot.workspaces_list': async (payload, ctx) => {
+    const assistantId = workspaceField(payload, 'assistantId');
+    const { listPersonalBotWorkspaces } = await import('../features/personal_bot_workspace');
+    return { spaces: await listPersonalBotWorkspaces(ctx.userId, assistantId) };
+  },
+  'personal_bot.workspace_create': async (payload, ctx) => {
+    const input = workspaceCreationSchema.safeParse(payload);
+    if (!input.success) throw new Error('invalid workspace configuration');
+    const { createConfiguredWorkspace } = await import('../features/personal_bot_workspace');
+    return { space: await createConfiguredWorkspace(ctx.userId, input.data) };
+  },
+  'personal_bot.workspace_link': async (payload, ctx) => {
+    const assistantId = workspaceField(payload, 'assistantId');
+    const spaceId = workspaceField(payload, 'spaceId');
+    const { linkPersonalBotWorkspace } = await import('../features/personal_bot_workspace');
+    return { space: await linkPersonalBotWorkspace(ctx.userId, assistantId, spaceId) };
+  },
+  'personal_bot.workspace_add_member': async (payload, ctx) => {
+    const assistantId = workspaceField(payload, 'assistantId');
+    const spaceId = workspaceField(payload, 'spaceId');
+    const agentId = workspaceField(payload, 'agentId');
+    const { addPersonalBotWorkspaceMember } = await import('../features/personal_bot_workspace');
+    return addPersonalBotWorkspaceMember(ctx.userId, assistantId, spaceId, agentId);
+  },
+  'personal_bot.workspace_create_member': async (payload, ctx) => {
+    const assistantId = workspaceField(payload, 'assistantId');
+    const spaceId = workspaceField(payload, 'spaceId');
+    const agentId = payload?.agentId === undefined ? undefined : workspaceField(payload, 'agentId');
+    const name = agentId === undefined ? workspaceField(payload, 'name') : '';
+    const { createPersonalBotWorkspaceMember } = await import('../features/personal_bot_workspace');
+    return createPersonalBotWorkspaceMember(ctx.userId, assistantId, spaceId, name, agentId);
+  },
 
   // P1-B M1：导航投影（常用）显式隐藏/重新加入。只影响导航，不动定义/
   // enabled/会话/例程/权限；userId 来自宿主，默认助手与原生资格由 feature 校验。
@@ -159,19 +253,24 @@ export const invokeHandlers: Record<string, Handler> = {
   // P1-A 协作可用性：只读宿主事实投影（停用/未连接/无权限/空间外/未知）。
   // userId 只来自宿主 ctx；Renderer 提交的只作为受控定位输入，主进程按当前
   // 账号校验会话归属，已绑定会话的空间不得被 Renderer 替换。
-  'personal_bot.collaboration_availability': async (payload, ctx) => {
-    const { listAssistantCollaborationAvailability } = await import('../features/assistant-availability');
+  [personalBotCollaborationAvailabilityContract.channel]: async (payload, ctx) => {
+    const request = personalBotCollaborationAvailabilityContract.request.safeParse(payload);
     // Pass provided fields through unchanged so a wrong type is an explicit
-    // error instead of a silent drop into a wider global scope. The feature
-    // validates every field and derives the real scope from host facts.
+    // error instead of a silent drop into a wider global scope. On an envelope
+    // miss, forward the original three fields so the feature keeps its
+    // existing conversation/space/owner error.
     const raw = payload && typeof payload === 'object' && !Array.isArray(payload)
       ? payload as Record<string, unknown> : {};
     const provided: Record<string, unknown> = {};
     for (const key of ['conversationId', 'spaceId', 'ownerAgentId']) {
       if (Object.prototype.hasOwnProperty.call(raw, key)) provided[key] = raw[key];
     }
-    return listAssistantCollaborationAvailability(ctx.userId,
-      provided as unknown as Parameters<typeof listAssistantCollaborationAvailability>[1]);
+    const account = captureSessionAccountGuard(ctx.userId);
+    const { listAssistantCollaborationAvailability } = await import('../features/assistant-availability');
+    const input = (request.success ? request.data : provided) as unknown as Parameters<typeof listAssistantCollaborationAvailability>[1];
+    const result = await listAssistantCollaborationAvailability(ctx.userId, input);
+    account();
+    return personalBotCollaborationAvailabilityContract.result.parse(result);
   },
 
   // 规则引用（A5）：正文与版本仍在既有 Recall 资产记录里，这里只存取

@@ -22,7 +22,7 @@ import * as readline from 'node:readline';
 import { randomUUID } from 'node:crypto';
 
 import {
-  userChatsDir, userProjectsDir, userLocalConfigDir, projectChatsDir, projectChatIndexFile, projectMetaFile, userSpacesDir, spaceChatIndexFile, WS_ROOT,
+  userChatsDir, userProjectsDir, userLocalConfigDir, projectChatsDir, projectChatIndexFile, projectMetaFile, userSpacesDir, spaceChatIndexFile, spaceChatJsonlFile, spaceContentDir, WS_ROOT,
 } from '../paths';
 import {
   conversationLayout,
@@ -60,6 +60,7 @@ import {
 import { limitNameDisplayText } from '../util/name-limit';
 import { deviceIdFile, getOrCreateDeviceId } from '../util/device_identity';
 import { createReadInputProof, type ReadInputProof } from '../util/read-input-proof';
+import { fileEditLock } from '../util/locks';
 
 const log = createLogger('chats');
 // A boot-time stale-state sweep may run twice: once before the first window
@@ -3658,6 +3659,86 @@ export async function deleteConversation(
  *  history load; subsequent updates flow through group_chat.streamEvents. */
 export async function getMessages(userId: string, cid: string, limit = 200): Promise<MessageRecord[]> {
   return (await getMessagesPage(userId, cid, limit)).history;
+}
+
+/** Read a space-owned conversation only through an explicit userId+spaceId
+ *  identity. The global `getMessages(cid)` seam cannot disambiguate the same
+ *  cid across spaces and must keep its existing behavior. */
+export async function getSpaceMessagesPage(
+  userId: string,
+  spaceId: string,
+  cid: string,
+  limit = 10,
+  before?: number | null,
+): Promise<{ history: MessageRecord[]; nextCursor: number | null }> {
+  if (!safeId(userId) || !safeId(spaceId) || !safeId(cid)) return { history: [], nextCursor: null };
+  if (!(await (await import('./spaces')).spaceExists(userId, spaceId))) return { history: [], nextCursor: null };
+
+  const spacesRoot = path.resolve(userSpacesDir(userId));
+  const contentDir = path.resolve(spaceContentDir(userId, spaceId));
+  const within = (root: string, candidate: string): boolean => {
+    const rel = path.relative(root, candidate);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+  const assertRealDirectoryChain = (root: string, target: string): boolean => {
+    if (!within(root, target) || target === root) return false;
+    let current = root;
+    try {
+      const rootStat = fs.lstatSync(root);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false;
+      for (const segment of path.relative(root, target).split(path.sep)) {
+        if (!segment) continue;
+        current = path.join(current, segment);
+        const stat = fs.lstatSync(current);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+      }
+    } catch { return false; }
+    return true;
+  };
+  if (!assertRealDirectoryChain(spacesRoot, contentDir)) return { history: [], nextCursor: null };
+
+  const marker = path.join(contentDir, '.space-id');
+  const indexFile = path.resolve(spaceChatIndexFile(userId, spaceId));
+  const messageFile = path.resolve(spaceChatJsonlFile(userId, spaceId, cid));
+  if (!within(contentDir, indexFile) || !within(contentDir, messageFile)) return { history: [], nextCursor: null };
+  const proof = createReadInputProof();
+  try {
+    proof.directory(spacesRoot);
+    proof.directory(contentDir);
+    proof.file(marker);
+    proof.file(indexFile);
+    proof.file(messageFile);
+    if (fs.readFileSync(marker, 'utf8').trim() !== spaceId) return { history: [], nextCursor: null };
+    const indexStat = fs.lstatSync(indexFile);
+    const messageStat = fs.lstatSync(messageFile);
+    if (indexStat.isSymbolicLink() || !indexStat.isFile()) return { history: [], nextCursor: null };
+    if (messageStat.isSymbolicLink() || !messageStat.isFile()) return { history: [], nextCursor: null };
+  } catch { return { history: [], nextCursor: null }; }
+
+  return fileEditLock(indexFile).runExclusive(async () => {
+    let rows: any[];
+    try {
+      const raw: any = await readJson(indexFile);
+      rows = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.items) ? raw.items : []);
+    } catch { return { history: [], nextCursor: null }; }
+    const matching = rows.map((value) => _normaliseConversation(value))
+      .filter((conversation) => conversation?.conversation_id === cid);
+    // A duplicate cid row in one space is ambiguous (possibly a conflicting
+    // scope/tombstone); reject rather than pick one.
+    if (matching.length !== 1) return { history: [], nextCursor: null };
+    const row = matching[0];
+    if (row.space_id && row.space_id !== spaceId) return { history: [], nextCursor: null };
+    if (isDeletedConversation(row)) return { history: [], nextCursor: null };
+    const wanted = Math.max(1, Math.min(500, Math.floor(Number(limit) || 1)));
+    try {
+      const page = await readJsonlPage<MessageRecord>(messageFile, wanted, before ?? undefined);
+      proof.assertCurrent();
+      return {
+        history: page.records.filter(message => !message.deleted_at),
+        nextCursor: page.nextCursor,
+      };
+    } catch { return { history: [], nextCursor: null }; }
+  });
 }
 
 /** Bounded, cursor-paged message reads for the conversation detail view.

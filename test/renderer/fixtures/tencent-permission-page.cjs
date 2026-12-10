@@ -35,7 +35,7 @@ ipcMain.handle('cogseed.invoke', async (_event, { channel, payload }) => {
     assert.equal(typeof payload.request_id, 'string');
     assert.ok(['approve', 'deny'].includes(payload.decision));
     lastDecision = payload;
-    return { ok: true, ...await gate.respondActionApproval(payload.request_id, payload.decision) };
+    return { ok: true, ...await gate.respondActionApproval('permission-page-test', payload.request_id, payload.decision) };
   }
   if (channel === 'prefs.getOnboarding') return { ok: true, completed: true };
   if (channel === 'user.init') return { ok: true, user_id: 'permission-page-test' };

@@ -2788,10 +2788,11 @@ describe("group_chat bus integration › abort sticky across worker post-cleanup
       memberAgentIds: [AGENT_ID],
       mentionAgentIds: [AGENT_ID],
     });
-    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [
+    const memberSessionId = state.buildGmemberSessionId(cid, AGENT_ID);
+    _setScript(memberSessionId, [
       { type: "__wait_for_abort__" },
     ]);
-    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [
+    _setScript(memberSessionId, [
       { type: "final", text: "run B completed" },
     ]);
 
@@ -2803,11 +2804,11 @@ describe("group_chat bus integration › abort sticky across worker post-cleanup
       forceTo: [AGENT_ID],
       runId: runA!.run_id,
     });
-    expect(await waitUntil(() => {
-      const live = bus._cidStateForTest(TEST_UID, cid);
-      return Boolean([...((live as any)?.workers?.values?.() || [])]
-        .find((worker: any) => worker.running && worker.currentRunId === runA!.run_id));
-    })).toBe(true);
+    // Enter the first scripted model stream before aborting. The worker can
+    // be marked running during setup, before consuming this abort-only script.
+    expect(await waitUntil(() => _recordedCalls.some(call => (
+      call.sid === memberSessionId && call.message.includes("execute run A")
+    )))).toBe(true);
     await bus.enqueue({
       uid: TEST_UID,
       cid,
@@ -2824,9 +2825,7 @@ describe("group_chat bus integration › abort sticky across worker post-cleanup
     });
     await waitForQuiescent(TEST_UID, cid);
 
-    const calls = _recordedCalls.filter((call) => (
-      call.sid === state.buildGmemberSessionId(cid, AGENT_ID)
-    ));
+    const calls = _recordedCalls.filter(call => call.sid === memberSessionId);
     expect(calls.map((call) => call.message)).toEqual([
       expect.stringContaining("execute run A"),
       expect.stringContaining("execute run B"),

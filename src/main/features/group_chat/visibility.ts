@@ -345,6 +345,7 @@ export interface GroupMessage extends TaskLearningMetadata {
      * 持久化在消息体上——历史重渲染按此回放只读态，不得回退到可点。 */
     confirm_state?: 'pending' | 'confirmed' | 'cancelled' | 'failed';
     confirm_op?: string;
+  confirm_payload_hash?: string;
     confirmed_at?: string;
   }>;
   /** Durable receipt for an explicit user teaching interaction whose memory

@@ -297,6 +297,49 @@ describe('contexts › content-level dedup', () => {
     fs.rmSync(sourceAbs, { force: true });
   });
 
+  it.each(['switch-account', 'switch-back', 'changed-file', 'concurrent-copies'])(
+    'binds duplicate import consent to the selected account and file across %s',
+    async (scenario) => {
+      const c = await loadContexts();
+      const kb = await import('../../../src/main/features/kb_vector');
+      const users = await import('../../../src/main/features/users');
+      const { createHash } = await import('node:crypto');
+      const content = 'The original selected bytes.';
+      const source = path.join(tmpDir, 'selected.md');
+      fs.writeFileSync(source, content);
+      writeFile('work/selected.md', content);
+      await kb.setFileStatus(TEST_UID, 'work/selected.md', 'pending', {
+        kind: 'text', bytes: content.length, mtime: 1, sha1: createHash('sha1').update(content).digest('hex'),
+      });
+      const blocked = await c.importContextFileFromPath('work/selected.md', source);
+      const token = (blocked as { duplicateToken?: string }).duplicateToken;
+      expect(token).toBeTruthy();
+      if (scenario === 'concurrent-copies') {
+        const another = await c.importContextFileFromPath('work/selected.md', source);
+        const results = await Promise.all([
+          c.importContextFileAsDuplicate(token!),
+          c.importContextFileAsDuplicate((another as { duplicateToken: string }).duplicateToken),
+        ]);
+        expect(results.every(result => result.ok)).toBe(true);
+        expect(results.map(result => result.ok ? result.path : '').sort()).toEqual(['work/selected-2.md', 'work/selected-3.md']);
+      } else {
+        const other = 'ctx-duplicate-other';
+        if (scenario === 'changed-file') fs.writeFileSync(source, 'Different local file contents.');
+        else {
+          users.activateUser(other);
+          if (scenario === 'switch-back') users.activateUser(TEST_UID);
+        }
+        expect(await c.importContextFileAsDuplicate(token!)).toMatchObject({
+          ok: false, code: scenario === 'changed-file' ? 'E_IMPORT_SOURCE_CHANGED' : 'E_IMPORT_TOKEN',
+        });
+        expect(fs.existsSync(path.join(ctxRoot(), 'work/selected-2.md'))).toBe(false);
+        expect(fs.existsSync(path.join(tmpDir, other, 'cloud/contexts/work/selected.md'))).toBe(false);
+      }
+      expect(await c.importContextFileAsDuplicate(token!)).toMatchObject({ ok: false, code: 'E_IMPORT_TOKEN' });
+      expect(fs.readFileSync(path.join(ctxRoot(), 'work/selected.md'), 'utf8')).toBe(content);
+    },
+  );
+
   it('被去重拦下的导入也记下本机出处：老库文件靠"重新导入一次原文件"就能拿到本地落点', async () => {
     const crypto = await import('node:crypto');
     const kb = await import('../../../src/main/features/kb_vector');

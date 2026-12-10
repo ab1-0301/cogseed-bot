@@ -8,6 +8,8 @@ import type { P3394ChannelListenerResult } from './channel-adapter';
 
 export async function consumeDelegationIngress(userId: string, envelope: P3394Envelope, deps: {
   find(userId: string, peer: string, task: string): Promise<PersonalBotDelegation | null>;
+  /** Peer-independent lookup used only to reject a task claimed by another peer. */
+  findByWire?(userId: string, task: string, sessionId: string): Promise<PersonalBotDelegation | null>;
   records(): P3394OutboxRecord[];
   admit(envelope: P3394Envelope): P3394ChannelListenerResult;
   consume(userId: string, envelope: P3394Envelope): Promise<boolean>;
@@ -21,9 +23,21 @@ export async function consumeDelegationIngress(userId: string, envelope: P3394En
   try {
     binding = await deps.find(userId, envelope.sender.agent_id, envelope.task_id);
     deps.assertCurrent();
-    owned = deps.records().some(record => !!record.delegationBinding && record.peer === envelope.sender.agent_id && record.envelope.task_id === envelope.task_id);
+    owned = deps.records().some(record => record.delegationBinding?.uid === userId && record.peer === envelope.sender.agent_id && record.envelope.task_id === envelope.task_id);
   } catch { deps.assertCurrent(); return reject('p3394_delegation_reconciliation_required'); }
-  if (!binding && !owned) return null;
+  if (!binding && !owned) {
+    if (deps.findByWire && envelope.reply_to) {
+      try {
+        const other = await deps.findByWire(userId, envelope.task_id, envelope.session_id);
+        deps.assertCurrent();
+        if (other && other.peerId !== envelope.sender.agent_id) return reject('p3394_delegation_peer_mismatch');
+      } catch {
+        deps.assertCurrent();
+        return reject('p3394_delegation_reconciliation_required');
+      }
+    }
+    return null;
+  }
   if (!binding || !binding.protocolMessageId || envelope.session_id !== binding.protocolSessionId
     || envelope.reply_to !== binding.protocolMessageId || envelope.recipients.length !== 1
     || envelope.recipients[0].agent_id !== binding.protocolSenderId) return reject('p3394_delegation_wire_mismatch');

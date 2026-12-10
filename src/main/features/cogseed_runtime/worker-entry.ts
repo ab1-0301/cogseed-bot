@@ -23,10 +23,18 @@ function divertConsoleToStderr(): void {
 divertConsoleToStderr();
 
 function start(transport?: RuntimeWorkerTransport): void {
-  void runRuntimeWorker(undefined, transport).catch((err) => {
-    process.stderr.write(`[cogseed-runtime-worker] ${(err as Error).message || String(err)}\n`);
-    process.exitCode = 1;
-  });
+  void runRuntimeWorker(undefined, transport).then(
+    () => {
+      // Electron keeps the Utility Process parent channel alive after the
+      // Runtime port closes. The dedicated worker has released its requests.
+      if (transport) process.exit(0);
+    },
+    (err) => {
+      process.stderr.write(`[cogseed-runtime-worker] ${(err as Error).message || String(err)}\n`);
+      if (transport) process.exit(1);
+      process.exitCode = 1;
+    },
+  );
 }
 
 const parent = process.parentPort;
@@ -36,8 +44,7 @@ if (parent) {
     if (data?.type !== 'connect-runtime' || ports.length !== 1 || !port) {
       for (const unexpected of ports) unexpected.close();
       process.stderr.write('[cogseed-runtime-worker] invalid Runtime port bootstrap\n');
-      process.exitCode = 1;
-      return;
+      process.exit(1);
     }
     const frames = on(port, 'message', { close: ['close'] });
     port.start();

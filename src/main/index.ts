@@ -14,7 +14,7 @@
  *      The env var name is core-agent's public API — kept as
  *      `AUTH_DIR` for stability even though the dir now also holds
  *      `user.json` and `web-search-cache.json`.
- *   3. Create BrowserWindow loading renderer/index.html.
+ *   3. Create BrowserWindow loading the built BOT renderer.
  *   4. IPC handlers serve invoke + stream calls from the renderer.
  *
  * File location: `PC/src/main/index.ts`. `bootstrap.cjs`'s
@@ -45,6 +45,7 @@ import {
 import { formatBuildIdentityLabel, resolveBuildIdentity } from './util/build-identity';
 import { buildStaleMainReport } from './util/source-stamp';
 import { resolveContainedProtocolFile } from './util/protocol-path';
+import { bindMainRendererIpc, isTrustedIpcSender } from './ipc/security';
 
 const WINDOWS_TASK_BADGE_DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAPklEQVR4nGNgoAX4jwNQpJkoQ2CK3ru4YMV4DSGkGa8hxGrGacioAVQwgOJopEpCQjcEF8CrmZAhRGkmFQAAcdLnkJb3ml4AAAAASUVORK5CYII=';
 const PACKAGED_LAUNCH_SMOKE_FILE = app.isPackaged
@@ -455,8 +456,9 @@ function createWindow(): BrowserWindow {
   windowState.watchWindowState(win);
   if (restored.isMaximized) win.maximize();
 
-  const rendererFile = path.join(paths.SRC_ROOT, 'renderer', 'index.html');
+  const rendererFile = path.join(paths.SRC_ROOT, 'renderer-next', 'dist', 'index.html');
   mainRendererWebContents = win.webContents;
+  bindMainRendererIpc(win.webContents, rendererFile);
   mainRendererAudioPermissionObservation = installMainRendererAudioPermissionGate(
     session.defaultSession,
     win.webContents,
@@ -582,12 +584,17 @@ function registerIpc(): void {
       if (recorded) return { ok: true };
       const owner = BrowserWindow.fromWebContents(event.sender);
       const readyState = String(payload?.rendererReadyState || '');
-      if (!owner || owner.isDestroyed()) throw new Error('launch smoke sender is not an active BrowserWindow');
+      if (!owner || owner.isDestroyed() || !isTrustedIpcSender(event.sender, event.senderFrame)) {
+        throw new Error('launch smoke sender is not the bound main renderer');
+      }
       if (payload?.preloadLoaded !== true || payload?.ping !== 'pong') {
         throw new Error('launch smoke preload/IPC proof is incomplete');
       }
       if (readyState !== 'interactive' && readyState !== 'complete') {
         throw new Error(`launch smoke renderer is not ready: ${readyState || '(missing)'}`);
+      }
+      if (payload?.assistantDirectoryReady !== true) {
+        throw new Error('React renderer did not read the assistant directory through IPC');
       }
       const appAsar = path.join(process.resourcesPath, 'app.asar');
       // Electron's patched `fs` exposes an ASAR as a virtual directory, so
@@ -606,6 +613,8 @@ function registerIpc(): void {
         rendererLoaded: true,
         ipcPing: 'pong',
         rendererReadyState: readyState,
+        rendererEntry: 'react',
+        assistantDirectoryReady: true,
         version: app.getVersion(),
         platform: process.platform,
         arch: process.arch,
@@ -1952,8 +1961,7 @@ if (!gotLock) {
     // before the renderer can finish loading and clear it as healthy. The verdict
     // is retained in memory for the updates IPC layer to report.
     registerImmediate('updater:boot-guard', runBootGuardOnce);
-    // P3394 bridge (opt-in): starts a loopback HTTP channel bound to the real
-    // runtime controller when COGSEED_P3394_PORT is set; no-op otherwise.
+    // Legacy P3394 bridge: starts on the default loopback endpoint unless overridden.
     registerImmediate('p3394:bridge', () => {
       void maybeStartP3394Bridge().then((handle) => { p3394AppBridge = handle; });
     }, 'serial');
@@ -2238,6 +2246,7 @@ if (!gotLock) {
     // watchdog 同时生效，任何一处挂住都会在 8 s 内以 `app.exit(0)` 结束。
     quitWatchdog.arm();
     if (shutdownPromise) return shutdownPromise;
+    ipc.stopRendererStreams();
     const quitStartedAt = Date.now();
     shutdownPromise = Promise.resolve().then(async () => {
       await withDeadline('search index flush', QUIT_PHASE_TIMEOUT_MS, () => searchFeature.flushAll(), log);

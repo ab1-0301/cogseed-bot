@@ -43,7 +43,7 @@ function validateBaseRecord(
   return value as KstarJsonRecord;
 }
 
-function validateEpisode(userId: string, episodeId: string, value: unknown): KstarEpisodeRecord {
+export function validateKstarEpisodeRecord(userId: string, episodeId: string, value: unknown): KstarEpisodeRecord {
   const record = validateBaseRecord(userId, episodeId, value, 'kstar episode');
   assertPlainObject(record.k, 'kstar episode K');
   assertPlainObject(record.s, 'kstar episode S');
@@ -182,14 +182,14 @@ export async function listKstarJsonRecords(
 
 export async function readKstarEpisode(userId: string, episodeId: string): Promise<KstarEpisodeRecord | null> {
   const raw = await readJsonFile(kstarEpisodePath(userId, episodeId), 'kstar episode');
-  return raw === null ? null : validateEpisode(userId, episodeId, raw);
+  return raw === null ? null : validateKstarEpisodeRecord(userId, episodeId, raw);
 }
 
 export async function writeKstarEpisode(
   userId: string,
   episode: KstarEpisodeRecord,
 ): Promise<KstarEpisodeRecord> {
-  validateEpisode(userId, episode.id, episode);
+  validateKstarEpisodeRecord(userId, episode.id, episode);
   await writeKstarJsonRecord(userId, 'episodes', episode);
   return episode;
 }
@@ -206,13 +206,13 @@ export async function compareAndPatchKstarEpisodeAssociation(
   expected: KstarEpisodeRecord,
   association: Pick<KstarEpisodeRecord, 'taskId' | 'requirementId' | 'projectionId' | 'forecastId' | 'evidenceRefs' | 's'>,
 ): Promise<KstarEpisodeRecord | null> {
-  validateEpisode(userId, expected.id, expected);
+  validateKstarEpisodeRecord(userId, expected.id, expected);
   const file = kstarEpisodePath(userId, expected.id);
   return fileEditLock(file).runExclusive(async () => {
     const current = await readKstarEpisode(userId, expected.id);
     if (!current || JSON.stringify(current) !== JSON.stringify(expected)
       || current.taskId !== undefined || current.requirementId !== undefined || current.projectionId !== undefined) return null;
-    const next = validateEpisode(userId, current.id, { ...current, ...association });
+    const next = validateKstarEpisodeRecord(userId, current.id, { ...current, ...association });
     if (!next.taskId || !next.requirementId || !next.projectionId) throw new Error('native episode association incomplete');
     await writeJson(file, next);
     return next;
@@ -226,7 +226,7 @@ export async function listKstarEpisodes(userId: string, options: { strict?: bool
   const episodes: KstarEpisodeRecord[] = [];
   for (const record of records) {
     try {
-      episodes.push(validateEpisode(userId, record.id, record));
+      episodes.push(validateKstarEpisodeRecord(userId, record.id, record));
     } catch (error) {
       if (options.strict) throw error;
       log.warn('skipping degraded kstar episode', {

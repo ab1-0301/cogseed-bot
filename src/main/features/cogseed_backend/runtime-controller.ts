@@ -181,6 +181,8 @@ export interface CogSeedRuntimeControllerOptions {
   localCliAdapter?: CogSeedLocalCliExecutionAdapter;
   resultDeliveryStore?: CogSeedResultDeliveryStore;
   runtimeHealthWatchdog?: false | CogSeedRuntimeControllerWatchdogOptions;
+  /** Deterministic test barrier after resume reserves and before launch. */
+  beforeResumeLaunch?: (input: { userId: string; taskId: string; requestId: string }) => Promise<void> | void;
 }
 
 function asRuntimeInput(
@@ -1530,15 +1532,29 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
       }
       if (task.status === 'created' || task.status === 'recoverable' || task.status === 'waiting_user') {
         current();
-        task = await transitionCogSeedTask(userId, task.taskId, 'queued', {
-          ...(task.lastResumeRequestId ? {continuationRequestId:task.lastResumeRequestId} : {}),
-          ...(input.nativeFormMessageId ? {nativeFormMessageId:input.nativeFormMessageId} : {}),
-        }, input.isCurrent);
+        try {
+          task = await transitionCogSeedTask(userId, task.taskId, 'queued', {
+            ...(task.lastResumeRequestId ? {continuationRequestId:task.lastResumeRequestId} : {}),
+            ...(input.nativeFormMessageId ? {nativeFormMessageId:input.nativeFormMessageId} : {}),
+          }, input.isCurrent);
+        } catch (error) {
+          const latest = await readCogSeedTask(userId, task.taskId);
+          if (input.isCurrent && !input.isCurrent()) throw new Error('native admission changed');
+          if (latest && latest.ownerId === userId && terminal(latest)) return { task: latest };
+          throw error;
+        }
         input.onAccepted?.();
       }
       if (task.status !== 'queued') return { task };
       service?.assertCurrent();
-      task = await transitionCogSeedTask(userId, task.taskId, 'running');
+      try {
+        task = await transitionCogSeedTask(userId, task.taskId, 'running');
+      } catch (error) {
+        const latest = await readCogSeedTask(userId, task.taskId);
+        if (input.isCurrent && !input.isCurrent()) throw new Error('native admission changed');
+        if (latest && latest.ownerId === userId && terminal(latest)) return { task: latest };
+        throw error;
+      }
       if (service) {
         if (!input.isCurrent) throw new Error('service_execution_original_lease_required');
         retainServiceLease(bindServiceExecutionRunLease(userId, task, current));
@@ -1814,9 +1830,14 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
     // Fast refusal before capability/context reads; the final admission below
     // still runs under the lifecycle lock.
     if (planned.agentId) await assertAssistantLifecycleAvailable(userId, planned.agentId);
-    const capabilities = await resolveRuntimeCapabilities(userId, input.requestId, planned.runtimeSessionId);
+    // A planned task's durable worker identity is the task-creation request,
+    // not the later UI action request. The action request stays in the IPC
+    // idempotency record; capabilities, events and KSTAR all use this key.
+    const workerRequestId = planned.requestId;
+    const capabilities = await resolveRuntimeCapabilities(userId, workerRequestId, planned.runtimeSessionId);
     const launchInput: StartCogSeedTaskInput & { runtimeSessionId?: string } = {
       ...input,
+      requestId: workerRequestId,
       agentId: planned.agentId,
       ...(executionKind ? { executionKind } : {}),
       ...(planned.executionRoute ? { executionRoute: planned.executionRoute } : {}),
@@ -2144,7 +2165,7 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
               withCogSeedTaskOperation(userId, taskId, performResume)),
           );
           if (!['recoverable', 'waiting_user'].includes(reserved.status)) return reserved;
-            if (reserved.executionKind === 'group-chat') throw new CogSeedGroupChatTaskAdmissionError(reserved.taskId);
+          if (reserved.executionKind === 'group-chat') throw new CogSeedGroupChatTaskAdmissionError(reserved.taskId);
             const resumeInput: StartCogSeedTaskInput & { runtimeSessionId?: string } = {
               ...taskLearningMetadata(reserved),
               ...(input.isCurrent ? {isCurrent:input.isCurrent} : {}),
@@ -2178,6 +2199,15 @@ export function createCogSeedRuntimeController(options: CogSeedRuntimeController
               ontologyGoal,
               resumeInput.executionRoute === 'joint-v1',
             );
+          await options.beforeResumeLaunch?.({ userId, taskId, requestId: input.requestId });
+          // Cancellation/terminal settlement may have won after the task lock
+          // was released. Converge to the persisted terminal task instead of
+          // asking launch to perform an illegal terminal -> queued transition.
+          const latest = await readCogSeedTask(userId, taskId);
+          if (input.isCurrent && !input.isCurrent()) throw new Error('native admission changed');
+          if (!latest || latest.ownerId !== userId) throw new Error('CogSeed task not found');
+          if (terminal(latest)) return latest;
+          if (latest.status !== reserved.status || latest.lastResumeRequestId !== reserved.lastResumeRequestId) return latest;
           return launchTask(userId, reserved, resumeInput);
         },
       );

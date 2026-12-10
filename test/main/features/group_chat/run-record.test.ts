@@ -253,6 +253,24 @@ describe('group_chat › run record（提交时冻结的协作运行）', () => 
     expect((await store.recordRunDispatch(TEST_UID, CID, run!.run_id, 'agent-b', 'after-reconciliation'))?.actors.find(row => row.agent_id === 'agent-b')?.dispatched).toContain('after-reconciliation');
   });
 
+  it('keeps the stored completion and summary on a delayed full-run stop', async () => {
+    const store = await loadStore();
+    const run = await store.createRun({ uid: TEST_UID, cid: CID, submittedText: 'completed run',
+      memberAgentIds: ['agent-a'], mentionAgentIds: ['agent-a'] });
+    await store.recordRunDispatch(TEST_UID, CID, run!.run_id, 'agent-a', 'turn-a');
+    await store.recordRunActorTerminal(TEST_UID, CID, run!.run_id, 'agent-a', {
+      terminal: 'done', messages: 1, artifacts: ['artifact-a'],
+    });
+    const finalized = await store.finalizeRun(TEST_UID, CID, run!.run_id);
+    expect(finalized?.status).toBe('completed');
+    expect(finalized?.summary?.contributed).toEqual([{ agent_id: 'agent-a', messages: 1, artifacts: ['artifact-a'] }]);
+    const file = store.runFileOf(TEST_UID, CID, run!.run_id);
+    const bytes = fs.readFileSync(file);
+
+    expect(await store.stopRun(TEST_UID, CID, run!.run_id)).toEqual(finalized);
+    expect(fs.readFileSync(file)).toEqual(bytes);
+  });
+
   it('建立运行并冻结成员 / 点名 / 来源配置', async () => {
     const store = await loadStore();
     const run = await store.createRun({

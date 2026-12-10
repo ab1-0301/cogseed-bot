@@ -5,7 +5,6 @@ import * as path from 'node:path';
 import { UID, seedKstarFormation, ruleProposal } from '../../../helpers/kstar-formation-fixture';
 
 const state = vi.hoisted(() => ({ generation: 0, routes: [{ provider: 'fixture', model: 'configured' }], calls: [] as any[], response: '', during: undefined as undefined | (() => Promise<void>), duringSelection: undefined as undefined | (() => Promise<void>), agentNames: {} as Record<string, string> }));
-vi.mock('../../../../src/main/features/agents', () => ({ getAgentRuntimeSpecForUser: async (_uid: string, id: string) => state.agentNames[id] ? { agent_id: id, name: state.agentNames[id] } : null }));
 vi.mock('../../../../src/main/model/core-agent/session-store', () => ({ captureSessionAccountGuard: () => {
   const generation = state.generation;
   return () => { if (state.generation !== generation) throw new Error('session account generation changed'); };
@@ -23,9 +22,14 @@ beforeEach(async () => {
   vi.resetModules(); state.generation = 0; state.calls = []; state.routes = [{ provider: 'fixture', model: 'configured' }]; state.during = undefined; state.duringSelection = undefined; state.agentNames = {};
   state.response = JSON.stringify({ outcome: 'worse_than_expected', attribution: 'rule_gap', deltaR: 'unknown', deltaA: 'unknown', reason: 'Verification was missed in the report.', confidence: 0.9, needsConfirmation: false, lesson: 'Verify the report sections against the requested checklist before delivery.' });
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kstar-task-owned-')); previous = process.env.COGSEED_WORKSPACE_ROOT; process.env.COGSEED_WORKSPACE_ROOT = tmp;
+  const agents = await import('../../../../src/main/features/agents');
+  const getRuntimeSpec = agents.getAgentRuntimeSpecForUser;
+  vi.spyOn(agents, 'getAgentRuntimeSpecForUser').mockImplementation(async (uid, id) => state.agentNames[id]
+    ? { ...await getRuntimeSpec(uid, id), agent_id: id, name: state.agentNames[id] } as Awaited<ReturnType<typeof getRuntimeSpec>>
+    : getRuntimeSpec(uid, id));
   await (await import('../../../../src/main/features/recall/capture-settings')).updateRecallCaptureSettings(UID, { enabled: false });
 });
-afterEach(() => { if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT; else process.env.COGSEED_WORKSPACE_ROOT = previous; fs.rmSync(tmp, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT; else process.env.COGSEED_WORKSPACE_ROOT = previous; fs.rmSync(tmp, { recursive: true, force: true }); });
 
 describe('task-owned review and draft continuation', () => {
   it('never turns an operational hold into AAR learning even with a nonzero delta', async () => {
@@ -83,7 +87,7 @@ describe('task-owned review and draft continuation', () => {
     await expect(allowance.runModel({ systemPrompt: 'review', message: 'exact task only' })).rejects.toThrow();
   });
   it('forms a traceable draft through the existing ontology candidate owner without activating it', async () => {
-    const f = await seedKstarFormation({ grant: false });
+    const f = await seedKstarFormation({ grant: false, formalGroupSource: true });
     const api = await import('../../../../src/main/features/kstar/task-owned-review'); const allowance = await api.prepareTaskOwnedReview(UID, f.episode);
     state.response = JSON.stringify(ruleProposal(f.review.id, f.episode.id));
     const result = await api.continueTaskOwnedDraft(UID, f.episode, f.review, allowance);
@@ -94,9 +98,12 @@ describe('task-owned review and draft continuation', () => {
     expect((await import('../../../../src/main/features/cognition/ontology/service')).readOntologyDocument(UID).revision).toBe(1);
   });
   it('retains a reusable method as a skill draft, with no skill activation', async () => {
-    const f = await seedKstarFormation({ grant: false });
+    const f = await seedKstarFormation({ grant: false, formalGroupSource: true });
     const reviews = await import('../../../../src/main/features/kstar/review-service');
-    const review = await reviews.saveKstarReviewRecord(UID, { ...f.review, attribution: 'template_gap', skillTarget: { mode: 'new' } });
+    const review = await reviews.saveKstarReviewRecord(UID, {
+      ...f.review, attribution: 'template_gap', skillTarget: { mode: 'new' },
+      expectedResult: f.requirement.goalText, actualResult: f.episode.r.finalText,
+    });
     const api = await import('../../../../src/main/features/kstar/task-owned-review'); const allowance = await api.prepareTaskOwnedReview(UID, f.episode);
     const result = await api.continueTaskOwnedDraft(UID, f.episode, review, allowance);
     expect(result.status).toBe('awaiting_confirmation');
@@ -108,23 +115,17 @@ describe('task-owned review and draft continuation', () => {
 });
 
 it('wires the production group terminal closure to review and draft with no injected model function', async () => {
-  const f = await seedKstarFormation({ grant: false });
+  const f = await seedKstarFormation({ grant: false, formalGroupSource: true });
   const { kstarRecordPath } = await import('../../../../src/main/features/kstar/paths');
   fs.unlinkSync(kstarRecordPath(UID, 'reviews', f.review.id));
   fs.unlinkSync(kstarRecordPath(UID, 'episodes', f.episode.id));
-  const original = { ...JSON.parse(fs.readFileSync(f.layout.messageFile, 'utf8').trim()), run_id: 'evolution-1' };
-  fs.writeFileSync(f.layout.messageFile, JSON.stringify(original) + '\n');
-  const runs = await import('../../../../src/main/features/group_chat/run_store');
-  await runs.createRun({ uid: UID, cid: f.conversation.conversation_id, runId: original.run_id, submittedText: original.text, memberAgentIds: [], mentionAgentIds: [] });
-  await runs.updateRun(UID, f.conversation.conversation_id, original.run_id, r => ({ ...r, status: 'completed' }));
-  const terminal = { id: 'msg-task-terminal', from: 'commander', text: 'The report missed the requested verification.', ts: '2026-11-12T00:01:00.000Z', run_id: 'evolution-1' };
-  fs.appendFileSync(f.layout.messageFile, JSON.stringify(terminal) + '\n');
+  const [original, terminal] = fs.readFileSync(f.layout.messageFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   const response = state.response;
   const closure = await import('../../../../src/main/features/kstar/task-closure');
   // A reusable method takes the existing skill candidate route without a second
   // response fixture; this proves the complete default terminal wiring.
   state.response = JSON.stringify({ ...JSON.parse(response), attribution: 'template_gap', skillTarget: { mode: 'new' } });
-  const result = await closure.captureGroupKstarClosure({ userId: UID, runId: 'evolution-1', conversationId: f.conversation.conversation_id,
+  const result = await closure.captureGroupKstarClosure({ userId: UID, runId: original.run_id, conversationId: f.conversation.conversation_id,
     taskId: f.task.id, requirementId: f.requirement.id, projectionId: f.episode.projectionId, status: 'completed', messages: [original, terminal],
     startedAtMs: Date.parse(original.ts), finishedAtMs: Date.parse(terminal.ts) });
   expect(result.review.inferenceMethod).toBe('model'); expect(result.candidates).toHaveLength(1);
@@ -159,14 +160,10 @@ it('retains unknown action coverage as uncertainty rather than declaring a faile
 });
 
 it('resolves real raw message IDs from their exact run and repairs early-closed requirement membership', async () => {
-  const f = await seedKstarFormation({ grant: false });
-  const root = { ...JSON.parse(fs.readFileSync(f.layout.messageFile, 'utf8').trim()), run_id: 'run-live-shape' };
-  const reply = { id: 'msg-live-reply', from: 'owned-helper', from_name: 'Exact run helper', text: 'Report delivered with a verification gap.', run_id: root.run_id, ts: '2026-11-12T00:01:00.000Z' };
+  const f = await seedKstarFormation({ grant: false, formalGroupSource: true });
+  const [root, terminal] = fs.readFileSync(f.layout.messageFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const reply = { ...terminal, from_name: 'Exact run helper' };
   fs.writeFileSync(f.layout.messageFile, [root, reply].map(x => JSON.stringify(x)).join('\n') + '\n');
-  const runs = await import('../../../../src/main/features/group_chat/run_store');
-  await runs.createRun({ uid: UID, cid: f.conversation.conversation_id, runId: root.run_id, submittedText: root.text,
-    memberAgentIds: ['owned-helper'], mentionAgentIds: ['owned-helper'], personalBotOwnerId: 'owned-helper', personalBotRoot: true });
-  await runs.updateRun(UID, f.conversation.conversation_id, root.run_id, r => ({ ...r, status: 'completed' }));
   const requirements = await import('../../../../src/main/features/kstar/requirement-store');
   await requirements.replaceKstarRequirement(UID, { ...f.requirement, episodeIds: [] });
   const episode = { ...f.episode, sessionKind: 'group_chat' as const, taskRunId: root.run_id, evidenceRefs: [
@@ -178,8 +175,8 @@ it('resolves real raw message IDs from their exact run and repairs early-closed 
   await (await import('../../../../src/main/features/kstar/episode-store')).replaceKstarJsonRecord(UID, 'episodes', episode);
   const api = await import('../../../../src/main/features/kstar/task-owned-review');
   const allowance = await api.prepareTaskOwnedReview(UID, episode);
-  expect(allowance.actorScope).toMatchObject({ taskId: f.task.id, source: 'task_snapshot', rootActorId: 'owned-helper',
-    actors: [{ id: 'owned-helper', name: 'Exact run helper' }] });
+  expect(allowance.actorScope).toMatchObject({ taskId: f.task.id, source: 'task_snapshot', rootActorId: reply.from,
+    actors: [{ id: reply.from, name: 'Exact run helper' }] });
   state.response = JSON.stringify(ruleProposal(f.review.id, f.episode.id));
   const result = await api.continueTaskOwnedDraft(UID, episode, f.review, allowance);
   expect(result.status).toBe('awaiting_confirmation');
@@ -190,7 +187,7 @@ it('resolves real raw message IDs from their exact run and repairs early-closed 
 });
 
 it('refreshes a stored operational hold and stale PRM/AAR through the explicit one-episode API', async () => {
-  const f = await seedKstarFormation({ grant: false });
+  const f = await seedKstarFormation({ grant: false, formalGroupSource: true });
   const reviews = await import('../../../../src/main/features/kstar/review-service');
   const held = await reviews.saveKstarReviewRecord(UID, { ...f.review, reason: 'Model work held: background_learning_disabled.', lesson: undefined, deltaA: 0.5 });
   const requirements = await import('../../../../src/main/features/kstar/requirement-store');
@@ -321,7 +318,7 @@ it('preserves a human verdict received while operational-hold repair is awaiting
 });
 
 it('shows a completed draft decision instead of ongoing precipitation when the model declines a new asset', async () => {
-  const f = await seedKstarFormation({ grant: false });
+  const f = await seedKstarFormation({ grant: false, formalGroupSource: true });
   const api = await import('../../../../src/main/features/kstar/task-owned-review');
   state.response = '{"skip":true}';
   const dispatch = await api.prepareTaskOwnedReview(UID, f.episode);

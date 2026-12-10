@@ -26,7 +26,7 @@ import * as fs from 'node:fs';
 import { createLogger } from '../logger';
 import { normalizeDeepLink } from '../brand';
 import { userPackageSecretsDir } from '../paths';
-import { getActiveUserId } from './users';
+import { getActiveUserGeneration, getActiveUserId } from './users';
 import { getOrCreateDeviceId } from '../util/device_identity';
 import { readPackagesRegistry } from './packages';
 import { HubApiError } from './hub_account/client';
@@ -411,7 +411,7 @@ function callbackMessage(error: string): { message: string; needsReauth: boolean
  * 校验顺序（契约 §2）：识别 → 参数形状 → 找到待处理流程 → state 相等 →
  * 未超时 → 有 verifier → 换令牌 → 落盘 → 广播。
  */
-export async function handlePluginAuthorizeCallbackUrl(
+async function handlePluginAuthorizeCallbackUrlUnclaimed(
   rawUrl: string,
   opts: { uid?: string; now?: () => number } = {},
 ): Promise<CallbackOutcome> {
@@ -480,6 +480,10 @@ export async function handlePluginAuthorizeCallbackUrl(
   if (!base) {
     return { ok: false, name, error: 'NO_PLATFORM_URL', message: '未配置平台地址', needsReauth: false };
   }
+  const generation = getActiveUserGeneration();
+  const stillPending = (record: PluginOAuthRecord) => generation === getActiveUserGeneration()
+    && record.pending?.state === parsed.state && record.pending.code_verifier === match.pending.code_verifier;
+  const stale = (): CallbackOutcome => ({ ok: false, name, error: 'state_mismatch', ...callbackMessage('state_mismatch') });
 
   const exchanged = await postJson(joinApiUrl(base, '/api/oauth/token'), {
     grant_type: 'authorization_code',
@@ -492,6 +496,8 @@ export async function handlePluginAuthorizeCallbackUrl(
     //    平台那份校验因此**永远不会失败**（缺字段就代入会话自己的值）—— 等于没有。
     device_id: getOrCreateDeviceId(uid),
   });
+  const latestNow = readPluginOAuth(uid, name).record;
+  if (!stillPending(latestNow)) return stale();
 
   if (exchanged.ok === false) {
     const fatal = exchanged.code === 'INVALID_GRANT' || exchanged.code === 'INVALID_CLIENT';
@@ -499,7 +505,6 @@ export async function handlePluginAuthorizeCallbackUrl(
     //    原实现用网络请求**之前**读到的 `match.record` 写回，而它没有 `tokens` 字段：
     //    同一 state 的回调被并发投递两次（或 OS 对同一 URL 触发两次）时，
     //    失败那次会把成功那次刚落盘的令牌**整段抹掉**，用户表现为"点完同意仍是未连接"。
-    const latestNow = readPluginOAuth(uid, name).record;
     if (latestNow.tokens) {
       // 并发下另一个回调已经成功 → 这次失败不得覆盖它（只记日志，不动盘）
       log.warn('plugin token exchange failed, but tokens already present (concurrent success)', {
@@ -544,6 +549,7 @@ export async function handlePluginAuthorizeCallbackUrl(
     personId = typeof binding.data.person_id === 'string' ? binding.data.person_id : '';
     role = typeof binding.data.role === 'string' ? binding.data.role : '';
   }
+  if (!stillPending(readPluginOAuth(uid, name).record)) return stale();
 
   const record: PluginOAuthRecord = {
     server_url: base,
@@ -1205,4 +1211,34 @@ export function startBackgroundCredentialRefresh(getUid: () => string | null): (
 /** 仅供测试：停掉定时器。 */
 export function _stopBackgroundRefreshForTest(): void {
   if (_refreshTimer) { clearInterval(_refreshTimer); _refreshTimer = null; }
+}
+
+
+const callbackClaims = new Map<string, Promise<CallbackOutcome>>();
+
+/**
+ * Single-flight wrapper for OS/deep-link duplicate delivery. The first
+ * callback for a (uid, state) performs the exchange; duplicate deliveries of
+ * the same URL join that exact outcome. A new authorization start produces a
+ * new state and therefore cannot reuse the old claim. Disconnect/account
+ * switch leave no pending state, so their late callbacks still take the normal
+ * state_mismatch path.
+ */
+export function handlePluginAuthorizeCallbackUrl(
+  rawUrl: string,
+  opts: { uid?: string; now?: () => number } = {},
+): Promise<CallbackOutcome> {
+  const parsed = parsePluginCallback(rawUrl);
+  if (parsed.ok === false) return handlePluginAuthorizeCallbackUrlUnclaimed(rawUrl, opts);
+  let uid: string;
+  try { uid = opts.uid ?? getActiveUserId(); }
+  catch { return handlePluginAuthorizeCallbackUrlUnclaimed(rawUrl, opts); }
+  const key = `${uid}\u0000${getActiveUserGeneration()}\u0000${parsed.state}`;
+  const existing = callbackClaims.get(key);
+  if (existing) return existing;
+  const promise = handlePluginAuthorizeCallbackUrlUnclaimed(rawUrl, { ...opts, uid });
+  callbackClaims.set(key, promise);
+  const clear = () => { if (callbackClaims.get(key) === promise) callbackClaims.delete(key); };
+  void promise.then(clear, clear);
+  return promise;
 }

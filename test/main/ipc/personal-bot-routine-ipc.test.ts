@@ -146,17 +146,24 @@ describe('A4 routine entry and receipts', () => {
     if(row.schemaVersion!==2)throw new Error('expected v2');
     row=await f.dispatch.reconcilePersonalBotRoutineRun(TEST_UID,f.task.id,row.runKey);
     const exactRootTaskId=row.rootTaskId;
+    // Older terminal receipts may retain a reason from an earlier unavailable read.
+    row=await f.ledger.transitionRoutineRunV2(TEST_UID,f.task.id,row.runKey,row.revision,{reason:'exact_receipt_unavailable'});
+    const receiptFile=(await import('../../../src/main/paths')).userPersonalBotRoutineRunsFile(TEST_UID);
+    const originalBytes=fs.readFileSync(receiptFile);
     await (await import('../../../src/main/features/group_chat')).send({userId:TEST_UID,cid:first.cid,text:'second task',submit_request_id:'req-a4-other'});await settleA4(first.cid);
     const send=vi.spyOn(await import('../../../src/main/features/group_chat'),'send');
     const tasks=await import('../../../src/main/features/cogseed_backend/task-store');expect((await tasks.listCogSeedTasks(TEST_UID)).filter(t=>t.conversationId===first.cid).length).toBeGreaterThan(1);
     let read=await f.invokeHandlers['personal_bot.routine_runs']({routineId:f.task.id},f.ctx) as any;
     expect(read.runs[0]).toMatchObject({rootTaskId:exactRootTaskId,phase:'completed',executionStatus:'completed'});
+    expect(read.runs[0].reason).toBeUndefined();
+    expect(fs.readFileSync(receiptFile)).toEqual(originalBytes);
     await tasks.updateCogSeedTask(TEST_UID,exactRootTaskId!,t=>({...t,status:'waiting_user'}));
     read=await f.invokeHandlers['personal_bot.routine_runs']({routineId:f.task.id},f.ctx) as any;
     expect(read.runs[0]).toMatchObject({phase:'dispatched',executionStatus:'waiting_user',rootTaskId:exactRootTaskId});
     const strict=vi.spyOn(tasks,'readCogSeedTaskByRequestIdStrict').mockRejectedValue(new Error('unreadable exact receipt'));
     read=await f.invokeHandlers['personal_bot.routine_runs']({routineId:f.task.id},f.ctx) as any;
     const projectedUnknown=read.runs[0];expect(projectedUnknown.phase).toBe('awaiting_reconciliation');expect(projectedUnknown.executionStatus).toBeUndefined();expect(projectedUnknown.rootTaskId).toBeUndefined();expect(projectedUnknown.lastKnownPhase).toBe('completed');
+    expect(projectedUnknown.reason).toBe('exact_receipt_unavailable');
     expect(await f.invokeHandlers['personal_bot.reconcile_routine']({routineId:f.task.id},f.ctx)).toMatchObject({checked:1,awaiting:1,resolved:0});
     expect((await f.ledger.readRoutineRunV2(TEST_UID,f.task.id,row.runKey))?.phase).toBe('completed');expect(send).not.toHaveBeenCalled();strict.mockRestore();
   });

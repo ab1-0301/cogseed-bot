@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, session } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -6,7 +6,14 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '../../..');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-thread-ui-'));
 app.setPath('userData', path.join(temporary, 'electron'));
+process.env.COGSEED_WORKSPACE_ROOT = temporary;
+process.env.COGSEED_VARIANT_BASE_DIR = path.join(temporary, 'variants');
+process.env.NODE_ENV = 'test';
+require('tsx/cjs');
+require('tsx/esm/api').register();
 const table = require('../../../src/renderer/locales/zh.json');
+const uid = 'thread-ui-fixture';
+const load = file => require(path.join(root, 'src/main', file));
 const bots = [
   { agent_id: 'expense', name: '报销助手', enabled: true },
   { agent_id: 'policy', name: '制度助手', enabled: true },
@@ -15,6 +22,8 @@ const calls = [];
 const streams = [];
 let finishFirst;
 let completeBoot;
+let persistedAssistantId;
+let persistedThreadRead;
 const boot = new Promise(resolve => { completeBoot = resolve; });
 
 function message(owner, cid, sourceId, content, spaceId = null) {
@@ -40,14 +49,14 @@ ipcMain.on('cogseed.streamStart', (event, request) => {
   });
   event.sender.send(`stream:${request.requestId}`, { type: 'done' });
 });
-ipcMain.handle('cogseed.invoke', async (_event, { channel, payload }) => {
+ipcMain.handle('cogseed.invoke', async (event, { channel, payload }) => {
   calls.push({ channel, payload });
   switch (channel) {
     case 'log.record':
       if (payload?.module === 'boot' && /^boot total/.test(payload.message)) completeBoot();
       return { ok: true };
     case 'prefs.getOnboarding': return { ok: true, completed: true };
-    case 'user.init': return { ok: true, user_id: 'thread-ui-fixture' };
+    case 'user.init': return { ok: true, user_id: uid };
     case 'config.getLanguage': return { ok: true, language: 'zh' };
     case 'config.getUiLanguage': return { ok: true, uiLanguage: 'zh' };
     case 'config.getLocales': return { ok: true, tables: { zh: table } };
@@ -57,6 +66,10 @@ ipcMain.handle('cogseed.invoke', async (_event, { channel, payload }) => {
     case 'spaces.list': return { ok: true, spaces: [{ space_id: 'finance', name: '财务空间' }] };
     case 'conversations.list': return { ok: true, conversations: [] };
     case 'personal_bot.thread_page':
+      if (payload.assistantId === persistedAssistantId) {
+        persistedThreadRead = await load('ipc/personal-bot.ts').invokeHandlers[channel](payload, { userId: uid, sender: event.sender });
+        return persistedThreadRead;
+      }
       if (payload.assistantId === 'expense' && !finishFirst) {
         return new Promise(resolve => { finishFirst = () => resolve({
           items: [message('expense', 'old-expense', 'stale-msg', '过期响应')], nextCursor: null,
@@ -130,6 +143,19 @@ ipcMain.handle('cogseed.invoke', async (_event, { channel, payload }) => {
 app.whenReady().then(async () => {
   let win;
   try {
+    session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_details, callback) => callback({ cancel: true }));
+    load('features/users.ts').activateUser(uid);
+    const assistant = await load('features/agents.ts').createPersonalAssistantForUser(uid, { name: '原数据助手', instructions: 'Synthetic history only.' });
+    assert.ok(assistant);
+    persistedAssistantId = assistant.agent_id;
+    bots.push({ agent_id: persistedAssistantId, name: assistant.name, enabled: true });
+    const conversation = await load('features/chats.ts').createConversation(uid, {
+      agentId: persistedAssistantId, personalBotAgentId: persistedAssistantId,
+    });
+    const persistedMessage = { id: 'real-thread-message', ts: '2026-11-28T00:00:00Z', from: 'user', to: ['commander'], text: '原会话文件中的隔离消息' };
+    const file = load('util/project-layout.ts').conversationMessageFile(uid, conversation.conversation_id, conversation.project_id ?? null);
+    fs.writeFileSync(file, JSON.stringify(persistedMessage) + '\n');
+
     win = new BrowserWindow({ show: false, width: 930, height: 700,
       webPreferences: { sandbox: true, contextIsolation: true, preload: path.join(root, 'src/main/preload.js') } });
     const run = code => win.webContents.executeJavaScript(code, true);
@@ -263,6 +289,12 @@ app.whenReady().then(async () => {
     assert.equal(streams[0].payload.submit_request_id, pin.requestId);
     assert.deepEqual(streams[0].payload.attachments, ['report-original.txt']);
     assert.ok(calls.every(entry => !['personal_bot.open', 'conversations.create', 'conversations.attachments.pickAndUpload'].includes(entry.channel)));
+
+    const persistedSelector = `[data-assistant-shell-id="${persistedAssistantId}"]`;
+    await run(`document.querySelector(${JSON.stringify(persistedSelector)}).click()`);
+    await waitFor(`document.querySelector('#personal-bot-thread').textContent.includes(${JSON.stringify(persistedMessage.text)})`);
+    assert.ok(persistedThreadRead.items.some(item => item.origin.conversationId === conversation.conversation_id
+      && item.origin.messageId === persistedMessage.id && item.message?.text === persistedMessage.text));
     win.destroy();
     app.exit(0);
   } catch (error) {

@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { RuntimeEventEnvelope, RuntimeRunRequest } from '../../../../src/main/features/cogseed_runtime/protocol';
+import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
 
 // 标题闸门（设计 3.2）后晋升链对不合规 summary 走 LLM 起标题；本文件的候选
 // 由 KStar 抽取/即时直投内生生成（summary＝模板拼接或正文首句），单测无模型，
@@ -15,6 +16,7 @@ vi.mock('../../../../src/main/features/recall/asset-title-suggestion', () => ({
 // 语义查重不依赖真实 embedding 模型（测试环境无关性）：按文本哈希生成
 // 确定性 512 维向量——不同文本向量不同 → 查重走 no_match 正常晋升。
 vi.mock('../../../../src/main/features/kb_embed', () => ({
+  closeEmbedder() {},
   embedQuery: async (text: string) => {
     let h = 2166136261;
     for (let i = 0; i < text.length; i += 1) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
@@ -30,12 +32,18 @@ beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-kstar-closure-'));
   previousWorkspaceRoot = process.env.COGSEED_WORKSPACE_ROOT;
   process.env.COGSEED_WORKSPACE_ROOT = tmpDir;
+  (await import('../../../../src/main/features/users')).initActiveUser({ defaultLocalId: 'closure-user' });
 });
 
-afterEach(() => {
-  if (previousWorkspaceRoot === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
-  else process.env.COGSEED_WORKSPACE_ROOT = previousWorkspaceRoot;
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+afterEach(async () => {
+  try {
+    await drainMainRuntimeForTest('closure-user', 'group-user');
+    (await import('../../../../src/main/util/boot_init'))._resetForTests();
+  } finally {
+    if (previousWorkspaceRoot === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
+    else process.env.COGSEED_WORKSPACE_ROOT = previousWorkspaceRoot;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 const request: RuntimeRunRequest = {
@@ -1023,6 +1031,36 @@ describe('KSTAR task closure', () => {
     // bridge is not called" is now structurally guaranteed, not asserted.
     expect(first.candidates).toEqual([]);
     expect(second.candidates).toEqual([]);
+  });
+
+  it.each(['changed evidence', 'concurrent confirmation'])('rejects a stale candidate decision after %s', async (scenario) => {
+    const uid = 'closure-user';
+    const closure = await import('../../../../src/main/features/kstar/task-closure');
+    const reviews = await import('../../../../src/main/features/kstar/review-service');
+    const { episode } = await closure.captureRuntimeKstarClosure({
+      userId: uid, runId: 'run-stale-candidate', request, events,
+      createdAt: '2026-08-05T00:00:00.000Z',
+    });
+    const pending = await reviews.saveKstarReviewRecord(uid, {
+      ...reviews.createInitialKstarReview(episode),
+      reviewState: 'needs_confirmation', reviewStatus: 'pending', needsConfirmation: true, actualResult: 'Original evidence',
+    });
+    const expectedRevision = closure.kstarReviewRevision(episode, pending);
+    if (scenario === 'changed evidence') {
+      await reviews.saveKstarReviewRecord(uid, { ...pending, actualResult: 'Updated evidence' });
+      await expect(closure.confirmKstarReview(uid, episode.id, { verdict: 'skip', expectedRevision })).rejects.toThrow(/changed/);
+      expect(await reviews.readKstarReview(uid, episode.id)).toMatchObject({
+        reviewState: 'needs_confirmation', actualResult: 'Updated evidence',
+      });
+    } else {
+      const first = closure.confirmKstarReview(uid, episode.id, { verdict: 'met', expectedRevision });
+      const stale = closure.confirmKstarReview(uid, episode.id, { verdict: 'skip', expectedRevision });
+      await expect(stale).rejects.toThrow(/changed/);
+      await first;
+      expect(await reviews.readKstarReview(uid, episode.id)).toMatchObject({
+        reviewState: 'confirmed', outcome: 'met_expected',
+      });
+    }
   });
 
   it('propagates a confirmed user verdict to the linked requirement closure', async () => {

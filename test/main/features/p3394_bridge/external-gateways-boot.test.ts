@@ -77,6 +77,27 @@ afterAll(async () => {
 });
 
 describe('P3394 managed-gateway boot recovery (real bridge, P1-1)', () => {
+  it('keeps the outbound service unavailable when the configured listener cannot bind', async () => {
+    const server = http.createServer();
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = process.env.COGSEED_P3394_PORT;
+    process.env.COGSEED_P3394_PORT = String((server.address() as { port: number }).port);
+    const wiring = await import('../../../../src/main/features/p3394_bridge/app-wiring');
+    try {
+      expect(await wiring.maybeStartP3394Bridge()).toBeNull();
+      expect(wiring.getP3394BridgeInfo()).toBeNull();
+      expect(wiring.getP3394OutboundHub()).toBeNull();
+    } finally {
+      await wiring.stopP3394Bridge();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      if (port === undefined) delete process.env.COGSEED_P3394_PORT;
+      else process.env.COGSEED_P3394_PORT = port;
+    }
+  });
+
   it('respawns a recorded gateway during bridge boot — bridgeInfo passed explicitly, not via the global handle', async () => {
     const { maybeStartP3394Bridge } = await import('../../../../src/main/features/p3394_bridge/app-wiring');
     bridgeHandle = await maybeStartP3394Bridge();

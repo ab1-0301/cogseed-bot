@@ -27,6 +27,7 @@ export type PersonalBotThreadFilter =
 export interface PersonalBotThreadPageRequest {
   assistantId: string;
   filter: PersonalBotThreadFilter;
+  conversationId?: string;
   cursor?: string;
   limit?: number;
 }
@@ -65,6 +66,7 @@ interface Cursor {
   userId: string;
   assistantId: string;
   filter: PersonalBotThreadFilter;
+  conversationId?: string;
   sources: Source[];
   after: DisplayPosition;
 }
@@ -83,7 +85,7 @@ function seal(cursor: Cursor): string {
   const body = Buffer.from(JSON.stringify(cursor)).toString('base64url');
   return `${body}.${createHmac('sha256', cursorSecret).update(body).digest('base64url')}`;
 }
-function unseal(token: string, userId: string, assistantId: string, filter: PersonalBotThreadFilter): Cursor {
+function unseal(token: string, userId: string, assistantId: string, filter: PersonalBotThreadFilter, conversationId?: string): Cursor {
   if (typeof token !== 'string' || token.length > 2 * 1024 * 1024) throw failCursor();
   const parts = token.split('.');
   if (parts.length !== 2 || !/^[A-Za-z0-9_-]+$/.test(parts[0]) || !/^[A-Za-z0-9_-]+$/.test(parts[1])) throw failCursor();
@@ -94,7 +96,7 @@ function unseal(token: string, userId: string, assistantId: string, filter: Pers
   try { cursor = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')); }
   catch { throw failCursor(); }
   if (cursor?.version !== 1 || cursor.userId !== userId || cursor.assistantId !== assistantId
-    || JSON.stringify(cursor.filter) !== JSON.stringify(filter) || !Array.isArray(cursor.sources)
+    || JSON.stringify(cursor.filter) !== JSON.stringify(filter) || cursor.conversationId !== conversationId || !Array.isArray(cursor.sources)
     || !Array.isArray(cursor.after) || cursor.after.length !== 4) throw failCursor();
   return cursor;
 }
@@ -121,15 +123,20 @@ export async function readPersonalBotThreadPage(
   const agent = await resolvePersonalBotAgent(userId, request?.assistantId, { proof });
   const assistantId = agent.agent_id;
   const filter = filterOf(request.filter);
+  const { conversationId } = request;
+  if (conversationId !== undefined && (typeof conversationId !== 'string' || !safeId(conversationId))) {
+    throw new Error('invalid personal thread conversation id');
+  }
   const limit = request.limit === undefined ? 50 : request.limit;
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('personal thread limit must be 1..100');
-  const cursor = request.cursor === undefined ? null : unseal(request.cursor, userId, assistantId, filter);
+  const cursor = request.cursor === undefined ? null : unseal(request.cursor, userId, assistantId, filter, conversationId);
   // Reject a directly requested unreadable space before enumeration or bodies.
   if (filter.kind === 'current-space') await validatePersonalBotSpace(userId, filter.spaceId, assistantId, proof, 'read');
   account(); proof.assertCurrent();
   const directory = cursor ? null : await listPersonalBotConversationSources(userId, assistantId);
   const sources: Source[] = cursor ? cursor.sources : directory!.conversations
     .filter(row => row.kind === 'normal' && (filter.kind === 'all-readable-spaces' || (row.space_id || null) === filter.spaceId))
+    .filter(row => conversationId === undefined || row.conversation_id === conversationId)
     .map(row => ({ cid: row.conversation_id, projectId: row.project_id || null, spaceId: row.space_id || null, frontier: null }));
   const admitted: Source[] = [];
   const guards: Array<() => void> = directory ? [directory.assertCurrent] : [];
@@ -206,5 +213,5 @@ export async function readPersonalBotThreadPage(
   proof.assertCurrent(); account();
   const items = candidates.slice(0, limit);
   return { items, nextCursor: candidates.length > limit ? seal({ version: 1, userId, assistantId, filter,
-    sources: admitted, after: position(items[items.length - 1]) }) : null };
+    conversationId, sources: admitted, after: position(items[items.length - 1]) }) : null };
 }

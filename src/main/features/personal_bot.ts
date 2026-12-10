@@ -393,14 +393,17 @@ export function latestPersonalBotRoutineRun(runs:Awaited<ReturnType<typeof impor
 export async function projectRoutineReceipt(userId:string,row:Awaited<ReturnType<typeof import('./personal_bot_routine_runs').readRoutineLedger>>['runs'][number]):Promise<PersonalBotRoutineRunProjection>{
   if(row.schemaVersion===1)return {...row,phase:'awaiting_reconciliation',lastKnownPhase:row.status};
   const base:PersonalBotRoutineRunProjection={schemaVersion:2,routineId:row.routineId,runKey:row.runKey,trigger:row.trigger,
-    generation:row.generation,source:row.source,phase:row.phase,recordedAt:row.recordedAt,...(row.reason?{reason:row.reason}:{}),
+    generation:row.generation,source:row.source,phase:row.phase,recordedAt:row.recordedAt,
     ...(row.trigger.kind==='time'?{plannedAtUtc:row.trigger.plannedAtUtc}:{}),lastKnownPhase:row.phase};
-  if(!row.rootTaskId&&!row.acceptedRunId&&['reserved','waiting_decision','skipped','blocked'].includes(row.phase))return base;
+  // A stored reason describes the ledger observation, which fresh proof can supersede.
+  const ledgerReason=row.reason?{reason:row.reason}:{};
+  if(!row.rootTaskId&&!row.acceptedRunId&&['reserved','waiting_decision','skipped','blocked'].includes(row.phase))return {...base,...ledgerReason};
+  const unresolved={...base,...ledgerReason,phase:'awaiting_reconciliation'};
   const proof=await (await import('./personal_bot_routine_dispatch')).readPersonalBotRoutineAdmission(userId,row.routineId,row.runKey,'projection');
-  if(!proof)return {...base,phase:'awaiting_reconciliation'};
+  if(!proof)return unresolved;
   try {proof.isCurrent();return {...base,phase:proof.row.phase,executionStatus:proof.row.executionStatus,
     rootTaskId:proof.row.rootTaskId,conversationId:proof.row.intendedConversationId};}
-  catch{return {...base,phase:'awaiting_reconciliation'};}
+  catch{return unresolved;}
 }
 export async function readPersonalBotRoutineRuns(userId:string,routineId:string,limit=50){
   if(!safeId(routineId))throw new Error('invalid routine id');

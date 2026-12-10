@@ -1,5 +1,5 @@
 /** DS05 fixture: genuine submit/Run/task-tool/terminal/source owners, fixed model
- * transport only. These regressions cover learning-decision replay, NOT the
+ * transport and package scanner results. These regressions cover learning-decision replay, NOT the
  * still-open legacy direct-native deny/form prerequisite or A/B/C adoption.
  * No seeded task, Run, claim, candidate, publication or applied receipt.
  */
@@ -22,6 +22,13 @@ vi.mock('../../../../src/main/features/kb_embed', () => ({
 }));
 vi.mock('../../../../src/main/features/recall/capture-model-selection', () => ({
   resolveRecallCaptureModelCandidates: async () => [{ provider: 'fixture', model: 'fixed-task-review' }],
+}));
+vi.mock('../../../../src/main/features/security/sentry-adapter', async original => ({
+  ...await original<typeof import('../../../../src/main/features/security/sentry-adapter')>(),
+  scanSkillDir: async (dir: string) => {
+    expect(fs.existsSync(path.join(dir, 'SKILL.md'))).toBe(true);
+    return { outcome: 'pass' };
+  },
 }));
 // Keep capture routing, budget, session/account fencing and source admission real.
 vi.mock('../../../../src/main/model/core-agent/runner', () => ({
@@ -47,7 +54,13 @@ vi.mock('../../../../src/main/model/client', () => ({
     fixture.toolResults.push(JSON.parse((await tool.execute({
       action: 'open', goal: 'Deliver a synthetic amount verification report',
     })).content));
-    yield { type: 'final', text: 'Verification report: 10 + 20 = 30; original 30 = allowed 25 + excluded 5. <agent-result status="success" />' };
+    const report = 'Verification report: 10 + 20 = 30; original 30 = allowed 25 + excluded 5.';
+    await fs.promises.mkdir(options.workingDir, { recursive: true });
+    const output = path.join(options.workingDir, 'reconciliation-report.txt');
+    await fs.promises.writeFile(output, report, { flag: 'wx' });
+    await options.onFileWritten(output);
+    expect(options.onOutputsPublished([output])).toEqual([output]);
+    yield { type: 'final', text: `${report} <agent-result status="success" />` };
     yield { type: 'done' };
   },
   async chatWithModel() { return { ok: true, text: '', error: '', aborted: false }; },
@@ -116,7 +129,7 @@ async function deliveredTask() {
     });
     const event = terminals[0];
     expect(fixture.toolResults).toContainEqual(expect.objectContaining({ ok: true, action: 'open' }));
-    expect(event).toMatchObject({ status: 'completed', run_id: sent.msg!.run_id });
+    expect(event, JSON.stringify(await api.readMessages(uid, cid, 10))).toMatchObject({ status: 'completed', run_id: sent.msg!.run_id });
     expect(event.task_id).toBeTruthy(); expect(event.requirement_id).toBeTruthy(); expect(event.projection_id).toBeTruthy();
     const claim = await api._readSubmitClaimStrict(uid, cid, 'ds05-task-a');
     expect(claim).toMatchObject({ state: 'accepted', run_id: event.run_id, message_id: sent.msg!.id });
@@ -131,8 +144,9 @@ async function deliveredTask() {
       ...(event.logical_run_id ? { logicalRunId: event.logical_run_id } : {}),
       ...(event.reuse_turn_ids !== undefined ? { reuseTurnIds: event.reuse_turn_ids } : {}),
     });
-    expect(closure.episode).toMatchObject({ taskRunId: event.run_id, taskId: event.task_id, r: { status: 'completed' } });
-    expect(closure.review.inferenceMethod).toBe('model');
+    expect(closure.episode).toMatchObject({ taskRunId: event.run_id, taskId: event.task_id,
+      r: { status: 'completed', producedFiles: ['reconciliation-report.txt'] } });
+    expect(closure.review.inferenceMethod, closure.review.reason).toBe('model');
     expect(closure.review.lesson).toContain('add each row');
     return { api, run, event, closure };
   } finally { off(); }
@@ -159,7 +173,6 @@ describe('DS05 genuine task learning decision replay', () => {
     const learning = await import('../../../../src/main/features/kstar/task-owned-review');
     const dispatch = await learning.prepareTaskOwnedReview(uid, f.closure.episode);
     const retried = await learning.continueTaskOwnedDraft(uid, f.closure.episode, f.closure.review, dispatch);
-    // Expected semantic RED: current code unconditionally returns awaiting_confirmation.
     expect(retried).toMatchObject({ status: 'skipped', candidateId: candidate.id, reason: 'candidate_rejected' });
     expect(await candidates.readRecallCandidate(uid, candidate.id)).toEqual(rejected);
     expect(await candidates.listRecallCandidates(uid)).toHaveLength(1);

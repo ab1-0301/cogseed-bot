@@ -38,7 +38,12 @@ type StubAgent = {
 };
 let stubAgents: StubAgent[] = [];
 
-vi.mock('../../../../src/main/features/agents', () => ({
+vi.mock('../../../../src/main/features/agents', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/main/features/agents')>(),
+  async getAgentDispatchPolicy(_userId: string, agentId: string) {
+    const agent = stubAgents.find((item) => item.agent_id === agentId);
+    return agent ? { enabled: agent.enabled } : null;
+  },
   async getAgentForChatDispatch(_userId: string, agentId: string) {
     return stubAgents.find((item) => item.agent_id === agentId) ?? null;
   },

@@ -163,6 +163,8 @@ it('hides ordinary group observation rows from task cards while retaining origin
   await vi.waitFor(async()=>expect((await tasks.listCogSeedTasks(uid)).find(task=>task.groupChatRunId===first.msg?.run_id && task.parentTaskId)?.status).toBe('completed'));
   const request={assistantId:'owner',filter:{kind:'all-readable-spaces' as const}};
   expect((await readPersonalBotThreadTasks(uid,request)).items).toEqual([]);
+  expect((await readPersonalBotThreadTasks(uid,{...request,includeConversationRuns:true})).items)
+    .toEqual([expect.objectContaining({cid,runId:first.msg?.run_id,conversationRun:true})]);
 
   const next=await api.send({userId:uid,cid,text:'Need one explicit confirmation',submit_request_id:'thread-card-work'});
   expect(next.ok,next.error).toBe(true);

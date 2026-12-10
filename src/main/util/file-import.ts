@@ -88,6 +88,7 @@ export async function copyLocalFileAtomic(
   source: string,
   target: string,
   expected?: Pick<LocalImportSource, 'bytes' | 'mtimeMs'>,
+  options?: { beforePublish?: () => void; exclusive?: boolean },
 ): Promise<void> {
   await fsp.mkdir(path.dirname(target), { recursive: true });
   const temp = path.join(
@@ -109,11 +110,18 @@ export async function copyLocalFileAtomic(
         });
       }
     }
+    options?.beforePublish?.();
+    if (options?.exclusive) {
+      // Publish the completed file without replacing a new occupant at target.
+      await fsp.link(temp, target);
+      return;
+    }
     try {
       await fsp.rename(temp, target);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== 'EEXIST' && code !== 'EPERM') throw err;
+      options?.beforePublish?.();
       await fsp.rm(target, { force: true });
       await fsp.rename(temp, target);
     }

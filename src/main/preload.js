@@ -649,15 +649,33 @@ if (_isPackagedSttSmoke) {
 // A successful ping proves the preload bridge and main IPC handler both ran;
 // DOMContentLoaded proves the packaged renderer was read and initialized.
 if (process.argv.includes('--cogseed-packaged-launch-smoke')) {
-  runAfterDomReady(() => {
-    ipcRenderer.invoke('cogseed.ping')
-      .then((ping) => ipcRenderer.invoke('cogseed.packagedLaunchSmokeReady', {
+  const waitForAssistantDirectory = () => new Promise((resolve) => {
+    const finish = (ready) => {
+      observer.disconnect();
+      clearTimeout(timer);
+      resolve(ready);
+    };
+    const check = () => {
+      const state = document.querySelector('[data-assistant-directory-state]')?.getAttribute('data-assistant-directory-state');
+      if (state === 'ready' || state === 'error') finish(state === 'ready');
+    };
+    const observer = new MutationObserver(check);
+    const timer = setTimeout(() => finish(false), 20_000);
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-assistant-directory-state'] });
+    check();
+  });
+  runAfterDomReady(async () => {
+    try {
+      const ping = await ipcRenderer.invoke('cogseed.ping');
+      const assistantDirectoryReady = await waitForAssistantDirectory();
+      await ipcRenderer.invoke('cogseed.packagedLaunchSmokeReady', {
         preloadLoaded: true,
         ping: ping && ping.pong,
         rendererReadyState: document.readyState,
-      }))
-      .catch((error) => {
-        console.error('[packaged-launch-smoke] preload/renderer readiness failed', error);
+        assistantDirectoryReady,
       });
+    } catch (error) {
+      console.error('[packaged-launch-smoke] preload/renderer readiness failed', error);
+    }
   });
 }

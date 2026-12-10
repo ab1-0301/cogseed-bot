@@ -453,8 +453,11 @@ function _readSpace(uid: string, spaceId: string): Promise<Space | null> {
     });
 }
 
-async function _writeSpace(uid: string, space: Space): Promise<void> {
-  await writeJson(spaceMetaFile(uid, space.space_id), space);
+async function _writeSpace(uid: string, space: Space, assertCurrent?: () => void): Promise<void> {
+  await writeJson(spaceMetaFile(uid, space.space_id), space, assertCurrent && (() => {
+    assertCurrent();
+    return true;
+  }));
   _notifyDirty();
 }
 
@@ -861,11 +864,13 @@ export async function findExistingSpacesByName(uid: string, names: readonly stri
   });
 }
 
-export async function createSpace(uid: string, opts: Parameters<typeof createSpaceAdmitted>[1]): ReturnType<typeof createSpaceAdmitted> {
+export async function createSpace(
+  uid: string, opts: Parameters<typeof createSpaceAdmitted>[1], assertCurrent?: () => void,
+): ReturnType<typeof createSpaceAdmitted> {
   opts = structuredClone(opts);
   const ids = await spaceBindingAgentIds(uid, opts);
   return withAssistantLifecycleAdmissions(uid, ids, () =>
-    fileEditLock(userSpacesDir(uid)).runExclusive(() => createSpaceAdmitted(uid, opts)));
+    fileEditLock(userSpacesDir(uid)).runExclusive(() => createSpaceAdmitted(uid, opts, assertCurrent)));
 }
 
 async function createSpaceAdmitted(
@@ -898,7 +903,9 @@ async function createSpaceAdmitted(
     /** 初始扩充技能；同上。 */
     extra_skills?: string[];
   },
+  assertCurrent?: () => void,
 ): Promise<{ ok: true; space: Space } | { ok: false; error: SpaceError }> {
+  assertCurrent?.();
   const name = normName(opts.name);
   if (!name) return { ok: false, error: 'name_empty' };
   const systemNameKey = systemNameKeyMatchesName(opts.system_name_key, name)
@@ -955,7 +962,7 @@ async function createSpaceAdmitted(
     created_at: nowIso(),
     updated_at: nowIso(),
   };
-  await _writeSpace(uid, space);
+  await _writeSpace(uid, space, assertCurrent);
   // 目录名跟随空间名（best-effort；失败保持旧命名，不影响读写）
   syncSpaceDirName(uid, space.space_id, name);
   log.info(`created space user=${uid} sid=${space.space_id} name=${name} type=${space.space_type} boundProject=${projectDir ? 'yes' : 'no'}`);
@@ -1519,10 +1526,17 @@ export async function deleteSpace(
   return { ok: true };
 }
 
-export async function addSpaceResource(uid: string, spaceId: string, kind: 'skill' | 'agent', id: string): ReturnType<typeof addSpaceResourceAdmitted> {
+interface AddSpaceResourceOptions {
+  assertCurrent?: () => void;
+  requiredAgentId?: string;
+}
+
+export async function addSpaceResource(
+  uid: string, spaceId: string, kind: 'skill' | 'agent', id: string, options?: AddSpaceResourceOptions,
+): ReturnType<typeof addSpaceResourceAdmitted> {
   return withSpaceBindingMutation(uid, spaceId, cur => ({
     ...cur, extra_agents: kind === 'agent' ? [...cur.extra_agents, id].filter(Boolean) : cur.extra_agents,
-  }), () => addSpaceResourceAdmitted(uid, spaceId, kind, id));
+  }), () => addSpaceResourceAdmitted(uid, spaceId, kind, id, options));
 }
 
 async function addSpaceResourceAdmitted(
@@ -1530,17 +1544,29 @@ async function addSpaceResourceAdmitted(
   spaceId: string,
   kind: 'skill' | 'agent',
   id: string,
+  options?: AddSpaceResourceOptions,
 ): Promise<{ ok: true; resources: { extra_skills: string[]; extra_agents: string[] } } | { ok: false; error: SpaceError }> {
+  options?.assertCurrent?.();
   if (!id) return { ok: false, error: 'not_found' };
   const cur = await _readSpace(uid, spaceId);
   if (!cur) return { ok: false, error: 'not_found' };
-  if (kind === 'skill') {
-    if (!cur.extra_skills.includes(id)) cur.extra_skills.push(id);
-  } else {
-    if (!cur.extra_agents.includes(id)) cur.extra_agents.push(id);
+  const proof = options?.requiredAgentId ? createReadInputProof() : undefined;
+  if (options?.requiredAgentId) {
+    const scope = await inspectSpaceScope(uid, spaceId, { strict: true, operation: 'read', proof });
+    if (scope.state !== 'restricted' || !scope.agents.has(options.requiredAgentId)) {
+      throw new Error('personal bot is outside the space scope');
+    }
   }
-  cur.updated_at = nowIso();
-  await _writeSpace(uid, cur);
+  const resources = kind === 'agent' ? cur.extra_agents : cur.extra_skills;
+  const alreadyPresent = resources.includes(id);
+  if (!alreadyPresent || !options) {
+    if (!alreadyPresent) resources.push(id);
+    cur.updated_at = nowIso();
+    await _writeSpace(uid, cur, options && (() => {
+      options.assertCurrent?.();
+      proof?.assertCurrent();
+    }));
+  }
   return { ok: true, resources: { extra_skills: cur.extra_skills, extra_agents: cur.extra_agents } };
 }
 

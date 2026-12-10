@@ -35,7 +35,7 @@ const PRODUCED_EXTRA_EXTS: ReadonlySet<string> = new Set([
   '.html', '.htm',
 ]);
 
-function isProducedExt(ext: string): boolean {
+export function isProducedExt(ext: string): boolean {
   return ALLOWED_EXTENSIONS.has(ext) || PRODUCED_EXTRA_EXTS.has(ext);
 }
 

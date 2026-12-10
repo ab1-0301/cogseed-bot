@@ -106,7 +106,7 @@ export interface CogSeedIpcServiceDeps {
     spaceId: string;
   }>;
   resolveConversationWorkspace?: (userId: string, conversationId: string) => Promise<string>;
-  abortGroupChat?: (userId: string, conversationId: string) => Promise<unknown>;
+  abortGroupChat?: (userId: string, conversationId: string, runId: string) => Promise<unknown>;
   retryGroupChat?: (input: { userId: string; cid: string; failedMessageId: string; visibleText: string; requestId: string }) => Promise<{ ok: boolean; error?: string }>;
   worktreeManager?: Pick<typeof cogseedWorktreeManager, 'resolve' | 'list' | 'create' | 'remove'>;
   listAgentRegistry?: (userId: string) => Promise<CogSeedRendererAgentRegistryProjection>;
@@ -239,6 +239,7 @@ export interface CogSeedRendererTaskSummary {
   executionKind?: CogSeedTaskRecord['executionKind'];
   agentId?: string;
   conversationId?: string;
+  spaceId?: string;
   executionId?: string;
   runtimeKind?: string;
   conversationMode: CogSeedRendererConversationMode;
@@ -268,7 +269,12 @@ export interface CogSeedTaskEvidence {
   /** publish_outputs 的逐文件结果（added/skipped/failed/not_written/...）。 */
   publishes: Array<{ path: string; status: string; reason?: string; snapshotVersion?: string }>;
   /** 这条任务上的 P3394 委派（如果有）：对端、状态与协议任务号。 */
-  delegation?: { peerId: string; state: string; protocolTaskId: string };
+  delegation?: {
+    peerId: string;
+    state: string;
+    protocolTaskId: string;
+    transportStatus?: import('../p3394_bridge/outbound-outbox').P3394OutboxStatus;
+  };
   /** 这次任务真的带入过的认知资产（来自注入回执，含实际版本）。
    *  工作台据此提供「用于此 Bot 的同类任务」——用户确认的版本就是这次跑的版本。 */
   assets: Array<{ assetId: string; assetVersion: string; channel?: string }>;
@@ -971,6 +977,7 @@ function taskSummary(
         : task.executionKind || 'cogseed-native',
     ...(rendererSafeIdentifier(task.agentId) ? { agentId: rendererSafeIdentifier(task.agentId) } : {}),
     ...(rendererSafeIdentifier(task.conversationId, 160) ? { conversationId: rendererSafeIdentifier(task.conversationId, 160) } : {}),
+    ...(rendererSafeIdentifier(task.spaceId, 160) ? { spaceId: rendererSafeIdentifier(task.spaceId, 160) } : {}),
     ...(task.workingDir && /^cogseed-worktree-[A-Za-z0-9._-]+$/.test(path.basename(task.workingDir))
       ? { worktreeName: path.basename(task.workingDir) }
       : {}),
@@ -1169,12 +1176,15 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
     ?? (async (userId, spaceId) => (await import('../spaces')).spaceExists(userId, spaceId));
   const readConversationSpaceBinding = deps.readConversationSpaceBinding ?? defaultReadConversationSpaceBinding;
   const resolveConversationWorkspace = deps.resolveConversationWorkspace ?? defaultResolveConversationWorkspace;
-  const abortGroupChat = deps.abortGroupChat ?? (async (userId, conversationId) => (await import('../group_chat')).abort(userId, conversationId));
+  const abortGroupChat = deps.abortGroupChat ?? (async (userId, conversationId, runId) => (
+    (await import('../group_chat')).abort(userId, conversationId, { runId })
+  ));
   const retryGroupChat = deps.retryGroupChat ?? (async (input) => (await import('../group_chat')).retryFailedTurn(input));
   const worktreeManager = deps.worktreeManager ?? cogseedWorktreeManager;
   const listAgentRegistry = deps.listAgentRegistry ?? buildCogSeedAgentRegistryProjection;
   const reconcileAgentDirectory = deps.reconcileAgentDirectory ?? reconcileCogSeedHostAgentDirectory;
   const requestOperations = new Map<string, { fingerprint: string; promise: Promise<CogSeedRendererTaskSummary> }>();
+  const actionStartOperations = new Map<string, { fingerprint: string; promise: Promise<CogSeedRendererCollaborationSnapshot> }>();
 
   const singleFlightRequest = (
     userId: string,
@@ -1304,7 +1314,6 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
   const launchPlannedTask = async (
     userId: string,
     task: CogSeedTaskRecord,
-    requestId: string,
   ): Promise<CogSeedTaskRecord> => {
     if (task.status !== 'planned') return task;
     if (task.archivedAt) throw new Error('CogSeed planned task is archived');
@@ -1315,7 +1324,9 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
       ? await worktreeManager.resolve(userId, task.worktreeName)
       : undefined;
     const preparedInput = await prepareAgentStart(userId, {
-      requestId,
+      // The task-creation request is the durable worker identity; the
+      // UI action request is tracked by the outer action idempotency map.
+      requestId: task.requestId,
       task: task.task,
       ...(task.agentId ? { agentId: task.agentId } : {}),
       ...(task.conversationId ? { conversationId: task.conversationId } : {}),
@@ -1709,15 +1720,6 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
       const task = await readTask(userId, taskId);
       if (!task) throw new Error('CogSeed task not found');
       const empty: CogSeedTaskEvidence = { taskId, pages: [], snapshots: [], publishes: [], assets: [] };
-      let records: NativeRuntimeSessionRecord[] = [];
-      try {
-        const { readNativeRuntimeSession } = await import('../cogseed_runtime/kernel/session-store');
-        records = (await readNativeRuntimeSession(userId, task.runtimeSessionId)).records;
-      } catch (error) {
-        // A purged/never-written session is "no readable evidence", not "no evidence".
-        return { ...empty, unavailable: error instanceof Error ? error.message : String(error) };
-      }
-      const { publicUrl } = await import('./browser-manager');
       const evidence: CogSeedTaskEvidence = { ...empty };
       try {
         const { readDelegationByParent } = await import('../personal_bot_delegation');
@@ -1728,6 +1730,17 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
             state: delegation.state,
             protocolTaskId: delegation.protocolTaskId,
           };
+          if (delegation.protocolMessageId) {
+            const { outboxListRecords } = await import('../p3394_bridge/outbound-outbox');
+            const outbox = outboxListRecords().find(record =>
+              record.message_id === delegation.protocolMessageId && record.peer === delegation.peerId
+              && record.session_id === delegation.protocolSessionId && record.envelope.task_id === delegation.protocolTaskId
+              && record.envelope.sender.agent_id === delegation.protocolSenderId
+              && record.delegationBinding?.uid === userId && record.delegationBinding.parentTaskId === taskId
+              && record.delegationBinding.cid === delegation.conversationId
+              && record.delegationBinding.actorId === delegation.ownerAgentId);
+            if (outbox) evidence.delegation.transportStatus = outbox.status;
+          }
         }
       } catch (error) {
         log.warn('task evidence could not read delegation', {
@@ -1735,6 +1748,14 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
           error: error instanceof Error ? error.message : String(error),
         });
       }
+      let records: NativeRuntimeSessionRecord[] = [];
+      try {
+        const { readNativeRuntimeSession } = await import('../cogseed_runtime/kernel/session-store');
+        records = (await readNativeRuntimeSession(userId, task.runtimeSessionId)).records;
+      } catch (error) {
+        return { ...evidence, unavailable: error instanceof Error ? error.message : String(error) };
+      }
+      const { publicUrl } = await import('./browser-manager');
       try {
         const { listInjectionReceipts } = await import('../recall/injection-receipt');
         const receipts = await listInjectionReceipts(userId, taskId);
@@ -2451,20 +2472,39 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
       }
       if (input.action === 'start') {
         if (!input.requestId) throw new Error('requestId required');
-        await launchPlannedTask(userId, task, input.requestId);
-        return this.collaborationSnapshot(userId, { taskId: input.taskId });
+        const key = `${userId}:${input.requestId}`;
+        const fingerprint = cogSeedRequestFingerprint('create', { ipcOperation: 'action-start', taskId: input.taskId, requestId: input.requestId });
+        const inFlight = actionStartOperations.get(key);
+        if (inFlight) {
+          if (inFlight.fingerprint !== fingerprint) throw new Error('CogSeed request ID payload conflict');
+          return inFlight.promise;
+        }
+        const promise = Promise.resolve().then(async () => {
+          await launchPlannedTask(userId, task);
+          return this.collaborationSnapshot(userId, { taskId: input.taskId });
+        });
+        actionStartOperations.set(key, { fingerprint, promise });
+        const clear = () => {
+          if (actionStartOperations.get(key)?.promise === promise) actionStartOperations.delete(key);
+        };
+        void promise.then(clear, clear);
+        return promise;
       }
       if (task.executionKind === 'group-chat') {
         if (!task.conversationId) throw new Error('Group Chat task has no conversation');
         if (input.action === 'abort') {
-          await abortGroupChat(userId, task.conversationId);
+          if (TERMINAL_TASK_STATUSES.has(task.status)) {
+            return this.collaborationSnapshot(userId, { taskId: input.taskId });
+          }
+          if (!task.groupChatRunId) throw new Error('Group Chat task has no run binding');
+          await abortGroupChat(userId, task.conversationId, task.groupChatRunId);
           // A run parked in `recoverable` by a restart has no live turn for
           // the delegated abort to stop, so nothing would ever move the card
           // out of the attention column. Settle it here — the state machine
           // already allows `recoverable -> cancelled`. Runs that are still
           // created/queued/running are left alone: Group Chat owns their
           // terminal transition and forcing one would race it.
-          if (task.status === 'recoverable') {
+          if (task.status === 'recoverable' && (await readTask(userId, input.taskId))?.status === 'recoverable') {
             await transitionTask(userId, input.taskId, 'cancelled');
           }
         } else if (input.action === 'retry') {

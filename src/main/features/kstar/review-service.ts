@@ -13,6 +13,7 @@ import {
 import { normalizeKstarAttributionDetails } from './secondary-attribution';
 import { isSnapshotKnowledgeAudits } from './snapshot-knowledge';
 import { isKstarKnowledgeAudit } from './knowledge-audit';
+import { KSTAR_SCHEMA_VERSION } from './types';
 import type {
   KstarAttribution,
   KstarEpisodeRecord,
@@ -164,7 +165,7 @@ export async function saveKstarReviewRecord(
   userId: string,
   record: KstarReviewRecord,
   episodeEvidenceRefs?: unknown[],
-  options?: { expectedReview: KstarReviewRecord | null },
+  options?: { expectedReview: KstarReviewRecord | null; isCurrent?: () => boolean },
 ): Promise<KstarReviewRecord> {
   const boundEvidenceRefs = record.attributionDetails === undefined
     ? undefined
@@ -172,15 +173,15 @@ export async function saveKstarReviewRecord(
   if (record.attributionDetails !== undefined && !boundEvidenceRefs) {
     throw new Error('kstar episode not found for attribution evidence');
   }
-  validateStoredReview(userId, record.episodeId, record, boundEvidenceRefs);
-  return replaceKstarJsonRecord(userId, 'reviews', record, options ? { expectedRecord: options.expectedReview } : undefined);
+  validateKstarReviewRecord(userId, record.episodeId, record, boundEvidenceRefs);
+  return replaceKstarJsonRecord(userId, 'reviews', record, options ? { expectedRecord: options.expectedReview, isCurrent: options.isCurrent } : undefined);
 }
 
 export async function saveKstarReview(
   userId: string,
   episode: KstarEpisodeRecord,
   input: SaveKstarReviewInput,
-  options?: { expectedReview: KstarReviewRecord | null },
+  options?: { expectedReview: KstarReviewRecord | null; isCurrent?: () => boolean },
 ): Promise<KstarReviewRecord> {
   if (episode.ownerId !== userId) throw new Error('kstar episode owner mismatch');
   const now = nowIso();
@@ -244,14 +245,14 @@ function validateKnowledgeAudit(value: unknown): import('./knowledge-audit').Kst
   return value;
 }
 
-function validateStoredReview(
+export function validateKstarReviewRecord(
   userId: string,
   episodeId: string,
   raw: Record<string, unknown>,
   episodeEvidenceRefs?: unknown[],
 ): KstarReviewRecord {
   if (
-    raw.ownerId !== userId || raw.id !== `ksr-${episodeId}` || raw.episodeId !== episodeId ||
+    raw.schemaVersion !== KSTAR_SCHEMA_VERSION || raw.ownerId !== userId || raw.id !== `ksr-${episodeId}` || raw.episodeId !== episodeId ||
     (raw.expectedResult !== undefined && typeof raw.expectedResult !== 'string') ||
     (raw.actualResult !== undefined && typeof raw.actualResult !== 'string') ||
     (raw.deltaR !== 'unknown' && (typeof raw.deltaR !== 'number' || !Number.isFinite(raw.deltaR))) ||
@@ -398,5 +399,5 @@ export async function readKstarReview(userId: string, episodeId: string): Promis
   if (raw.attributionDetails !== undefined && !episodeEvidenceRefs) {
     throw new Error('kstar episode not found for attribution evidence');
   }
-  return validateStoredReview(userId, episodeId, raw, episodeEvidenceRefs);
+  return validateKstarReviewRecord(userId, episodeId, raw, episodeEvidenceRefs);
 }

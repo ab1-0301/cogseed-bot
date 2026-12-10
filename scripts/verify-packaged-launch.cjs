@@ -22,6 +22,10 @@ function verifySmokeMarker(marker) {
   if (marker?.preloadLoaded !== true) errors.push('smoke marker must confirm preloadLoaded=true');
   if (marker?.rendererLoaded !== true) errors.push('smoke marker must confirm rendererLoaded=true');
   if (marker?.ipcPing !== 'pong') errors.push('smoke marker must confirm ipcPing=pong');
+  if (marker?.rendererEntry !== 'react') errors.push('smoke marker must confirm rendererEntry=react');
+  if (marker?.assistantDirectoryReady !== true) {
+    errors.push('smoke marker must confirm the React assistant directory read');
+  }
   return errors;
 }
 

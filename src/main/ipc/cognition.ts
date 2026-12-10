@@ -1,3 +1,8 @@
+import { readKstarEpisode } from '../features/kstar/episode-store';
+import { readKstarReview } from '../features/kstar/review-service';
+import { confirmKstarReview, KstarReviewChangedError, kstarReviewRevision } from '../features/kstar/task-closure';
+import { readKstarTrace, resolveKstarEpisodeTraceRef } from '../features/kstar/trace';
+import { captureSessionAccountGuard } from '../model/core-agent/session-store';
 import { changeOntologyModuleLifecycle, commitOntologyCommand, previewOntologyCommand, readOntologyView, archiveOntologyHistory } from '../features/cognition/ontology/service';
 import { previewOntologyAccessPromotion, promoteOntologyAccess } from '../features/cognition/ontology/access-promotion';
 import { editOntologyDocument } from '../features/cognition/ontology/document-edit';
@@ -75,6 +80,98 @@ function ontologyRevision(value: unknown): number {
 // defer/reuse/capture）已下线：list 由 ipc/index.ts 以能力资产语义注册；
 // 正式候选生产者走 recall.candidates.save 主链。
 export const invokeHandlers = {
+  'recall.kstar.episode.read': async ({ episodeId }: Payload, ctx: IpcContext) => {
+    if (typeof episodeId !== 'string' || !safeId(episodeId)) throw new Error('invalid kstar episode id');
+    const episode = await readKstarEpisode(ctx.userId, episodeId);
+    if (!episode) throw new Error('kstar episode not found');
+    let review: { expectedResult?: string; actualResult?: string; outcome?: string; attribution?: string; confidence?: number; lesson?: string } | null = null;
+    try {
+      const record = await readKstarReview(ctx.userId, episodeId);
+      if (record) {
+        review = {
+          ...(record.lesson !== undefined && String(record.lesson || '').trim() ? { lesson: String(record.lesson).slice(0, 600) } : {}),
+          ...(record.expectedResult !== undefined ? { expectedResult: String(record.expectedResult).slice(0, 400) } : {}),
+          ...(record.actualResult !== undefined ? { actualResult: String(record.actualResult).slice(0, 400) } : {}),
+          ...(record.outcome !== undefined ? { outcome: String(record.outcome) } : {}),
+          ...(record.attribution !== undefined ? { attribution: String(record.attribution) } : {}),
+          ...(record.confidence !== undefined ? { confidence: Number(record.confidence) } : {}),
+        };
+      }
+    } catch {
+      // 复盘记录缺席只少一截展示，不阻断 episode 详情。
+    }
+    const traceRef = await resolveKstarEpisodeTraceRef(ctx.userId, episode);
+    return {
+      ok: true,
+      episode: {
+        id: episode.id,
+        traceRef,
+        goal: String(episode.t?.userGoal || '').slice(0, 400),
+        status: String(episode.r?.status || ''),
+        finalText: String(episode.r?.finalText || '').slice(0, 600),
+        sessionId: String(episode.sessionId || ''),
+        at: String(episode.createdAt || ''),
+      },
+      review,
+    };
+  },
+  'kstar.review.confirm': async ({ episodeId, verdict, reason, expectedRevision }: Payload, ctx: IpcContext) => {
+    if (typeof episodeId !== 'string' || !safeId(episodeId) || !['met', 'partial', 'not_met', 'skip'].includes(String(verdict))) {
+      return { ok: false, error: 'invalid kstar review input' };
+    }
+    if (reason !== undefined && (typeof reason !== 'string' || reason.length > 1_000)) {
+      return { ok: false, error: 'invalid kstar review input' };
+    }
+    if (expectedRevision !== undefined && (typeof expectedRevision !== 'string' || !/^[a-f0-9]{64}$/.test(expectedRevision))) {
+      return { ok: false, error: 'invalid kstar review revision' };
+    }
+    try {
+      const assertCurrent = typeof expectedRevision === 'string' ? captureSessionAccountGuard(ctx.userId) : undefined;
+      const result = await confirmKstarReview(ctx.userId, episodeId, {
+        ...(assertCurrent && typeof expectedRevision === 'string' ? { expectedRevision, isCurrent: () => { assertCurrent(); return true; } } : {}),
+        verdict: verdict as 'met' | 'partial' | 'not_met' | 'skip',
+        ...(typeof reason === 'string' && reason.trim() ? { reason: reason.trim() } : {}),
+      });
+      return { ok: true, ...(assertCurrent && result.review ? { revision: kstarReviewRevision(result.episode, result.review) } : {}) };
+    } catch (error) {
+      return { ok: false, error: (error as Error).message, ...(error instanceof KstarReviewChangedError ? { code: 'E_KSTAR_REVIEW_CHANGED' } : {}) };
+    }
+  },
+  'kstar.review.read': async ({ episodeId }: Payload, ctx: IpcContext) => {
+    if (typeof episodeId !== 'string' || !safeId(episodeId)) return { ok: false, error: 'invalid kstar review episode id' };
+    try {
+      const review = await readKstarReview(ctx.userId, episodeId);
+      if (!review) return { ok: true, review: null };
+      const episode = await readKstarEpisode(ctx.userId, episodeId);
+      const canConfirm = review.reviewState === 'needs_confirmation' && review.reviewStatus !== 'skipped';
+      return { ok: true, review: {
+        reviewState: review.reviewState,
+        expectedResult: review.expectedResult,
+        actualResult: review.actualResult,
+        lesson: review.lesson,
+        outcome: review.outcome,
+        attribution: review.attribution,
+        confidence: review.confidence,
+        canConfirm: Boolean(episode && canConfirm),
+        revision: episode ? kstarReviewRevision(episode, review) : undefined,
+      } };
+    } catch (error) {
+      return { ok: false, error: (error as Error).message };
+    }
+  },
+  'kstar.trace.read': async ({ conversationId, taskId }: Payload, ctx: IpcContext) => {
+    if ((conversationId === undefined && taskId === undefined)
+      || (conversationId !== undefined && (typeof conversationId !== 'string' || !safeId(conversationId)))
+      || (taskId !== undefined && (typeof taskId !== 'string' || !safeId(taskId)))) return { ok: false, error: 'invalid kstar trace input' };
+    try {
+      return { ok: true, trace: await readKstarTrace(ctx.userId, {
+        ...(typeof conversationId === 'string' ? { conversationId } : {}),
+        ...(typeof taskId === 'string' ? { taskId } : {}),
+      }) };
+    } catch (error) {
+      return { ok: false, error: (error as Error).message };
+    }
+  },
   // 本体页面直接消费统一认知主档；保存和预览共用同一领域命令，不再写旧图谱文件。
   'cognition.ontology.module.lifecycle': async (payload: Payload, ctx: IpcContext) => {
     if (typeof payload.moduleId !== 'string' || !safeId(payload.moduleId) || (payload.intent !== 'archive' && payload.intent !== 'delete' && payload.intent !== 'restore')

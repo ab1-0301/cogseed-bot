@@ -147,6 +147,12 @@ async function sourceFixture() {
     expect(bus.isQuiescent(uid, cid), 'PRODUCER_PRECONDITION: bus still active').toBe(true);
     expect(bus._cidStateForTest(uid, cid)?.backgroundWrites.size || 0).toBe(0);
     const current = await runs.readRun(uid, cid, runId);
+    if (current?.status === 'failed') {
+      throw new Error(`PRODUCER_PRECONDITION: Run failed (${JSON.stringify({
+        actors: current.actors.map(actor => ({ terminal: actor.terminal, reason: actor.reason })),
+        kstarOpened: state.opened?.ok, forbidden: state.forbidden,
+      })})`);
+    }
     expect(current, 'PRODUCER_PRECONDITION: original Run not completed').toMatchObject({
       cid, run_id: runId, status: 'completed',
       input_snapshot: { personal_bot_root: true, personal_bot_owner_id: assistantId },
@@ -232,11 +238,15 @@ describe('PR327 task-origin formal delivery', () => {
     // Fault injection only: keep the real terminal, scope, Run status, actors,
     // dispatches and episode. Conflict names a real persisted USER root, not a
     // malformed ID or a fabricated successful assistant terminal.
-    await f.runs.updateRun(uid, cid, f.runId, current => {
+    const injected = await f.runs.updateRun(uid, cid, f.runId, current => {
+      // The optional resolution itself binds the original pointer. Remove the
+      // resolution to exercise the source reader on a schema-valid Run.
+      delete current.kstar_provenance_resolution;
       if (mode === 'missing') delete current.owner_final_delivery_step_id;
       else current.owner_final_delivery_step_id = f.rootId;
       return current;
     });
+    expect(injected, 'INJECTION_PRECONDITION: Run update must be persisted').not.toBeNull();
     const changed = await f.runs.readRun(uid, cid, f.runId);
     expect(changed, 'INJECTION_PRECONDITION: changed Run must remain schema-valid').toMatchObject({
       run_id: f.runId, cid, status: 'completed', actors: f.run.actors, input_snapshot: f.run.input_snapshot,

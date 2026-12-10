@@ -500,6 +500,7 @@ export type TaskError =
   | 'invalid_project'
   | 'invalid_id'
   | 'not_found'
+  | 'task_changed'
   | 'too_many_tasks'
   | 'invalid_template_origin'
   | 'invalid_requirements'
@@ -1025,10 +1026,16 @@ export async function deleteTask(uid: string, taskId: string): Promise<{ ok: boo
 
 export async function setTaskEnabled(
   uid: string, taskId: string, enabled: boolean,
+  options?: { assertCurrent?: () => void; expected?: { enabled: boolean; updatedAt?: string; deviceId?: string } },
 ): Promise<{ ok: true; task: AutoTask } | { ok: false; error: TaskError }> {
   if (!_isValidTaskId(taskId)) return { ok: false, error: 'invalid_id' };
   return withTaskLifecycleMutation(uid, taskId, { enabled: !!enabled }, async (cur) => {
+    options?.assertCurrent?.();
     if (!cur) return { ok: false as const, error: 'not_found' as const };
+    const expected = options?.expected;
+    if (expected && (expected.enabled !== cur.enabled || expected.updatedAt !== cur.updated_at || expected.deviceId !== cur.device_id)) {
+      return { ok: false as const, error: 'task_changed' as const };
+    }
     const next: AutoTask = { ...cur, enabled: !!enabled, updated_at: nowIso() };
     if(next.personal_bot){const error=await _prepareRoutineControl(uid,next,cur,enabled);if(error)return {ok:false as const,error};}
     if (cur.template_origin && !cur.enabled && enabled) {
@@ -1040,7 +1047,8 @@ export async function setTaskEnabled(
       if (issues.length) return { ok: false as const, error: 'requirements_not_ready' as const, items: issues };
       next.enabled_at = nowIso();
     }
-    await _writeOne(uid, next);
+    const assertCurrent = options?.assertCurrent;
+    await _writeOne(uid, next, assertCurrent && (() => { assertCurrent(); return true; }));
     _scheduleTask(uid, next);
     return { ok: true as const, task: next };
   });
@@ -1616,6 +1624,7 @@ async function _fireTask(uid: string, task: AutoTask, manualRunId?: string, rout
     _emitFire({
       type: 'fire_failed',
       task_id: task.id,
+      user_id: uid,
       ...(cid ? { cid } : {}),
       error_code: errorCode,
       duration_ms: Math.max(0, Date.now() - startedAt),
@@ -1681,6 +1690,7 @@ async function _fireTask(uid: string, task: AutoTask, manualRunId?: string, rout
       type: 'conv_created',
       cid,
       task_id: task.id,
+      user_id: uid,
       duration_ms: Math.max(0, Date.now() - startedAt),
     });
     return { ok: true, cid };
@@ -1746,6 +1756,7 @@ async function _fireMessagingTask(
   _emitFire({
     type: 'delivered',
     task_id: task.id,
+    user_id: uid,
     duration_ms: Math.max(0, Date.now() - startedAt),
   });
   return { ok: true };
@@ -1781,7 +1792,7 @@ export async function copyAutoTaskAttachmentsForFire(uid: string, task: AutoTask
 
 // ── Fire pub/sub (renderer-side refresh hook) ───────────────────────────
 
-export type AutoFireEvent = { user_id?: string } & (
+export type AutoFireEvent = { user_id: string } & (
   | {
       type: 'conv_created';
       cid: string;
@@ -1819,6 +1830,12 @@ const _fireListeners = new Set<FireListener>();
 export function subscribeFires(fn: FireListener): () => void {
   _fireListeners.add(fn);
   return () => { _fireListeners.delete(fn); };
+}
+
+export function subscribeUserFires(userId: string, listener: FireListener): () => void {
+  return subscribeFires(event => {
+    if (event.user_id === userId) listener(event);
+  });
 }
 
 function _emitFire(ev: AutoFireEvent): void {
@@ -2313,7 +2330,7 @@ async function _onTimerFireUnlocked(uid: string, taskId: string,expectedRoutine?
     if (issues.length) {
       // 到点复查不通过：不派发、不计成功、保持启用，等下一个时间点（FR-051）。
       await _recordSkip(uid, taskId, issues, now);
-      _emitFire({ type: 'fire_skipped', task_id: taskId, title: _buildFireTitle(task), reason: 'requirements_not_ready', items: issues });
+      _emitFire({ type: 'fire_skipped', task_id: taskId, user_id: uid, title: _buildFireTitle(task), reason: 'requirements_not_ready', items: issues });
     } else if (!_tryClaimFireBoundary(uid, task, dueBoundary, now)) {
       claimedElsewhereBoundary = dueBoundary;
       log.info(`fire skipped duplicate uid=${uid} id=${taskId} boundary=${dueBoundary.toISOString()}`);
@@ -2334,6 +2351,7 @@ async function _onTimerFireUnlocked(uid: string, taskId: string,expectedRoutine?
         _emitFire({
           type: 'fire_skipped',
           task_id: taskId,
+          user_id: uid,
           title: _buildFireTitle(task),
           reason: (gate.reason === 'already_dispatched' || gate.reason === 'timezone_changed'
             ? gate.reason

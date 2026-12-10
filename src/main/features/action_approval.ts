@@ -11,6 +11,7 @@ import * as crypto from 'node:crypto';
 import { actionApprovalAuditFile } from '../paths';
 import { appendJsonlAtomic, nowIso } from '../storage';
 import { createLogger, redact } from '../logger';
+import { getActiveUserGeneration, getActiveUserId, hasActiveUser } from './users';
 
 const log = createLogger('action-approval');
 export const ACTION_APPROVAL_TTL_MS = 10 * 60 * 1000;
@@ -58,6 +59,7 @@ interface PendingApproval {
   input: ActionApprovalInput;
   requestId: string;
   expiresAt: number;
+  accountGeneration: number | null;
   timer: NodeJS.Timeout;
   resolve: (result: ActionApprovalResult) => void;
   onAbort?: () => void;
@@ -133,9 +135,16 @@ function validInput(input: ActionApprovalInput): boolean {
   );
 }
 
-function broadcast(channel: string, payload: unknown): boolean {
+function activeGenerationOf(userId: string): number | null {
+  return hasActiveUser() && getActiveUserId() === userId ? getActiveUserGeneration() : null;
+}
+
+function broadcast(item: PendingApproval, channel: string, payload: unknown): boolean {
   if (broadcastOverride) {
     return broadcastOverride(channel, payload) !== false;
+  }
+  if (item.accountGeneration === null || activeGenerationOf(item.input.userId) !== item.accountGeneration) {
+    return false;
   }
   try {
     // Keep the feature independent of the IPC module at load time.
@@ -228,14 +237,17 @@ export async function requestActionApproval(input: ActionApprovalInput): Promise
       if (item) void settlePending(item, 'expired');
     }, Math.max(1, expiresAt - Date.now()));
     timer.unref?.();
-    const item: PendingApproval = { input, requestId, expiresAt, timer, resolve };
+    const item: PendingApproval = {
+      input, requestId, expiresAt, timer, resolve, accountGeneration: activeGenerationOf(input.userId),
+    };
     const onAbort = () => { void settlePending(item, 'cancelled'); };
     item.onAbort = onAbort;
     input.signal?.addEventListener('abort', onAbort, { once: true });
     pending.set(requestId, item);
     void (async () => {
       await appendAudit(input, requestId, 'requested');
-      const sent = broadcast('action-approval:request', {
+      if (!pending.has(requestId)) return;
+      const sent = broadcast(item, 'action-approval:request', {
         request_id: requestId,
         actor: compact(input.actor, 120),
         action: input.action,
@@ -251,9 +263,17 @@ export async function requestActionApproval(input: ActionApprovalInput): Promise
   });
 }
 
-export async function respondActionApproval(requestId: string, decision: ActionApprovalDecision): Promise<{ handled: boolean }> {
+export async function respondActionApproval(userId: string, requestId: string, decision: ActionApprovalDecision): Promise<{ handled: boolean }> {
   const item = pending.get(requestId);
-  if (!item) return { handled: false };
+  if (!item || item.input.userId !== userId) return { handled: false };
+  if (item.accountGeneration !== null && activeGenerationOf(userId) !== item.accountGeneration) {
+    await settlePending(item, 'cancelled');
+    return { handled: false };
+  }
+  if (Date.now() >= item.expiresAt) {
+    await settlePending(item, 'expired');
+    return { handled: false };
+  }
   await settlePending(item, decision);
   return { handled: true };
 }

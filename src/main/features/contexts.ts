@@ -35,7 +35,7 @@ import * as kbVector from './kb_vector';
 import { recordImportLinkForUser } from './local_file_links';
 import { createLogger } from '../logger';
 import { t } from '../i18n';
-import { getActiveUserId } from './users';
+import { getActiveUserGeneration, getActiveUserId } from './users';
 import { officePreviewKindForExt } from '../util/office-preview';
 import { buildOfficePreview } from './office/office_preview';
 import {
@@ -177,7 +177,7 @@ export function hasHiddenContextPathSegment(relpath: string): boolean {
 function resolvePathForRoot(rootDir: string, relpath: string, { mustExist = false }: ResolveOpts = {}): string {
   if (typeof relpath !== 'string') throw new Error('path required');
   const s = relpath.trim().replace(/^\/+|\/+$/g, '');
-  if (!s) return path.resolve(contextsRoot());
+  if (!s) return path.resolve(rootDir);
   const parts = contextPathSegments(s);
   if (parts.some((p) => p === '' || p === '.' || p === '..')) throw new Error('invalid path segment');
   if (parts.some((p) => p.includes('\x00'))) throw new Error('invalid character');
@@ -499,21 +499,28 @@ function checkDuplicateContent(
  * （同一会话/15 分钟内有效）。记 token 而不是把源文件绝对路径回给渲染层：
  * 覆盖导入只允许"刚刚被拦下的那一份"，不构成任意路径读取的入口。
  */
-const PENDING_DUPLICATE_IMPORTS = new Map<string, { sourceAbs: string; targetRel: string; at: number }>();
+const PENDING_DUPLICATE_IMPORTS = new Map<string, {
+  uid: string;
+  generation: number;
+  sourceAbs: string;
+  sha1: string;
+  targetRel: string;
+  at: number;
+}>();
 const PENDING_DUPLICATE_TTL_MS = 15 * 60 * 1000;
 
-function rememberDuplicateImport(sourceAbs: string, targetRel: string): string {
+function rememberDuplicateImport(uid: string, generation: number, sourceAbs: string, sha1: string, targetRel: string): string {
   const now = Date.now();
   for (const [key, value] of PENDING_DUPLICATE_IMPORTS) {
     if (now - value.at > PENDING_DUPLICATE_TTL_MS) PENDING_DUPLICATE_IMPORTS.delete(key);
   }
   const token = crypto.randomBytes(12).toString('hex');
-  PENDING_DUPLICATE_IMPORTS.set(token, { sourceAbs, targetRel, at: now });
+  PENDING_DUPLICATE_IMPORTS.set(token, { uid, generation, sourceAbs, sha1, targetRel, at: now });
   return token;
 }
 
 /** 同目录下找一个没占用的名字：`名称-2.pdf`（与 IPC 层 `_uniqueContextImportPath` 同约定）。 */
-function uniqueRelPathForImport(relPath: string): string {
+function uniqueRelPathForImport(root: string, relPath: string): string {
   const norm = String(relPath || '').replace(/\\/g, '/');
   const dir = path.posix.dirname(norm);
   const base = path.posix.basename(norm);
@@ -521,10 +528,10 @@ function uniqueRelPathForImport(relPath: string): string {
   const stem = dot > 0 ? base.slice(0, dot) : base;
   const ext = dot > 0 ? base.slice(dot) : '';
   const join = (name: string) => (dir && dir !== '.' ? `${dir}/${name}` : name);
-  if (!fs.existsSync(resolvePath(norm))) return norm;
+  if (!fs.existsSync(resolvePathForRoot(root, norm))) return norm;
   for (let i = 2; i < 1000; i += 1) {
     const candidate = join(`${stem}-${i}${ext}`);
-    if (!fs.existsSync(resolvePath(candidate))) return candidate;
+    if (!fs.existsSync(resolvePathForRoot(root, candidate))) return candidate;
   }
   return join(`${stem}-${Date.now()}${ext}`);
 }
@@ -536,30 +543,12 @@ function uniqueRelPathForImport(relPath: string): string {
 export async function importContextFileAsDuplicate(token: string): Promise<Result<{ path: string; bytes: number }>> {
   const key = String(token || '');
   const pending = key ? PENDING_DUPLICATE_IMPORTS.get(key) : undefined;
-  if (!pending) return { ok: false, error: 'duplicate import token expired', code: 'E_IMPORT_TOKEN' };
-  PENDING_DUPLICATE_IMPORTS.delete(key);
-  if (Date.now() - pending.at > PENDING_DUPLICATE_TTL_MS) {
+  if (!pending || pending.uid !== getActiveUserId() || pending.generation !== getActiveUserGeneration()
+    || Date.now() - pending.at > PENDING_DUPLICATE_TTL_MS) {
     return { ok: false, error: 'duplicate import token expired', code: 'E_IMPORT_TOKEN' };
   }
-  const target = uniqueRelPathForImport(pending.targetRel);
-  const result = await importContextFileFromPath(target, pending.sourceAbs, { allowDuplicateContent: true });
-  const failure = (result as { error?: string }).error;
-  const bytes = (result as { bytes?: number }).bytes;
-  if (failure) {
-    log.warn('duplicate override import failed', {
-      user_id: maskId(getActiveUserId()),
-      path: logPathRef(target),
-      error: logErrorSummary(new Error(failure)),
-    });
-  } else {
-    log.info('imported local library file (duplicate override)', {
-      user_id: maskId(getActiveUserId()),
-      path: logPathRef(target),
-      ext: extOf(target),
-      bytes,
-    });
-  }
-  return result;
+  PENDING_DUPLICATE_IMPORTS.delete(key);
+  return importContextFileFromPath(pending.targetRel, pending.sourceAbs, { duplicateSha1: pending.sha1 });
 }
 
 function kbKindForContextName(name: string): kbVector.KbKind {
@@ -714,12 +703,20 @@ export function uploadContextFile(relpath: string, raw: Buffer | Uint8Array | nu
 export async function importContextFileFromPath(
   relpath: string,
   sourceAbs: string,
-  opts: { allowDuplicateContent?: boolean } = {},
+  opts: { duplicateSha1?: string; assertCurrent?: () => void } = {},
 ): Promise<Result<{ path: string; bytes: number }>> {
   const startedAt = Date.now();
   const uid = getActiveUserId();
+  const generation = getActiveUserGeneration();
+  const root = contextsRootForUser(uid);
+  const assertCurrent = () => {
+    opts.assertCurrent?.();
+    if (getActiveUserId() !== uid || getActiveUserGeneration() !== generation) {
+      throw Object.assign(new Error('library account changed during import'), { code: 'E_IMPORT_ACCOUNT_CHANGED' });
+    }
+  };
   let target: string;
-  try { target = resolvePath(relpath); }
+  try { target = resolvePathForRoot(root, relpath); }
   catch (err) { return { ok: false, error: (err as Error).message, code: 'E_IMPORT_TARGET' }; }
   if (!isAllowedName(path.basename(target))) {
     return { ok: false, error: t('errors.contexts.formats_only', { allowed: [...ALLOWED_EXTS].sort().join(', ') }), code: 'E_IMPORT_EXT' };
@@ -727,14 +724,20 @@ export async function importContextFileFromPath(
   if (path.basename(target) === CONTEXTS_INDEX_FILENAME) {
     return { ok: false, error: t('errors.cant_edit_index'), code: 'E_IMPORT_TARGET' };
   }
-  if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
+  if (opts.duplicateSha1 === undefined && fs.existsSync(target) && fs.statSync(target).isDirectory()) {
     return { ok: false, error: 'path is a directory', code: 'E_IMPORT_TARGET' };
   }
   try {
+    assertCurrent();
     const source = await inspectLocalImportSource(sourceAbs, MAX_FILE_BYTES);
+    const isDuplicateOverride = opts.duplicateSha1 !== undefined;
+    if (isDuplicateOverride && source.sha1 !== opts.duplicateSha1) {
+      return { ok: false, error: 'source file changed during import; retry the upload', code: 'E_IMPORT_SOURCE_CHANGED' };
+    }
     const result = await withLocalImportLock(`contexts:${uid}`, async () => {
-      const dup = source.bytes > 0
-        ? checkDuplicateContent(source.sha1, relpath, { allowDuplicate: opts.allowDuplicateContent === true })
+      assertCurrent();
+      const dup = source.bytes > 0 && !isDuplicateOverride
+        ? checkDuplicateContentForUser(uid, source.sha1, relpath)
         : null;
       if (dup) {
         // 命中去重也一样是"用户指明了这份库内文件的本机出处"：内容 sha1 相同，就是同一份文件。
@@ -749,16 +752,19 @@ export async function importContextFileFromPath(
           existing: logPathRef(String((dup as { existingPath?: string }).existingPath || '')),
           bytes: source.bytes,
         });
-        return { ...dup, duplicateToken: rememberDuplicateImport(source.absPath, relpath) };
+        return { ...dup, duplicateToken: rememberDuplicateImport(uid, generation, source.absPath, source.sha1, relpath) };
       }
-      await assertLocalImportTarget(contextsRoot(), target);
-      await copyLocalFileAtomic(source.absPath, target, source);
+      const publishedPath = isDuplicateOverride ? uniqueRelPathForImport(root, relpath) : relpath;
+      const publishedTarget = publishedPath === relpath ? target : resolvePathForRoot(root, publishedPath);
+      await assertLocalImportTarget(root, publishedTarget);
+      assertCurrent();
+      await copyLocalFileAtomic(source.absPath, publishedTarget, source, { beforePublish: assertCurrent, exclusive: isDuplicateOverride });
       try {
         // Publish a pending row before releasing the import lock. Without this,
         // a second same-content import can arrive before the async index worker
         // creates its row and both copies slip past content deduplication.
-        await kbVector.setFileStatus(uid, relpath, 'pending', {
-          kind: kbKindForContextName(relpath),
+        await kbVector.setFileStatus(uid, publishedPath, 'pending', {
+          kind: kbKindForContextName(publishedPath),
           bytes: source.bytes,
           mtime: source.mtimeMs / 1000,
           sha1: source.sha1,
@@ -768,15 +774,15 @@ export async function importContextFileFromPath(
         // file and let enqueue/reconcile rebuild it rather than failing import.
         log.warn('failed to publish pending library row after import', {
           user_id: maskId(uid),
-          path: logPathRef(relpath),
+          path: logPathRef(publishedPath),
           error: logErrorSummary(err),
         });
       }
       invalidateIndex();
-      search.upsertContext(uid, relpath);
-      kbIndexer.enqueue(uid, relpath, 'upsert');
-      notifyDirtyContext(relpath);
-      return { ok: true as const, path: relpath, bytes: source.bytes };
+      search.upsertContext(uid, publishedPath);
+      kbIndexer.enqueue(uid, publishedPath, 'upsert');
+      notifyDirtyContext(publishedPath);
+      return { ok: true as const, path: publishedPath, bytes: source.bytes };
     });
     if (!result.ok) return result;
     // 记下"这份库内文件是从本地哪个文件复制来的"：库内是副本，不留这条线索，
@@ -784,8 +790,8 @@ export async function importContextFileFromPath(
     recordImportLinkForUser(uid, result.path, source.absPath);
     log.info('imported local library file', {
       user_id: maskId(uid),
-      path: logPathRef(relpath),
-      ext: extOf(relpath),
+      path: logPathRef(result.path),
+      ext: extOf(result.path),
       bytes: source.bytes,
       duration_ms: Date.now() - startedAt,
     });

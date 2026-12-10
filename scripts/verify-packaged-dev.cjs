@@ -15,7 +15,12 @@ const ASAR_REQUIRED = Object.freeze([
   '.build/build-info.json',
   'src/main/index.ts',
   'src/main/util/image-transform.ts',
-  'src/renderer/modules/agents.js',
+  'src/renderer-next/dist/index.html',
+  'src/renderer/locales/zh.json',
+  'src/shared/personal-bot-actions-contract.ts',
+  'src/shared/personal-bot-directory-contract.ts',
+  'src/shared/personal-bot-thread-contract.ts',
+  'src/shared/workspace-creation-contract.ts',
   // 飞书图片链（G-17）的 webp 解码器 wasm：asarUnpack 后 asar 头中仍保留
   // 条目（内容指向 unpacked 树）——缺失=发布版图片功能必坏，打包校验必须拦下。
   'node_modules/@jsquash/webp/codec/dec/webp_dec.wasm',
@@ -47,6 +52,7 @@ function verifyPackagedDevBundle(appPath, options = {}) {
   for (const required of ASAR_REQUIRED) {
     if (!entries.has(required)) errors.push(`missing app.asar entry: ${required}`);
   }
+  if (entries.has('src/renderer/index.html')) errors.push('unexpected classic renderer entry in app.asar');
   // PR209 评审 M11：wasm 校验升级——asar 头条目存在不等于打包态可加载。
   // ①校验 asarUnpack 后的物理文件真实存在于 app.asar.unpacked 树；
   // ②用 new WebAssembly.Module 真编译字节（坏的/被裁剪的 wasm 立刻暴露）。

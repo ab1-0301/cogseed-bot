@@ -412,12 +412,11 @@ async function currentFormationSource(userId: string, proof: KstarFormationProve
     sourceRefs.push({ kind: 'execution_evaluation', subtype: 'execution', taxonomyVersion: 2, id: episode.id });
     // Normalize each stored ref independently: no first-wins union may hide
     // a stale version, wrong locator, or malformed sibling in the same list.
-    // A legacy/no-Run brief can still be inspected. It cannot become a NEW
-    // write by adding an origin or omitting taskOwnedDraft. A genuine group
-    // brief derives the same actual origin/revision used by the final owner.
+    // Native and group episodes resolve the same owning proof during capture,
+    // write and receipt lookup so those paths derive the same revision.
     const needsActualSource = mode === 'new_write' || mode === 'publication'
       || proof.taskOwnedDraft === true || proof.sourceOrigin !== undefined
-      || mode === 'source_brief' && episode.sessionKind === 'group_chat';
+      || episode.sessionKind === 'group_chat' || episode.sessionKind === 'cogseed_runtime';
     const ownedSource = needsActualSource
       ? await (await import('../kstar/task-owned-review')).readTaskOwnedSource(userId, episode, { requireSourceOrigin: true }) : undefined;
     if (ownedSource) {
@@ -577,12 +576,15 @@ export async function readKstarFormationReceipt(userId: string, input: {
       const candidateBinding = candidate.captureReceiptBindings?.[captureKey];
       const binding = candidateBinding || receipt;
       if (!binding || binding.sourceRevision !== base.sourceRevision || !/^[a-f0-9]{64}$/.test(String(binding.payloadDigest || ''))
+        || (candidate.contentPurgedAt && !receipt)
         || receipt && (receipt.captureKey !== captureKey || receipt.candidateId !== candidate.id
           || receipt.sourceRevision !== binding.sourceRevision || receipt.payloadDigest !== binding.payloadDigest))
         return { ...base, status: 'held', reason: 'candidate_receipt_binding_invalid' };
       const policy = normalizeAbilityAssetScopePolicy(candidate.scopePolicy);
-      if (candidate.ownerId !== userId || (!candidate.contentPurgedAt && candidate.proposalTarget !== input.target) || candidate.spaceId !== current.workspaceId
-        || canonical(policy) !== canonical(normalizeAbilityAssetScopePolicy(current.scopePolicy)))
+      // Purge removes the candidate's scope and body. Its exact independent
+      // receipt can confirm suppression after re-verifying the source above.
+      if (candidate.ownerId !== userId || (!candidate.contentPurgedAt && (candidate.proposalTarget !== input.target
+        || candidate.spaceId !== current.workspaceId || canonical(policy) !== canonical(normalizeAbilityAssetScopePolicy(current.scopePolicy)))))
         return { ...base, status: 'held', reason: 'candidate_scope_mismatch' };
       return { ...base, status: 'linked', reason: candidate.contentPurgedAt ? 'candidate_receipt_suppressed' : 'candidate_receipt_verified', candidateId: candidate.id, payloadDigest: String(binding.payloadDigest) };
     });

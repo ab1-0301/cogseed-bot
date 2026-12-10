@@ -36,8 +36,12 @@ describe('packaged-dev verifier', () => {
       listAsar: () => [
         '/package.json', '/bootstrap.cjs', '/src/main/install-data-root.cjs',
         '/.build/build-info.json',
-        '/src/main/index.ts', '/src/renderer/modules/agents.js',
+        '/src/main/index.ts', '/src/renderer-next/dist/index.html', '/src/renderer/locales/zh.json',
         '/src/main/util/image-transform.ts',
+        '/src/shared/personal-bot-actions-contract.ts',
+        '/src/shared/personal-bot-directory-contract.ts',
+        '/src/shared/personal-bot-thread-contract.ts',
+        '/src/shared/workspace-creation-contract.ts',
         `/${wasmEntry}`,
       ],
       readAsarFile: () => Buffer.from(JSON.stringify({ channel: 'packaged-dev', commit: 'abc123', dirty: false })),
@@ -51,19 +55,25 @@ describe('packaged-dev verifier', () => {
     const appPath = fakeBundle();
     fs.rmSync(path.join(appPath, 'Contents', 'Resources', 'runtime'), { recursive: true });
     const result = verifyPackagedDevBundle(appPath, {
-      listAsar: () => ['/package.json'],
+      listAsar: () => ['/package.json', '/src/renderer/index.html'],
       readAsarFile: () => Buffer.from('{}'),
       exists: (candidate: string) => candidate.endsWith('app.asar') || fs.existsSync(candidate),
     });
     expect(result.ok).toBe(false);
     expect(result.errors.join('\n')).toContain('runtime/manifest.json');
     expect(result.errors.join('\n')).toContain('.build/build-info.json');
-    expect(result.errors.join('\n')).toContain('src/renderer/modules/agents.js');
+    expect(result.errors.join('\n')).toContain('missing app.asar entry: src/renderer-next/dist/index.html');
+    expect(result.errors.join('\n')).toContain('unexpected classic renderer entry');
+    expect(result.errors.join('\n')).toContain('missing app.asar entry: src/shared/personal-bot-thread-contract.ts');
+    expect(result.errors.join('\n')).toContain('missing app.asar entry: src/shared/workspace-creation-contract.ts');
     expect(result.errors.join('\n')).toContain('packaged-dev');
   });
 
   it('validates the packaged launch ready marker', () => {
-    expect(verifySmokeMarker({ status: 'ready', appIsPackaged: true, appAsar: true, preloadLoaded: true, rendererLoaded: true, ipcPing: 'pong' })).toEqual([]);
+    expect(verifySmokeMarker({
+      status: 'ready', appIsPackaged: true, appAsar: true, preloadLoaded: true,
+      rendererLoaded: true, ipcPing: 'pong', rendererEntry: 'react', assistantDirectoryReady: true,
+    })).toEqual([]);
     expect(verifySmokeMarker({ status: 'failed', appIsPackaged: false }).join('\n')).toContain('status=ready');
   });
 });

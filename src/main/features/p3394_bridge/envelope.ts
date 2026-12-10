@@ -94,6 +94,13 @@ export interface P3394Envelope {
   idempotency_key: string;
 }
 
+// Legacy gateways send failures as ordinary replies with this reserved prefix.
+export function p3394GatewayErrorDetail(text: string): string {
+  const prefix = '[p3394_gateway_error]';
+  const reply = text.trimStart();
+  return reply.startsWith(prefix) ? reply.slice(prefix.length).trim() || 'p3394_gateway_error' : '';
+}
+
 export type P3394EnvelopeValidationReason =
   | 'invalid_envelope'
   | 'missing_spec_version'

@@ -32,7 +32,7 @@ const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).dige
 const exhausted = (code?: string) => /(?:tool_call_limit|budget_exhausted|model_call_limit|token_limit|retry_exhausted)/.test(code || '');
 const writeScope = new AsyncLocalStorage<() => Promise<void>>();
 export async function assertTaskOwnedWriteCurrent(): Promise<void> { await writeScope.getStore()?.(); }
-const capabilities = new WeakMap<object, { userId: string; episode: string }>();
+const capabilities = new WeakMap<object, { userId: string; episode: string; sourceRevision: string }>();
 const fenceChanged = (error: unknown) => Object.assign(new Error((error as Error).message), { code: 'TASK_REVIEW_FENCE_CHANGED' });
 
 /** Resolve only IDs already bound to this task. Raw historical message IDs are
@@ -379,14 +379,16 @@ export async function prepareTaskOwnedReview(userId: string, episode: KstarEpiso
       return result.text.trim();
     },
   };
-  capabilities.set(dispatch, { userId, episode: hash(episode) });
+  capabilities.set(dispatch, { userId, episode: hash(episode), sourceRevision: source.revision });
   return dispatch;
 }
 
 export interface TaskOwnedDraftResult { status: 'awaiting_confirmation' | 'held' | 'skipped' | 'failed'; candidateId?: string; reason?: string }
 export async function continueTaskOwnedDraft(userId: string, episode: KstarEpisodeRecord, review: KstarReviewRecord,
   dispatch: TaskOwnedReviewDispatch): Promise<TaskOwnedDraftResult> {
-  return writeScope.run(dispatch.assertCurrent, () => continueDraft(userId, episode, review, dispatch));
+  const decisionLock = `${kstarRecordPath(userId, 'task-review-drafts', `draft-${episode.id}`)}.continuation`;
+  return fileEditLock(decisionLock).runExclusive(() =>
+    writeScope.run(dispatch.assertCurrent, () => continueDraft(userId, episode, review, dispatch)));
 }
 async function continueDraft(userId: string, episode: KstarEpisodeRecord, review: KstarReviewRecord,
   dispatch: TaskOwnedReviewDispatch): Promise<TaskOwnedDraftResult> {
@@ -394,6 +396,14 @@ async function continueDraft(userId: string, episode: KstarEpisodeRecord, review
   const persistedReview = await (await import('./review-service')).readKstarReview(userId, episode.id);
   if (!isDeepStrictEqual(persistedReview, review)) throw new Error('caller review differs from persisted review');
   if (!reusableReviewLesson(review)) return { status: 'skipped', reason: 'no_reusable_lesson' };
+  const draftId = `draft-${episode.id}`;
+  const decisionRevision = hash([capabilities.get(dispatch)!.sourceRevision, review]);
+  const previousDraft = await readKstarJsonRecord(userId, 'task-review-drafts', draftId);
+  if (previousDraft?.decisionRevision === decisionRevision && previousDraft.status === 'skipped'
+    && previousDraft.reason === 'model_declined') {
+    await dispatch.assertCurrent();
+    return { status: 'skipped', reason: 'model_declined' };
+  }
   await appendTaskOwnedKstarEpisodeMembership(userId, episode.id, episode);
   const { notifyRequirementSettled, replaceEvolutionCard } = await import('./evolution-card');
   const card = await notifyRequirementSettled(userId, episode.requirementId!, 'requirement_closed');
@@ -406,12 +416,21 @@ async function continueDraft(userId: string, episode: KstarEpisodeRecord, review
     if (!isDeepStrictEqual(source.review, review) || !isDeepStrictEqual(source.episode, episode))
       throw new Error('caller source differs from persisted skill source');
     await dispatch.assertCurrent();
+    const captureKey = provenance.kstarFormationCaptureKey(source.provenance);
+    const { findCaptureCandidateReceipt, isTerminalCandidate } = await import('../recall/candidate-service');
+    const recovered = await findCaptureCandidateReceipt(userId, captureKey);
+    if (recovered && isTerminalCandidate(recovered.status)) {
+      if (recovered.captureReceiptBindings?.[captureKey]?.sourceRevision !== source.provenance.sourceRevision)
+        throw new Error('KSTAR skill receipt source binding unavailable');
+      await dispatch.assertCurrent();
+      return { status: 'skipped', candidateId: recovered.id, reason: `candidate_${recovered.status}` };
+    }
     const candidate = await (await import('../cognition/candidate-submission')).submitCognitionCandidate(userId, {
       rawStatement: true, proposalTarget: 'skill', judgment: review.lesson!, value: review.lesson!, summary: review.lesson!.slice(0, 120),
       suggestedType: 'skill_method', suggestedAction: 'create', suggestedScope: source.workspaceId ? `space:${source.workspaceId}` : 'report', risk: 'medium',
       ...(source.workspaceId ? { spaceId: source.workspaceId } : {}), ...(source.scopePolicy ? { scopePolicy: source.scopePolicy } : {}),
       sourceRefs: source.sourceRefs, evidenceRefs: source.sourceRefs, kstarProvenance: source.provenance,
-      captureKey: provenance.kstarFormationCaptureKey(source.provenance),
+      captureKey,
       learningSignal: { expectedResult: review.expectedResult, actualResult: review.actualResult, deltaR: review.deltaR, deltaA: review.deltaA,
         outcome: review.outcome, confidence: review.confidence, source: 'review' },
       learningProvenance: { projectionId: episode.projectionId!, episodeId: episode.id, ruleRefs: [], attribution: review.attribution },
@@ -433,9 +452,9 @@ async function continueDraft(userId: string, episode: KstarEpisodeRecord, review
   }
   await dispatch.assertCurrent();
   if (result.status === 'awaiting_confirmation') await replaceEvolutionCard(userId, { ...card, status: 'awaiting_confirmation', approvalMode: 'manual' });
-  await replaceKstarJsonRecord(userId, 'task-review-drafts', { schemaVersion: 1, ownerId: userId, id: `draft-${episode.id}`,
+  await replaceKstarJsonRecord(userId, 'task-review-drafts', { schemaVersion: 1, ownerId: userId, id: draftId,
     episodeId: episode.id, reviewId: review.id, requirementId: episode.requirementId, taskId: episode.taskId,
-    writeLimit: 'draft_only', ...result, updatedAt: new Date().toISOString() });
+    decisionRevision, writeLimit: 'draft_only', ...result, updatedAt: new Date().toISOString() });
   return result;
 }
 

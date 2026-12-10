@@ -54,7 +54,7 @@ it('serves the existing Runtime handshake and correlated execution over a Messag
 }, 3000);
 
 
-it('runs the existing Runtime worker through an Electron Utility Process port', () => {
+it.each(['echo', 'host-tools'] as const)('runs %s through the real Electron Utility Process port', scenario => {
   const requireFromTest = createRequire(import.meta.url);
   const stock = join(dirname(requireFromTest.resolve('electron/package.json')), 'dist/Electron.app/Contents/MacOS/Electron');
   const electron = process.platform === 'darwin' && existsSync(stock) ? stock : requireFromTest('electron');
@@ -65,10 +65,28 @@ it('runs the existing Runtime worker through an Electron Utility Process port', 
   try {
     const result = spawnSync(electron, [
       join(__dirname, 'fixtures/message-port-host.cjs'),
-      process.cwd(), String(COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION), '--user-data-dir=' + profile,
+      process.cwd(), String(COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION), scenario, '--user-data-dir=' + profile,
     ], { env, timeout: 15_000, encoding: 'utf8', killSignal: 'SIGKILL' });
     expect(result.status, result.error?.message || result.stderr).toBe(0);
   } finally {
     rmSync(profile, { recursive: true, force: true });
   }
 }, 17_000);
+
+it.each(['jsonl', 'message-port'] as const)('runs the original controller and host service over %s', mode => {
+  const requireFromTest = createRequire(import.meta.url);
+  const stock = join(dirname(requireFromTest.resolve('electron/package.json')), 'dist/Electron.app/Contents/MacOS/Electron');
+  const electron = process.platform === 'darwin' && existsSync(stock) ? stock : requireFromTest('electron');
+  const profile = mkdtempSync(join(tmpdir(), 'cogseed-runtime-host-profile-'));
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.NODE_OPTIONS;
+  try {
+    const result = spawnSync(electron, [
+      join(__dirname, 'fixtures/runtime-worker-host.cjs'), process.cwd(), profile, mode,
+    ], { env, timeout: 25_000, encoding: 'utf8', killSignal: 'SIGKILL' });
+    expect(result.status, result.error?.message || result.stderr).toBe(0);
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
+  }
+}, 28_000);

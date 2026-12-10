@@ -312,6 +312,106 @@ describe('handlePluginAuthorizeCallbackUrl', () => {
     expect(record.pending).toBeUndefined();
   });
 
+  it('同一包重复发起：旧 state 回调失效，新 pending 保留', async () => {
+    const first = await startPluginAuthorization(UID, NAME, { serverUrl: BASE, now });
+    expect(first.ok).toBe(true);
+    const firstState = first.ok ? first.state : '';
+    const second = await startPluginAuthorization(UID, NAME, { serverUrl: BASE, now });
+    expect(second.ok).toBe(true);
+    const secondState = second.ok ? second.state : '';
+    expect(secondState).not.toBe(firstState);
+    fetchCalls.length = 0;
+    const late = await handlePluginAuthorizeCallbackUrl(
+      `cogseed://plugin/authorize/callback?code=old&state=${firstState}`, { uid: UID, now },
+    );
+    expect(late).toMatchObject({ ok: false, error: 'state_mismatch' });
+    expect(fetchCalls).toHaveLength(0);
+    expect(readPluginOAuth(UID, NAME).record.pending?.state).toBe(secondState);
+  });
+
+  it('断开后的迟到回调：state 不再匹配且不消费 code', async () => {
+    const { state } = await seedPending();
+    await expect(disconnectPluginAuthorization(UID, NAME)).resolves.toMatchObject({ ok: true });
+    fetchCalls.length = 0;
+    const late = await handlePluginAuthorizeCallbackUrl(
+      `cogseed://plugin/authorize/callback?code=late&state=${state}`, { uid: UID, now },
+    );
+    expect(late).toMatchObject({ ok: false, error: 'state_mismatch' });
+    expect(fetchCalls).toHaveLength(0);
+    expect(readPluginOAuth(UID, NAME).record.pending).toBeUndefined();
+  });
+
+  it('换码途中断开时，迟到的令牌不会重新连接插件', async () => {
+    const { state } = await seedPending();
+    fetchStub = async url => {
+      if (url.endsWith('/api/oauth/token')) {
+        await disconnectPluginAuthorization(UID, NAME);
+        return json(200, { ok: true, data: { access_token: 'pat_late', refresh_token: 'prt_late' } });
+      }
+      return json(200, { ok: true, data: { bound: false } });
+    };
+    const outcome = await handlePluginAuthorizeCallbackUrl(`cogseed://plugin/authorize/callback?code=abc&state=${state}`, { uid: UID, now });
+    expect(outcome).toMatchObject({ ok: false, error: 'state_mismatch' });
+    expect(readPluginOAuth(UID, NAME).record.tokens).toBeUndefined();
+    expect(fetchCalls.filter(call => call.url.endsWith('/api/oauth/binding'))).toHaveLength(0);
+  });
+
+  it('查询绑定途中重新授权时，保留新一轮 pending', async () => {
+    const { state } = await seedPending();
+    let replacementState: string | undefined;
+    fetchStub = async url => {
+      if (url.endsWith('/api/oauth/token')) {
+        return json(200, { ok: true, data: { access_token: 'pat_old_flow', refresh_token: 'prt_old_flow' } });
+      }
+      if (url.endsWith('/api/oauth/binding')) {
+        const replacement = await startPluginAuthorization(UID, NAME, { serverUrl: BASE, now });
+        replacementState = replacement.ok ? replacement.state : undefined;
+      }
+      return json(200, { ok: true, data: { bound: false } });
+    };
+    const outcome = await handlePluginAuthorizeCallbackUrl(`cogseed://plugin/authorize/callback?code=abc&state=${state}`, { uid: UID, now });
+    expect(outcome).toMatchObject({ ok: false, error: 'state_mismatch' });
+    expect(replacementState).toBeTruthy();
+    const { record } = readPluginOAuth(UID, NAME);
+    expect(record.pending?.state).toBe(replacementState);
+    expect(record.tokens).toBeUndefined();
+  });
+
+  it('切账号后的旧回调：只在原 uid 的待处理流程中匹配，不跨账号换码', async () => {
+    const { state } = await seedPending();
+    fetchCalls.length = 0;
+    const wrongAccount = await handlePluginAuthorizeCallbackUrl(
+      `cogseed://plugin/authorize/callback?code=abc&state=${state}`, { uid: 'other-account', now },
+    );
+    expect(wrongAccount).toMatchObject({ ok: false, error: 'state_mismatch' });
+    expect(fetchCalls).toHaveLength(0);
+    expect(readPluginOAuth(UID, NAME).record.pending?.state).toBe(state);
+  });
+
+  it('同一 state 并发重复回调只换一次码，两个调用共享结果', async () => {
+    const { state } = await seedPending();
+    let releaseToken!: () => void;
+    fetchStub = async (url) => {
+      if (url.endsWith('/api/oauth/token')) {
+        await new Promise<void>((resolve) => { releaseToken = resolve; });
+        return json(200, { ok: true, data: { access_token: 'pat_once', refresh_token: 'prt_once', expires_in: 3600, refresh_expires_in: 100 } });
+      }
+      return json(200, { ok: true, data: { bound: false } });
+    };
+    const url = `cogseed://plugin/authorize/callback?code=abc&state=${state}`;
+    const first = handlePluginAuthorizeCallbackUrl(url, { uid: UID, now });
+    const second = handlePluginAuthorizeCallbackUrl(url, { uid: UID, now });
+    await vi.waitFor(() => expect(fetchCalls.filter(c => c.url.endsWith('/api/oauth/token'))).toHaveLength(1));
+    releaseToken();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a).toMatchObject({ ok: true, name: NAME });
+    expect(b).toEqual(a);
+    expect(fetchCalls.filter(c => c.url.endsWith('/api/oauth/token'))).toHaveLength(1);
+    expect(readPluginOAuth(UID, NAME).record.tokens?.access_token).toBe('pat_once');
+    const sequential = await handlePluginAuthorizeCallbackUrl(url, { uid: UID, now });
+    expect(sequential).toMatchObject({ ok: false, error: 'state_mismatch' });
+  });
+
   it('🔴 并发回调：失败那次不得抹掉已经落盘的令牌（写回前必须重读最新）', async () => {
     // 安全审计 2026-09-21：原实现用**网络请求之前**读到的快照写回，而那个快照没有 tokens 字段。
     // 同一 state 的回调被投递两次时（OS 对同一 URL 触发两次 open-url / second-instance），

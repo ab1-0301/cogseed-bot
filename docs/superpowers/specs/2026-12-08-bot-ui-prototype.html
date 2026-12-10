@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>CogSeed BOT · 桌面交互设计</title>
+<style>
+:root{color-scheme:light;--z-sticky:2;--page:#edf2ef;--paper:#fff;--sidebar:#f6f9f7;--subtle:#f2f6f3;--text:#14281e;--muted:#526b5e;--line:#dce6df;--strong:#c9d9ce;--accent:#0a7a55;--accent-ink:#076142;--soft:#e2f5ec;--positive:#1e6e4e;--warn:#805317;--warn-bg:#fbf1db;--bad:#a33a2b;--bad-bg:#faeae7;--canvas-shadow:0 18px 54px #1c3b2814;--inverse:#fff;--scrim:#132b2290;font:14px/1.5 system-ui,sans-serif}
+:root[data-theme=dark]{color-scheme:dark;--page:#111b16;--paper:#18251e;--sidebar:#1d2d24;--subtle:#22362a;--text:#e4f0e7;--muted:#aac4b3;--line:#374e40;--strong:#52705d;--accent:#83e4af;--accent-ink:#a0edc2;--soft:#294632;--positive:#91e0b1;--warn:#f2cb86;--warn-bg:#473920;--bad:#ffae9f;--bad-bg:#4f2924;--canvas-shadow:none;--inverse:#14281e;--scrim:#07110bd0}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--text)}
+button,input,textarea,select{font:inherit;color:inherit}
+button,select{cursor:pointer}
+button:disabled{cursor:default;opacity:.55}
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+a{color:var(--accent-ink)}
+h1,h2,h3,p{margin:0}
+svg{display:block;width:18px;height:18px;flex:none}
+.visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+.studio{max-width:1600px;margin:auto;padding:19px 24px 24px}
+.toolbar{display:flex;justify-content:space-between;align-items:center;gap:16px;margin:0 0 13px}
+.studio-name{display:flex;align-items:center;gap:10px}
+.studio-name img{width:28px;height:28px;object-fit:contain}
+.studio-name h1{font-size:16px;font-weight:700;letter-spacing:-.02em}
+.studio-name p{font-size:12px;color:var(--muted)}
+.controls{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.controls label{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}
+select,.button{min-height:34px;border:1px solid var(--strong);border-radius:8px;background:var(--paper);padding:6px 11px}
+.button{display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:600;white-space:nowrap}
+.button:hover,.controls select:hover{border-color:var(--accent);color:var(--accent-ink)}
+.button.primary{background:var(--accent);border-color:var(--accent);color:var(--inverse)}
+.button.danger{background:var(--bad-bg);border-color:var(--bad);color:var(--bad)}
+.button svg{width:15px;height:15px}
+.frame{width:100%;margin:auto;border:1px solid var(--strong);border-radius:14px;overflow:hidden;box-shadow:var(--canvas-shadow);background:var(--paper);container-type:inline-size}
+.frame.compact{max-width:760px}
+.windowbar{height:38px;border-bottom:1px solid var(--line);padding:0 13px;display:grid;grid-template-columns:100px 1fr 100px;align-items:center;text-align:center;background:var(--sidebar);font-size:12px;color:var(--muted)}
+.window-dots{display:flex;gap:6px}
+.window-dots i{width:8px;height:8px;border-radius:50%;background:var(--strong)}
+.shell{display:grid;grid-template-columns:62px minmax(222px,248px) minmax(0,1fr);height:min(740px,calc(100vh - 110px));min-height:610px}
+.rail,.sidebar{background:var(--sidebar);border-right:1px solid var(--line);overflow:auto}
+.rail{display:flex;align-items:center;flex-direction:column;padding:12px 7px;gap:6px}
+.rail img{width:29px;height:29px;object-fit:contain;margin:2px 0 9px}
+.rail button{width:42px;min-height:46px;border:0;border-radius:9px;display:grid;justify-items:center;align-content:center;gap:1px;background:transparent;color:var(--muted);font-size:10px;padding:5px 0}
+.rail button:hover,.rail button[aria-current=page]{background:var(--soft);color:var(--accent-ink);font-weight:680}
+.rail .settings{margin-top:auto}
+.sidebar{padding:16px 11px;min-width:0}
+.sidebar h2{font-size:15px;font-weight:650;padding:0 8px 10px}
+.search{min-width:0;width:100%;min-height:34px;border:1px solid var(--line);background:var(--paper);border-radius:8px;padding:6px 9px}
+.side-label{margin:16px 7px 7px;font-size:11px;color:var(--muted)}
+.side-row{display:flex;text-align:left;width:100%;align-items:center;gap:9px;min-height:48px;padding:7px 8px;margin:3px 0;border:1px solid transparent;border-radius:8px;background:transparent}
+.side-row:hover{border-color:var(--strong)}
+.side-row[aria-current=true]{background:var(--soft);color:var(--accent-ink)}
+.side-row span:last-child{min-width:0}
+.side-row strong,.side-row small{display:block;overflow-wrap:anywhere}
+.side-row small{color:var(--muted);font-size:11px;margin-top:2px}
+.glyph{display:grid;place-items:center;flex:none;width:30px;height:30px;border-radius:8px;background:var(--paper);border:1px solid var(--line);color:var(--accent-ink)}
+.glyph svg{width:16px;height:16px}
+.main{display:flex;min-width:0;min-height:0;flex-direction:column;overflow:auto}
+.page-head{position:sticky;top:0;z-index:var(--z-sticky);display:flex;justify-content:space-between;align-items:center;gap:10px;padding:13px 21px;border-bottom:1px solid var(--line);background:var(--paper)}
+.page-head h2{font-size:15px;font-weight:650}
+.page-head .crumb{font-size:11px;color:var(--muted)}
+.page-head .actions{margin:0}
+.back{display:none}
+.tabs{display:flex;flex-wrap:wrap;gap:15px;padding:0 21px;border-bottom:1px solid var(--line)}
+.tab{border:0;border-bottom:2px solid transparent;background:transparent;padding:10px 0 8px;color:var(--muted)}
+.tab[aria-selected=true]{color:var(--accent-ink);border-color:var(--accent);font-weight:650}
+.content{padding:20px 21px 28px;max-width:1120px;width:100%;margin:0 auto}
+.heading{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.heading h3{font-size:22px;letter-spacing:-.022em;line-height:1.25}
+.heading p{font-size:12px;color:var(--muted);margin-top:6px}
+.status{display:inline-flex;white-space:nowrap;align-items:center;gap:6px;border-radius:999px;background:var(--subtle);padding:3px 8px;color:var(--muted);font-size:11px;font-weight:650}
+.status:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.status.good{background:var(--soft);color:var(--positive)}.status.warn{background:var(--warn-bg);color:var(--warn)}.status.bad{background:var(--bad-bg);color:var(--bad)}
+.actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:14px 0}
+.body-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,.55fr);gap:14px;margin-top:17px;align-items:start}
+.blocks{display:grid;gap:13px;min-width:0}
+.card{border:1px solid var(--line);border-radius:10px;min-width:0;overflow:hidden}
+.card > h4{font-size:13px;margin:0;border-bottom:1px solid var(--line);padding:10px 12px}
+.card-main{padding:11px 12px}
+.card-main + .card-main{border-top:1px solid var(--line)}
+.card-main p{overflow-wrap:anywhere}
+.facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 13px;margin:0;font-size:12px}
+.facts dt{color:var(--muted)}.facts dd{margin:0;overflow-wrap:anywhere}
+.record{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:8px;padding:8px 0}
+.record + .record{border-top:1px solid var(--line)}
+.record strong,.record small{display:block;overflow-wrap:anywhere}
+.record small{font-size:11px;color:var(--muted)}
+.notice{background:var(--warn-bg);color:var(--warn);padding:10px 12px;border-radius:8px;margin:13px 0 0;font-size:13px}
+.notice.success{background:var(--soft);color:var(--positive)}
+.empty{display:grid;place-items:center;align-content:center;gap:9px;min-height:250px;text-align:center;background:var(--sidebar);border:1px dashed var(--strong);border-radius:10px;margin-top:18px;padding:16px}
+.empty p{color:var(--muted);max-width:44ch}
+.composer{display:grid;gap:9px;margin-top:14px;border:1px solid var(--strong);border-radius:10px;padding:11px}
+.composer textarea,dialog input{width:100%;padding:8px;border:1px solid var(--line);border-radius:7px;background:var(--paper)}
+.composer textarea{resize:vertical;min-height:75px}
+.composer .actions{margin:0;justify-content:space-between}
+dialog{background:var(--paper);color:var(--text);border:1px solid var(--strong);border-radius:12px;width:min(485px,calc(100% - 34px));padding:19px;box-shadow:var(--canvas-shadow)}
+dialog::backdrop{background:var(--scrim)}
+dialog h2{font-size:18px}dialog p{margin:9px 0;color:var(--muted)}
+dialog form{margin:15px 0 0;display:grid;gap:12px}dialog .actions{justify-content:flex-end;margin:0}
+@container (max-width:980px){.body-grid{grid-template-columns:minmax(0,1fr)}}
+@container (max-width:800px){.shell{grid-template-columns:56px minmax(0,1fr)}.sidebar,.main{min-width:0}.shell.show-detail .sidebar{display:none}.shell:not(.show-detail) .main{display:none}.back{display:inline-flex}.content{padding:15px}.page-head,.tabs{padding-left:15px;padding-right:15px}.windowbar{grid-template-columns:60px 1fr 60px}.rail button{width:39px}}
+@media(max-width:860px){.studio{padding:11px}.toolbar{flex-wrap:wrap;gap:8px}.shell{height:690px}}
+</style>
+</head>
+<body>
+<div class="studio">
+  <header class="toolbar">
+    <div class="studio-name"><img alt="" src="../../../src/resources/icons/logo.png"><div><h1>CogSeed BOT 桌面交互设计</h1><p>交互原型 · 合成数据</p></div></div>
+    <div class="controls">
+      <label>页面状态 <select id="state"></select></label>
+      <label>窗口 <select id="width"><option value="wide">桌面</option><option value="compact">窄窗</option></select></label>
+      <label>主题 <select id="theme"><option value="light">浅色</option><option value="dark">深色</option></select></label>
+    </div>
+  </header>
+  <div class="frame" id="frame">
+    <div class="windowbar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>CogSeed</span><span></span></div>
+    <div class="shell show-detail" id="shell"></div>
+  </div>
+</div>
+<dialog id="decision" aria-labelledby="decision-title" aria-describedby="decision-description">
+  <h2 id="decision-title"></h2><p id="decision-description"></p>
+  <form id="decision-form"><div id="decision-fields"></div><div class="actions"><button type="button" class="button" id="cancel-decision">取消</button><button type="submit" class="button primary" id="accept-decision"></button></div></form>
+</dialog>
+<script src="../../../src/renderer/modules/icons.js"></script>
+<script>
+const study = {
+ task: {
+   label:'会话',icon:'message-square',group:'助手与会话',search:'搜索助手或会话',
+   tabs:['时间线','任务详情','附件与产物'],
+   rows:[['交付复核','采购助手 · 等待确认'],['会议纪要','会议助手 · 已完成'],['客户问答','接待助手 · 今日']],
+   state:['等待确认','warn'], intro:'采购助手 · 供应商协作空间 · 原会话',
+   records:[['message-square','核对本周的供应商交付','你 · 今天 09:26',''],['check','整理完 8 条交付记录','采购助手 · 已找到 1 条需人工确认的变更','已完成'],['file','供应商交付台账.xlsx','原附件 · 第 3 个工作表','可预览']],
+   facts:[['执行范围','供应商协作空间'],['原任务','交付复核'],['当前步骤','等待补充交付日期'],['当前接收者','采购助手']],
+   sections:[['等待补充','选择修订后的交付日期。已上传的原附件保留。']],
+   actions:[['处理等待表单','补充交付日期','提交后继续同一任务。','确认补充','pending','日期'],['查看运行回执','查看原任务','打开运行中心的同一任务记录。','打开运行中心','route:run']],
+   special:'composer'
+ },
+ contacts: {
+   label:'通讯录',icon:'users',group:'联系人',search:'搜索联系人',
+   tabs:['联系人','新的联系人','往来记录'],
+   rows:[['陈宁','在线 · 供应商协作'],['周屿','离线 · 合同管理'],['林然','待处理申请']],
+   state:['在线','good'],intro:'联系人 · 供应商协作',
+   records:[['message-square','确认交付范围','最近往来 · 昨天','已有会话'],['clock','对接合同修订','最近往来 · 上周','已归档']],
+   facts:[['默认接待','接待助手'],['默认空间','供应商协作'],['联系号码','138 •••• 1426']],
+   sections:[['接待设置','可以为该联系人选择默认助手和空间。']],
+   actions:[['发起对话','向陈宁发起对话','发送前可核对联系人和原会话。','打开会话','route:task'],['修改接待设置','修改接待设置','保存后以联系人记录读回为准。','保存设置','saved','默认助手']]
+ },
+ spaces: {
+   label:'空间',icon:'folder',group:'工作空间',search:'查找空间',
+   tabs:['概览','会话','资料与产物'],
+   rows:[['供应商协作','3 位助手 · 12 份资料'],['合同管理','1 位助手 · 4 份资料'],['个人研究','个人空间']],
+   state:['可访问','good'],intro:'空间 · 项目「交付复核」',
+   records:[['message-square','交付复核','采购助手 · 原会话','等待确认'],['book-open','交付文件库','所属空间资料与索引','12 份'],['file','交付核对清单.md','原任务产物','可打开']],
+   facts:[['空间类型','项目空间'],['关联项目','交付复核'],['模板来源','通用项目模板 · v2'],['成员权限','可编辑']],
+   sections:[['空间说明','核查材料、跟进交付日期并保存已确认的产物。']],
+   actions:[['打开空间知识库','打开所属知识库','资料列表保留当前空间作用域。','打开知识库','route:kb'],['打开原会话','打开交付复核','从原任务记录继续对话。','打开会话','route:task']]
+ },
+ kb: {
+   label:'知识库',icon:'book-open',group:'资料库',search:'搜索资料或目录',
+   tabs:['文件','索引状态','共享与权限'],
+   rows:[['供应商协作 · 验收资料','空间库 · 可编辑'],['合同管理 · 合同模板','空间库 · 只读'],['个人库','个人资料']],
+   state:['可编辑','good'],intro:'空间库 · 供应商协作 / 验收资料',
+   records:[['folder','本周交付','目录 · 3 份资料',''],['file','交付台账.xlsx','配置清单 · 最近更新 09:23','已索引'],['file','验收记录.md','现有同名资料 · 来源于系统选择器','待索引'],['file','历史验收.pdf','原资料可读取 · 索引失败','需重试']],
+   facts:[['目标空间','供应商协作'],['当前目录','验收资料'],['写入权限','可编辑'],['索引','2 已就绪 · 1 排队 · 1 失败']],
+   sections:[['导入结果','导入后分别显示写入成功、跳过和失败。可逐条查看原路径与原因。']],
+   actions:[['导入文件','导入到「供应商协作」？','目标是「验收资料」。系统选择器取消时保留现有文件。','选择文件','pending'],['新建文件夹','新建文件夹','目录将建在「供应商协作 / 验收资料」。','创建文件夹','saved','名称'],['删除资料','移除「历史验收.pdf」？','检查空间权限和原回收凭据。','确认移除','saved','',true]]
+ },
+ recall: {
+   label:'认知资产',icon:'git-branch',group:'认知资产',search:'搜索内容或来源',
+   tabs:['复盘','资产与版本','复用回执'],
+   rows:[['交付前核对验收意见','规则 · v3 · 供应商协作'],['采购周报结构','模板 · v2 · 个人'],['合同复核复盘','复盘 · 待确认']],
+   state:['生效中','good'],intro:'规则 · 版本 v3 · 供应商协作',
+   records:[['git-branch','v3 · 新增验收意见核对','来源 交付复核 · 原任务与已确认复盘','当前版本'],['clock','v2 · 使用原交付模板','历史版本 · 可检查当时证据','历史'],['activity','下一任务复用记录','当前范围 · 实际注入版本 v3','已注入']],
+   facts:[['资产','交付前核对验收意见'],['可用范围','供应商协作 · 采购助手'],['来源','交付复核 / 已确认复盘'],['最近执行','交付复核复验']],
+   sections:[['复用证据','已注入 v3。是否实际应用由原使用回执单独记录。']],
+   actions:[['查看复用回执','复用回执','显示同一任务的资产 ID、版本和原证据。','打开复用回执','tab:复用回执'],['停用资产','停用当前资产？','后续合格任务不再注入。历史任务仍可核对当时版本。','确认停用','revoked','理由（选填）',true]]
+ },
+ auto: {
+   label:'自动化',icon:'clock',group:'计划',search:'搜索计划',
+   tabs:['计划详情','运行回执','待补跑'],
+   rows:[['每周交付复核','每周一 09:30 · 启用'],['合同到期检查','每日 09:00 · 暂停'],['周报整理','一次性 · 已完成']],
+   state:['已启用','good'],intro:'采购助手 · 供应商协作',
+   records:[['clock','12 月 7 日 09:30','原计划 01:30 UTC · 本机','待补跑'],['check','11 月 30 日 09:30','已有原任务和结果','已完成'],['activity','最近一次手动运行','手动请求 · 结果待核对','待对账']],
+   facts:[['触发规则','每周一 09:30'],['时区','Asia/Shanghai'],['归属设备','当前桌面'],['下次触发','12 月 14 日 09:30']],
+   sections:[['待补跑记录','原计划 12 月 7 日 09:30。确认后会按这个发生时间记录决策。']],
+   actions:[['立即运行','现在运行「每周交付复核」？','本次使用独立的手动请求。原计划时间保持不变。','立即运行','pending'],['补跑这一次','补跑 12 月 7 日这一次？','设备、时区、原发生时间和当前授权将由原调度服务核对。','确认补跑','pending'],['查询回执','查询原运行回执','使用原请求的回执。','读取回执','unknown']]
+ },
+ connect: {
+   label:'连接',icon:'plug',group:'连接与技能',search:'搜索包、技能或工具',
+   tabs:['MCP 与工具','插件','技能','资料源','IM'],
+   rows:[['文档协作插件','已安装 · 平台账号待授权'],['文档索引 MCP','已启用 · 已连接'],['验收规则检查','技能 · 自定义']],
+   state:['待授权','warn'],intro:'文档协作插件 · v1.2.3',
+   records:[['plug','平台授权','需要在平台完成登录同意','待授权'],['check','最近健康检查','使用本次平台授权验证','未运行'],['file','插件界面','由已安装包声明和提供','可打开']],
+   facts:[['包版本','v1.2.3'],['账户','当前桌面账户'],['授权状态','尚无有效绑定'],['已声明命令','健康检查']],
+   sections:[['平台权限','使用授权绑定后的实际平台身份。授权回跳后重读当前状态。']],
+   actions:[['开始授权','在平台授权「文档协作」？','将打开系统浏览器。完成授权后返回同一插件。','打开授权页','pending'],['检查授权状态','检查当前授权','读取平台绑定回执。','检查状态','saved'],['断开授权','断开当前授权？','新请求将使用断开后的授权状态。','确认断开','revoked','',true]]
+ },
+ run: {
+   label:'运行',icon:'activity',group:'运行与协作',search:'搜索任务、协议任务或对端',
+   tabs:['任务板','Runtime','P3394 对端','协议回执'],
+   rows:[['交付复核','运行任务 · 等待确认'],['测试对端 · Adapter A','P3394 · 连接已验证'],['任务交接 · report-01','P3394 · 待业务回执']],
+   state:['等待业务回执','warn'],intro:'运行与协作 · 任务交接',
+   records:[['link','对端验证','Adapter A · 已核对身份与能力','已连接'],['check','通道输送','消息 m-018 · 传输确认','已送达'],['activity','业务处置','协议任务 p-017 · 尚未返回终态','待回执']],
+   facts:[['通道','受控测试通道'],['对端','Adapter A'],['本地父任务','交付复核'],['协议任务','p-017'],['已确认游标','018']],
+   sections:[['协议回执','连接、输送、业务接受和执行终态分别展示。恢复时沿原任务和游标查询。']],
+   actions:[['查看原任务','查看原任务','打开绑定的本地父任务。','打开会话','route:task'],['查询原回执','查询对端回执','按已核对的对端和协议任务读取。','查询回执','unknown'],['请求取消','请求取消原协议任务？','显示原对端返回的取消处置。','送出取消请求','pending','',true]]
+ },
+ settings: {
+   label:'设置',icon:'settings',group:'用户设置',search:'搜索设置',
+   tabs:['账户','通用','模型与 Runtime','权限','关于'],
+   rows:[['账户与设备','个人账户 · 当前设备'],['外观与语言','跟随系统 · 简体中文'],['模型与运行','运行配置 · 当前配置'],['权限与审批','操作权限 · 审计']],
+   state:['同步已读取','good'],intro:'本机设置与当前账户',
+   records:[['users','当前账户','个人账户 · 桌面登入','已登录'],['settings','外观与语言','跟随系统 · 简体中文','可更改'],['activity','运行设置','原用户配置和默认 Runtime','可查看']],
+   facts:[['账户','本地候选账户'],['设备','当前桌面'],['主题','跟随系统'],['语言','简体中文']],
+   sections:[['权限与审批','查看每次批准、拒绝、过期的来源和时间。']],
+   actions:[['更改语言','更改界面语言','当前页面将重新绘制并保留可读选择。','保存语言','saved','语言'],['查看审批记录','查看权限记录','打开相应记录的任务。','打开运行中心','route:run']]
+ }
+};
+
+const cases = {
+ normal:'业务流程',loading:'加载中',empty:'空状态',blocked:'权限不足',error:'读取失败',pending:'处理中',unknown:'结果待核对',revoked:'已撤销',saved:'成功回执'
+};
+const labels = {
+  task:{pending:'正在提交原表单',unknown:'表单写入待核对'},
+  kb:{pending:'正在读取导入结果',unknown:'目录状态待读回',blocked:'此空间只允许读资料'},
+  recall:{revoked:'已停用',blocked:'当前助手不在资产的生效范围内'},
+  auto:{pending:'正在查找原运行回执',unknown:'执行回执待核对'},
+  connect:{pending:'等待平台授权回跳',unknown:'平台绑定状态待核对',revoked:'已断开'},
+  run:{pending:'等待对端业务回执',unknown:'对端结果待核对',revoked:'业务取消已确认'}
+};
+const tabsCopy = {
+  task:{'任务详情':'按原任务展示接收者、执行范围和等待字段。','附件与产物':'按原会话读取附件、产物路径和版本。'},
+  contacts:{'新的联系人':'收到和发出的申请分别保留原来处与处置。','往来记录':'查看与该联系人的历史往来和原会话。'},
+  spaces:{'会话':'列表显示属于此空间的原会话。','资料与产物':'原资料与产物保留所属任务及空间。'},
+  kb:{'索引状态':'显示当前库索引快照、失败项和可重试的路径。','共享与权限':'写入、查看和分享分别由当前空间角色决定。'},
+  recall:{'资产与版本':'区分当前生效配置、旧版本与可读时间线。','复用回执':'显示选中、注入、实际应用和关键省略原因。'},
+  auto:{'运行回执':'区分手动、自动、已调度和实际执行结果。','待补跑':'由原发生时间和漏跑策略定位本次确认。'},
+  connect:{'MCP 与工具':'连接状态和启用权限分别读取。','技能':'显示自定义、平台和内置来源。','资料源':'显示当前可见来源和访问范围。','IM':'显示原通道绑定和已确认的连接状态。'},
+  run:{'任务板':'从原任务进入详情与会话。','Runtime':'读取原任务阶段、主体、等待审批与终态。','P3394 对端':'显示本机连接证据、通道身份与实际支持能力。','协议回执':'按原父任务、对端、协议 ID 和游标对账。'},
+  settings:{'通用':'主题、语言、窗口和设备设置。','模型与 Runtime':'按原账户读写模型与运行配置。','权限':'显示原审批与授权记录。','关于':'展示版本和构建身份。'}
+};
+
+const views = {
+ task:{
+  '任务详情':[['activity','原任务 task-017','采购助手 · 供应商协作','等待补充日期'],['check','材料复核','已处理 8 条交付记录','已完成']],
+  '附件与产物':[['file','供应商交付台账.xlsx','原会话附件 · 186 KB','可预览'],['file','交付核对清单.md','交付复核 · 版本 1','可打开']]
+ },
+ contacts:{
+  '新的联系人':[['users','林然 · 收到的申请','申请接收 · 今天 09:12','待处理'],['users','发给许翊的申请','已发出 · 昨天','待对方确认']],
+  '往来记录':[['message-square','交付范围确认','会话 · 昨天','可打开']]
+ },
+ spaces:{
+  '会话':[['message-square','交付复核','采购助手 · 今日','等待确认'],['message-square','例会纪要','会议助手 · 昨天','已完成']],
+  '资料与产物':[['book-open','验收资料','空间知识库 · 4 份资料','可访问'],['file','交付核对清单.md','交付复核 · 任务产物','可打开']]
+ },
+ kb:{
+  '索引状态':[['check','交付台账.xlsx','当前目录 · 24 个索引片段','已索引'],['clock','验收记录.md','同名原件 · 排队中','待索引'],['x-circle','历史验收.pdf','原文保留 · 解析失败','需重试']],
+  '共享与权限':[['users','供应商协作成员','可读取空间资料','可访问'],['lock','当前账户','空间所有者 · 写入与移除','可编辑']]
+ },
+ recall:{
+  '复盘':[['message-square','交付复核 · 原任务','预期逐项检查 · 实际发现缺失验收意见','已确认']],
+  '资产与版本':[['git-branch','v3 · 新增验收意见核对','来自已确认复盘 · 当前范围为供应商协作','生效中'],['clock','v2 · 使用原交付模板','历史版本 · 仅供核对','历史']],
+  '复用回执':[['git-branch','资产 v3 已选中','任务 task-019 · 采购助手','已选中'],['activity','规则 v3 已写入 Runtime 上下文','来源绑定 task-019 · 当前空间','已注入'],['check','验收意见核对已执行','使用回执关联 task-019 与资产 v3','已应用']]
+ },
+ auto:{
+  '运行回执':[['activity','最近一次手动运行','请求 trial-019 · 原任务 task-019','已受理'],['check','11 月 30 日 09:30','例程计划执行 · 已有终态','已完成']],
+  '待补跑':[['clock','12 月 7 日 09:30','01:30 UTC · 代次 3 · 原计划发生时间','待确认']]
+ },
+ connect:{
+  'MCP 与工具':[['plug','文档索引 MCP','启用 · 当前账户','已连接'],['file','查询索引','已声明工具 · 当前可见范围','可用']],
+  '技能':[['file','验收规则检查','自定义技能 · 采购助手可见','已启用']],
+  '资料源':[['book-open','验收资料','供应商协作空间 · 内部资料','可访问']],
+  'IM':[['message-square','协作消息通道','当前账户下已登记的通道','待连接']]
+ },
+ run:{
+  '任务板':[['activity','交付复核','task-017 · 采购助手 · 供应商协作','等待确认'],['check','会议纪要','task-016 · 会议助手','已完成']],
+  'Runtime':[['activity','工具调用','task-017 · 8 次已记账','已执行'],['lock','补充交付日期','原表单 · 待用户决定','等待确认']],
+  'P3394 对端':[['link','Adapter A','受控测试通道 · 身份与能力已核对','已连接']],
+  '协议回执':[['check','传输回执 m-018','通道已确认输送 · 游标 018','已送达'],['activity','业务任务 p-017','已受理 · 关联本地 task-017','已受理'],['clock','执行终态','原对端尚未返回终态','待回执']]
+ },
+ settings:{
+  '通用':[['settings','外观与语言','跟随系统 · 简体中文','可更改'],['settings','关闭主窗口','保留桌面后台工作','已启用']],
+  '模型与 Runtime':[['activity','默认模型','当前账户模型组 · 任务可按配置继承','已配置'],['activity','Runtime 传输','当前宿主状态 · 可查看与对账','可查看']],
+  '权限':[['lock','本次文件操作','原任务 task-017 · 仅本次授权','等待确认'],['clock','历史授权','可查批准、拒绝和过期记录','可查看']],
+  '关于':[['file','CogSeed BOT','桌面候选 · 版本与构建标识','可查看']]
+ }
+};
+
+const viewActions = {
+ task:{'任务详情':[0,1],'附件与产物':[1]},
+ contacts:{'新的联系人':[],'往来记录':[0]},
+ spaces:{'会话':[1],'资料与产物':[0,1]},
+ kb:{'索引状态':[],'共享与权限':[]},
+ recall:{'复盘':[0],'资产与版本':[0,1],'复用回执':[]},
+ auto:{'计划详情':[0],'运行回执':[2],'待补跑':[1]},
+ connect:{'MCP 与工具':[],'技能':[],'资料源':[],'IM':[]},
+ run:{'任务板':[0],'Runtime':[0],'P3394 对端':[1],'协议回执':[0,1,2]},
+ settings:{'账户':[],'通用':[0],'模型与 Runtime':[],'权限':[1],'关于':[]}
+};
+
+const alternateRows = {
+ task:[['会议助手','5 条纪要待归档','已完成'],['接待助手','接收新的问答','进行中']],
+ contacts:[['合同管理','尚无新的往来','离线'],['收到的申请','核对申请来源与备注','待处理']],
+ spaces:[['合同管理','合同编辑 · 4 份资料','可访问'],['个人研究','仅当前账户可访问','可访问']],
+ kb:[['合同模板','年度采购合同.docx','只读'],['个人资料','工作清单.md','可编辑']],
+ recall:[['采购周报结构','个人范围 · v2 · 当前助手无注入记录','生效中'],['合同复核复盘','仍需审阅 · 尚未形成资产','待审阅']],
+ auto:[['合同到期检查','每日 09:00 · 尚无待补跑记录','已暂停'],['周报整理','一次性 · 已有终态','已完成']],
+ connect:[['文档索引 MCP','索引读取 · 原连接可访问','已连接'],['验收规则检查','自定义技能 · 采购助手可见','已启用']],
+ run:[['Adapter A','本地对端目录 · 原通道已验证','已连接'],['任务交接 · report-01','协议任务 p-017 · 已送达','待回执']],
+ settings:[['外观与语言','跟随系统 · 简体中文','可更改'],['模型与运行','默认模型组 · 当前账户','可查看'],['权限与审批','读取原审批和授权审计','可查看']]
+};
+const selectors = {
+  state:document.getElementById('state'),shell:document.getElementById('shell'),
+  dialog:document.getElementById('decision')
+};
+let scene = Object.hasOwn(study, location.hash.slice(1)) ? location.hash.slice(1) : 'task';
+let selected = 0;
+let tab = scene === 'connect' ? '插件' : scene === 'run' ? 'P3394 对端' : study[scene].tabs[0];
+let mode = 'normal';
+let detail = true;
+const queries = new Map();
+const drafts = new Map();
+let activeAction;
+let previousFocus;
+const esc = x => String(x ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const icon = name => typeof window.uiIconHtml === 'function' ? window.uiIconHtml(name) : '';
+const button = (label,attrs='',cls='') => '<button type="button" class="button '+cls+'" '+attrs+'>'+esc(label)+'</button>';
+selectors.state.innerHTML = Object.entries(cases).map(([key,name])=>'<option value="'+key+'">'+name+'</option>').join('');
+function currentStatus(config) {
+  if (mode==='normal') return config.state;
+  if (mode==='saved') return ['已读回','good'];
+  return [labels[scene]?.[mode] || cases[mode],mode==='error' ? 'bad' : 'warn'];
+}
+function status([text,tone]) { return '<span class="status '+tone+'">'+esc(text)+'</span>'; }
+function nav() {
+  return '<nav class="rail" aria-label="一级导航"><img alt="CogSeed" src="../../../src/resources/icons/logo.png">'
+    +Object.entries(study).map(([key,s])=>'<button type="button" class="'+(key==='settings'?'settings':'')+'" data-scene="'+key+'" title="'+s.label+'" '+(scene===key?'aria-current="page"':'')+'>'+icon(s.icon)+'<span>'+s.label+'</span></button>').join('')+'</nav>';
+}
+function sidebar(config) {
+  return '<aside class="sidebar"><h2>'+config.label+'</h2><input class="search" id="filter" type="search" placeholder="'+config.search+'" aria-label="'+config.search+'"><p class="side-label">'+config.group+'</p><div id="rows">'
+    +config.rows.map(([name,meta],i)=>'<button type="button" class="side-row" data-row="'+i+'" aria-current="'+(i===selected)+'"><span class="glyph">'+icon(config.icon)+'</span><span><strong>'+esc(name)+'</strong><small>'+esc(meta)+'</small></span></button>').join('')+'</div></aside>';
+}
+function facts(rows) {
+  return '<dl class="facts">'+rows.map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl>';
+}
+function recordList(records) {
+  return '<article class="card"><h4>'+esc(tab==='时间线'?'工作动态':tab)+'</h4><div class="card-main">'+records.map(([symbol,name,meta,phase])=>'<div class="record"><span class="glyph">'+icon(symbol)+'</span><div><strong>'+esc(name)+'</strong><small>'+esc(meta)+'</small></div>'+(phase?status([phase,phase.startsWith('已')?'good':'warn']):'')+'</div>').join('')+'</div></article>';
+}
+function actionList(actions, indices) {
+  if (['loading','empty','blocked','error'].includes(mode)) return '';
+  return '<div class="actions">'+indices.map(i=>[actions[i],i]).map(([item,i])=>button(item[0],'data-action="'+i+'" '+(((mode==='revoked'&&item[4]==='revoked')||(['pending','unknown'].includes(mode)&&item[4]==='pending'))?'disabled':''),i===0?'primary':'')).join('')+'</div>';
+}
+function sceneDetail(config) {
+  const [name, meta] = config.rows[selected];
+  const alternate = alternateRows[scene]?.[selected-1];
+  const records = alternate
+    ? [[config.icon, alternate[0], alternate[1], alternate[2]]]
+    : (views[scene]?.[tab] ?? config.records);
+  const indices = alternate ? [] : (viewActions[scene]?.[tab] ?? config.actions.map((_, index) => index));
+  let note = '';
+  if (mode==='pending') note=labels[scene]?.pending || '正在处理。请留在原任务查看回执。';
+  if (mode==='unknown') note=(labels[scene]?.unknown || '宿主回执待核对')+'。继续查询同一原请求。';
+  if (mode==='revoked') note='原来源与历史回执可供核对，后续动作以当前权限为准。';
+  if (mode==='saved') note='宿主已读回本次状态。';
+  const overview = '<div class="heading"><div><h3 tabindex="-1" id="target-title">'+esc(name)+'</h3><p>'+esc(alternate ? meta : config.intro)+'</p></div>'+status(mode==='normal' && alternate ? [alternate[2], 'warn'] : currentStatus(config))+'</div>';
+  const tabNote=tabsCopy[scene]?.[tab];
+  if (['loading','empty','blocked','error'].includes(mode)) {
+    const detail = mode==='loading' ? '正在读取'+config.group : mode==='empty' ? '当前范围内暂无可显示记录' : mode==='blocked' ? labels[scene]?.blocked || '当前账户没有该操作权限' : '无法读取当前记录';
+    return overview+'<div class="empty" role="status">'+icon(mode==='blocked'?'lock':mode==='loading'?'loader':mode==='error'?'x-circle':config.icon)+'<strong>'+esc(detail)+'</strong><p>'+esc(mode==='blocked'?'可返回可访问的列表或切换工作范围。':mode==='error'?'保留当前选择，可以按原入口重试。':mode==='empty'?'换一个筛选条件或返回列表。':'会保留当前选择。')+'</p>'+((mode==='error'||mode==='blocked')?button('返回列表','data-back'): '')+'</div>';
+  }
+  return overview+actionList(config.actions, indices)+(note?'<p class="notice '+(mode==='saved'?'success':'')+'" role="status">'+esc(note)+'</p>':'')
+    +'<div class="body-grid"><div class="blocks">'+(tabNote?'<p class="notice">'+esc(tabNote)+'</p>':'')+recordList(records)
+    +(config.special==='composer'&&tab==='时间线'?'<div class="composer"><textarea aria-label="任务输入" placeholder="输入任务，或添加材料">'+esc(drafts.get(selected)||'')+'</textarea><div class="actions">'+button('添加附件','data-draft="附件待选"')+button('发送','data-draft="等待工作台回执"','primary')+'</div></div>':'')
+    +'</div><div class="blocks"><article class="card"><h4>归属与状态</h4><div class="card-main">'+facts(alternate ? [['当前记录',name],['所属范围',meta]] : config.facts)+'</div></article>'
+    +(alternate ? [] : config.sections).map(([heading,text])=>'<article class="card"><h4>'+esc(heading)+'</h4><div class="card-main"><p>'+esc(text)+'</p></div></article>').join('')+'</div></div>';
+}
+function render() {
+  const config=study[scene];
+  selectors.shell.classList.toggle('show-detail',detail);
+  selectors.shell.innerHTML = nav()+sidebar(config)+'<main class="main" id="main"><header class="page-head"><div>'
+    +button('返回列表','data-back','back')+'<div class="crumb">'+esc(config.group)+'</div><h2>'+esc(config.label)+'</h2></div>'
+    +'<div class="actions">'+button('刷新','data-refresh')+'</div></header>'
+    +'<nav class="tabs" role="tablist" aria-label="'+esc(config.label)+'视图">'+config.tabs.map(name=>'<button type="button" class="tab" role="tab" data-tab="'+esc(name)+'" aria-selected="'+(name===tab)+'" tabindex="'+(name===tab?0:-1)+'">'+esc(name)+'</button>').join('')
+    +'</nav><section class="content" role="tabpanel" aria-label="'+esc(tab)+'">'+sceneDetail(config)+'</section></main>';
+  selectors.state.value=mode;
+  const search = document.getElementById('filter');
+  search.value = queries.get(scene) || '';
+  filterRows(search.value);
+}
+function switchScene(key) {
+  if (!Object.hasOwn(study,key)) return;
+  scene=key;
+  selected=0;
+  tab=key==='connect'?'插件':key==='run'?'P3394 对端':study[key].tabs[0];
+  detail=true;
+  mode='normal';
+  history.replaceState(null,'','#'+key);
+  render();
+}
+function focusTarget() { document.getElementById('target-title')?.focus(); }
+function openAction(index,trigger) {
+  activeAction=study[scene].actions[index];
+  previousFocus=trigger;
+  const [,title,description,label,,field,danger]=activeAction;
+  document.getElementById('decision-title').textContent=title;
+  document.getElementById('decision-description').textContent=description;
+  document.getElementById('decision-fields').innerHTML=field?'<label>'+esc(field)+'<input name="value" autocomplete="off"></label>':'';
+  const submit=document.getElementById('accept-decision');
+  submit.textContent=label;submit.className='button '+(danger?'danger':'primary');
+  selectors.dialog.showModal();
+  document.getElementById('cancel-decision').focus();
+}
+selectors.shell.addEventListener('click',event=>{
+  const target=event.target.closest('button');
+  if (!target) return;
+  if (target.dataset.scene) { switchScene(target.dataset.scene);focusTarget(); }
+  else if (target.dataset.row!==undefined) { selected=Number(target.dataset.row);detail=true;mode='normal';render();focusTarget(); }
+  else if (target.dataset.tab) { tab=target.dataset.tab;render();[...document.querySelectorAll('[data-tab]')].find(x=>x.dataset.tab===tab)?.focus(); }
+  else if (target.dataset.action!==undefined) openAction(Number(target.dataset.action),target);
+  else if (target.hasAttribute('data-back')) { detail=false;render();const row=document.querySelector('[data-row="'+selected+'"]');(row?.hidden?document.getElementById('filter'):row)?.focus(); }
+  else if (target.hasAttribute('data-refresh')) { mode='normal';render();focusTarget(); }
+  else if (target.hasAttribute('data-draft')) {
+    if (target.textContent==='发送' && !document.querySelector('.composer textarea').value.trim()) {document.querySelector('.composer textarea').focus();return;}
+    mode='pending';render();focusTarget();
+  }
+});
+function filterRows(value) {
+  const query=value.trim().toLowerCase();
+  for (const item of document.querySelectorAll('#rows button')) item.hidden=Boolean(query)&&!item.textContent.toLowerCase().includes(query);
+}
+selectors.shell.addEventListener('input',event=>{
+  if (event.target.matches('.composer textarea')) drafts.set(selected,event.target.value);
+  if (event.target.id!=='filter') return;
+  queries.set(scene,event.target.value);
+  filterRows(event.target.value);
+});
+selectors.shell.addEventListener('keydown',event=>{
+  const tabs=[...document.querySelectorAll('[data-tab]')];
+  const current=tabs.indexOf(event.target);
+  if(current<0||event.isComposing||event.keyCode===229)return;
+  const next=event.key==='ArrowRight'?(current+1)%tabs.length:event.key==='ArrowLeft'?(current+tabs.length-1)%tabs.length:event.key==='Home'?0:event.key==='End'?tabs.length-1:-1;
+  if(next>=0){event.preventDefault();tabs[next].click();}
+});
+selectors.dialog.addEventListener('close',()=>{if(previousFocus?.isConnected)previousFocus.focus();});
+document.getElementById('cancel-decision').addEventListener('click',()=>selectors.dialog.close());
+document.getElementById('decision-form').addEventListener('submit',event=>{
+  event.preventDefault();selectors.dialog.close();
+  const result=activeAction[4];
+  if (result.startsWith('route:')) switchScene(result.slice(6));
+  else if (result.startsWith('tab:')) {tab=result.slice(4);render();}
+  else {mode=result;render();}
+  focusTarget();
+});
+selectors.state.addEventListener('change',()=>{mode=selectors.state.value;detail=true;render();});
+document.getElementById('width').addEventListener('change',event=>{document.getElementById('frame').classList.toggle('compact',event.target.value==='compact');});
+document.getElementById('theme').addEventListener('change',event=>{document.documentElement.dataset.theme=event.target.value;});
+render();
+</script>
+</body>
+</html>

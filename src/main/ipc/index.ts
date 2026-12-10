@@ -84,10 +84,7 @@ import * as recallProjectionCard from '../features/recall/projection-card';
 import * as recallProjectionMessage from '../features/recall/projection-message';
 import * as kstarProjectionDecision from '../features/kstar/projection-decision-service';
 import { readKstarTaskLifecycle } from '../features/kstar/lifecycle-adapter';
-import * as kstarTaskClosure from '../features/kstar/task-closure';
-import * as kstarReviewService from '../features/kstar/review-service';
-import * as kstarTrace from '../features/kstar/trace';
-import { listKstarEpisodes, readKstarEpisode } from '../features/kstar/episode-store';
+import { listKstarEpisodes } from '../features/kstar/episode-store';
 import * as kstarFailures from '../features/kstar/failure-service';
 import { listKstarImprovementOutcomes, KSTAR_IMPROVEMENT_CONCLUSIONS, type KstarImprovementConclusion } from '../features/kstar/improvement-outcome';
 import * as kstarRunEvidence from '../features/kstar/run-evidence';
@@ -182,6 +179,10 @@ import { invokeHandlers as personalContextHandlers } from './personal-context';
 import { invokeHandlers as touchpointHandlers } from './touchpoints';
 import { invokeHandlers as desktopWorkbenchHandlers } from './desktop-workbench';
 import { invokeHandlers as personalBotHandlers, readPersonalDraftHandle } from './personal-bot';
+import { personalBotDraftImportContract, personalBotDraftPickContract } from '../../shared/personal-bot-thread-contract';
+import {
+  actionApprovalRespondContract, conversationsSendStreamContract, groupChatAbortContract, groupChatSendContract,
+} from '../../shared/personal-bot-actions-contract';
 import { invokeHandlers as hubAccountHandlers } from './hub-account';
 import { invokeHandlers as a2aReceptionHandlers } from './a2a-reception';
 import { invokeHandlers as contributionHandlers } from './contribution';
@@ -1608,6 +1609,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       main_skill_ref, gate_status, shared, join_mode, member_permission,
     } = args || {};
     if (!safeId(spaceId)) throw new Error('invalid spaceId');
+    if (typeof primary_template_id === 'string' && primary_template_id) {
+      const { assertWorkspaceRoleResources } = await import('../features/personal_bot_workspace');
+      await assertWorkspaceRoleResources(ctx.userId, primary_template_id);
+    }
     const result = await spaces.updateSpace(ctx.userId, spaceId, {
       name, icon, template_id,
       ...(Object.prototype.hasOwnProperty.call(args || {}, 'primary_template_id') ? { primary_template_id } : {}),
@@ -1743,6 +1748,50 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { artifacts: await spacesArtifacts.listSpaceArtifacts(ctx.userId, spaceId) };
   },
 
+  'personal_bot.artifacts_list': async (payload, ctx) => {
+    const { listPersonalBotArtifacts } = await import('../features/personal_bot_artifacts');
+    return { artifacts: await listPersonalBotArtifacts(ctx.userId, payload) };
+  },
+
+  'personal_bot.artifact_action': async (payload, ctx) => {
+    const action = payload?.action;
+    if (action !== 'preview' && action !== 'open' && action !== 'download') throw new Error('invalid output action');
+    const service = await import('../features/personal_bot_artifacts');
+    const { output, assertCurrent } = await service.resolvePersonalBotArtifact(ctx.userId, payload);
+    const file = { cid: output.cid, path: output.path };
+    assertCurrent();
+    if (action === 'open') {
+      if (output.kind === 'web') await invokeHandlers['conversations.artifacts.openExternal']({ cid: output.cid, artifactId: output.artifactId }, ctx);
+      else await invokeHandlers['workspace.openFile'](file, ctx);
+      assertCurrent();
+      return { opened: true };
+    }
+    if (action === 'preview') {
+      if (output.previewKind === 'text' || output.previewKind === 'office') {
+        const result = await invokeHandlers[output.previewKind === 'text' ? 'produced.readText' : 'produced.officePreviewHtml'](file, ctx);
+        assertCurrent();
+        if (!result.ok) return result;
+        return { preview: output.previewKind === 'text' ? { kind: 'text', text: result.text } : { kind: 'html', html: result.html } };
+      }
+      if (output.previewKind === 'image' || output.previewKind === 'frame') {
+        if (output.kind === 'file') {
+          const available = output.previewKind === 'image' ? chatAttachments.resolveLocalMediaPath(output.path) : chatAttachments.resolveLocalPreviewPath(output.path);
+          if (!available.ok) throw new Error('output preview is unavailable');
+        }
+        return { preview: { kind: output.previewKind, url: service.personalBotArtifactPreviewUrl(output) } };
+      }
+      throw new Error('output format has no preview');
+    }
+    const name = output.kind === 'web' ? `${path.basename(output.name.replace(/\\/g, '/')).replace(/[<>:"|?*]/g, '_') || 'artifact'}.zip` : output.name;
+    const options = { defaultPath: path.join(app.getPath('downloads'), name) };
+    const parent = BrowserWindow.getFocusedWindow();
+    const result = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) return { canceled: true };
+    assertCurrent();
+    await service.exportPersonalBotArtifact(ctx.userId, output, result.filePath);
+    return { canceled: false };
+  },
+
   // 删除空间产物（产物页「更多」→ 删除产物）。破坏性操作由渲染层二次确认；
   // 这里以空间产物列表为准重新解析目标（path 或 artifactId 精确命中），拒绝
   // 任意外部路径。web artifact 删除整个产物目录，文件产物删除文件本身
@@ -1856,14 +1905,17 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'spaces.files.pickAndUpload': async ({ spaceId, targetDir } = {}, ctx) => {
     if (!safeId(spaceId)) throw new Error('invalid spaceId');
+    const assertCurrent = captureSessionAccountGuard(ctx.userId);
     if (!await spaces.spaceExists(ctx.userId, spaceId)) throw new Error('not_found');
     const picked = await _pickLocalFiles('Choose files', PROJECT_PICK_EXTENSIONS, true);
+    assertCurrent();
     const results = [];
     for (const filePath of picked) {
+      assertCurrent();
       const name = path.basename(filePath);
       try {
         const targetName = _targetInDir(targetDir, name);
-        const res = await spaceFiles.importSpaceFileFromPath(ctx.userId, spaceId, targetName, filePath);
+        const res = await spaceFiles.importSpaceFileFromPath(ctx.userId, spaceId, targetName, filePath, { assertCurrent });
         results.push({ name, targetName, ...res });
       } catch (err) {
         results.push({ ok: false, name, error: (err as Error)?.message || String(err) });
@@ -1875,20 +1927,23 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // 共享知识库（空间）文件夹导入：目录选择器 → 递归收集白名单文件 → 镜像目录结构导入。
   'spaces.files.pickAndUploadDir': async ({ spaceId, targetDir } = {}, ctx) => {
     if (!safeId(spaceId)) throw new Error('invalid spaceId');
+    const assertCurrent = captureSessionAccountGuard(ctx.userId);
     if (!await spaces.spaceExists(ctx.userId, spaceId)) throw new Error('not_found');
     const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
     const res = parent
       ? await dialog.showOpenDialog(parent, { title: '导入文件夹', properties: ['openDirectory'] })
       : await dialog.showOpenDialog({ title: '导入文件夹', properties: ['openDirectory'] });
+    assertCurrent();
     if (res.canceled || !res.filePaths?.length) return { canceled: true };
     const dirAbs = res.filePaths[0];
     const folderName = path.basename(dirAbs);
     const files = await contexts.collectImportableFilesFromDir(dirAbs);
     const results: Array<Record<string, unknown>> = [];
     for (const f of files) {
+      assertCurrent();
       const targetName = _targetInDir(targetDir, `${folderName}/${f.rel}`);
       try {
-        const r = await spaceFiles.importSpaceFileFromPath(ctx.userId, spaceId, targetName, f.abs);
+        const r = await spaceFiles.importSpaceFileFromPath(ctx.userId, spaceId, targetName, f.abs, { assertCurrent });
         results.push({ name: f.rel, target: targetName, ...r });
       } catch (err) {
         results.push({ ok: false, name: f.rel, target: targetName, error: (err as Error)?.message || String(err) });
@@ -1962,12 +2017,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'spaces.files.delete': async ({ spaceId, name }, ctx) => {
     if (!safeId(spaceId)) throw new Error('invalid spaceId');
     if (typeof name !== 'string' || !name) throw new Error('invalid name');
-    await recycleBin.createAppRecycleBatchForCloudEntry(
-      ctx.userId,
-      `cloud/spaces/${spaceId}/contexts/${name}`,
-      'space_file',
-    );
-    return spaceFiles.deleteSpaceEntry(ctx.userId, spaceId, name);
+    const assertCurrent = captureSessionAccountGuard(ctx.userId);
+    return spaceFiles.deleteSpaceEntry(ctx.userId, spaceId, name, { recycle: true, assertCurrent });
   },
 
   'library.transfer': async (payload, ctx) => {
@@ -2208,15 +2259,20 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { deleted: res.ok };
   },
 
-  'autoTasks.setEnabled': async ({ taskId, enabled }, ctx) => {
+  'autoTasks.setEnabled': async ({ taskId, enabled, expected }, ctx) => {
     if (typeof taskId !== 'string' || !taskId) throw new Error('invalid taskId');
-    const result = await autoTasks.setTaskEnabled(ctx.userId, taskId, !!enabled);
+    if (expected !== undefined && (!expected || typeof expected !== 'object' || typeof expected.enabled !== 'boolean'
+      || (expected.updatedAt !== undefined && typeof expected.updatedAt !== 'string')
+      || (expected.deviceId !== undefined && typeof expected.deviceId !== 'string'))) throw new Error('invalid task state');
+    const assertCurrent = captureSessionAccountGuard(ctx.userId);
+    const result = await autoTasks.setTaskEnabled(ctx.userId, taskId, !!enabled, { assertCurrent, expected });
     if (!result.ok) {
       const failure = result as { error: string; items?: unknown };
       // 依赖不就绪：把明细原样回给渲染层去提示，不抛成一句无法区分的错误。
       if (failure.error === 'requirements_not_ready') {
         return { ok: false, error: failure.error, items: Array.isArray(failure.items) ? failure.items : [] };
       }
+      if (failure.error === 'task_changed') return { ok: false, error: failure.error };
       throw new Error(failure.error);
     }
     return { task: result.task };
@@ -2257,7 +2313,9 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // 任务级引用合并（@ 产物/资产 → task_references）已下沉到 groupChat.send() 核心——
   // conversations.sendStream（标准 composer 实际走的流式路径）与 groupChat.send 都汇聚
   // 到那里，引用才能随消息发出。这里只做参数透传。
-  'groupChat.send': async ({ cid, content, attachments, use_selections, references, recipient_agent_id, recipient_origin, submit_request_id, exclude_from_learning }, ctx) => {
+  [groupChatSendContract.channel]: async (payload, ctx) => {
+    const request = groupChatSendContract.request.safeParse(payload);
+    const { cid, content, attachments, use_selections, references, recipient_agent_id, recipient_origin, submit_request_id, exclude_from_learning } = (request.success ? request.data : payload) as any;
     if (exclude_from_learning !== undefined && typeof exclude_from_learning !== 'boolean') throw new Error('invalid task learning choice');
     if (submit_request_id !== undefined && (typeof submit_request_id !== 'string' || !safeId(submit_request_id))) throw new Error('invalid submit request id');
     if (!safeId(cid)) throw new Error('invalid cid');
@@ -2278,12 +2336,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       ...(atts.length ? { attachments: atts } : {}),
       ...(useSelections.length ? { use_selections: useSelections } : {}),
       ...(refs.length ? { references: refs } : {}),
-      ...(recipient_agent_id ? { recipient_agent_id, recipient_origin } : {}),
+      ...(recipient_agent_id ? {recipient_agent_id, recipient_origin} : {}),
     });
     if (sent.ok && recipient_agent_id) {
       void recordAgentSessionStarts({ agentIds: [recipient_agent_id], cid, userId: ctx.userId });
     }
-    return sent;
+    return groupChatSendContract.result.parse(sent);
   },
 
   'companionRepro.getState': async ({ cid }, ctx) => {
@@ -2509,9 +2567,11 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { requeued: outboxRequeueIsolated(messageId) };
   },
 
-  'p3394.listProtocolEvents': async ({ cid }, ctx) => {
+  'p3394.listProtocolEvents': async ({ cid, spaceId, view }, ctx) => {
     if (!safeId(cid)) throw new Error('invalid cid');
-    return { ok: true, protocol_events: await p3394.listP3394ProtocolEvents(ctx.userId, cid) };
+    if (spaceId !== undefined && !safeId(spaceId)) throw new Error('invalid spaceId');
+    if (view !== undefined && view !== 'summary') throw new Error('invalid protocol event view');
+    return { ok: true, protocol_events: await p3394.listP3394ProtocolEvents(ctx.userId, cid, { spaceId, view }) };
   },
 
 
@@ -2873,40 +2933,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       })),
     };
   },
-  'recall.kstar.episode.read': async ({ episodeId } = {}, ctx) => {
-    if (typeof episodeId !== 'string' || !safeId(episodeId)) throw new Error('invalid kstar episode id');
-    const episode = await readKstarEpisode(ctx.userId, episodeId);
-    if (!episode) throw new Error('kstar episode not found');
-    let review: { expectedResult?: string; actualResult?: string; outcome?: string; attribution?: string; confidence?: number } | null = null;
-    try {
-      const record = await kstarReviewService.readKstarReview(ctx.userId, episodeId);
-      if (record) {
-        review = {
-          ...(record.lesson !== undefined && String(record.lesson || '').trim() ? { lesson: String(record.lesson).slice(0, 600) } : {}),
-          ...(record.expectedResult !== undefined ? { expectedResult: String(record.expectedResult).slice(0, 400) } : {}),
-          ...(record.actualResult !== undefined ? { actualResult: String(record.actualResult).slice(0, 400) } : {}),
-          ...(record.outcome !== undefined ? { outcome: String(record.outcome) } : {}),
-          ...(record.attribution !== undefined ? { attribution: String(record.attribution) } : {}),
-          ...(record.confidence !== undefined ? { confidence: Number(record.confidence) } : {}),
-        };
-      }
-    } catch {
-      // 复盘记录缺席只少一截展示，不阻断 episode 详情。
-    }
-    return {
-      ok: true,
-      episode: {
-        id: episode.id,
-        goal: String(episode.t?.userGoal || '').slice(0, 400),
-        status: String(episode.r?.status || ''),
-        finalText: String(episode.r?.finalText || '').slice(0, 600),
-        sessionId: String(episode.sessionId || ''),
-        at: String(episode.createdAt || ''),
-      },
-      review,
-    };
-  },
-
   'recall.skills.prepare': async ({ assetId } = {}, ctx) => {
     if (!safeId(assetId)) throw new Error('invalid recall asset id');
     return { ok: true, draft: await recallSkillDrafts.prepareRecallSkillDraft(ctx.userId, assetId) };
@@ -2985,42 +3011,6 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'recall.projections.confirmAndApproveWake': async ({ cid, projectionId, wakeRequestId } = {}, ctx) => { if (!safeId(cid) || !safeId(projectionId) || !safeId(wakeRequestId)) throw new Error('invalid projection wake confirmation'); return recallProjection.confirmAndApproveWake(ctx.userId, { cid, projectionId, wakeRequestId }); },
   'recall.projections.defer': async ({ projectionId, note } = {}, ctx) => { if (!safeId(projectionId) || (note !== undefined && (typeof note !== 'string' || note.length > 1_000))) throw new Error('invalid projection id'); return { ok: true, projection: await recallProjection.deferContextProjection(ctx.userId, projectionId, note) }; },
   'recall.projections.reject': async ({ projectionId, cid, note } = {}, ctx) => { if (!safeId(projectionId) || !safeId(cid) || (note !== undefined && (typeof note !== 'string' || note.length > 1_000))) throw new Error('invalid projection id'); return { ok: true, ...(await kstarProjectionDecision.rejectProjectionAndResumeCommander(ctx.userId, { projectionId, cid, note })) }; },
-  'kstar.review.confirm': async ({ episodeId, verdict, reason } = {}, ctx) => {
-    if (!safeId(episodeId) || !['met', 'partial', 'not_met', 'skip'].includes(String(verdict))) {
-      return { ok: false, error: 'invalid kstar review input' };
-    }
-    if (reason !== undefined && (typeof reason !== 'string' || reason.length > 1_000)) {
-      return { ok: false, error: 'invalid kstar review input' };
-    }
-    try {
-      await kstarTaskClosure.confirmKstarReview(ctx.userId, episodeId, {
-        verdict: verdict as 'met' | 'partial' | 'not_met' | 'skip',
-        ...(typeof reason === 'string' && reason.trim() ? { reason: reason.trim() } : {}),
-      });
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, error: (error as Error).message };
-    }
-  },
-  'kstar.review.read': async ({ episodeId } = {}, ctx) => {
-    if (!safeId(episodeId)) return { ok: false, error: 'invalid kstar review episode id' };
-    try {
-      const review = await kstarReviewService.readKstarReview(ctx.userId, episodeId);
-      return { ok: true, review: review ? { reviewState: review.reviewState } : null };
-    } catch (error) {
-      return { ok: false, error: (error as Error).message };
-    }
-  },
-  'kstar.trace.read': async ({ conversationId, taskId } = {}, ctx) => {
-    if ((conversationId === undefined && taskId === undefined)
-      || (conversationId !== undefined && !safeId(conversationId))
-      || (taskId !== undefined && !safeId(taskId))) return { ok: false, error: 'invalid kstar trace input' };
-    try {
-      return { ok: true, trace: await kstarTrace.readKstarTrace(ctx.userId, { ...(conversationId !== undefined ? { conversationId } : {}), ...(taskId !== undefined ? { taskId } : {}) }) };
-    } catch (error) {
-      return { ok: false, error: (error as Error).message };
-    }
-  },
   'kstar.failures.list': async ({ conversationId } = {}, ctx) => {
     if (conversationId !== undefined && !safeId(conversationId)) return { ok: false, error: 'invalid kstar failure conversation id' };
     try {
@@ -3342,22 +3332,28 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     }) };
   },
 
-  'groupChat.abort': async ({ cid, run_id, agent_ids, reason }, ctx) => {
-    if (!safeId(cid)) throw new Error('invalid cid');
-    if (run_id === undefined) return groupChat.abort(ctx.userId, cid);
-    if (!safeId(run_id)) throw new Error('invalid run id');
-    const ids = Array.isArray(agent_ids) ? agent_ids : [];
-    if (ids.some((id: unknown) => typeof id !== 'string' || !safeId(id))) {
-      throw new Error('invalid run abort actors');
+  [groupChatAbortContract.channel]: async (payload, ctx) => {
+    const request = groupChatAbortContract.request.safeParse(payload);
+    const { cid, run_id, agent_ids, reason } = (request.success ? request.data : payload) as Record<string, unknown>;
+    if (typeof cid !== 'string' || !safeId(cid)) throw new Error('invalid cid');
+    let result: { ok: boolean };
+    if (run_id === undefined) result = await groupChat.abort(ctx.userId, cid);
+    else {
+      if (typeof run_id !== 'string' || !safeId(run_id)) throw new Error('invalid run id');
+      const ids = Array.isArray(agent_ids) ? agent_ids : [];
+      if (ids.some((id: unknown) => typeof id !== 'string' || !safeId(id))) {
+        throw new Error('invalid run abort actors');
+      }
+      if (reason !== undefined && reason !== 'member_removed' && reason !== 'user_stopped') {
+        throw new Error('invalid run abort reason');
+      }
+      result = await groupChat.abort(ctx.userId, cid, {
+        runId: run_id,
+        ...(ids.length ? { agentIds: ids } : {}),
+        ...(reason ? { reason: reason as 'member_removed' | 'user_stopped' } : {}),
+      });
     }
-    if (reason !== undefined && reason !== 'member_removed' && reason !== 'user_stopped') {
-      throw new Error('invalid run abort reason');
-    }
-    return groupChat.abort(ctx.userId, cid, {
-      runId: run_id,
-      ...(ids.length ? { agentIds: ids } : {}),
-      ...(reason ? { reason } : {}),
-    });
+    return groupChatAbortContract.result.parse(result);
   },
 
   'groupChat.retryRun': async ({ cid, run_id, agent_ids, request_id }, ctx) => {
@@ -3657,14 +3653,16 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
 
   // ── Chat attachments (per-cid file pool for main chat) ──
-  'personal_bot.thread_draft_pick': async (payload, ctx) => {
+  [personalBotDraftPickContract.channel]: async (payload, ctx) => {
     const account = captureSessionAccountGuard(ctx.userId);
-    const draft = readPersonalDraftHandle(payload);
+    const request = personalBotDraftPickContract.request.safeParse(payload);
+    const input = (request.success ? request.data : payload) as Record<string, unknown>;
+    const draft = readPersonalDraftHandle(input);
     const admission = await chatAttachments.verifyPersonalDraftSelection(ctx.userId, { ...draft, selected: [] });
     let picked: string[];
-    if (payload.kind === 'file') {
+    if (input.kind === 'file') {
       picked = await _pickLocalFiles('Choose files', CHAT_PICK_EXTENSIONS, true);
-    } else if (payload.kind === 'directory') {
+    } else if (input.kind === 'directory') {
       const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
       const options: Electron.OpenDialogOptions = { title: 'Choose folder', properties: ['openDirectory'] };
       const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
@@ -3683,13 +3681,15 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       else errors.push({ name: path.basename(file), error: (result as { error: string }).error });
     }
     account();
-    return { items, errors };
+    return personalBotDraftPickContract.result.parse({ items, errors });
   },
 
-  'personal_bot.thread_draft_import': async (payload, ctx) => {
+  [personalBotDraftImportContract.channel]: async (payload, ctx) => {
     const account = captureSessionAccountGuard(ctx.userId);
-    const draft = readPersonalDraftHandle(payload);
-    const entries = Array.isArray(payload.entries) ? payload.entries.slice(0, 50) : [];
+    const request = personalBotDraftImportContract.request.safeParse(payload);
+    const input = (request.success ? request.data : payload) as Record<string, unknown>;
+    const draft = readPersonalDraftHandle(input);
+    const entries = Array.isArray(input.entries) ? input.entries.slice(0, 50) : [];
     const items = [];
     const errors = [];
     for (const entry of entries) {
@@ -3701,7 +3701,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       else errors.push({ name: name || path.basename(entry.sourcePath), error: (result as { error: string }).error });
     }
     account();
-    return { items, errors };
+    return personalBotDraftImportContract.result.parse({ items, errors });
   },
 
   'conversations.attachments.list': async ({ cid }, ctx) => {
@@ -4919,7 +4919,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'cache.clearAll': async () => ({ bytes_freed: await cacheClearable.clearAllClearable() }),
 
   // ── Contexts (user-owned directory tree; vectorized via kb_indexer) ──
-  'contexts.tree': async () => ({ tree: await contexts.listContextsTree() }),
+  'contexts.tree': async (_payload, ctx) => ({ tree: await contexts.listContextsTreeForUser(ctx.userId) }),
 
   'contexts.read': async ({ path }) => {
     return contexts.readContextFile(path || '');
@@ -4957,7 +4957,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   // 「文件已存在」弹窗上的「仍要导入一份」：凭被去重拦下时发的 token，把那份本地
   // 文件再复制成本库里的一个新名字（显式覆盖，见 contexts.importContextFileAsDuplicate）。
-  'contexts.importDuplicateAnyway': async ({ token } = {}) => {
+  'contexts.importDuplicateAnyway': async ({ token } = {}, ctx) => {
+    if (ctx.userId !== users.getActiveUserId()) return { ok: false, error: 'duplicate import token expired', code: 'E_IMPORT_TOKEN' };
     return contexts.importContextFileAsDuplicate(String(token || ''));
   },
 
@@ -4973,10 +4974,13 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { files };
   },
 
-  'contexts.pickAndUpload': async ({ targetDir } = {}) => {
+  'contexts.pickAndUpload': async ({ targetDir } = {}, ctx) => {
+    const assertCurrent = captureSessionAccountGuard(ctx.userId);
     const picked = await _pickLocalFiles('Choose files', CONTEXT_PICK_EXTENSIONS, true, /* seedWorkspaceOnFirstOpen */ true);
+    assertCurrent();
     const results = [];
     for (const filePath of picked) {
+      assertCurrent();
       const name = path.basename(filePath);
       const ext = path.extname(name).toLowerCase();
       let bytes = 0;
@@ -4991,7 +4995,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
           results.push({ ok: false, name, target, bytes, ext, reason: 'ext' });
           continue;
         }
-        const res = await contexts.importContextFileFromPath(target, filePath);
+        const res = await contexts.importContextFileFromPath(target, filePath, { assertCurrent });
         results.push({ name, target, bytes, ext, ...res });
       } catch (err) {
         results.push({ ok: false, name, bytes, ext, error: (err as Error)?.message || String(err) });
@@ -5001,24 +5005,27 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
 
   // 导入整个文件夹：目录选择器 → 递归收集白名单文件 → 按目录结构镜像导入到库。
-  'contexts.pickAndUploadDir': async ({ targetDir } = {}) => {
+  'contexts.pickAndUploadDir': async ({ targetDir } = {}, ctx) => {
+    const assertCurrent = captureSessionAccountGuard(ctx.userId);
     const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
     const res = parent
       ? await dialog.showOpenDialog(parent, { title: '导入文件夹', properties: ['openDirectory'] })
       : await dialog.showOpenDialog({ title: '导入文件夹', properties: ['openDirectory'] });
+    assertCurrent();
     if (res.canceled || !res.filePaths?.length) return { canceled: true };
     const dirAbs = res.filePaths[0];
     const folderName = path.basename(dirAbs);
     const files = await contexts.collectImportableFilesFromDir(dirAbs);
     const results: Array<Record<string, unknown>> = [];
     for (const f of files) {
+      assertCurrent();
       const target = _targetInDir(targetDir, `${folderName}/${f.rel}`);
       if (contexts.hasHiddenContextPathSegment(target)) {
         results.push({ ok: false, name: f.rel, target, reason: 'hidden' });
         continue;
       }
       try {
-        const r = await contexts.importContextFileFromPath(target, f.abs);
+        const r = await contexts.importContextFileFromPath(target, f.abs, { assertCurrent });
         results.push({ name: f.rel, target, ...r });
       } catch (err) {
         results.push({ ok: false, name: f.rel, target, error: (err as Error)?.message || String(err) });
@@ -5042,13 +5049,15 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'contexts.delete': async ({ path }, ctx) => {
     const target = path || '';
-    if (!target.trim()) return contexts.deleteContextTarget(target);
+    if (!target.trim()) return contexts.deleteContextTargetForUser(ctx.userId, target);
+    const assertCurrent = captureSessionAccountGuard(ctx.userId);
     await recycleBin.createAppRecycleBatchForCloudEntry(
       ctx.userId,
       `cloud/contexts/${target}`,
       'context',
     );
-    const result = contexts.deleteContextTarget(target);
+    assertCurrent();
+    const result = contexts.deleteContextTargetForUser(ctx.userId, target);
     if (result.ok && result.deletedPaths.length) {
       const { recordRemovedContextFiles } = await import('../features/recall/source-removal');
       const sourceRemoval = await recordRemovedContextFiles(ctx.userId, result.deletedPaths);
@@ -6508,10 +6517,13 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // Renderer answers an opaque, main-owned action approval request. It never
   // receives or returns the execution payload itself, preventing UI-side
   // widening or substitution of the approved action.
-  'actionApproval.respond': async ({ request_id, decision }: { request_id?: unknown; decision?: unknown }) => {
+  [actionApprovalRespondContract.channel]: async (payload, ctx) => {
+    const request = actionApprovalRespondContract.request.safeParse(payload);
+    const { request_id, decision } = (request.success ? request.data : payload) as Record<string, unknown>;
     if (typeof request_id !== 'string' || !request_id) throw new Error('invalid approval request id');
     if (decision !== 'approve' && decision !== 'deny') throw new Error('invalid approval decision');
-    return actionApproval.respondActionApproval(request_id, decision);
+    const result = await actionApproval.respondActionApproval(ctx.userId, request_id, decision);
+    return actionApprovalRespondContract.result.parse(result);
   },
 
   // ── User-granted folder access ─────────────────────────────────────────
@@ -7329,6 +7341,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
 };
 
+/** The isolated Electron page fixture also forwards these two approved routes. */
+export const _personalBotArtifactHandlersForTest = {
+  'personal_bot.artifacts_list': invokeHandlers['personal_bot.artifacts_list'],
+  'personal_bot.artifact_action': invokeHandlers['personal_bot.artifact_action'],
+};
+
 // ── Stream handlers ──────────────────────────────────────────────────────
 // Contract: `async function*(payload, ctx) yielding SSE-shape events`.
 // The runtime ensures a terminal `{ type: 'done' }` is always sent, even on
@@ -7556,7 +7574,9 @@ const streamHandlers: Record<string, StreamHandler> = {
     yield* cogseedBackend.cogseedIpcService.streamDashboardChanges(ctx.userId, signal);
   },
 
-  'conversations.sendStream': async function* ({ cid, content, attachments, use_selections, references, recipient_agent_id, recipient_origin, execution_config, member_agent_ids, mention_agent_ids, execution_configs, submit_request_id, retry_message_id, retry_request_id, edit_message_id, exclude_from_learning, personal_bot_thread_request_id }, ctx, signal) {
+  [conversationsSendStreamContract.channel]: async function* (payload, ctx, signal) {
+    const request = conversationsSendStreamContract.request.safeParse(payload);
+    const { cid, content, attachments, use_selections, references, recipient_agent_id, recipient_origin, execution_config, member_agent_ids, mention_agent_ids, execution_configs, submit_request_id, retry_message_id, retry_request_id, edit_message_id, exclude_from_learning, personal_bot_thread_request_id } = (request.success ? request.data : payload) as any;
     if (exclude_from_learning !== undefined && typeof exclude_from_learning !== 'boolean') { yield {type:'error',text:'invalid task learning choice'}; return; }
     if (!safeId(cid)) {
       yield { type: 'error', text: 'invalid cid' };
@@ -7944,13 +7964,13 @@ const streamHandlers: Record<string, StreamHandler> = {
   // auto-task fire produces a `conv_created` event so the sidebar can
   // reload its conv list (manual runs mutate the list locally, but auto
   // fires create the conv from main with no other notification path).
-  'autoTasks.events': async function* (_payload, _ctx, signal) {
+  'autoTasks.events': async function* (_payload, ctx, signal) {
     const buf: autoTasks.AutoFireEvent[] = [];
     let wake: (() => void) | null = null;
     let cancelled = signal.aborted;
     const onAbort = () => { cancelled = true; const w = wake; wake = null; w?.(); };
     if (!cancelled) signal.addEventListener('abort', onAbort, { once: true });
-    const unsub = autoTasks.subscribeFires((ev) => {
+    const unsub = autoTasks.subscribeUserFires(ctx.userId, (ev) => {
       buf.push(ev);
       const w = wake; wake = null; w?.();
     });
@@ -8183,8 +8203,18 @@ const streamHandlers: Record<string, StreamHandler> = {
 
 // ── Runtime ──────────────────────────────────────────────────────────────
 
-interface StreamState { cancelled: boolean; controller: AbortController; sender: WebContents }
+interface StreamState { cancelled: boolean; controller: AbortController; sender: WebContents; accountGuard?: () => void }
 const activeStreams = new Map<string, StreamState>();
+
+function cancelRendererStream(state: StreamState): void {
+  if (state.cancelled) return;
+  state.cancelled = true;
+  state.controller.abort();
+}
+
+export function stopRendererStreams(): void {
+  for (const state of activeStreams.values()) cancelRendererStream(state);
+}
 /** process 事件批量窗口：16ms 内相邻 delta 打包成一条 IPC 消息。 */
 const STREAM_BATCH_WINDOW_MS = 16;
 /** 单条批量消息最多携带的 process 事件数（防止长时间突发时包过大）。 */
@@ -8262,7 +8292,7 @@ export function register(): void {
   });
 
   const handleInvoke = async (event, request: unknown) => {
-    if (!isTrustedIpcSender(event.sender)) {
+    if (!isTrustedIpcSender(event.sender, event.senderFrame)) {
       log.warn('rejected invoke from untrusted renderer');
       return { ok: false, error: 'untrusted ipc sender', code: 'E_IPC_SENDER' };
     }
@@ -8373,7 +8403,7 @@ export function register(): void {
   // objects through Electron `webUtils.getPathForFile` and sends their paths
   // on this private channel; the renderer never receives a raw local path.
   const handleImportLocalFiles = async (event, request: unknown) => {
-    if (!isTrustedIpcSender(event.sender)) {
+    if (!isTrustedIpcSender(event.sender, event.senderFrame)) {
       log.warn('rejected local file import from untrusted renderer');
       return { ok: false, error: 'untrusted ipc sender', code: 'E_IPC_SENDER' };
     }
@@ -8396,7 +8426,7 @@ export function register(): void {
   ipcMain.handle('cogseed.invoke', handleInvoke);
 
   const handleStreamStart = async (event, request: unknown) => {
-    if (!isTrustedIpcSender(event.sender)) return;
+    if (!isTrustedIpcSender(event.sender, event.senderFrame)) return;
     const envelope = parseStreamEnvelope(request);
     if (!envelope) return;
     const { requestId, channel, payload } = envelope;
@@ -8408,18 +8438,33 @@ export function register(): void {
     // 立即发送，不引入可感知延迟。
     const pending: unknown[] = [];
     let flushTimer: NodeJS.Timeout | null = null;
+    let accountGuard: (() => void) | null = null;
+    let abortStream: (() => void) | null = null;
+    let accountInvalid = false;
+    let deliveryClosed = false;
+    const canSendToRenderer = () => {
+      if (deliveryClosed || event.sender.isDestroyed() || accountInvalid) return false;
+      try { accountGuard?.(); }
+      catch {
+        accountInvalid = true;
+        pending.length = 0;
+        abortStream?.();
+        return false;
+      }
+      return true;
+    };
     const flushBatch = () => {
       if (flushTimer) {
         clearTimeout(flushTimer);
         flushTimer = null;
       }
       if (!pending.length) return;
-      if (event.sender.isDestroyed()) return;
+      if (!canSendToRenderer()) { pending.length = 0; return; }
       const batch = pending.splice(0, pending.length);
       event.sender.send(`stream:${requestId}`, batch);
     };
     const out = (ev: unknown) => {
-      if (event.sender.isDestroyed()) return;
+      if (!canSendToRenderer()) return;
       if (ev && typeof ev === 'object' && (ev as { type?: string }).type === 'process') {
         pending.push(ev);
         if (pending.length >= STREAM_BATCH_MAX) {
@@ -8447,10 +8492,20 @@ export function register(): void {
     }
     const controller = new AbortController();
     const state: StreamState = { cancelled: false, controller, sender: event.sender };
+    const detachStream = () => {
+      deliveryClosed = true;
+      cancelRendererStream(state);
+    };
+    abortStream = () => cancelRendererStream(state);
     activeStreams.set(requestId, state);
+    event.sender.once?.('destroyed', detachStream);
+    event.sender.once?.('render-process-gone', detachStream);
     log.info(`streamStart channel=${channel} requestId=${requestId} cid=${payload?.cid || payload?.id || payload?.agent_id || ''}`);
     try {
       const ctx = await resolveContext(event.sender);
+      if (state.cancelled || event.sender.isDestroyed()) return;
+      accountGuard = captureSessionAccountGuard(ctx.userId);
+      state.accountGuard = accountGuard;
       for await (const ev of handler(payload || {}, ctx, controller.signal)) {
         if (state.cancelled) break;
         if (ev && ev.type === 'done') continue; // normalize below
@@ -8461,14 +8516,27 @@ export function register(): void {
       out({ type: 'error', text: (err as Error).message || String(err) });
     } finally {
       activeStreams.delete(requestId);
+      event.sender.removeListener?.('destroyed', detachStream);
+      event.sender.removeListener?.('render-process-gone', detachStream);
       log.info(`streamDone channel=${channel} requestId=${requestId} cancelled=${state.cancelled}`);
-      out({ type: 'done' });
+      if (!accountInvalid) out({ type: 'done' });
+      if (accountInvalid) {
+        // `out(done)` itself may have just discovered the generation change.
+        // The old account stream must not emit further data; only the terminal
+        // error/done envelope is sent so the renderer can release its cursor.
+        pending.length = 0;
+        if (!deliveryClosed && !event.sender.isDestroyed()) {
+          event.sender.send(`stream:${requestId}`, { type: 'error', text: 'session account generation changed' });
+          event.sender.send(`stream:${requestId}`, { type: 'done' });
+        }
+      }
+      if (flushTimer) clearTimeout(flushTimer);
     }
   };
   ipcMain.on('cogseed.streamStart', handleStreamStart);
 
   const handleStreamCancel = (event, rawRequestId: unknown) => {
-    if (!isTrustedIpcSender(event.sender)) return;
+    if (!isTrustedIpcSender(event.sender, event.senderFrame)) return;
     const requestId = parseStreamRequestId(rawRequestId);
     if (!requestId) return;
     const state = activeStreams.get(requestId);
@@ -8480,14 +8548,20 @@ export function register(): void {
       log.warn(`streamCancel: sender mismatch requestId=${requestId}`);
       return;
     }
+    if (state.accountGuard) {
+      try { state.accountGuard(); }
+      catch {
+        log.warn(`streamCancel: account generation changed requestId=${requestId}`);
+        return;
+      }
+    }
     log.info(`streamCancel requestId=${requestId}`);
-    state.cancelled = true;
     // Propagate the cancel into the generator's async work — in particular
     // the in-flight LLM HTTP call inside `streamChatWithModel`. Without this
     // the `for await` loop above only breaks on the *next* yield, which can
     // be minutes away while the provider is blocked on network I/O, and the
     // `processing` flag stays pinned until the generator's finally runs.
-    try { state.controller.abort(); } catch (_) { /* already aborted */ }
+    cancelRendererStream(state);
   };
   ipcMain.on('cogseed.streamCancel', handleStreamCancel);
 }

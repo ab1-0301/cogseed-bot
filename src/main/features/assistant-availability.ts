@@ -24,6 +24,7 @@ import { listAgentAvailabilitySpecsForUser } from './agents';
 import { readAgentCreatorAdmission } from './agent-dispatch-policy';
 import { isPersonalBotAgentDefinition } from './personal_bot';
 import { supportsPersonalBotScopedCollaboration } from './personal_bot_collaboration';
+import { canAssociateWorkspaceAgent } from './personal_bot_workspace';
 import { inspectSpaceScope } from './spaces';
 
 export type AssistantUnavailableReason =
@@ -56,6 +57,7 @@ export interface AssistantAvailability {
   kind: 'native' | 'external';
   /** Explanation only. The original send/queue/resume owners re-admit. */
   selectable: boolean;
+  workspaceAssociable?: boolean;
   reasons: AssistantUnavailableReason[];
   primaryReason?: AssistantUnavailableReason;
   /** Controlled navigation intent; the owning page re-validates the target. */
@@ -427,11 +429,17 @@ async function candidateFor(
 
   const ordered = REASON_ORDER.filter(reason => reasons.has(reason));
   const primaryReason = ordered[0];
+  // Workspace membership is managed independently of transport readiness.
+  // Adding a registered identity never changes its execution privileges.
+  const workspaceAssociable = context.ownerAgentId && context.space.state === 'restricted'
+    && context.space.agents.has(context.ownerAgentId) && reasons.has('outside_space')
+    && canAssociateWorkspaceAgent(record) && (external || capability.permission === 'not_required' || capability.permission === 'granted');
   return {
     agentId: agent.agent_id,
     name: String(agent.name || agent.agent_id),
     kind: external ? 'external' : 'native',
     selectable: ordered.length === 0,
+    ...(workspaceAssociable ? { workspaceAssociable: true } : {}),
     reasons: ordered,
     ...(primaryReason ? { primaryReason, action: ACTION_BY_REASON[primaryReason] } : {}),
     capability,

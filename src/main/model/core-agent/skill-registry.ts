@@ -9,7 +9,7 @@
  * resolution, advertise signals, and every session kind):
  *   1. <uid>/local/marketplace/skills/    (builtin/platform-installed; per-machine copy reconciled
  *                                          from the cloud-synced installs.json manifest)
- *   2. <uid>/cloud/skills/                (user-custom; platform/builtin override same id)
+ *   2. <uid>/cloud/skills/                (user-custom; custom overrides platform/builtin same id)
  *
  * OPEN tier (separate loader; group-chat task + agent-edit authoring sessions,
  * per `includeOpenSources`):
@@ -560,8 +560,9 @@ async function getLoaderForUser(uid: string): Promise<SkillLoaderInstance> {
   const existing = _loaderPromises.get(uid);
   if (existing) return existing;
   const promise = import('#core-agent').then((core) => new core.SkillLoader({
-    // builtin/platform listed first → product/platform override same-id custom skills.
-    dirs: [userMarketplaceSkillsDir(uid), userSkillsDir(uid)],
+    // Custom cloud skills are the explicit user override; platform/builtin is
+    // the fallback when the custom skill is absent.
+    dirs: [userSkillsDir(uid), userMarketplaceSkillsDir(uid)],
   }));
   _loaderPromises.set(uid, promise);
   promise.catch(() => {
@@ -1600,7 +1601,7 @@ export async function listSkillSpecsForAgentMetadata(
   opts: { forAgentId?: string; proof?: ReadInputProof } = {},
 ): Promise<SkillAllowlistRef[]> {
   if (opts.proof && opts.forAgentId!==undefined) throw new Error('metadata proof is limited to the shared authoring catalog');
-  const loader = opts.proof ? await freshMetadataLoader([userMarketplaceSkillsDir(uid),userSkillsDir(uid)],opts.proof) : await getLoaderForUser(uid);
+  const loader = opts.proof ? await freshMetadataLoader([userSkillsDir(uid),userMarketplaceSkillsDir(uid)],opts.proof) : await getLoaderForUser(uid);
   const forAgentId = opts.forAgentId === undefined ? null : opts.forAgentId.trim();
   let specs: SkillAllowlistRef[] = loader.list();
   if (forAgentId !== null) {
