@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
+import { appearanceModes, getAppearance, isAppearanceMode, setAppearance } from '../appearance';
 import { invokeContract } from '../api/bridge';
 import { ensureRendererLocale, type useI18n } from '../i18n';
 import { LegacyIcon } from './LegacyIcon';
@@ -8,7 +9,8 @@ import { BotSettingsConfiguration } from './BotSettingsConfiguration';
 import {
   BotSettingsAbout, BotSettingsAccount, BotSettingsData, BotSettingsGeneral, BotSettingsSecurity, BotSettingsUsage,
 } from './BotSettingsPanels';
-import { SettingsActionError, SettingsRow } from './DesktopSettingsControls';
+import { SettingsActionError, SettingsRow, SettingsSection } from './DesktopSettingsControls';
+import { SharedField } from './SharedFormControls';
 import './bot-settings.css';
 
 const tabs = [
@@ -17,6 +19,7 @@ const tabs = [
   ['account', 'Account'],
   ['usage', 'Account and usage'],
   ['general', 'General'],
+  ['appearance', 'Appearance'],
   ['security', 'Security and trust'],
   ['about', 'About'],
 ] as const;
@@ -72,6 +75,30 @@ function SettingsLanguage({ lang, t }: ReturnType<typeof useI18n>) {
   </>;
 }
 
+function SettingsAppearance({ t }: Pick<ReturnType<typeof useI18n>, 't'>) {
+  const [mode, setMode] = useState(getAppearance);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const label = t('settings.appearance.theme', 'Theme');
+  const labels = {
+    light: t('settings.appearance.light', 'Light'),
+    dark: t('settings.appearance.dark', 'Dark'),
+    system: t('settings.appearance.system', 'Follow system'),
+  };
+
+  return <SettingsSection>
+    <SettingsRow title={label}>
+      <SharedField kind="select" id="bot-appearance-theme" ariaLabel={label} value={mode}
+        options={appearanceModes.map(value => ({ value, label: labels[value] }))}
+        onChange={value => {
+          if (!isAppearanceMode(value)) return;
+          setSaveFailed(!setAppearance(value));
+          setMode(value);
+        }} />
+    </SettingsRow>
+    {saveFailed && <SettingsActionError t={t} />}
+  </SettingsSection>;
+}
+
 export function BotSettings({ lang, t, onNavigate, onBack }: ReturnType<typeof useI18n> & {
   onNavigate?: (module: string) => void;
   onBack?: () => void;
@@ -106,6 +133,7 @@ export function BotSettings({ lang, t, onNavigate, onBack }: ReturnType<typeof u
         {selected === 'account' && <BotSettingsAccount t={t} />}
         {selected === 'usage' && <BotSettingsUsage t={t} onNavigate={onNavigate} onConfigure={() => setSelected('configuration')} />}
         {selected === 'general' && <BotSettingsGeneral t={t} language={<SettingsLanguage lang={lang} t={t} />} />}
+        {selected === 'appearance' && <SettingsAppearance t={t} />}
         {selected === 'security' && <BotSettingsSecurity t={t} />}
         {selected === 'about' && <BotSettingsAbout t={t} />}
       </section>

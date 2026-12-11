@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, session } = require('electron');
+const { app, BrowserWindow, ipcMain, nativeTheme, session } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -69,12 +69,80 @@ app.whenReady().then(async () => {
   }
   const evidenceDir = process.env.COGSEED_CLASSIC_DESKTOP_SCREENSHOTS;
   const modules = [
-    { id: 'settings', attribute: 'data-bot-settings-tab', expected: ['data', 'configuration', 'account', 'usage', 'general', 'security', 'about'] },
+    { id: 'settings', attribute: 'data-bot-settings-tab', expected: ['data', 'configuration', 'account', 'usage', 'general', 'appearance', 'security', 'about'] },
     { id: 'recall', attribute: 'data-cognition-tab', expected: ['settings', 'activity', 'ontology', 'skill', 'episodes'] },
     { id: 'run-center', attribute: 'data-run-center-tab', expected: ['tasks', 'agents', 'collaboration', 'executions'] },
   ];
-  try {
+  const scheme = () => run('getComputedStyle(document.documentElement).colorScheme');
+  async function openAppearance() {
+    await until('Account menu trigger', () => visible('#bot-account-menu-trigger'));
+    await click('#bot-account-menu-trigger');
+    await click('.bot-account-panel [data-chip-action="settings"]');
+    await until('Appearance tab', () => visible('[data-bot-settings-tab="appearance"]'));
+    await click('[data-bot-settings-tab="appearance"]');
+    await until('Appearance preference', () => visible('#bot-appearance-theme'));
+  }
+  async function selectAppearance(value) {
+    await run(`(() => {
+      const control = ${q('#bot-appearance-theme')};
+      control.value = ${JSON.stringify(value)};
+      control.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+  }
+  async function verifyAppearance() {
+    const selector = q('#bot-appearance-theme');
+    const selection = () => run(`${selector}.value`);
+    await openAppearance();
+    assert.equal(await selection(), 'system');
+    assert.deepEqual(await run(`[...${selector}.options].map(option => option.text)`), ['浅色', '深色', '跟随系统']);
+    await until('System dark on first launch', async () => await scheme() === 'dark');
+    await selectAppearance('light');
+    await until('Explicit light takes effect under a dark system', async () => await scheme() === 'light');
+
     await window.loadFile(renderer);
+    await openAppearance();
+    assert.equal(await selection(), 'light');
+    assert.equal(await scheme(), 'light');
+    await selectAppearance('dark');
+    await until('Explicit dark takes effect', async () => await scheme() === 'dark');
+    const colors = await run(`(() => {
+      const colors = ['bg', 'sidebar-bottom', 'surface', 'surface-2'].map(name =>
+        getComputedStyle(document.documentElement).getPropertyValue('--color-' + name).trim());
+      return colors;
+    })()`);
+    assert.equal(new Set(colors).size, colors.length, 'Dark surfaces have distinct layers');
+    for (const color of colors) {
+      assert.match(color, /^#[0-9a-f]{6}$/i);
+      const channels = color.slice(1).match(/../g).map(value => parseInt(value, 16));
+      assert.ok(Math.max(...channels) < 70 && Math.max(...channels) - Math.min(...channels) <= 10, color);
+    }
+    window.setContentSize(520, 720);
+    await until('Narrow appearance control', async () => await run(
+      `innerWidth === 520 && ${selector}.getBoundingClientRect().right <= innerWidth
+        && document.documentElement.scrollWidth <= innerWidth`,
+    ));
+    nativeTheme.themeSource = 'light';
+    await until('System switched to light', () => run("matchMedia('(prefers-color-scheme: light)').matches"));
+    assert.equal(await scheme(), 'dark', 'Explicit mode ignores OS appearance changes');
+    await selectAppearance('system');
+    await until('System light is restored', async () => await scheme() === 'light');
+    nativeTheme.themeSource = 'dark';
+    await until('System mode tracks live OS changes', async () => await scheme() === 'dark');
+    window.setContentSize(1280, 800);
+    await until('Desktop appearance width', () => run('innerWidth === 1280'));
+    if (evidenceDir) {
+      fs.mkdirSync(evidenceDir, { recursive: true });
+      await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      fs.writeFileSync(path.join(evidenceDir, 'appearance-dark.png'), (await window.webContents.capturePage()).toPNG());
+    }
+    nativeTheme.themeSource = 'light';
+    await until('System light again', async () => await scheme() === 'light');
+    await click('[data-bot-settings-back]');
+  }
+  try {
+    nativeTheme.themeSource = 'dark';
+    await window.loadFile(renderer);
+    await verifyAppearance();
     await until('Account menu trigger', () => visible('#bot-account-menu-trigger'));
     for (const width of [1280, 950, 760, 520]) {
       window.setContentSize(width, 720);

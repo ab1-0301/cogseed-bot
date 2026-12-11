@@ -55,15 +55,19 @@ export function SharedField({ kind, value, onChange, onKeyDown, ...options }: Fi
       : shared.uiInput(options);
   useLayoutEffect(() => {
     const control = host.current?.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input,textarea,select');
-    if (control && control.value !== value) control.value = value;
-  }, [html, value]);
+    if (!control) return;
+    if (control.value !== value) control.value = value;
+    if (!(control instanceof HTMLSelectElement)) return;
+
+    // Shared selects are inserted as HTML, outside React's managed input tree.
+    const handleChange = () => onChange(control.value);
+    control.addEventListener('change', handleChange);
+    return () => control.removeEventListener('change', handleChange);
+  }, [html, value, onChange]);
 
   return <span ref={host} className="react-shared-field" onKeyDown={onKeyDown}
     onInput={event => {
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) onChange(event.target.value);
-    }}
-    onChange={event => {
-      if (event.target instanceof HTMLSelectElement) onChange(event.target.value);
     }}
     dangerouslySetInnerHTML={{ __html: html }} />;
 }

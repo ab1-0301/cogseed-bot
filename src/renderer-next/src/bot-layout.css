@@ -31,9 +31,6 @@
   border-radius: var(--radius-window);
   background: var(--color-sidebar-bottom);
 }
-@media (prefers-color-scheme: dark) {
-  .app-shell.app-shell--bot > .assistant-sidebar { background: var(--candidate-subtle); }
-}
 
 .app-shell--bot > .workspace {
   grid-area: workspace;
