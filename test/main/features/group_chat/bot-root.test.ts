@@ -156,11 +156,13 @@ it('hides ordinary group observation rows from task cards while retaining origin
     '<agent-input-form>\n{"fields":[{"id":"answer","label":"Answer","type":"text","required":true}]}\n</agent-input-form>',
   ];
   const api=await import('../../../../src/main/features/group_chat');
+  const bus = await import('../../../../src/main/features/group_chat/bus');
   const tasks=await import('../../../../src/main/features/cogseed_backend/task-store');
   const {readPersonalBotThreadTasks}=await import('../../../../src/main/features/personal_bot_thread_tasks');
   const first=await api.send({userId:uid,cid,text:'What is one plus one?',submit_request_id:'thread-card-plain'});
   expect(first.ok,first.error).toBe(true);
   await vi.waitFor(async()=>expect((await tasks.listCogSeedTasks(uid)).find(task=>task.groupChatRunId===first.msg?.run_id && task.parentTaskId)?.status).toBe('completed'));
+  await vi.waitFor(() => expect(bus.isQuiescent(uid, cid)).toBe(true));
   const request={assistantId:'owner',filter:{kind:'all-readable-spaces' as const}};
   expect((await readPersonalBotThreadTasks(uid,request)).items).toEqual([]);
   expect((await readPersonalBotThreadTasks(uid,{...request,includeConversationRuns:true})).items)
@@ -173,12 +175,52 @@ it('hides ordinary group observation rows from task cards while retaining origin
     expect(observed?.status).toBe('waiting_user');
     return observed!;
   });
+  await vi.waitFor(() => expect(bus.isQuiescent(uid, cid)).toBe(true));
   const items=(await readPersonalBotThreadTasks(uid,request)).items;
   expect(items.some(task=>task.runId===first.msg?.run_id)).toBe(false);
   expect(items).toEqual(expect.arrayContaining([expect.objectContaining({
     id:original.taskId,cid,runId:next.msg?.run_id,status:'waiting_user',
     waitingFor:expect.objectContaining({what:'form',messageId:original.groupChatMessageId}),
   })]));
+  const oneCard = (await readPersonalBotThreadTasks(uid, { ...request, limit: 1 })).items;
+  expect(oneCard.filter(task => !task.parentTaskId).map(task => task.id)).toEqual([original.parentTaskId]);
+  expect(oneCard).toContainEqual(expect.objectContaining({
+    id: original.taskId, parentTaskId: original.parentTaskId,
+    waitingFor: expect.objectContaining({ what: 'form', messageId: original.groupChatMessageId }),
+  }));
+});
+
+it('reads the original group form from a fresh snapshot when the root finishes its concurrent write', async () => {
+  formFixture.replies = ['<agent-input-form>\n{"fields":[{"id":"answer","label":"Answer","type":"text","required":true}]}\n</agent-input-form>'];
+  const api = await import('../../../../src/main/features/group_chat');
+  const bus = await import('../../../../src/main/features/group_chat/bus');
+  const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+  const { readPersonalBotThreadTasks } = await import('../../../../src/main/features/personal_bot_thread_tasks');
+  const sent = await api.send({ userId: uid, cid, text: 'Ask once', submit_request_id: 'thread-form-read-overlap' });
+  expect(sent.ok, sent.error).toBe(true);
+  const child = await vi.waitFor(async () => {
+    expect(bus.isQuiescent(uid, cid)).toBe(true);
+    const observed = (await tasks.listCogSeedTasks(uid)).find(task => task.groupChatRunId === sent.msg?.run_id && task.parentTaskId);
+    expect(observed?.status).toBe('waiting_user');
+    return observed!;
+  });
+  const readRows = tasks.readCogSeedTaskProjectionRows;
+  const updatedAt = new Date(Date.now() + 1000).toISOString();
+  const race = vi.spyOn(tasks, 'readCogSeedTaskProjectionRows').mockImplementationOnce(async (...args) => {
+    const snapshot = await readRows(...args);
+    await tasks.updateCogSeedTask(uid, child.parentTaskId!, rootTask => ({ ...rootTask, updatedAt }));
+    return snapshot;
+  });
+  try {
+    const { items } = await readPersonalBotThreadTasks(uid, { assistantId: 'owner', filter: { kind: 'all-readable-spaces' } });
+    expect(race).toHaveBeenCalledTimes(2);
+    expect(items).toContainEqual(expect.objectContaining({ id: child.parentTaskId, updatedAt }));
+    expect(items).toContainEqual(expect.objectContaining({ id: child.taskId, parentTaskId: child.parentTaskId,
+      waitingFor: expect.objectContaining({ what: 'form', messageId: child.groupChatMessageId }),
+    }));
+  } finally {
+    race.mockRestore();
+  }
 });
 
 

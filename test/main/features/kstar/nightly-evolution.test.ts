@@ -91,6 +91,7 @@ afterEach(async () => {
   events.setCognitionChangeBroadcaster(null);
   events.resetCognitionChangeStateForTests();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   if (previous === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
   else process.env.COGSEED_WORKSPACE_ROOT = previous;
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -98,17 +99,42 @@ afterEach(async () => {
   expect(extractionMock.defaultRun).not.toHaveBeenCalled();
 });
 
-async function seedRequirement(cid: string, closedAt: string) {
+async function seedRequirement(cid: string, closedAt: string, { withEpisode = true } = {}) {
   const requirements = await import('../../../../src/main/features/kstar/requirement-store');
-  const task = requirements.createKstarTaskRecord(UID, { conversationId: cid, title: `Nightly ${cid}` });
+  const { createConversation } = await import('../../../../src/main/features/chats');
+  const { conversationMessageFile } = await import('../../../../src/main/util/project-layout');
+  const { appendJsonlAtomic } = await import('../../../../src/main/storage');
+  const title = `Nightly ${cid}`;
+  const source = { id: `msg-${cid}`, ts: closedAt, from: 'user', to: ['commander'], text: 'Complete the nightly task.' };
+  await createConversation(UID, { conversationId: cid, title });
+  const messages = conversationMessageFile(UID, cid);
+  await appendJsonlAtomic(messages, source);
+  const task = requirements.createKstarTaskRecord(UID, { conversationId: cid, title });
   const requirement = requirements.createKstarRequirementRecord(UID, {
-    taskId: task.id, conversationId: cid, userMessageIds: [`msg-${cid}`],
-    title: `Nightly requirement ${cid}`, goalText: 'Complete the nightly task.',
+    taskId: task.id, conversationId: cid, userMessageIds: [source.id],
+    title: `Nightly requirement ${cid}`, goalText: source.text,
   });
-  await requirements.replaceKstarRequirement(UID, {
-    ...requirement, status: 'closed', closedAt, updatedAt: closedAt,
+  await requirements.replaceKstarTask(UID, {
+    ...task, status: 'closed', requirementIds: [requirement.id], createdAt: closedAt, updatedAt: closedAt,
   });
-  return requirement;
+  if (withEpisode) {
+    const { writeKstarEpisode } = await import('../../../../src/main/features/kstar/episode-store');
+    const { cognitionMessageSourceRef } = await import('../../../../src/main/features/recall/source-locator');
+    const result = { id: `result-${cid}`, ts: closedAt, from: 'commander', to: ['user'], text: 'Delivered.', turn_end: true };
+    await appendJsonlAtomic(messages, result);
+    const episode = await writeKstarEpisode(UID, {
+      schemaVersion: 1, ownerId: UID, id: `kse-${cid}`, sessionId: cid, taskId: task.id, requirementId: requirement.id,
+      k: { memoryRefs: [], contextRefs: [], abilityAssetRefs: [] }, s: {},
+      t: { userGoal: source.text, constraints: [] }, a: { toolCalls: [], agentActions: [] },
+      r: { status: 'completed', producedFiles: [], finalText: result.text },
+      evidenceRefs: [cognitionMessageSourceRef(cid, source), cognitionMessageSourceRef(cid, result)],
+      createdAt: closedAt, updatedAt: closedAt,
+    });
+    requirement.episodeIds.push(episode.id);
+  }
+  return requirements.replaceKstarRequirement(UID, {
+    ...requirement, status: 'closed', closedAt, createdAt: closedAt, updatedAt: closedAt,
+  });
 }
 
 describe('KSTAR nightly evolution chain', () => {
@@ -300,6 +326,9 @@ describe('KSTAR nightly evolution chain', () => {
   });
 
   it('keeps confirmation-only waiters durable without starving the actionable batch', async () => {
+    // The second pass reads unapproved skill receipts through the active owner.
+    vi.stubEnv('CORE_AGENT_AUTH_DIR', process.env.CORE_AGENT_AUTH_DIR);
+    (await import('../../../../src/main/features/users')).activateUser(UID);
     const f = await seedKstarFormation();
     const reviews = await import('../../../../src/main/features/kstar/review-service');
     await reviews.saveKstarReviewRecord(UID, { ...f.review, needsConfirmation: true,
@@ -312,10 +341,10 @@ describe('KSTAR nightly evolution chain', () => {
     for (let pass = 0; pass < 2; pass += 1) {
       const summary = await nightly.runNightlyEvolution(UID, 'manual', { ...authorizedOptions(), limit: 1 });
       const receipt = await nightly.readNightlyRun(UID, summary.runId);
+      expect(summary).toMatchObject({ status: 'completed', processed: pass === 0 ? 1 : 0 });
       expect(receipt?.items).toEqual(expect.arrayContaining([expect.objectContaining({
         requirementId: f.requirement.id, outcome: 'skipped', reasons: ['review_not_draftable'],
       })]));
-      expect(summary.status).toBe('completed');
       expect(summary.lastRunAt).toBeUndefined();
       expect(summary.windowKey).toBeUndefined();
     }
@@ -568,26 +597,8 @@ describe('KSTAR nightly evolution chain', () => {
   it('records an automatic window attempt with remaining backlog and leaves manual runs unpinned', async () => {
     const now = new Date().toISOString();
     const episodes = await import('../../../../src/main/features/kstar/episode-store');
-    const requirements = await import('../../../../src/main/features/kstar/requirement-store');
-    // A settled requirement is backlog only when it has actual episode input.
-    // Keep this setup local: other cases deliberately exercise empty input.
-    for (const cid of ['gconv-window-a', 'gconv-window-b']) {
-      const seeded = await seedRequirement(cid, now);
-      const requirement = (await requirements.readKstarRequirement(UID, seeded.id))!;
-      const episode = await episodes.writeKstarEpisode(UID, {
-        schemaVersion: 1, ownerId: UID, id: 'kse-' + cid,
-        sessionId: cid, taskId: requirement.taskId, requirementId: requirement.id,
-        taskRunId: 'run-' + cid, runtimeSessionId: 'grun-' + cid,
-        k: { memoryRefs: [], contextRefs: [], abilityAssetRefs: [] }, s: {},
-        t: { userGoal: requirement.goalText, constraints: [] },
-        a: { toolCalls: [], agentActions: [] },
-        r: { status: 'completed', producedFiles: [], finalText: 'Delivered' },
-        evidenceRefs: [], createdAt: now, updatedAt: now,
-      });
-      await requirements.replaceKstarRequirement(UID, {
-        ...requirement, episodeIds: [episode.id],
-      });
-    }
+    await seedRequirement('gconv-window-a', now);
+    await seedRequirement('gconv-window-b', now);
     const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
     await nightly.runNightlyEvolution(UID, 'nightly', { ...authorizedOptions(), limit: 1 });
     const lastRun = await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-run');
@@ -682,21 +693,9 @@ describe('PR314 nightly', () => {
   it('retains explicit automatic backlog pacing across manual runs rather than suppressing every attempted window', async () => {
     try {
       const nightly = await pr314NightlyWindow();
-      const requirements = await import('../../../../src/main/features/kstar/requirement-store');
       const episodes = await import('../../../../src/main/features/kstar/episode-store');
-      for (const cid of ['cid-pr314-backlog-a', 'cid-pr314-backlog-b']) {
-        const requirement = await seedRequirement(cid, new Date().toISOString());
-        const episodeId = 'kse-' + cid;
-        await episodes.writeKstarEpisode(UID, { schemaVersion: 1, ownerId: UID, id: episodeId,
-          sessionId: 'gconv-' + cid, taskId: requirement.taskId, requirementId: requirement.id,
-          taskRunId: 'run-' + cid, runtimeSessionId: 'grun-' + cid,
-          k: { memoryRefs: [], contextRefs: [], abilityAssetRefs: [] }, s: {},
-          t: { userGoal: requirement.goalText, constraints: [] }, a: { toolCalls: [], agentActions: [] },
-          r: { status: 'completed', producedFiles: [], finalText: 'Delivered' }, evidenceRefs: [],
-          createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
-        await requirements.replaceKstarRequirement(UID, { ...requirement, status: 'closed',
-          closedAt: new Date().toISOString(), episodeIds: [episodeId] });
-      }
+      await seedRequirement('cid-pr314-backlog-a', new Date().toISOString());
+      await seedRequirement('cid-pr314-backlog-b', new Date().toISOString());
       const automatic = await nightly.runNightlyEvolution(UID, 'nightly', { ...authorizedOptions(), limit: 1 });
       await nightly.runNightlyEvolution(UID, 'manual', authorizedOptions());
       expect(await episodes.readKstarJsonRecord(UID, 'evolution-nightly', 'last-window-attempt'))
@@ -718,7 +717,7 @@ describe('PR314 nightly', () => {
 
 
 it('PR314 noinput: nightly never sends a zero-episode requirement into the evaluator', async () => {
-  await seedRequirement('cid-pr314-empty-nightly', new Date().toISOString());
+  await seedRequirement('cid-pr314-empty-nightly', new Date().toISOString(), { withEpisode: false });
   const nightly = await import('../../../../src/main/features/kstar/nightly-evolution');
   await nightly.runNightlyEvolution(UID, 'manual', authorizedOptions());
   expect(evaluatorMock.run).not.toHaveBeenCalled();

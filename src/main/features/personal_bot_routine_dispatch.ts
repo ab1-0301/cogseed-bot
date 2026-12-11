@@ -335,7 +335,20 @@ async function groupReceipt(uid:string,row:RoutineRunV2):Promise<{patch:Partial<
   const validBoundOwner=input.personal_bot_root===true && task!.agentId===owner && session?.sessionKind==='member' && session.agentId===owner;
   if(!session || session.ownerId!==uid || session.conversationId!==row.intendedConversationId || session.runtimeSessionId!==task!.runtimeSessionId
     || (!validCommander && !validBoundOwner))throw new Error('routine_group_session_conflict');
-  current();const status=task!.status;if(status==='planned')throw new Error('routine_group_not_dispatched');
+  const status=task!.status;
+  if(status==='planned')throw new Error('routine_group_not_dispatched');
+  const settledPhase=row.phase;
+  if((settledPhase==='completed'||settledPhase==='failed'||settledPhase==='cancelled') && status!==settledPhase){
+    // Group retries can advance the original host task beyond a failed attempt.
+    // Verify the old terminal event before displaying that occurrence's receipt.
+    const event=await (await import('./cogseed_backend/event-store')).findCogSeedTaskEvent(uid,task!.taskId,event=>
+      event.type===`task.${settledPhase}` && event.sessionId===task!.sessionId
+      && event.conversationId===row.intendedConversationId && event.runId===claim.run_id,{readOnly:true});
+    if(!event)throw new Error('routine_group_terminal_unverified');
+    current();
+    return {current,patch:{phase:settledPhase,executionStatus:settledPhase}};
+  }
+  current();
   return {current,patch:{phase:status==='completed'||status==='failed'||status==='cancelled'?status:'dispatched',executionStatus:status}};
 }
 /** Existing routine sends are read-only receipts, never generic recovery. */

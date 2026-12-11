@@ -3,8 +3,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import { UID, seedKstarFormation, formationInput } from '../../../helpers/kstar-formation-fixture';
+import { UID, seedKstarFormation as seedFormation, formationInput } from '../../../helpers/kstar-formation-fixture';
 import type { SaveRecallCandidateInput } from '../../../../src/main/features/recall/candidate-service';
+const seedKstarFormation = (options?: Parameters<typeof seedFormation>[0]) => seedFormation({ ...options, formalGroupSource: true });
 let tmp: string, previous: string | undefined;
 beforeEach(() => { vi.resetModules(); tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kstar-quality-fix-')); previous = process.env.COGSEED_WORKSPACE_ROOT; process.env.COGSEED_WORKSPACE_ROOT = tmp; });
 afterEach(async () => {
@@ -38,9 +39,9 @@ async function fileEvidence(f: Fixture, variant: string, owner: string) {
     ref = { kind: 'artifact_file', subtype: 'context_file', taxonomyVersion: 2, scope: 'personal',
       id: cognitionContextFileSourceId(name), sourceVersion: String(fs.statSync(path.join(dir, name)).mtimeMs / 1000) };
   }
-  if (owner === 'episode') await (await import('../../../../src/main/features/kstar/episode-store')).replaceKstarJsonRecord(UID, 'episodes', { ...f.episode, evidenceRefs: [f.source, ref] });
-  else if (owner === 'review') await (await import('../../../../src/main/features/kstar/review-service')).saveKstarReviewRecord(UID, { ...f.review, evidenceRefs: [f.source, ref] });
-  else await (await import('../../../../src/main/features/recall/store')).updateRecallJsonRecord(UID, 'projections', f.episode.projectionId!, row => ({ ...row!, sourceRefs: [f.source, ref] }));
+  if (owner === 'episode') await (await import('../../../../src/main/features/kstar/episode-store')).replaceKstarJsonRecord(UID, 'episodes', { ...f.episode, evidenceRefs: [...f.episode.evidenceRefs, ref] });
+  else if (owner === 'review') await (await import('../../../../src/main/features/kstar/review-service')).saveKstarReviewRecord(UID, { ...f.review, evidenceRefs: [...f.review.evidenceRefs, ref] });
+  else await (await import('../../../../src/main/features/recall/store')).updateRecallJsonRecord(UID, 'projections', f.episode.projectionId!, row => ({ ...row!, sourceRefs: [...row!.sourceRefs, ref] }));
   return { name, ref };
 }
 async function unrelatedOntologyRevision() {
@@ -57,9 +58,9 @@ describe('KSTAR file evidence fails closed without participating mutation owners
     // These are resolvable real files, rather than forged or missing references.
     if (variant === 'attachment') expect((await (await import('../../../../src/main/features/recall/source-locator')).readLocatedSource(UID, ref)).state).toBe('available');
     else expect((await (await import('../../../../src/main/features/recall/source-catalog')).readCognitionSourceBaselines(UID, [ref], { readOnlyConversations: true })).size).toBe(1);
-    await expect((async () => save(await formationInput(f)))()).rejects.toThrow(/file evidence.*participating.*owner/i);
-    expect(await (await import('../../../../src/main/features/recall/candidate-service')).listRecallCandidates(UID)).toEqual([]);
+    await expect(formationInput(f)).rejects.toThrow(/file evidence.*participating.*owner/i);
     await expect(save(original)).rejects.toThrow(/file evidence.*participating.*owner/i);
+    expect(await (await import('../../../../src/main/features/recall/candidate-service')).listRecallCandidates(UID)).toEqual([]);
   });
   it('retains historical committed proof reads after real attachment deletion and grant revocation', async () => {
     const f = await seedKstarFormation(), input = await formationInput(f), candidate = await save(input);
@@ -72,6 +73,14 @@ describe('KSTAR file evidence fails closed without participating mutation owners
     const saved = await (await import('../../../../src/main/features/recall/candidate-service')).readRecallCandidate(UID, candidate.id);
     expect(await (await import('../../../../src/main/features/recall/kstar-formation-provenance')).verifyKstarFormationCandidate(UID, saved, { committed: true })).toEqual(input.kstarProvenance);
   });
+});
+
+it('holds a new formation draft when the legacy episode lacks its original task source', async () => {
+  const legacy = await seedFormation();
+  const input = await formationInput(legacy);
+  expect(input.kstarProvenance?.sourceOrigin).toBeUndefined();
+  await expect(save(input)).rejects.toThrow('task_review_source_origin_unavailable');
+  expect(await (await import('../../../../src/main/features/recall/candidate-service')).listRecallCandidates(UID)).toEqual([]);
 });
 
 describe('KSTAR draft admission carries no model-fee authority', () => {
@@ -97,7 +106,7 @@ describe('KSTAR draft admission carries no model-fee authority', () => {
 });
 
 describe('KSTAR exact receipt recovery versus fresh plan admission', () => {
-  it.each(['submit', 'save'].flatMap(entry => [false, true].map(receiptLost => ({ entry, receiptLost }))))('recovers actual merged identity through $entry after unrelated revision (receipt lost=$receiptLost)', async ({ entry, receiptLost }) => {
+  it.each(['submit', 'save'].flatMap(entry => [false, true].map(receiptLost => ({ entry, receiptLost }))))('requires the original receipt to replay a merged proposal through $entry (receipt lost=$receiptLost)', async ({ entry, receiptLost }) => {
     const f = await seedKstarFormation(), firstInput = await formationInput(f), first = await submit(firstInput);
     await (await import('../../../../src/main/features/kstar/requirement-store')).replaceKstarRequirement(UID, { ...f.requirement, title: 'Second durable proposal identity' });
     const input = await formationInput(f), merged = await submit(input);
@@ -106,15 +115,21 @@ describe('KSTAR exact receipt recovery versus fresh plan admission', () => {
     await service.updateRecallCandidate(UID, merged.id, { ...input, suggestedType: 'cognition', judgment: 'Explicit user edit retained during exact receipt recovery.' });
     const edited = await service.readRecallCandidate(UID, merged.id);
     await unrelatedOntologyRevision();
+    const replay = entry === 'submit' ? submit : save;
     if (receiptLost) {
       const { recallJsonRecordPath } = await import('../../../../src/main/features/recall/paths');
-      fs.unlinkSync(recallJsonRecordPath(UID, 'capture-candidate-receipts', service.candidateIdForCaptureKey(input.captureKey!)));
+      const receiptFile = recallJsonRecordPath(UID, 'capture-candidate-receipts', service.candidateIdForCaptureKey(input.captureKey!));
+      fs.unlinkSync(receiptFile);
+      await expect(replay(input)).rejects.toThrow(/original source payload conflict/);
+      expect(fs.existsSync(receiptFile)).toBe(false);
+      expect(await service.readRecallCandidate(UID, merged.id)).toEqual(edited);
+    } else {
+      const recovered = await replay(input);
+      expect(recovered.id).toBe(first.id); expect(recovered.judgment).toBe(edited.judgment);
+      expect(recovered.ontologyFormation).toEqual(edited.ontologyFormation);
+      expect(recovered.ontologyFormation!.baselineRevision).toBeLessThan((await import('../../../../src/main/features/cognition/ontology/service')).readOntologyDocument(UID).revision);
+      expect((await service.findCaptureCandidateReceipt(UID, input.captureKey!))?.id).toBe(first.id);
     }
-    const recovered = await (entry === 'submit' ? submit(input) : save(input));
-    expect(recovered.id).toBe(first.id); expect(recovered.judgment).toBe(edited.judgment);
-    expect(recovered.ontologyFormation).toEqual(edited.ontologyFormation);
-    expect(recovered.ontologyFormation!.baselineRevision).toBeLessThan((await import('../../../../src/main/features/cognition/ontology/service')).readOntologyDocument(UID).revision);
-    expect((await service.findCaptureCandidateReceipt(UID, input.captureKey!))?.id).toBe(first.id);
     expect(await service.listRecallCandidates(UID)).toHaveLength(1);
   });
   it.each(['submit', 'save'].flatMap(entry => ['stale baseline', 'broad actions'].map(invalid => ({ entry, invalid }))))('refuses fresh $invalid through $entry despite fabricated replay markers', async ({ entry, invalid }) => {

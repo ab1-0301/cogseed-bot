@@ -5,7 +5,6 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
-import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import childProcess from 'node:child_process';
@@ -236,35 +235,26 @@ describe('ordinary turn final candidate scope and source contract', () => {
     expect(await f.store.readRecallJsonRecord(uid, 'captures', f.proof.captureId)).toEqual(f.capture);
   });
 
-  it('ordinary source fence observes the authoritative conversation move before its duplicate meta rename', async () => {
+  it('keeps the frozen BOT scope on a rejected move and invalidates it on membership removal', async () => {
     const f = await genuineTurnInput();
     const spaces = await import('../../../../src/main/features/spaces');
     const next = await spaces.createSpace(uid, { name: 'Actual destination space', extra_agents: [assistantId] });
     const chats = await import('../../../../src/main/features/chats');
-    const layout = (await import('../../../../src/main/util/project-layout')).conversationLayout(uid, cid);
     const source = await (await import('../../../../src/main/features/recall/turn-capture'))
       .assertOrdinaryConversationTurnLearningSource({ userId: uid, conversationId: cid,
         runId: f.actualOrigin.runId, terminalMessageId: f.actualOrigin.terminalMessageId });
     expect(source.assertCurrent()).toBe(true);
-    const nativeRename = fsp.rename.bind(fsp);
-    let atMeta = false, release!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    const rename = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
-      if (String(to) === layout.metaFile) { atMeta = true; await gate; }
-      return nativeRename(from, to);
-    });
-    syncBuiltinESMExports();
-    const moving = chats.setConversationSpace(uid, cid, next.space.space_id);
-    void moving.catch(() => {});
-    try {
-      await vi.waitFor(() => expect(atMeta, 'SETUP: official move must reach duplicate meta rename').toBe(true));
-      const index = JSON.parse(fs.readFileSync(layout.indexFile, 'utf8'));
-      expect(JSON.stringify(index), 'SETUP: authoritative original index already carries destination').toContain(next.space.space_id);
-      expect(JSON.parse(fs.readFileSync(layout.metaFile, 'utf8')).space_id,
-        'SETUP: duplicate meta still carries the old source space').toBe(workspaceId);
-      expect(() => source.assertCurrent(), 'a duplicate meta token cannot authorize stale source scope').toThrow();
-    } finally { release(); await moving; rename.mockRestore(); syncBuiltinESMExports(); }
-    expect((await chats.getConversation(uid, cid))?.space_id).toBe(next.space.space_id);
+
+    // Owned BOT threads cannot be rebound via the normal conversation move.
+    expect(await chats.setConversationSpace(uid, cid, next.space.space_id)).toBeNull();
+    expect((await chats.getConversation(uid, cid))?.space_id).toBe(workspaceId);
+    expect(source.assertCurrent()).toBe(true);
+
+    expect(await spaces.removeSpaceResource(uid, workspaceId, 'agent', assistantId)).toMatchObject({ ok: true });
+    expect(() => source.assertCurrent()).toThrow();
+    const submit = await import('../../../../src/main/features/cognition/candidate-submission');
+    await expect(submit.submitCognitionCandidate(uid, f.input)).rejects.toThrow();
+
   });
 
 });

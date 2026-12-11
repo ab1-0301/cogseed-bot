@@ -116,6 +116,24 @@ it('exact outbound receipt reads keep two scopes distinct and never use any-gran
  expect(await store.readOutboundServiceExecutionGrant('owner', refs[1], 'receiver', selection.capability, guard())).toEqual(receipts[1]);
  expect(await store.readOutboundServiceExecutionGrant('owner', { ...refs[1], scopeDigest: refs[0].scopeDigest }, 'receiver', selection.capability, guard())).toBeNull();
  expect(await store.readOutboundServiceExecutionGrant('owner', refs[1], 'wrong', selection.capability, guard())).toBeNull();
+
+ const { createServiceSendAdmission } = await import('../../../../src/main/features/p3394_bridge/service-admission');
+ const sender = createServiceSendAdmission('owner', async () => ({
+  callerBotId: caller.botId, callerPublicAgentId: cryptoApi.publicServiceAgentId({ ...caller, applicationId: 'cogseed' }),
+  rootTaskId: 'fixture-root', isCurrent: () => true,
+ }));
+ const alternatePin = await store.confirmServicePeer('owner', { peerAccountId: pin.accountId, peerBotId: pin.botId,
+  endpoint: 'https://alternate-peer.example', applicationId: pin.applicationId, publicKey: pin.publicKey, confirmation: 'owner-confirmed' });
+ expect(alternatePin.id).not.toBe(pin.id);
+ expect(await sender.list(selection.capability)).toEqual([pin]);
+
+ const rotatedKey = crypto.generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
+ await store.confirmServicePeer('owner', { peerAccountId: pin.accountId, peerBotId: pin.botId,
+  endpoint: pin.endpoint, applicationId: pin.applicationId, publicKey: rotatedKey, confirmation: 'owner-confirmed' });
+ await store.confirmServicePeer('owner', { peerAccountId: pin.accountId, peerBotId: pin.botId,
+  endpoint: pin.endpoint, applicationId: pin.applicationId, publicKey: pin.publicKey, confirmation: 'owner-confirmed' });
+ expect(await store.listOutboundServiceExecutionGrantReferences('owner', caller.botId, selection.capability, guard())).toEqual([]);
+ expect(await sender.list(selection.capability)).toEqual([]);
 });
 it('owner options and pairing use main-owned previews without implicit grants or IPC business logic', async () => {
  const { store, pin, pair } = await fixture(); const owner = await import('../../../../src/main/features/a2a/service-approval');
