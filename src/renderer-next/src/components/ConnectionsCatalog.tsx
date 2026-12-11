@@ -48,6 +48,7 @@ function skillStatus(skill: Skill, t: T): string {
 
 export function ConnectionsCatalog({
   t, lang, accountGeneration, agents, agentsState, catalogLoaded, onRefreshAgents, availableAgentIds, onOpenAssistant,
+  initialPackage, onOpenEducation, onEducationSignIn,
 }: {
   t: T;
   lang: string;
@@ -58,8 +59,11 @@ export function ConnectionsCatalog({
   onRefreshAgents: () => Promise<void>;
   availableAgentIds: Set<string>;
   onOpenAssistant: (id: string) => void;
+  initialPackage?: string;
+  onOpenEducation: (id: string) => void;
+  onEducationSignIn: () => Promise<void>;
 }) {
-  const [tab, setTab] = useState<Tab>('agents');
+  const [tab, setTab] = useState<Tab>(initialPackage ? 'plugins' : 'agents');
   const items = useMemo(() => tabs.map(value => ({
     value,
     label: value === 'external' ? t('rendererNext.externalAgents.title', '外接智能体') : t(`connections.tab.${value}`, value),
@@ -95,7 +99,8 @@ export function ConnectionsCatalog({
           </ul> : <p className="state-row">{t('rendererNext.noAssistants', '还没有助手')}</p>)}
         </section>}
         {tab === 'external' && <ExternalAgentsCatalog t={t} accountGeneration={accountGeneration} onRefreshAgents={onRefreshAgents} />}
-        {tab === 'plugins' && <PluginManager t={t} />}
+        {tab === 'plugins' && <PluginManager t={t} initialPackage={initialPackage}
+          onOpenEducation={onOpenEducation} onEducationSignIn={onEducationSignIn} />}
         {tab === 'mcp' && <McpCatalog t={t} accountGeneration={accountGeneration} />}
         {tab === 'skills' && <SkillsCatalog t={t} lang={lang} accountGeneration={accountGeneration} />}
       </div>

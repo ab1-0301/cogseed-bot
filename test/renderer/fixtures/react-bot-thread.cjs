@@ -72,7 +72,7 @@ const packageInstalls = [];
 const packageInvocations = [];
 const authActions = [];
 const personalBotChannels = [
-  'personal_bot.list_bots', 'personal_bot.thread_page',
+  'personal_bot.list_bots', 'personal_bot.add_to_shelf', 'personal_bot.thread_page',
   'personal_bot.thread_search', 'personal_bot.thread_tasks',
   'personal_bot.thread_pin', 'personal_bot.thread_status', 'personal_bot.shell_output.read',
   'personal_bot.thread_draft_create',
@@ -111,6 +111,8 @@ let formUploadDelayMs = 0;
 const formDirectoryDefault = path.join(temporary, 'fixture-form-directory-default');
 const formDirectoryPicked = path.join(temporary, 'fixture-form-directory-picked');
 const approvalDecisions = [];
+let createdBotCount = 0;
+let failNextShelfAdd = false;
 let dropAcceptance = false;
 let groupFormActorId = '';
 
@@ -168,6 +170,7 @@ ipcMain.on('cogseed.streamStart', async (event, request) => {
 ipcMain.handle('cogseed.invoke', async (event, request) => {
   assertCandidateSender(event);
   const { channel, payload } = request;
+  if (channel === 'prefs.getOnboarding') return { ok: true, completed: true };
   if (channel === 'personal_bot.artifacts_list' || channel === 'personal_bot.artifact_action') {
     const handlers = load('ipc/index.ts')._personalBotArtifactHandlersForTest;
     try {
@@ -399,6 +402,19 @@ ipcMain.handle('cogseed.invoke', async (event, request) => {
       global.fetch = originalFetch;
     }
   }
+  if (channel === 'agents.create_personal_assistant') {
+    try {
+      const agent = await load('features/agents.ts').createPersonalAssistantForUser(uid, payload);
+      if (agent) createdBotCount++;
+      return { ok: true, agent };
+    } catch (error) {
+      return { ok: false, error: error.message, code: error.code };
+    }
+  }
+  if (channel === 'personal_bot.add_to_shelf' && failNextShelfAdd) {
+    failNextShelfAdd = false;
+    return { ok: false, error: 'Fixture lost the shelf connection' };
+  }
   if (!personalBotChannels.includes(channel)) return { ok: false, error: 'unsupported fixture channel' };
   try {
     const { invokeHandlers } = load('ipc/personal-bot.ts');
@@ -529,6 +545,74 @@ async function waitFor(label, condition) {
   throw new Error(`${label} did not settle`);
 }
 
+async function verifyBotCreation() {
+  const agents = load('features/agents.ts');
+  const bots = load('features/personal_bot.ts');
+  const reporter = await agents.createPersonalAssistantForUser(uid, {
+    name: '日报助手', description: '整理工作进展、工时和下一步计划', icon: 'squirrel-round-glasses',
+  });
+  const project = await agents.createPersonalAssistantForUser(uid, {
+    name: '项目助手', description: '跟进交付节点与协作事项', icon: 'squirrel-beret',
+  });
+  for (const bot of [reporter, project]) await bots.addPersonalBotToShelf(uid, bot.agent_id);
+  const space = await load('features/spaces.ts').createSpace(uid, { name: '工作日报', extra_agents: [reporter.agent_id] });
+  assert.ok(space.ok);
+  const demo = await seedConversation(reporter.agent_id, 'demo-1', '', space.space.space_id, '整理今天的日报');
+  const file = load('util/project-layout.ts').conversationMessageFile(uid, demo.cid);
+  const messages = [
+    ['user', '帮我整理一份今天的日报。上午修复了消息区的排序和滚动，下午做了桌面验收，今天共 8 小时。'],
+    [reporter.agent_id, '我先按「完成事项、验证结果、下一步」整理。会话区已经验证了加载历史和回复跟随。你希望日报里也记录插件安装弹窗的超时吗？'],
+    ['user', '要，作为待跟进事项。日报里也请写上三种窗口宽度都验过了。'],
+    [reporter.agent_id, '今日完成｜修复会话消息排序，保留历史分页和阅读位置。\n验证结果｜桌面端已覆盖 1280、960 和 680 像素窗口，定向检查通过。\n待跟进｜复核插件安装弹窗的间歇性超时。\n今日工时｜8 小时。'],
+  ];
+  fs.writeFileSync(file, messages.map(([from, text], index) => JSON.stringify({
+    ...demo.message, id: `demo-${index + 1}`, from, text,
+    ts: new Date(Date.UTC(2026, 11, 11, 3, 5 + index)).toISOString(),
+  })).join('\n') + '\n');
+  win = new BrowserWindow({ show: false, width: 1120, height: 780, backgroundColor: '#f7f8f7', webPreferences: {
+    sandbox: true, contextIsolation: true, backgroundThrottling: false, preload: path.join(root, 'src/main/preload.js'),
+  } });
+  await win.loadFile(candidate);
+  const run = code => win.webContents.executeJavaScript(code, true);
+  const node = selector => `document.querySelector(${JSON.stringify(selector)})`;
+  const click = selector => run(`${node(selector)}?.click()`);
+  const field = (selector, value) => run(`${node(selector)}.value = ${JSON.stringify(value)}`);
+  const screenshotDir = process.env.COGSEED_BOT_SCREENSHOTS_DIR;
+  async function capture(name) {
+    if (!screenshotDir) return;
+    fs.mkdirSync(screenshotDir, { recursive: true });
+    await run('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))');
+    const image = await win.webContents.capturePage();
+    assert.equal(image.isEmpty(), false);
+    fs.writeFileSync(path.join(screenshotDir, name), image.toPNG());
+  }
+  const assistant = `[data-assistant-shell-id="${reporter.agent_id}"]`;
+  await waitFor('reporter assistant is visible', () => run(`Boolean(${node(assistant)})`));
+  await click(assistant);
+  const workspaceSelector = `[data-bot-space-id="${space.space.space_id}"]`;
+  await waitFor('reporting workspace is visible', () => run(`Boolean(${node(workspaceSelector)})`));
+  await click(workspaceSelector);
+  await run(`if (${node('[data-thread-panel-toggle="tasks"]')}?.getAttribute('aria-expanded') === 'true') ${node('[data-thread-panel-toggle="tasks"]')}.click()`);
+  await waitFor('demo dialogue is visible', () => run(`Boolean(${node('[data-thread-message-id="demo-4"]')})`));
+  await capture('01-对话过程.png');
+
+  await click('[data-bot-create-open]');
+  await waitFor('new BOT form opens', () => run(`Boolean(${node('#new-bot-name')})`));
+  assert.equal(await run(`getComputedStyle(${node('[data-ui-modal-root]')}).position`), 'fixed');
+  await field('#new-bot-name', '资料整理助手');
+  await field('#new-bot-intro', '归纳项目资料，标记缺失信息并列出后续事项。');
+  await field('#new-bot-instructions', '先阅读用户提供的资料。按文件归类，输出摘要、缺失项和待确认问题。对结论注明来源。');
+  await capture('02-新建BOT.png');
+  failNextShelfAdd = true;
+  await click('[data-bot-create-submit]');
+  await waitFor('saved assistant can retry opening', () => run(`${node('[data-bot-create-feedback]')}?.hidden === false`));
+  await click('[data-bot-create-submit]');
+  await waitFor('created assistant is selected', () => run(
+    `${node('.assistant-item.is-selected .assistant-name')}?.textContent === '资料整理助手'`));
+  assert.equal(createdBotCount, 1, 'retry must not create a duplicate assistant');
+  assert.ok((await bots.listPersonalBotBots(uid)).some(bot => bot.name === '资料整理助手'));
+}
+
 async function verifyShellReplay(run, query, select, spaceId) {
   const outputPreview = query('[data-composer-tool-output]');
   const truncationLabels = JSON.stringify([zh['composer.shell_output_truncated'], en['composer.shell_output_truncated']]);
@@ -554,12 +638,25 @@ app.whenReady().then(async () => {
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_details, callback) => callback({ cancel: true }));
   load('features/users.ts').activateUser(uid);
   load('ipc/index.ts');
+  if (process.env.COGSEED_VERIFY_REACT_BOT_CREATION === '1') {
+    await verifyBotCreation();
+    return;
+  }
   load('features/group_chat/bus.ts')._setActorTurnPreBodyHookForTest(async (_state, actor) => {
     if (groupFormActorId && actor.id === groupFormActorId) return;
     throw new Error('The Electron fixture stops task execution before any model call');
   });
   const first = await seed('候选助手甲', 'react-fixture-old', '甲的隔离原消息');
   const second = await seed('候选助手乙', 'react-fixture-current', '乙的隔离原消息');
+  const timeline = await seed('时间线验收助手', 'timeline-0', '最早的隔离消息');
+  const timelineFile = load('util/project-layout.ts').conversationMessageFile(uid, timeline.cid);
+  for (let i = 1; i <= 54; i++) {
+    fs.appendFileSync(timelineFile, JSON.stringify({
+      ...timeline.message, id: `timeline-${i}`,
+      ts: new Date(Date.parse(timeline.message.ts) + (i === 21 ? 20 : i) * 1000).toISOString(),
+      text: `消息 ${i}: ${'long-content'.repeat(65)}`,
+    }) + '\n');
+  }
   const space = await load('features/spaces.ts').createSpace(uid, { name: '客户交互', extra_agents: [second.assistantId] });
   assert.ok(space.ok);
   const spaceId = space.space.space_id;
@@ -591,6 +688,72 @@ app.whenReady().then(async () => {
   assert.equal(await run(`Boolean(${query('.task-subnav, #auto-btn, [data-rail-module="task"]')})`), false,
     'Assistant selection and its routine tab replace the two footer shortcuts');
   assert.equal(await run(`Boolean(${query('#bot-account-menu-trigger')})`), true);
+  await run(`${query(button(timeline.assistantId))}.click()`);
+  await waitFor('latest timeline page', () => run(`Boolean(${query('[data-thread-message-id="timeline-54"]')})`));
+  const timelineRows = '.thread-history [data-thread-message-id]';
+  const timelineIds = () => run(`Array.from(document.querySelectorAll('${timelineRows}'), row => row.dataset.threadMessageId)`);
+  assert.deepEqual(await timelineIds(), Array.from({ length: 50 }, (_, i) => `timeline-${i + 5}`), 'the latest page reads oldest to newest');
+  const anchorRow = query('[data-thread-message-id="timeline-20"]');
+  const scrollPosition = () => run(`${anchorRow}.getBoundingClientRect().top - ${query('.thread-history')}.getBoundingClientRect().top`);
+  await run(`${anchorRow}.scrollIntoView({ block: 'start' })`);
+  const beforePaging = await scrollPosition();
+  await run(`${query('[data-thread-load-more]')}.click()`);
+  await waitFor('earlier messages are displayed', () => run(`Boolean(${query('[data-thread-message-id="timeline-0"]')})`));
+  assert.ok(Math.abs(await scrollPosition() - beforePaging) <= 2, 'loading earlier messages preserves the visible message');
+
+  fs.appendFileSync(timelineFile, JSON.stringify({ ...timeline.message, id: 'timeline-55',
+    ts: '2026-12-01T00:00:55Z', from: timeline.assistantId, text: '后台回复' }) + '\n');
+  win.webContents.send('conversations:updated', { uid, cid: timeline.cid, msgId: 'timeline-55', from: timeline.assistantId });
+  await waitFor('background reply and jump to latest', () => run(`Boolean(${query('[data-thread-message-id="timeline-55"]')} && ${query('[data-thread-jump-latest]')})`));
+  assert.deepEqual(await timelineIds(), Array.from({ length: 56 }, (_, i) => `timeline-${i}`), 'refresh preserves already loaded history');
+  assert.ok(Math.abs(await scrollPosition() - beforePaging) <= 2, 'a reply preserves the reading position');
+  await run(`${query('[data-thread-jump-latest]')}.click()`);
+  await waitFor('jump reaches the bottom', () => run(`(() => {
+    const history = ${query('.thread-history')};
+    return history.scrollHeight - history.clientHeight - history.scrollTop <= 2;
+  })()`));
+  for (const width of [1280, 960, 680]) {
+    win.setContentSize(width, 680);
+    await waitFor(`resize timeline to ${width}px`, () => run(`window.innerWidth === ${width}`));
+    await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    const layout = await run(`(() => {
+      const history = ${query('.thread-history')};
+      const composer = ${query('.composer-card')}.getBoundingClientRect();
+      const row = ${query('[data-thread-message-id="timeline-55"]')}.getBoundingClientRect();
+      const send = ${query('[data-composer-send]')}.getBoundingClientRect();
+      return {
+        separateScroll: history.clientHeight > 0 && history.scrollHeight > history.clientHeight,
+        aligned: Math.abs(row.left - composer.left) <= 2 && Math.abs(row.right - composer.right) <= 2,
+        noHorizontalOverflow: history.scrollWidth <= history.clientWidth,
+        sendVisible: send.width > 0 && send.bottom <= window.innerHeight,
+      };
+    })()`);
+    assert.deepEqual(layout, { separateScroll: true, aligned: true, noHorizontalOverflow: true, sendVisible: true },
+      `history and input layout at ${width}px`);
+  }
+  win.setContentSize(980, 680);
+  await waitFor('restore fixture width', () => run('window.innerWidth === 980'));
+  await waitFor('resizing keeps a reader who was at the bottom following the latest reply', () => run(`(() => {
+    const history = ${query('.thread-history')};
+    return history.scrollHeight - history.clientHeight - history.scrollTop <= 2;
+  })()`));
+  fs.appendFileSync(timelineFile, JSON.stringify({ ...timeline.message, id: 'timeline-56',
+    ts: '2026-12-01T00:00:56Z', from: timeline.assistantId, text: '实时跟随的回复' }) + '\n');
+  win.webContents.send('conversations:updated', { uid, cid: timeline.cid, msgId: 'timeline-56', from: timeline.assistantId });
+  await waitFor('reader at the bottom follows a reply without a jump control', () => run(`(() => {
+    const history = ${query('.thread-history')};
+    return ${query('[data-thread-message-id="timeline-56"]')} && !${query('[data-thread-jump-latest]')}
+      && history.scrollHeight - history.clientHeight - history.scrollTop <= 2;
+  })()`));
+  await run(`${anchorRow}.scrollIntoView({ block: 'start' })`);
+  await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  const beforeSwitch = await scrollPosition();
+  await run(`${query(button(second.assistantId))}.click()`);
+  await waitFor('assistant switch clears the previous timeline', () => run(`!${anchorRow}
+    && Boolean(${query(messageRow(second.message))})`));
+  await run(`${query(button(timeline.assistantId))}.click()`);
+  await waitFor('returning to an assistant restores the reading position', async () => await run(`Boolean(${anchorRow})`)
+    && Math.abs(await scrollPosition() - beforeSwitch) <= 2);
   await run(`${query(button(first.assistantId))}.click()`);
   await waitFor('first production BOT read', () => reads.some(read => read.assistantId === first.assistantId));
   assert.equal(await run(`Boolean(${query(`[data-bot-space-id="${spaceId}"]`)})`), false);
@@ -1244,6 +1407,8 @@ ${JSON.stringify({ fields: [
   assert.equal(pins[1].payload.draftAttachments, undefined);
   assert.equal(statusLookups.at(-1).payload.requestId, pins[1].payload.requestId);
 
+  if (process.env.COGSEED_VERIFY_REACT_TIMELINE_ONLY === '1') return;
+
   preparePluginSource();
   load('features/hub_account/tokens.ts').saveHubSession(uid, {
     session_id: 'fixture-hub-session',
@@ -1269,7 +1434,7 @@ ${JSON.stringify({ fields: [
   const openInstall = query('[data-plugin-install-open]');
   const installSource = query('[data-plugin-install-source]');
   const installName = query('[data-plugin-install-name]');
-  await waitFor('plugin installation entry', () => run(`Boolean(${openInstall})`));
+  await waitFor('plugin installation entry', () => run(`${openInstall}?.disabled === false`));
   await run(`${openInstall}.click()`);
   await waitFor('plugin installation form opens', () => run(`Boolean(${installSource})`));
   await run(`${query('[data-plugin-install-cancel]')}.click()`);

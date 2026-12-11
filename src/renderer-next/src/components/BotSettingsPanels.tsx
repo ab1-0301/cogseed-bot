@@ -4,6 +4,7 @@ import {
   updateSettings, type RecycleBatch,
 } from '../api/desktopSettings';
 import { brandAvatar } from './Avatar';
+import { BotLegalLinks } from './BotLogin';
 import {
   SettingsActionError, SettingsConfirm, SettingsLoadState, SettingsRow, SettingsSection,
   useSettingsAction, useSettingsLoad, type SettingsTranslate,
@@ -206,6 +207,7 @@ export function BotSettingsAccount({ t }: PanelProps) {
     {me?.community_profile?.display_name && <SettingsRow title={t('hub.account.nickname_label')}>{me.community_profile.display_name}</SettingsRow>}
     {me?.login_id && <SettingsRow title={t('hub.account.login_id')}>{me.login_id}</SettingsRow>}
     {me?.phone && <SettingsRow title={t('hub.account.phone_masked')}>{me.phone.masked}</SettingsRow>}
+    <BotLegalLinks t={t} />
     {detailsFailed && <SettingsLoadState t={t} failed={true} reload={reload} />}
     {action.failed && <p className="desktop-settings-status desktop-settings-error" role="alert">
       {t(signedIn ? 'hub.account.error_sign_out' : 'hub.account.error_start')}

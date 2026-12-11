@@ -1868,6 +1868,7 @@ export async function createAppRecycleBatchForCloudEntry(
 export async function createAppRecycleBatchForAgent(
   uid: string,
   agentId: string,
+  options: { strict?: boolean } = {},
 ): Promise<SyncRecycleBatch | null> {
   if (!safeId(agentId)) return null;
   const rels = new Set<string>([
@@ -1876,7 +1877,19 @@ export async function createAppRecycleBatchForAgent(
     `cloud/sessions/agent-${agentId}.jsonl`,
     `cloud/sessions/agent-${agentId}.tool-results`,
   ]);
-  return createAppRecycleBatch(uid, Array.from(rels), { kind: 'agent' });
+  if (options.strict) {
+    // A newly created assistant has no chat or session yet. Only archive
+    // optional roots that exist, while still failing on any copy error.
+    for (const relPath of rels) {
+      if (relPath === `cloud/agents/${agentId}`) continue;
+      try { await fsp.stat(resolveCloudRelPath(userCloudRoot(uid), relPath)); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        rels.delete(relPath);
+      }
+    }
+  }
+  return createAppRecycleBatch(uid, Array.from(rels), { kind: 'agent', strict: options.strict });
 }
 
 export async function createAppRecycleBatchForSkill(

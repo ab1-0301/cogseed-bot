@@ -261,7 +261,7 @@
 
 .app-shell--bot .composer:has(.composer-card) {
   width: 100%;
-  padding: var(--space-4) clamp(var(--space-3), 3vw, var(--space-6));
+  padding: var(--space-4) calc(var(--thread-inline-padding) + var(--thread-scrollbar-inset, 0px));
   border-top: 0;
 }
 

@@ -5,9 +5,13 @@ import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 
 const candidate = join(__dirname, '../../src/renderer-next/dist/index.html');
-const enabled = process.env.COGSEED_VERIFY_REACT_CANDIDATE === '1';
+const timelineOnly = process.env.COGSEED_VERIFY_REACT_TIMELINE_ONLY === '1';
+const botCreation = process.env.COGSEED_VERIFY_REACT_BOT_CREATION === '1';
+const enabled = botCreation || timelineOnly || process.env.COGSEED_VERIFY_REACT_CANDIDATE === '1';
 
-it.runIf(enabled)('opens the built React workbench and plugin management through the original Electron preload', () => {
+it.runIf(enabled)(botCreation ? 'opens and saves the new BOT form through Electron' : timelineOnly
+  ? 'keeps the built React timeline, workspace and composer consistent through Electron'
+  : 'opens the built React workbench and plugin management through the original Electron preload', () => {
   expect(existsSync(candidate), 'Build the React candidate before running its Electron fixture').toBe(true);
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;

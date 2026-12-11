@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  listBots, readThreadPage, readThreadSearch, readThreadTasks,
+  listBots, readThreadSearch, readThreadTasks,
   type Bot, type SearchResult, type ThreadFilter, type ThreadItem, type ThreadTask,
 } from './api/directory';
 import { listSpaces, type SpaceItem } from './api/spaces';
 import { listBotWorkspaces, readBotCollaborators } from './api/botWorkspaces';
 import { listAgents, type AgentSummary } from './api/agents';
+import { loadEduSeedBot } from './api/eduseedBot';
+import { EDUSEED_PACKAGE } from '../../shared/eduseed-bot-contract';
 import { Avatar, brandAvatar, useAvatarCatalog } from './components/Avatar';
 import { APP_RAIL_ITEMS, type AppRailItem } from './legacy';
 import { LegacyIcon } from './components/LegacyIcon';
@@ -28,8 +30,16 @@ import { BotWorkspaceDialog } from './components/BotWorkspaceDialog';
 import { BotConversationDetails, type AssistantDetailTab, type AssistantHistoryRecord } from './components/BotConversationDetails';
 import { BotDetailAction } from './components/BotDetailArtifacts';
 import { BotLogin } from './components/BotLogin';
-import { accountSettings, requiresDesktopLogin } from './api/desktopSettings';
+import { BotCreator } from './components/BotCreator';
+import { useBotTimeline } from './components/useBotTimeline';
+import { EduSeedBot } from './components/EduSeedBot';
+import { accountSettings, onboardingSettings } from './api/desktopSettings';
 import { useI18n } from './i18n';
+import '../../renderer/modules/ui-status.js';
+
+const { uiBadge } = window as typeof window & {
+  uiBadge(options: { label: string; attrs: Record<string, string> }): string;
+};
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'error';
 type TaskCard = ThreadTask & { childForms?: ThreadTask[] };
@@ -63,13 +73,15 @@ function messageId(item: ThreadItem): string {
     || item.key;
 }
 
-function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & {
+function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducationSignIn }: ReturnType<typeof useI18n> & {
   accountGeneration: { current: number };
+  resumeEducationPlugin: boolean;
+  onEducationSignIn: () => Promise<void>;
 }) {
-  const [view, setView] = useState('task');
-  const [detailDestination, setDetailDestination] = useState<string>();
+  const [view, setView] = useState(resumeEducationPlugin ? 'connections' : 'task');
+  const [detailDestination, setDetailDestination] = useState<string | undefined>(resumeEducationPlugin ? EDUSEED_PACKAGE : undefined);
   const settingsReturnView = useRef('task');
-  const [narrowDirectory, setNarrowDirectory] = useState(true);
+  const [narrowDirectory, setNarrowDirectory] = useState(!resumeEducationPlugin);
   const [actors, setActors] = useState<AgentSummary[]>([]);
   const [actorsState, setActorsState] = useState<LoadState>('loading');
   const [threadPanel, setThreadPanel] = useState<ThreadPanel | null>(null);
@@ -80,10 +92,12 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
   const threadPanelHeading = useRef<HTMLHeadingElement>(null);
   const panelOrigin = useRef<HTMLButtonElement>(null);
   const workspace = useRef<HTMLElement>(null);
-  const history = useRef<HTMLDivElement>(null);
   const [bots, setBots] = useState<Bot[]>([]);
   const [botsState, setBotsState] = useState<LoadState>('idle');
   const [botsError, setBotsError] = useState('');
+  const [educationId, setEducationId] = useState<string>();
+  const [educationAssistantIds, setEducationAssistantIds] = useState<string[]>([]);
+  const directoryRequest = useRef(0);
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [spaceValue, setSpaceValue] = useState('all');
@@ -95,15 +109,9 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
   const workspaceSelections = useRef(new Map<string, string>());
   const workspaceRequest = useRef(0);
   const activeAssistant = useRef<string | null>(null);
-  const [items, setItems] = useState<ThreadItem[]>([]);
   const [historyRecord, setHistoryRecord] = useState<AssistantHistoryRecord>();
   const visibleConversations = useRef(new Set<string>());
   const acceptedConversations = useRef(new Set<string>());
-  const [threadState, setThreadState] = useState<LoadState>('idle');
-  const [threadError, setThreadError] = useState('');
-  const [threadCursor, setThreadCursor] = useState<string | null>(null);
-  const [pagingState, setPagingState] = useState<LoadState>('idle');
-  const [pagingError, setPagingError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
@@ -114,13 +122,11 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
   const [tasksState, setTasksState] = useState<LoadState>('idle');
   const [tasksError, setTasksError] = useState('');
   const [routineExecutionReceipts, setRoutineExecutionReceipts] = useState(() => new Map<string, RoutineExecutionReceipt>());
-  const threadRequest = useRef(0);
   const searchRequest = useRef(0);
   const tasksRequest = useRef(0);
   const composing = useRef(false);
 
   useLayoutEffect(() => { workspace.current?.scrollTo(0, 0); }, [view]);
-  useLayoutEffect(() => { history.current?.scrollTo(0, 0); }, [selectedId, spaceValue, historyRecord]);
 
   const labelFor = useCallback((item: AppRailItem) => t(item.labelKey, item.fallback), [t]);
   const selectedDirectory = directory?.assistantId === selectedId ? directory : undefined;
@@ -163,19 +169,24 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
     return () => { current = false; };
   }, [accountGeneration, canReadScope, collaboratorKey, selectedId, selectedSpace]);
 
-  const loadDirectory = useCallback(async () => {
-    setBotsState('loading');
+  const loadDirectory = useCallback(async (background = false) => {
+    const request = ++directoryRequest.current;
+    const account = accountGeneration.current;
+    const current = () => request === directoryRequest.current && account === accountGeneration.current;
+    if (!background) setBotsState('loading');
     setBotsError('');
     try {
       const result = await listBots();
+      if (!current()) return;
       setBots(result.bots.filter((bot) => !result.hidden.has(bot.agent_id)));
       setBotsState('ready');
     } catch (error) {
+      if (!current() || background) return;
       setBots([]);
       setBotsError(errorText(error));
       setBotsState('error');
     }
-  }, []);
+  }, [accountGeneration]);
 
   const loadSpaces = useCallback(async () => {
     try {
@@ -187,6 +198,27 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
 
   useEffect(() => { void loadDirectory(); }, [loadDirectory]);
   useEffect(() => { void loadSpaces(); }, [loadSpaces]);
+  useEffect(() => {
+    const account = accountGeneration.current;
+    let generation = 0;
+    const load = async () => {
+      const request = ++generation;
+      try {
+        const { bot, assistantIds } = await loadEduSeedBot();
+        if (account !== accountGeneration.current || request !== generation) return;
+        setEducationId(bot && bot.state !== 'recycled' && bot.state !== 'creating' ? bot.id : undefined);
+        setEducationAssistantIds(assistantIds ?? []);
+      } catch {
+        // An unavailable education integration must not hide ordinary assistants.
+      }
+    };
+    void load();
+    const off = window.cogseed?.onPushEvent?.('packages:eduseed-bot-changed', () => {
+      void load();
+      void loadDirectory(true);
+    });
+    return () => { generation++; off?.(); };
+  }, [accountGeneration, loadDirectory]);
 
   const loadActors = useCallback(async () => {
     const currentAccount = accountGeneration.current;
@@ -209,43 +241,10 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
   ), [spaceValue]);
   const sourceId = historyRecord?.conversation_id;
 
-  const loadThread = useCallback(async (assistantId: string, nextFilter: ThreadFilter, cursor?: string, refresh = false) => {
-    const request = ++threadRequest.current;
-    const older = Boolean(cursor);
-    if (older) {
-      setPagingState('loading');
-      setPagingError('');
-    } else {
-      if (!refresh) {
-        setItems([]);
-        setThreadCursor(null);
-        setThreadState('loading');
-      }
-      setThreadError('');
-      setPagingState('idle');
-      setPagingError('');
-    }
-    try {
-      const page = await readThreadPage(assistantId, nextFilter, cursor, sourceId);
-      if (request !== threadRequest.current) return;
-      setItems((current) => older ? [...current, ...page.items] : page.items);
-      setThreadCursor(page.nextCursor);
-      setThreadState('ready');
-      if (older) setPagingState('ready');
-    } catch (error) {
-      if (request !== threadRequest.current) return;
-      if (older) {
-        // Keep the already-read page; only the pagination attempt failed.
-        setPagingError(errorText(error));
-        setPagingState('error');
-      } else {
-        setItems([]);
-        setThreadCursor(null);
-        setThreadError(errorText(error));
-        setThreadState('error');
-      }
-    }
-  }, [sourceId]);
+  const { history, view: timeline, rememberPosition, newMessages, loadEarlier, reset: resetTimeline,
+    refresh: refreshTimeline, jumpToLatest } = useBotTimeline(selectedId, filter, sourceId,
+    view === 'task' && canReadScope, accountGeneration);
+  const items = useMemo(() => [...timeline.items].reverse(), [timeline.items]);
 
   const loadTasks = useCallback(async (assistantId: string, nextFilter: ThreadFilter) => {
     const request = ++tasksRequest.current;
@@ -284,9 +283,9 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
   const refreshAfterComposer = useCallback((cid?: string) => {
     if (!selectedId) return;
     if (cid) acceptedConversations.current.add(cid);
-    void loadThread(selectedId, filter, undefined, true);
+    refreshTimeline(Boolean(cid));
     void loadTasks(selectedId, filter);
-  }, [filter, loadTasks, loadThread, selectedId]);
+  }, [filter, loadTasks, refreshTimeline, selectedId]);
 
   useLayoutEffect(() => {
     const visible = new Set(items.map(item => item.origin.conversationId));
@@ -361,22 +360,6 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
   }, [runSearch, searchQuery]);
 
   useLayoutEffect(() => {
-    threadRequest.current += 1;
-    if (view === 'task' && selectedId && canReadScope) {
-      void loadThread(selectedId, filter);
-      return;
-    }
-    if (!selectedId || !canReadScope) {
-      setItems([]);
-      setThreadCursor(null);
-      setThreadState('idle');
-      setThreadError('');
-      setPagingState('idle');
-      setPagingError('');
-    }
-  }, [view, selectedId, filter, loadThread, canReadScope]);
-
-  useLayoutEffect(() => {
     // Scope/view changes invalidate both in-flight searches and task reads.
     searchRequest.current += 1;
     tasksRequest.current += 1;
@@ -416,6 +399,10 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
   const actorsById = useMemo(() => new Map([...actors, ...bots].map(actor => [actor.agent_id, actor])), [actors, bots]);
 
   function openAssistant(id: string) {
+    if (id === educationId) {
+      openEducation(id);
+      return;
+    }
     setHistoryRecord(undefined);
     if (id !== selectedId) {
       setDetailDestination(undefined);
@@ -430,6 +417,40 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
     setSelectedId(id);
     setNarrowDirectory(false);
     if (window.matchMedia('(max-width: 700px)').matches) requestAnimationFrame(() => threadHeading.current?.focus());
+  }
+
+  function openEducation(id: string) {
+    setEducationId(id);
+    setEducationAssistantIds(ids => ids.includes(id) ? ids : [...ids, id]);
+    setSelectedId(id);
+    setHistoryRecord(undefined);
+    setQuery('');
+    openModule('eduseed', id);
+    void loadDirectory(true);
+  }
+
+  function onEducationRemoved(id: string) {
+    if (selectedId === id) setSelectedId(null);
+    if (educationId === id) setEducationId(undefined);
+    setEducationAssistantIds(ids => ids.filter(item => item !== id));
+    setView('task');
+    setDetailDestination(undefined);
+    setNarrowDirectory(true);
+    void loadDirectory(true);
+  }
+
+  function showCreatedBot(bot: Bot, open: boolean) {
+    directoryRequest.current += 1;
+    setBots(rows => rows.some(row => row.agent_id === bot.agent_id)
+      ? rows.map(row => row.agent_id === bot.agent_id ? bot : row) : [...rows, bot]);
+    setBotsState('ready');
+    setBotsError('');
+    void loadDirectory(true);
+    void loadActors();
+    if (open) {
+      setQuery('');
+      openAssistant(bot.agent_id);
+    }
   }
 
   function selectWorkspace(value: string) {
@@ -505,7 +526,8 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
 
   const currentRail = APP_RAIL_ITEMS.find((item) => item.module === view) ?? APP_RAIL_ITEMS[0];
   const currentLabel = view === 'task' ? t('rendererNext.assistants', '助手') :
-    view === 'settings' ? t('settings.title', '设置') : currentRail ? labelFor(currentRail) : '';
+    view === 'settings' ? t('settings.title', '设置') : view === 'eduseed' ? t('eduseed.bot.title', '教育 BOT')
+      : currentRail ? labelFor(currentRail) : '';
   const isMac = /Macintosh/.test(navigator.userAgent);
 
   const originLabel = useCallback((item: ThreadItem) => {
@@ -571,6 +593,7 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
           </label>
 
           <div className="directory-heading">
+            <BotCreator t={t} accountGeneration={accountGeneration} onCreated={showCreatedBot} />
             {botsState === 'ready' && <span className="count">{t('rendererNext.nav.assistantCount', '{count} 位助手', { count: filteredBots.length })}</span>}
           </div>
 
@@ -607,7 +630,14 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
               >
                 <Avatar identity={bot} size={34} catalogLoaded={catalogLoaded} />
                 <span className="assistant-copy">
-                  <span className="assistant-name">{bot.name}</span>
+                  <span className="assistant-title">
+                    <span className="assistant-name">{bot.name}</span>
+                    {educationAssistantIds.includes(bot.agent_id) && <span className="assistant-plugin-source"
+                      dangerouslySetInnerHTML={{ __html: uiBadge({
+                        label: t('eduseed.lifecycle.pluginBadge', '教育插件'),
+                        attrs: { 'data-eduseed-assistant-badge': '', title: 'EduSeed' },
+                      }) }} />}
+                  </span>
                   {!bot.enabled && <span className="assistant-availability">{t('rendererNext.connections.disabled', '已停用')}</span>}
                   {bot.description && <span className="assistant-description">{bot.description}</span>}
                 </span>
@@ -646,7 +676,12 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
         {view === 'connections' ? (
           <ConnectionsCatalog t={t} lang={lang} accountGeneration={accountGeneration} agents={actors} agentsState={actorsState}
             catalogLoaded={catalogLoaded} onRefreshAgents={loadActors}
-            availableAgentIds={new Set(bots.map(bot => bot.agent_id))} onOpenAssistant={openAssistant} />
+            availableAgentIds={new Set(bots.map(bot => bot.agent_id))} onOpenAssistant={openAssistant}
+            key={detailDestination ?? 'connections'} initialPackage={detailDestination}
+            onOpenEducation={openEducation} onEducationSignIn={onEducationSignIn} />
+        ) : view === 'eduseed' ? (
+          <EduSeedBot t={t} accountGeneration={accountGeneration} targetId={detailDestination}
+            onManagePlugin={() => openModule('connections', EDUSEED_PACKAGE)} onRemoved={onEducationRemoved} />
         ) : view === 'contacts' ? (
           <ContactsPage t={t} accountGeneration={accountGeneration} />
         ) : view === 'kb' ? (
@@ -878,11 +913,11 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
             )}
 
             <div className="thread-conversation">
-              {historyRecord && <div className="task-card-head" data-thread-history-source={historyRecord.conversation_id}>
+              {historyRecord && <div className="task-card-head thread-history-source" data-thread-history-source={historyRecord.conversation_id}>
                 <strong>{historyRecord.title || t('chat.untitled')}</strong>
                 <BotDetailAction label={t('rendererNext.detail.returnTimeline')} attrs={{ 'data-thread-history-close': '' }} onClick={closeHistory} />
               </div>}
-              <div className="thread-history" ref={history} tabIndex={0} aria-label={t('rendererNext.timeline', '助手时间线')}>
+              <div className="thread-history" ref={history} onScroll={rememberPosition} tabIndex={0} aria-label={t('rendererNext.timeline', '助手时间线')}>
                 {!selectedBot && (
                   <div className="empty-thread">
                     <LegacyIcon name="message-square" />
@@ -890,28 +925,40 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
                   </div>
                 )}
 
-                {selectedBot && threadState === 'loading' && (
+                {selectedBot && timeline.status === 'loading' && (
                   <div className="state-row thread-loading" role="status">
                     <LegacyIcon name="loader" />{t('rendererNext.loadingTimeline', '正在读取时间线…', { name: selectedBot.name })}
                   </div>
                 )}
-                {selectedBot && threadState === 'error' && (
+                {selectedBot && timeline.status === 'error' && (
                   <div className="state-card thread-error" role="alert">
                     <LegacyIcon name="x-circle" />
-                    <div><strong>{t('rendererNext.timelineLoadFailed', '读取时间线失败')}</strong><p>{threadError}</p></div>
-                    <button type="button" className="text-button" onClick={() => void loadThread(selectedBot.agent_id, filter)}>
-                      {t('rendererNext.retry', '重试')}
-                    </button>
+                    <div><strong>{t('rendererNext.timelineLoadFailed', '读取时间线失败')}</strong><p>{timeline.error}</p></div>
+                    <BotDetailAction label={t('rendererNext.retry', '重试')} onClick={resetTimeline} />
                   </div>
                 )}
-                {selectedBot && threadState === 'ready' && !items.length && (
+                {selectedBot && timeline.status === 'ready' && !items.length && (
                   <div className="empty-thread">
                     <LegacyIcon name="message-square" />
                     <h3>{t('rendererNext.noMessages', '还没有可读消息')}</h3>
                   </div>
                 )}
 
-                {selectedBot && threadState === 'ready' && items.map((item) => {
+                {selectedBot && timeline.status === 'ready' && (timeline.nextCursor || timeline.paging === 'error') && (
+                  <div className="thread-pagination">
+                    {timeline.paging === 'error' && <span role="alert">{t('rendererNext.paginationFailed', '加载更早消息失败')}</span>}
+                    <BotDetailAction label={timeline.paging === 'loading' ? t('rendererNext.loadingMore', '加载中…')
+                      : timeline.paging === 'error' ? t('rendererNext.retry', '重试') : t('rendererNext.loadEarlier', '加载更早消息')}
+                      loading={timeline.paging === 'loading'} disabled={timeline.paging === 'loading'}
+                      attrs={{ 'data-thread-load-more': '' }} onClick={() => {
+                        if (document.activeElement?.matches('[data-thread-load-more]')) history.current?.focus({ preventScroll: true });
+                        loadEarlier();
+                      }} />
+                    {timeline.paging === 'error' && <BotDetailAction label={t('rendererNext.timelineReload', '重新读取时间线')}
+                      onClick={resetTimeline} />}
+                  </div>
+                )}
+                {selectedBot && timeline.status === 'ready' && items.map((item) => {
                   const origin = item.origin;
                   const unavailable = item.kind === 'unavailable';
                   const message = item.kind === 'message' ? item.message : {};
@@ -926,6 +973,7 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
                       key={item.key}
                       className={`thread-message${unavailable ? ' is-unavailable' : ''}`}
                       data-thread-message-id={messageId(item)}
+                      data-thread-item-key={item.key}
                       data-source-id={origin.sourceId}
                       data-conversation-id={origin.conversationId}
                       data-space-id={origin.spaceId ?? ''}
@@ -945,23 +993,16 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
                   );
                 })}
 
-                {selectedBot && threadState === 'ready' && pagingState === 'error' && (
-                  <div className="paging-error" role="alert">
-                    <span>{t('rendererNext.paginationFailed', '加载更早消息失败')}</span>
-                    <button type="button" className="text-button" onClick={() => void loadThread(selectedBot.agent_id, filter, threadCursor ?? undefined)}>
-                      {t('rendererNext.retry', '重试')}
-                    </button>
-                  </div>
-                )}
-                {selectedBot && threadState === 'ready' && threadCursor && (
-                  <button type="button" className="load-more" disabled={pagingState === 'loading'}
-                    onClick={() => void loadThread(selectedBot.agent_id, filter, threadCursor)}>
-                    {pagingState === 'loading' ? t('rendererNext.loadingMore', '加载中…') : t('rendererNext.loadEarlier', '加载更早消息')}
-                  </button>
-                )}
               </div>
-              {selectedBot && (
-                <Composer key={JSON.stringify([selectedBot.agent_id, hasNamedScope ? spaceValue : null, historyRecord?.checkpoint_branch ? sourceId : null])}
+              <div className="thread-footer">
+                {(newMessages || timeline.refresh !== 'idle') && <div className="thread-latest">
+                  {timeline.refresh === 'error'
+                    ? <BotDetailAction label={t('rendererNext.timelineRetryRefresh', '消息更新失败，重试')} onClick={() => refreshTimeline()} />
+                    : <BotDetailAction label={timeline.refresh === 'disconnected' ? t('rendererNext.timelineReloadLatest', '重新读取最新消息')
+                      : t('rendererNext.timelineJumpLatest', '回到最新消息')} attrs={{ 'data-thread-jump-latest': '' }}
+                      onClick={() => { jumpToLatest(); history.current?.focus({ preventScroll: true }); }} />}
+                </div>}
+                {selectedBot && <Composer key={JSON.stringify([selectedBot.agent_id, hasNamedScope ? spaceValue : null, historyRecord?.checkpoint_branch ? sourceId : null])}
                   assistant={selectedBot} spaces={assistantSpaces} spaceId={hasNamedScope ? spaceValue : null}
                   branchCid={historyRecord?.checkpoint_branch ? sourceId : undefined}
                   workspaceSelection={spaceValue} onSpaceChange={selectWorkspace} available={canReadScope}
@@ -970,8 +1011,8 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
                     : undefined}
                   visible={view === 'task' && !narrowDirectory && (!historyRecord || historyRecord.checkpoint_branch === true)}
                   collaborators={activeCollaborators} agents={actorsById} t={t}
-                  onAccepted={refreshAfterComposer} accountGeneration={accountGeneration} />
-              )}
+                  onAccepted={refreshAfterComposer} accountGeneration={accountGeneration} />}
+              </div>
             </div>
           </div>
         </section>
@@ -987,59 +1028,79 @@ function App() {
   const i18n = useI18n();
   const accountGeneration = useRef(0);
   const [accountKey, setAccountKey] = useState(0);
-  const [access, setAccess] = useState<'checking' | 'signed_out' | 'unavailable' | 'ready' | 'failed'>('checking');
+  const educationLoginPending = useRef(false);
+  const [resumeEducationPlugin, setResumeEducationPlugin] = useState(false);
+  const [onboarding, setOnboarding] = useState<'checking' | 'welcome' | 'ready' | 'failed'>('checking');
+  const [loginAvailable, setLoginAvailable] = useState(false);
   const [loginFailed, setLoginFailed] = useState(false);
-  const accessRequest = useRef(0);
-
-  const refreshAccess = useCallback(async () => {
-    const request = ++accessRequest.current;
-    try {
-      const state = await requiresDesktopLogin() ? await accountSettings.desktopAccess() : 'ready';
-      if (request === accessRequest.current) setAccess(state);
-    } catch {
-      if (request === accessRequest.current) setAccess('failed');
-    }
+  const readOnboarding = useCallback(() => {
+    setOnboarding('checking');
+    void onboardingSettings.status().then(
+      completed => setOnboarding(completed ? 'ready' : 'welcome'),
+      () => setOnboarding('failed'),
+    );
   }, []);
 
+  useEffect(readOnboarding, [readOnboarding]);
+  const signInForEducation = useCallback(async () => {
+    educationLoginPending.current = true;
+    try { await accountSettings.login(); }
+    catch (error) {
+      educationLoginPending.current = false;
+      throw error;
+    }
+  }, []);
   useLayoutEffect(() => {
     const subscribe = window.cogseed?.onPushEvent;
-    const resetAccount = () => {
+    let accountRequest = 0;
+    const refreshAccount = () => {
+      const request = ++accountRequest;
+      void accountSettings.desktopAccess().then(
+        state => { if (request === accountRequest) setLoginAvailable(state === 'signed_out'); },
+        () => { if (request === accountRequest) setLoginAvailable(false); },
+      );
+    };
+    const resetAccount = (resumePlugin = false) => {
       accountGeneration.current += 1;
       clearComposerPending();
       clearTaskContinuations();
       clearTaskFormPending();
       clearPendingContactQuestions();
+      setResumeEducationPlugin(resumePlugin);
       setAccountKey(accountGeneration.current);
       setLoginFailed(false);
-      setAccess('checking');
-      void refreshAccess();
+      refreshAccount();
     };
     const stopLogin = subscribe?.('hub-account:login-result', event => {
-      if (event.result === 'success') resetAccount();
-      else if (event.result === 'failure') setLoginFailed(true);
+      if (event.result === 'success') {
+        resetAccount(educationLoginPending.current);
+        educationLoginPending.current = false;
+      } else if (event.result === 'failure') {
+        educationLoginPending.current = false;
+        setLoginFailed(true);
+      }
     });
     const stopAccount = subscribe?.('hub-account:state-changed', event => {
-      if (event.reason === 'signed_out' || event.reason === 'account_deleted' || event.reason === 'session_expired') resetAccount();
+      if (event.reason === 'signed_out' || event.reason === 'account_deleted' || event.reason === 'session_expired') {
+        educationLoginPending.current = false;
+        resetAccount();
+      }
     });
-    const onFocus = () => void refreshAccess();
-    window.addEventListener('focus', onFocus);
-    window.addEventListener('bot-login-required', resetAccount);
-    void refreshAccess();
+    refreshAccount();
     return () => {
-      accessRequest.current += 1;
-      window.removeEventListener('focus', onFocus);
-      window.removeEventListener('bot-login-required', resetAccount);
+      accountRequest += 1;
       stopLogin?.();
       stopAccount?.();
     };
-  }, [refreshAccess]);
+  }, []);
 
-  if (access !== 'ready') return <BotLogin t={i18n.t} screen={access} loginFailed={loginFailed} onRetry={() => {
-    setAccess('checking');
-    setLoginFailed(false);
-    void refreshAccess();
-  }} />;
-  return <Workbench key={accountKey} {...i18n} accountGeneration={accountGeneration} />;
+  if (onboarding !== 'ready') return <BotLogin t={i18n.t} screen={onboarding} loginAvailable={loginAvailable}
+    loginFailed={loginFailed} onRetry={readOnboarding} onContinue={async () => {
+      await onboardingSettings.complete();
+      setOnboarding('ready');
+    }} />;
+  return <Workbench key={accountKey} {...i18n} accountGeneration={accountGeneration}
+    resumeEducationPlugin={resumeEducationPlugin} onEducationSignIn={signInForEducation} />;
 }
 
 export { App };

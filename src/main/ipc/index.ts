@@ -179,12 +179,13 @@ import { invokeHandlers as personalContextHandlers } from './personal-context';
 import { invokeHandlers as touchpointHandlers } from './touchpoints';
 import { invokeHandlers as desktopWorkbenchHandlers } from './desktop-workbench';
 import { invokeHandlers as personalBotHandlers, readPersonalDraftHandle } from './personal-bot';
+import { eduSeedBotHandlers } from './eduseed-bot';
 import { personalBotDraftImportContract, personalBotDraftPickContract } from '../../shared/personal-bot-thread-contract';
 import {
   actionApprovalRespondContract, conversationsSendStreamContract, groupChatAbortContract, groupChatSendContract,
 } from '../../shared/personal-bot-actions-contract';
 import { invokeHandlers as hubAccountHandlers } from './hub-account';
-import { authorizeBotDesktop } from '../features/hub_account/bot-desktop-access';
+import { captureBotDesktopScope } from '../features/hub_account/bot-desktop-access';
 import { invokeHandlers as a2aReceptionHandlers } from './a2a-reception';
 import { invokeHandlers as contributionHandlers } from './contribution';
 import { invokeHandlers as memoryHandlers } from './memory';
@@ -3962,6 +3963,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   'agents.delete': async ({ agent_id }, ctx) => {
     if (!agents.isValidAgentId(agent_id)) throw new Error('invalid agent_id');
+    await (await import('../features/eduseed_bot_lifecycle')).deleteManagedEduSeedBot(ctx.userId, agent_id);
     // P3394 外接智能体删除联动：先停掉其受管网关（否则节点会因心跳复活），
     // 再清掉团队投影映射（按 agent_id 清，覆盖 nodeId ≠ cli 的自报节点，
     // 避免残留映射让下次 hello 复用已删除的记录 / 重建同名 agent），最后
@@ -4901,6 +4903,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       ...res.reactivated_paths,
     ]));
     await _afterRecycleRestore(ctx, changed);
+    if (res.batch.kind === 'agent' && changed.length) broadcastToRenderer('packages:eduseed-bot-changed', {});
     return {
       ok: true,
       restored: changed.length,
@@ -6633,7 +6636,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       serverUrl: config.server_url,
     });
   },
-  'packages.auth.start': async (payload: { name?: unknown; serverUrl?: unknown }, ctx: { userId: string }) => {
+  'packages.auth.start': async (payload: { name?: unknown }, ctx: { userId: string }) => {
     if (typeof payload?.name !== 'string') throw new Error('invalid name');
     const flow = await import('../features/plugin_oauth_flow');
     const ui = await import('../features/plugin_ui');
@@ -6643,20 +6646,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     const installed = packages.readPackagesRegistry(ctx.userId).packages.some((p) => p.name === payload.name);
     if (!installed) return { ok: false, error: 'PACKAGE_NOT_INSTALLED', message: '插件未安装，无法发起授权' };
     const config = ui.readPluginRuntimeConfig(ctx.userId, payload.name);
-    // 🔴 平台地址**只取已存的配置**，不再接受渲染层传参（安全审计 2026-09-21）。
-    //
-    //    原实现是 `payload.serverUrl ?? config.server_url`，而 `serverUrl` 会一路拼进
-    //    `…/api/oauth/authorize?…&hub_token=<Hub 访问令牌>` 并由 `shell.openExternal` 打开 ——
-    //    也就是说**渲染层内任意一段 JS** 只要调一次 IPC，就能把用户的 Hub 令牌送到任意主机
-    //    （`platformApiBase` 只校验协议与"无账号密码"，任何主机都过）。
-    //    renderer 是作者自己定义的"最不可信面"，而它本来只看得到掩码令牌 ——
-    //    这条链路等于把"渲染层 XSS"升级成"Hub 账号级失陷"。
-    //
-    //    现在只信 `config.server_url`（用户通过界面显式设置、已落盘的值）；
-    //    没有配置时由 `startPluginAuthorization` 走构建通道默认值。
-    //    我们自己的渲染层本来就只传 `{ name }`（plugins.js），所以功能零影响。
+    // OAuth validates this candidate against the Main-owned platform configuration.
     const serverUrl = config.server_url;
-    const started = await flow.startPluginAuthorization(ctx.userId, payload.name, { serverUrl });
+    const start = () => flow.startPluginAuthorization(ctx.userId, payload.name as string, { serverUrl });
+    const started = payload.name === 'eduseed-course-client'
+      ? await (await import('../features/eduseed_bot_lifecycle')).withEduSeedAuthorizationStart(ctx.userId, start)
+      : await start();
     if (started.ok === false || !started.authorizeUrl) return started;
     // Opening the browser is the shell's job, not the flow module's — that
     // keeps the flow fully testable offline. `shell.openExternal` runs here.
@@ -6664,11 +6659,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       // eslint-disable-next-line @typescript-eslint/no-require-imports, global-require
       const { shell } = require('electron') as typeof import('electron');
       await shell.openExternal(started.authorizeUrl);
-    } catch (err) {
-      // 🔴 只回 message，**不回 authorizeUrl**（安全审计 2026-09-21）。
-      //    那个 URL 带 `hub_token`，而紧跟其后的注释自己就写着"Never return the URL to the
-      //    renderer" —— 原实现在这一行自相矛盾地把令牌交给了最不可信的面。
-      return { ok: false, error: 'OPEN_BROWSER_FAILED', message: `无法打开浏览器：${(err as Error).message}` };
+    } catch {
+      return { ok: false, error: 'OPEN_BROWSER_FAILED', message: '无法打开浏览器，请重试。' };
     }
     // Never return the URL to the renderer: it carries `hub_token`, and the
     // renderer is the least trusted surface in the app.
@@ -6676,6 +6668,9 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
   'packages.auth.disconnect': async (payload: { name?: unknown; revokeAll?: unknown }, ctx: { userId: string }) => {
     if (typeof payload?.name !== 'string') throw new Error('invalid name');
+    if (payload.name === 'eduseed-course-client') {
+      return (await import('../features/eduseed_bot_lifecycle')).disconnectEduSeedBot(ctx.userId);
+    }
     const flow = await import('../features/plugin_oauth_flow');
     return flow.disconnectPluginAuthorization(ctx.userId, payload.name, { revokeAll: payload.revokeAll === true });
   },
@@ -7309,6 +7304,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   // 个人 Bot 本地工作台（P0-A1）：会话归属、Bot 列举与会话历史。任务、事件
   // 和产物仍走 cogseed_backend 的同一套记录；所有权与工作区由主进程校验。
   ...personalBotHandlers,
+  ...eduSeedBotHandlers,
 
   // In-app update reminders. Machine-local state; the server contract is
   // GET {COGSEED_API_BASE_URL}/updates/latest with withCommonHeaders().
@@ -8254,15 +8250,7 @@ export const p3394BridgeIpcPort = new P3394IpcChannel('ipc', {
   sendToRenderer: (payload) => broadcastToRenderer('p3394.bridge.push', payload),
 });
 
-const botPreLoginChannels = new Set([
-  'config.getUiLanguage',
-  'config.getLocales',
-  'hub-account.desktopAccess',
-  'hub-account.start_login',
-  'hub-account.openLegal',
-]);
-
-export function register({ requireBotLogin = false }: { requireBotLogin?: boolean } = {}): void {
+export function register(): void {
   onConsultationChanged(({ userId, conversationId }) => {
     if (userId === users.getActiveUserId()) broadcastToRenderer('a2a:consultation', { conversationId });
   });
@@ -8319,11 +8307,10 @@ export function register({ requireBotLogin = false }: { requireBotLogin?: boolea
     if (!handler) return { ok: false, error: `unknown channel: ${channel}` };
     try {
       const ctx = await resolveContext(event.sender);
-      const assertBotAccount = requireBotLogin && !botPreLoginChannels.has(channel) && channel !== 'hub-account.logout'
-        ? authorizeBotDesktop(ctx.userId) : undefined;
+      const assertCurrent = captureBotDesktopScope(ctx.userId);
       const result = await handler(payload || {}, ctx);
-      // Account deletion may terminate the same session as part of its receipt.
-      if (channel !== 'hub-account.delete_account') assertBotAccount?.();
+      // These actions intentionally terminate the session that admitted them.
+      if (channel !== 'hub-account.logout' && channel !== 'hub-account.delete_account') assertCurrent();
       return { ok: true, ...(result || {}) };
     } catch (err) {
       const normalized = normalizeAppError(err);
@@ -8432,9 +8419,9 @@ export function register({ requireBotLogin = false }: { requireBotLogin?: boolea
     }
     try {
       const ctx = await resolveContext(event.sender);
-      const assertBotAccount = requireBotLogin ? authorizeBotDesktop(ctx.userId) : undefined;
+      const assertCurrent = captureBotDesktopScope(ctx.userId);
       const result = await _importLocalFileEntries(request, ctx);
-      assertBotAccount?.();
+      assertCurrent();
       return { ok: true, ...result };
     } catch (err) {
       const normalized = normalizeAppError(err);
@@ -8527,10 +8514,10 @@ export function register({ requireBotLogin = false }: { requireBotLogin?: boolea
       const ctx = await resolveContext(event.sender);
       if (state.cancelled || event.sender.isDestroyed()) return;
       const assertLocalAccount = captureSessionAccountGuard(ctx.userId);
-      const assertBotAccount = requireBotLogin ? authorizeBotDesktop(ctx.userId) : undefined;
+      const assertBotAccount = captureBotDesktopScope(ctx.userId);
       accountGuard = () => {
         assertLocalAccount();
-        assertBotAccount?.();
+        assertBotAccount();
       };
       state.accountGuard = accountGuard;
       for await (const ev of handler(payload || {}, ctx, controller.signal)) {

@@ -4,6 +4,9 @@ import { useI18n } from '../i18n';
 import { LegacyIcon } from './LegacyIcon';
 import { PluginConfigPanel } from './PluginConfigPanel';
 import { PluginIframeHost } from './PluginIframeHost';
+import { SharedButton } from './SharedFormControls';
+import { prepareEduSeedClient } from '../api/eduseedBot';
+import { EDUSEED_PACKAGE } from '../../../shared/eduseed-bot-contract';
 import '../../../renderer/modules/ui-modal.js';
 
 const modalController = (globalThis as typeof globalThis & {
@@ -21,11 +24,14 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function PluginManager({ t }: { t: ReturnType<typeof useI18n>['t'] }) {
+export function PluginManager({ t, initialPackage, onOpenEducation, onEducationSignIn }: {
+  t: ReturnType<typeof useI18n>['t']; initialPackage?: string; onOpenEducation?: (id: string) => void;
+  onEducationSignIn?: () => Promise<void>;
+}) {
   const [packages, setPackages] = useState<PackageUiRow[]>([]);
   const [state, setState] = useState<LoadState>('idle');
   const [error, setError] = useState('');
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(initialPackage ?? null);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
   const [confirmRemove, setConfirmRemove] = useState<PackageUiRow | null>(null);
@@ -92,7 +98,6 @@ export function PluginManager({ t }: { t: ReturnType<typeof useI18n>['t'] }) {
     }) | undefined;
     const cleanups = [
       cogseed?.onPushEvent?.('hub-account:state-changed', invalidate),
-      cogseed?.onPushEvent?.('hub-account:login-result', invalidate),
     ].filter((value): value is () => void => typeof value === 'function');
     return () => { for (const cleanup of cleanups) cleanup(); };
   }, [load]);
@@ -214,6 +219,29 @@ export function PluginManager({ t }: { t: ReturnType<typeof useI18n>['t'] }) {
   }, [installName, installSource, t, validateInstall]);
 
   const selectedRow = packages.find((row) => row.name === selected) ?? null;
+  const showEduSeedInstall = state === 'ready' && !packages.some(row => row.name === EDUSEED_PACKAGE);
+
+  async function installEduSeed() {
+    if (activeAction.current) return;
+    const account = accountGeneration.current;
+    activeAction.current = EDUSEED_PACKAGE;
+    setBusy(EDUSEED_PACKAGE);
+    setActionError('');
+    try {
+      const status = await prepareEduSeedClient();
+      if (account !== accountGeneration.current) return;
+      if (!status.installed) throw new Error(t('eduseed.bot.installFailed', '未能安装 EduSeed 课程客户端，请重试。'));
+      setSelected(EDUSEED_PACKAGE);
+      await load();
+    } catch (cause) {
+      if (account === accountGeneration.current) setActionError(errorText(cause));
+    } finally {
+      if (account === accountGeneration.current) {
+        activeAction.current = null;
+        setBusy(null);
+      }
+    }
+  }
 
   const runAction = useCallback(async (row: PackageUiRow, command: 'enable' | 'disable' | 'remove') => {
     if (activeAction.current) return;
@@ -283,11 +311,12 @@ export function PluginManager({ t }: { t: ReturnType<typeof useI18n>['t'] }) {
           <button type="button" className="text-button" onClick={() => void load()}>{t('rendererNext.retry', '重试')}</button>
         </div>
       )}
-      {state === 'ready' && !packages.length && (
-        <div className="empty-thread">
-          <LegacyIcon name="plug" />
-          <h3>{t('plugins.empty', '还没有安装插件')}</h3>
-          <p>{t('plugins.empty_hint', '从本地目录或 Git 仓库安装第一个插件。')}</p>
+      {showEduSeedInstall && (
+        <div className="plugin-detail">
+          <h3>EduSeed</h3>
+          <p className="plugin-install-hint">{t('eduseed.lifecycle.installHint', '安装并授权后，可创建用于课程任务的教育助手。')}</p>
+          <SharedButton label={busy === EDUSEED_PACKAGE ? t('plugins.busy', '处理中…') : t('eduseed.bot.install', '安装 EduSeed')}
+            disabled={Boolean(busy)} attrs={{ 'data-eduseed-install': '' }} onClick={() => void installEduSeed()} />
         </div>
       )}
 
@@ -352,9 +381,12 @@ export function PluginManager({ t }: { t: ReturnType<typeof useI18n>['t'] }) {
                     {t('plugins.remove', '移除')}
                   </button>
                 </div>
-                <PluginConfigPanel key={selectedRow.name} pkg={selectedRow} t={t} generation={accountGeneration} />
-                <PluginIframeHost key={JSON.stringify([selectedRow.name, selectedRow.enabled, selectedRow.updated_at, selectedRow.manifest?.version, accountGeneration.current])}
-                  pkg={selectedRow} t={t} accountGeneration={accountGeneration} />
+                <PluginConfigPanel key={selectedRow.name} pkg={selectedRow} t={t} generation={accountGeneration}
+                  onOpenEducation={onOpenEducation} onEducationSignIn={onEducationSignIn} />
+                {/* EduSeed's bundled iframe expects a pending write. Its workbench owns confirmation. */}
+                {selectedRow.name !== EDUSEED_PACKAGE && <PluginIframeHost
+                  key={JSON.stringify([selectedRow.name, selectedRow.enabled, selectedRow.updated_at, selectedRow.manifest?.version, accountGeneration.current])}
+                  pkg={selectedRow} t={t} accountGeneration={accountGeneration} />}
               </>
             )}
           </aside>

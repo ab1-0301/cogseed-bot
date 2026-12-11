@@ -1,0 +1,82 @@
+.eduseed-bot {
+  align-content: start;
+  display: grid;
+  gap: var(--space-4);
+}
+
+.eduseed-bot .plugin-header,
+.eduseed-bot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.eduseed-bot .plugin-header > div {
+  margin-inline-end: auto;
+}
+
+.eduseed-identity {
+  margin-block: var(--space-1) 0;
+  color: var(--candidate-muted);
+}
+
+.eduseed-bot-detail,
+.eduseed-bot-form,
+.eduseed-bot-rows {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.eduseed-bot-form {
+  max-width: 48rem;
+}
+
+.eduseed-bot-form label {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.eduseed-bot-form .ui-control,
+.eduseed-bot-form .ui-native-select {
+  width: 100%;
+}
+
+.eduseed-bot-rows {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.eduseed-bot-rows li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--candidate-line);
+}
+
+.eduseed-bot-stats {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.eduseed-bot-stats > div {
+  display: grid;
+  grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.eduseed-bot-stats dd {
+  margin: 0;
+}
+
+.eduseed-bot-detail p,
+.eduseed-bot-stats dd {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

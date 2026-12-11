@@ -649,30 +649,37 @@ if (_isPackagedSttSmoke) {
 // A successful ping proves the preload bridge and main IPC handler both ran;
 // DOMContentLoaded proves the packaged renderer was read and initialized.
 if (process.argv.includes('--cogseed-packaged-launch-smoke')) {
-  const waitForAssistantDirectory = () => new Promise((resolve) => {
-    const finish = (ready) => {
+  const waitForReactScreen = () => new Promise((resolve) => {
+    const finish = (screen) => {
       observer.disconnect();
       clearTimeout(timer);
-      resolve(ready);
+      resolve(screen);
     };
     const check = () => {
       const state = document.querySelector('[data-assistant-directory-state]')?.getAttribute('data-assistant-directory-state');
-      if (state === 'ready' || state === 'error') finish(state === 'ready');
+      if (state === 'ready') finish('assistant-directory');
+      if (state === 'error') finish(null);
+      if (document.querySelector('[data-bot-login="welcome"] #bot-legal-consent')
+        && document.querySelector('[data-bot-login-action="continue"]:disabled')) finish('local-onboarding');
     };
     const observer = new MutationObserver(check);
-    const timer = setTimeout(() => finish(false), 20_000);
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-assistant-directory-state'] });
+    const timer = setTimeout(() => finish(null), 20_000);
+    observer.observe(document.body, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ['data-assistant-directory-state', 'data-bot-login'],
+    });
     check();
   });
   runAfterDomReady(async () => {
     try {
       const ping = await ipcRenderer.invoke('cogseed.ping');
-      const assistantDirectoryReady = await waitForAssistantDirectory();
+      const screen = await waitForReactScreen();
+      const localRead = screen === 'local-onboarding' ? await cogseedApi.invoke('spaces.list') : null;
       await ipcRenderer.invoke('cogseed.packagedLaunchSmokeReady', {
         preloadLoaded: true,
         ping: ping && ping.pong,
         rendererReadyState: document.readyState,
-        assistantDirectoryReady,
+        assistantDirectoryReady: screen === 'assistant-directory',
+        localOnboardingVerified: localRead?.ok === true && Array.isArray(localRead.spaces),
       });
     } catch (error) {
       console.error('[packaged-launch-smoke] preload/renderer readiness failed', error);

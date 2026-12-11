@@ -50,6 +50,7 @@ import {
   type PackageEntry,
 } from './packages';
 import { platformApiBase, validatePlatformServerUrl } from './plugin_platform_url';
+import { EDUSEED_PACKAGE } from '../../shared/eduseed-bot-contract';
 import { selectedServices } from './service_origins';
 import { readPluginOAuth } from './plugin_oauth_store';
 import { resolvePluginCredential, getPluginAuthStatus } from './plugin_oauth_flow';
@@ -679,14 +680,23 @@ const RUNTIME_COMMAND_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
  * must live inside the package's own skill_roots. Credentials come from the
  * per-package secrets file; they never enter the renderer.
  */
+interface PluginRuntimeInvokeOptions {
+  assertAuthority?: (method: 'legacy' | 'oauth', role: string | undefined,
+    personId: string | undefined, serverUrl: string) => void;
+}
+
 export async function invokePluginRuntime(
   uid: string,
   name: string,
   method: string,
   params: unknown,
+  options: PluginRuntimeInvokeOptions = {},
 ): Promise<PluginRuntimeInvoke> {
   if (method !== 'runtime') {
     return { ok: false, error: `unsupported method: ${method}` };
+  }
+  if (name === EDUSEED_PACKAGE && !options.assertAuthority) {
+    return { ok: false, error: 'Use the authorized education BOT for EduSeed actions.' };
   }
   if (!isSafePackageName(name)) return { ok: false, error: 'invalid package name' };
   const pkg = readPackagesRegistry(uid).packages.find((p) => p.name === name);
@@ -762,6 +772,7 @@ export async function invokePluginRuntime(
   };
   const studentId = bindingPersonId || config.student_id;
   const role = bindingRole || config.role;
+  options.assertAuthority?.(credential.method, role, studentId, credential.serverUrl);
   if (studentId) {
     injected.EDUSEED_STUDENT_ID = studentId;
   }
