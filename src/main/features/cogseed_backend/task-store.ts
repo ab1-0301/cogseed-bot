@@ -38,7 +38,6 @@ import {
   type CogSeedLocalCliConfig,
   type CogSeedTaskSkillVersionPin,
 } from './types';
-import { listSkillVersions } from '../skills/version-store';
 import { ensureSkillRuntimeSnapshot } from '../skills/runtime-snapshot-service';
 import {
   hubPinIdentity, isHubManagedContent, resolveHubPinnedTree,
@@ -47,7 +46,6 @@ import { readDisabledSets } from '../component_enabled';
 import { isContentDisabled } from '../marketplace/installed-version';
 import { canonicalCogSeedRequestJson, cogSeedRequestFingerprint } from './request-fingerprint';
 import { parseHostAcceptance } from '../kstar/execution-contract';
-import { assertSkillVersionUse, captureSkillUseContext } from '../skills/learning-source-admission';
 
 const COGSEED_TASK_STATUSES = new Set<string>([
   'planned',
@@ -190,6 +188,9 @@ async function resolveSkillVersionPins(
       return hub ? { skillId, version: hub.version, manifestHash: hub.manifestHash } : undefined;
     }
 
+    // Authored Skill pinning depends on cognition and model services that
+    // import this store. Resolve them only after the task needs a local pin.
+    const { listSkillVersions } = await import('../skills/version-store');
     const versions = await listSkillVersions(userId, skillId);
     const current = requestedPin
       ? versions.find((record) => record.version === requestedPin.version
@@ -202,6 +203,7 @@ async function resolveSkillVersionPins(
       if (requestedPin) throw new Error(`skill version pin is stale: ${skillId}`);
       return undefined;
     }
+    const { assertSkillVersionUse, captureSkillUseContext } = await import('../skills/learning-source-admission');
     const context: import('../skills/learning-source-admission').SkillVersionUseContext = use.conversationId ? await captureSkillUseContext(userId, use.conversationId, use.agentId)
       : { ...(use.agentId ? { agentId: use.agentId } : {}) };
     const admission = await assertSkillVersionUse(userId, skillId, current, context);

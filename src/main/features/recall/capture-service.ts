@@ -33,7 +33,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import { captureSessionAccountGuard } from '../../model/core-agent/session-store';
 import { createReadInputProof } from '../../util/read-input-proof';
-import { assertOrdinaryConversationTurnLearningSource } from './turn-capture';
+import { admitConversationTurnCapture, assertOrdinaryConversationTurnLearningSource } from './turn-capture';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
@@ -4571,11 +4571,16 @@ export async function runNightlyCaptureSweep(
         if (++feedbackAdmitted >= 20) break;
       } catch { /* A transient source failure preserves the queued feedback. */ }
     }
+    // Old daily BOT captures cannot prove the original turn. Preserve those
+    // records for history and recover only individually verified turns below.
+    const botConversationIds = new Set(conversations.filter(row => row.personal_bot_agent_id).map(row => row.conversation_id));
+    const resumableCaptures = captures.filter(capture => capture.reviewDay && (
+      capture.executionPolicy === 'turn' ? !!capture.sourceOrigin
+        : capture.executionPolicy === 'nightly' && (!!capture.feedbackRevision || !botConversationIds.has(capture.conversationId))
+    ));
     // Previously admitted ranges deferred by shutdown/window closure resume
     // only inside this night; no old conversation day is scanned again.
-    for (const capture of captures.filter(item => item.reviewDay
-      && (item.executionPolicy === 'nightly' || item.executionPolicy === 'turn' && !!item.sourceOrigin)
-      && item.status === 'queued')) {
+    for (const capture of resumableCaptures.filter(item => item.status === 'queued')) {
       if (!await canContinue()) break;
       if (capture.executionPolicy === 'turn') {
         if (!turnAccount) continue;
@@ -4586,8 +4591,7 @@ export async function runNightlyCaptureSweep(
         ...(capture.executionPolicy === 'turn' ? { assertAccount: turnAccount } : {}) });
     }
     // Retry the same persisted owner, never re-admit its messages as a new day.
-    for (const capture of captures.filter(item => item.reviewDay
-      && (item.executionPolicy === 'nightly' || item.executionPolicy === 'turn' && !!item.sourceOrigin))) {
+    for (const capture of resumableCaptures) {
       if (!await canContinue()) break;
       const turn = capture.executionPolicy === 'turn';
       const retryEligible = (current: RecallCaptureRecord) => current.executionPolicy === capture.executionPolicy
@@ -4684,6 +4688,53 @@ export async function runNightlyCaptureSweep(
       // prefix before it so a later throughMessageId cannot silently cover the
       // paused message; the rest waits for resume.
       const eligibleMessages = firstPausedInRange >= 0 ? rangeMessages.slice(0, firstPausedInRange) : rangeMessages;
+      if (conversation.personal_bot_agent_id && !pending.feedbackRevision) {
+        // Missed BOT terminal notifications can be recovered from the exact run.
+        // A legacy daily capture/cursor is not authority for that run and must
+        // not prevent its original owner from admitting it on a later sweep.
+        const coveredTurnMessages = new Set(captures.filter(capture => capture.conversationId === cid
+          && capture.executionPolicy === 'turn' && capture.sourceOrigin).flatMap(capture => capture.messageIds));
+        let deferredReason: string | undefined = firstPausedInRange >= 0 ? 'source_paused' : undefined;
+        let heldReason: string | undefined;
+        for (const terminal of eligibleMessages) {
+          if (terminal.from !== conversation.personal_bot_agent_id || !terminal.run_id || !terminal.turn_end
+            || learningExcluded.has(terminal.id) || coveredTurnMessages.has(terminal.id)
+            || !isRecallConversationMessage(terminal)) continue;
+          if (!await canContinue()) break;
+          if (!turnAccount) { deferredReason ||= 'source_unavailable'; break; }
+          turnAccount();
+          const admission = await admitConversationTurnCapture({
+            userId, conversationId: cid, runId: terminal.run_id, terminalMessageId: terminal.id,
+          });
+          turnAccount();
+          if (admission.status !== 'queued') {
+            if (admission.reason === 'budget_deferred' || admission.reason === 'source_unavailable'
+              || admission.reason === 'source_origin_changed') deferredReason ||= admission.reason;
+            else if (admission.status === 'held') heldReason ||= admission.reason;
+            continue;
+          }
+          const recovered = await readRecallCapture(userId, admission.captureId);
+          turnAccount();
+          captures.push(recovered);
+          for (const messageId of recovered.messageIds) coveredTurnMessages.add(messageId);
+          processedCaptureIds.add(recovered.id);
+          if (await scheduleKnownRecallCapture(userId, recovered, { owner: control, assertAccount: turnAccount })) {
+            counters.queued += 1;
+          }
+        }
+        if (!await canContinue()) break;
+        if (deferredReason) {
+          cursors[cursorKey] = { state: 'deferred', errorCode: deferredReason, updatedAt: startedAt };
+          counters.deferred += 1;
+        } else {
+          delete pendingRanges[cursorKey];
+          cursors[cursorKey] = { state: heldReason ? 'ignored' : 'covered',
+            ...(heldReason ? { errorCode: heldReason } : {}), updatedAt: startedAt };
+          if (heldReason || !eligibleMessages.length) counters.skipped += 1;
+        }
+        await persist();
+        continue;
+      }
       const covered = new Set(captures.filter(capture => capture.conversationId === cid
         && (capture.executionPolicy === 'turn' && !!capture.sourceOrigin
           || capture.executionPolicy === 'nightly' && capture.reviewDay === rangeDay.key

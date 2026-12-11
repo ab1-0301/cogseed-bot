@@ -282,9 +282,105 @@ describe('A2 SPEC revision',()=>{
   return {...f,cid,facade,claim:claim!,run:run!,taskRecord:task!,row};
  }
  it('reads a real old group-v2 receipt with Commander session after disable/metadata/generation changes',async()=>{
-  const f=await oldGroup(),config=JSON.parse(fs.readFileSync(f.location.configFile,'utf8'));config.enabled=false;config.title='renamed metadata';config.personal_bot.control.generation++;config.personal_bot.control.configFingerprint='0'.repeat(64);fs.writeFileSync(f.location.configFile,JSON.stringify(config));
-  const send=vi.spyOn(f.facade,'send'),create=vi.spyOn(await import('../../../src/main/features/chats'),'createConversation'),calls=model.calls.length;
-  const receipt=await f.dispatch.reconcilePersonalBotRoutineRun(UID,f.task.id,f.runKey);expect(receipt.rootTaskId).toBe(f.taskRecord.taskId);expect(receipt.executionStatus).toBe(f.taskRecord.status);expect(receipt.acceptedMessageId).toBeUndefined();expect(send).not.toHaveBeenCalled();expect(create).not.toHaveBeenCalled();expect(model.calls).toHaveLength(calls);
+  const {groupChatTaskBridge}=await import('../../../src/main/features/cogseed_backend/group-chat-task-bridge');
+  const {readCogSeedTask}=await import('../../../src/main/features/cogseed_backend/task-store');
+  const {readCogSeedTaskEvents}=await import('../../../src/main/features/cogseed_backend/event-store');
+  const {readPersonalBotRoutineRuns}=await import('../../../src/main/features/personal_bot');
+  const finish=groupChatTaskBridge.finishTask;
+  let release!:()=>void;
+  const mayFinish=new Promise<void>(resolve=>{release=resolve;});
+  let pendingRootFinish:Parameters<typeof finish>[0]|undefined;
+  const heldFinish=vi.spyOn(groupChatTaskBridge,'finishTask').mockImplementation(async input=>{
+    const task=await readCogSeedTask(input.userId,input.taskId);
+    if(task&&task.requestId===`req-groupchat-run-${task.groupChatRunId}`&&!task.parentTaskId){
+      pendingRootFinish=input;
+      await mayFinish;
+    }
+    return finish(input);
+  });
+  try {
+    const f=await oldGroup();
+    const taskId=f.taskRecord.taskId;
+    const taskEvents=()=>readCogSeedTaskEvents(UID,taskId);
+    const before=await taskEvents();
+    expect(f.taskRecord.status).toBe('running');
+    expect(before.map(event=>event.type)).toContain('task.started');
+    expect(before.map(event=>event.type)).not.toContain('task.waiting_user');
+    await vi.waitFor(()=>expect(pendingRootFinish).toMatchObject({userId:UID,taskId,status:'waiting_input'}));
+
+    const config=JSON.parse(fs.readFileSync(f.location.configFile,'utf8'));
+    config.enabled=false;
+    config.title='renamed metadata';
+    config.personal_bot.control.generation++;
+    config.personal_bot.control.configFingerprint='0'.repeat(64);
+    fs.writeFileSync(f.location.configFile,JSON.stringify(config));
+    const send=vi.spyOn(f.facade,'send');
+    const create=vi.spyOn(await import('../../../src/main/features/chats'),'createConversation');
+    const calls=model.calls.length;
+    const readReceipt=()=>readPersonalBotRoutineRuns(UID,f.task.id);
+    const identity={routineId:f.task.id,runKey:f.runKey,conversationId:f.cid,rootTaskId:taskId,phase:'dispatched'};
+    const ledgerFile=(await import('../../../src/main/paths')).userPersonalBotRoutineRunsFile(UID);
+    const ledgerBytes=fs.readFileSync(ledgerFile);
+    expect((await readReceipt()).runs).toMatchObject([{...identity,executionStatus:'running'}]);
+
+    release();
+    await vi.waitFor(async()=>{
+      expect(await readCogSeedTask(UID,taskId)).toMatchObject({taskId,status:'waiting_user'});
+      expect((await taskEvents()).slice(before.length).map(event=>event.type)).toEqual(['task.waiting_user']);
+    });
+    const settledEvents=await taskEvents();
+    const settled=await readReceipt();
+    expect(settled.runs).toMatchObject([{...identity,executionStatus:'waiting_user'}]);
+    expect(await readReceipt()).toEqual(settled);
+    expect(fs.readFileSync(ledgerFile)).toEqual(ledgerBytes);
+
+    const receipt=await f.dispatch.reconcilePersonalBotRoutineRun(UID,f.task.id,f.runKey);
+    expect(receipt).toMatchObject({...identity,acceptedRunId:f.claim.run_id,executionStatus:'waiting_user'});
+    expect(receipt.acceptedMessageId).toBeUndefined();
+    expect(await f.dispatch.reconcilePersonalBotRoutineRun(UID,f.task.id,f.runKey)).toEqual(receipt);
+    expect(await readCogSeedTask(UID,taskId)).toMatchObject({taskId,status:'waiting_user'});
+    expect(await taskEvents()).toEqual(settledEvents);
+    expect(send).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(model.calls).toHaveLength(calls);
+  } finally {
+    release();
+    heldFinish.mockRestore();
+  }
+ });
+ it('keeps the original terminal old group receipt when its task is explicitly retried',async()=>{
+  const f=await oldGroup();
+  const taskId=f.taskRecord.taskId;
+  const {readCogSeedTask}=await import('../../../src/main/features/cogseed_backend/task-store');
+  const {transitionCogSeedTask}=await import('../../../src/main/features/cogseed_backend/lifecycle');
+  const {groupChatTaskBridge}=await import('../../../src/main/features/cogseed_backend/group-chat-task-bridge');
+  const {readPersonalBotRoutineRuns}=await import('../../../src/main/features/personal_bot');
+  const readOriginal=()=>f.ledger.readRoutineRunV2(UID,f.task.id,f.runKey);
+  await vi.waitFor(async()=>expect(await readCogSeedTask(UID,taskId)).toMatchObject({status:'waiting_user'}));
+  const resume=()=>groupChatTaskBridge.startRun({userId:UID,conversationId:f.cid,runId:f.claim.run_id,
+    sourceMessageId:f.claim.message_id,resumeWaiting:true});
+  expect(await resume()).toMatchObject({taskId,status:'running'});
+  await transitionCogSeedTask(UID,taskId,'failed',{source:'group-chat',errorCode:'group_chat_run_failed'});
+  const failed=await f.dispatch.reconcilePersonalBotRoutineRun(UID,f.task.id,f.runKey);
+  expect(failed).toMatchObject({rootTaskId:taskId,phase:'failed',executionStatus:'failed'});
+
+  expect(await resume()).toMatchObject({taskId,status:'running'});
+  expect(await f.dispatch.reconcilePersonalBotRoutineRun(UID,f.task.id,f.runKey)).toEqual(failed);
+  const visible=await readPersonalBotRoutineRuns(UID,f.task.id);
+  expect(visible.runs).toMatchObject([{routineId:f.task.id,runKey:f.runKey,rootTaskId:taskId,phase:'failed',executionStatus:'failed'}]);
+  expect(await readOriginal()).toEqual(failed);
+
+  const {cogseedTaskEventsFile}=await import('../../../src/main/features/cogseed_backend/paths');
+  const eventsFile=cogseedTaskEventsFile(UID,taskId);
+  const eventsBefore=fs.readFileSync(eventsFile);
+  const changed=eventsBefore.toString().replace('"type":"task.failed"','"type":"task.recoverable"');
+  expect(changed).not.toEqual(eventsBefore.toString());
+  fs.writeFileSync(eventsFile,changed);
+  const unknown=await readPersonalBotRoutineRuns(UID,f.task.id);
+  expect(unknown.runs).toMatchObject([{routineId:f.task.id,runKey:f.runKey,phase:'awaiting_reconciliation',lastKnownPhase:'failed'}]);
+  expect(unknown.runs[0]).not.toHaveProperty('executionStatus');
+  expect(fs.readFileSync(eventsFile,'utf8')).toBe(changed);
+  expect(await readOriginal()).toEqual(failed);
  });
  it('rejects group proof mismatches without native fallback, ledger writes, repair or resend',async()=>{
   const f=await oldGroup(),paths=await import('../../../src/main/features/cogseed_backend/paths'),file=paths.cogseedTaskFile(UID,f.taskRecord.taskId),bytes=fs.readFileSync(file),ledgerFile=(await import('../../../src/main/paths')).userPersonalBotRoutineRunsFile(UID),ledgerBytes=fs.readFileSync(ledgerFile);
@@ -298,7 +394,12 @@ describe('A2 SPEC revision',()=>{
  it.each(['changed','deleted'] as const)('reports unverified old group origin when config is %s, keeping exact row bytes/status',async mode=>{
   const f=await oldGroup(),ledgerFile=(await import('../../../src/main/paths')).userPersonalBotRoutineRunsFile(UID),bytes=fs.readFileSync(ledgerFile),send=vi.spyOn(f.facade,'send'),calls=model.calls.length;
   if(mode==='deleted')fs.unlinkSync(f.location.configFile);else{const config=JSON.parse(fs.readFileSync(f.location.configFile,'utf8'));config.content+=' executable change';fs.writeFileSync(f.location.configFile,JSON.stringify(config));}
-  await expect(f.dispatch.reconcilePersonalBotRoutineRun(UID,f.task.id,f.runKey)).rejects.toThrow('routine_historical_origin_unverified');expect(fs.readFileSync(ledgerFile).equals(bytes)).toBe(true);expect(send).not.toHaveBeenCalled();expect(model.calls).toHaveLength(calls);
+  await expect(f.dispatch.reconcilePersonalBotRoutineRun(UID,f.task.id,f.runKey)).rejects.toThrow('routine_historical_origin_unverified');
+  const {readPersonalBotRoutineRuns}=await import('../../../src/main/features/personal_bot');
+  const visible=await readPersonalBotRoutineRuns(UID,f.task.id);
+  expect(visible.runs).toMatchObject([{routineId:f.task.id,runKey:f.runKey,phase:'awaiting_reconciliation',lastKnownPhase:'dispatched'}]);
+  expect(visible.runs[0]).not.toHaveProperty('rootTaskId');
+  expect(fs.readFileSync(ledgerFile).equals(bytes)).toBe(true);expect(send).not.toHaveBeenCalled();expect(model.calls).toHaveLength(calls);
  });
  it('rejects a real group-owned prior before ordinary fallback to its executor',async()=>{
   const f=await oldGroup(),bridge=(await import('../../../src/main/features/cogseed_backend/group-chat-task-bridge')).createGroupChatTaskBridge();

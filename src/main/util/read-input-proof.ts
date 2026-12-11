@@ -10,11 +10,18 @@ export interface ReadInputProof {
   directory(path: string): void;
   assertCurrent(): void;
 }
+
+export class ReadInputChangedError extends Error {
+  constructor() {
+    super('read proof input changed');
+  }
+}
+
 export function createReadInputProof(): ReadInputProof {
   const inputs = new Map<string, { read: () => string; value: string }>();
   const observe = (key: string, read: () => string) => {
     const value = read(), prior = inputs.get(key);
-    if (prior && prior.value !== value) throw new Error('read proof input changed');
+    if (prior && prior.value !== value) throw new ReadInputChangedError();
     if (!prior) inputs.set(key, { read, value });
   };
   const absent = (error: unknown): string => {
@@ -35,7 +42,7 @@ export function createReadInputProof(): ReadInputProof {
       });
     },
     assertCurrent() {
-      for (const {read,value} of inputs.values()) if (read() !== value) throw new Error('read proof input changed');
+      for (const {read,value} of inputs.values()) if (read() !== value) throw new ReadInputChangedError();
     },
   };
 }

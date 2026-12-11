@@ -12,7 +12,7 @@ import { drainMainRuntimeForTest } from '../../../helpers/drain-main-runtime';
 import type { P3394Envelope } from '../../../../src/main/features/p3394_bridge/envelope';
 
 const callerUid = 'ds06-caller', receiverUid = 'ds06-receiver';
-const callerBot = 'caller-bot', receiverBot = 'receiver-bot';
+const callerBot = 'caller-bot', otherCallerBot = 'other-caller-bot', receiverBot = 'receiver-bot';
 const endpoint = { caller: 'https://ds06-caller.invalid', receiver: 'https://ds06-receiver.invalid' };
 const fixture = vi.hoisted(() => ({
   identities: new Map<string, { accountId: string; sessionId: string; generation: number }>(),
@@ -56,7 +56,7 @@ beforeEach(async () => {
   fixture.identities.set(receiverUid, { accountId: 'cs_ds06_receiver', sessionId: 'fixture-receiver', generation: 1 });
   (await import('../../../../src/main/features/users')).activateUser(receiverUid);
   const paths = await import('../../../../src/main/paths');
-  for (const [uid, bot, peer] of [[callerUid, callerBot, 'cs_ds06_receiver'], [receiverUid, receiverBot, 'cs_ds06_caller']]) {
+  for (const [uid, bot, peer] of [[callerUid, callerBot, 'cs_ds06_receiver'], [callerUid, otherCallerBot, 'cs_ds06_receiver'], [receiverUid, receiverBot, 'cs_ds06_caller']]) {
     const file = paths.agentDefinitionFile(uid, bot);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify({ agent_id: bot, name: 'Same visible BOT name', enabled: true,
@@ -93,12 +93,14 @@ async function paired() {
   const sendingPin = await auth.confirmServicePeer(callerUid, { peerAccountId: receiverKey.accountId,
     peerBotId: receiverBot, endpoint: endpoint.receiver, applicationId: 'cogseed', publicKey: receiverKey.publicKey,
     confirmation: 'owner-confirmed' });
-  const sender = admission.createServiceSendAdmission(callerUid, async () => ({ callerBotId: callerBot,
-    callerPublicAgentId: identity.publicServiceAgentId({ ...callerKey, applicationId: 'cogseed' }),
-    rootTaskId: 'fixture-original-caller-task', isCurrent: () => true }));
+  const senderFor = (botId: string, isCurrent = () => true) => admission.createServiceSendAdmission(callerUid, async () => ({
+    callerBotId: botId, callerPublicAgentId: identity.publicServiceAgentId({ accountId: callerKey.accountId, botId, applicationId: 'cogseed' }),
+    rootTaskId: 'fixture-original-caller-task', isCurrent,
+  }));
+  const sender = senderFor(callerBot);
   const selection = { pinId: receivingPin.id, targetBotId: receiverBot, capability: owner.SERVICE_EXECUTION_CAPABILITY,
     workspace: path.join(root, 'approved'), expiresAt: new Date(Date.now() + 120_000).toISOString() };
-  return { auth, owner, identity, admission, callerKey, receiverKey, receivingPin, sendingPin, sender, selection };
+  return { auth, owner, identity, admission, callerKey, receiverKey, receivingPin, sendingPin, sender, senderFor, selection };
 }
 async function approved() {
   const f = await paired();
@@ -228,10 +230,35 @@ it('DS06 exact account, BOT, capability, scope and expiry refuse before native a
     expect(await f.admission.authorizeServiceRequest(receiverUid, { ...f.wire,
       extensions: { ...f.wire.extensions, ...patch } }, f.incoming, () => {})).toBe(false);
   }
-  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(f.selection.expiresAt) + 1);
-  try { expect(await f.admission.authorizeServiceRequest(receiverUid, f.wire, f.incoming, () => {})).toBe(false); }
-  finally { now.mockRestore(); }
+  await f.auth.provisionServiceBot(callerUid, otherCallerBot);
+  expect(await f.senderFor(otherCallerBot).list(f.selection.capability)).toEqual([]);
+  expect(await f.sender.list('summarize')).toEqual([]);
+
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(f.selection.expiresAt));
+  try {
+    expect(await f.admission.authorizeServiceRequest(receiverUid, f.wire, f.incoming, () => {})).toBe(false);
+    expect(await f.sender.list(f.selection.capability)).toEqual([]);
+    await expect(f.sender.admit({ pinId: f.sendingPin.id, capability: f.selection.capability,
+      envelope: f.wire, bearerToken: 'synthetic-existing-transport' })).rejects.toThrow('service_not_authorized');
+  } finally { now.mockRestore(); }
   expect(fixture.calls).toEqual([]);
+});
+
+it.each(['account', 'root'] as const)('DS06 discovery rejects a %s change during the lookup', async scope => {
+  const f = await approved();
+  let currentRoot = true;
+  const sender = f.senderFor(callerBot, () => currentRoot);
+  const pins = f.auth.listServicePeerPins;
+  vi.spyOn(f.auth, 'listServicePeerPins').mockImplementationOnce(async uid => {
+    const result = await pins(uid);
+    if (scope === 'account') {
+      fixture.identities.set(callerUid, { accountId: f.callerKey.accountId, sessionId: 'fixture-switched-session', generation: 2 });
+    } else {
+      currentRoot = false;
+    }
+    return result;
+  });
+  await expect(sender.list(f.selection.capability)).rejects.toThrow('service_host_execution_changed');
 });
 
 it('DS06 deletion and re-add generation cannot revive the original imported scope', async () => {
@@ -250,6 +277,8 @@ it('DS06 deletion and re-add generation cannot revive the original imported scop
   expect(freshPin.contactGeneration).toBeGreaterThan(f.sendingPin.contactGeneration);
   await expect(f.auth.importServiceGrantReceipt(callerUid, freshPin.id, f.grant.receipt)).rejects.toThrow('service_grant_revoked');
   expect(await f.sender.list(f.selection.capability)).toEqual([]);
+  await expect(f.sender.admit({ pinId: freshPin.id, capability: f.selection.capability,
+    envelope: f.wire, bearerToken: 'synthetic-existing-transport' })).rejects.toThrow('service_not_authorized');
   expect(fixture.calls).toEqual([]);
 });
 

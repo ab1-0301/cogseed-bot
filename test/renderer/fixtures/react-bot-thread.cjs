@@ -1157,7 +1157,42 @@ ${JSON.stringify({ fields: [
       await run(`${query(button(second.assistantId))}.click()`);
       await run(`${query(button(first.assistantId))}.click()`);
       const groupParentTaskId = groupFormTask.parentTaskId;
-      await waitFor('group form parent task card', () => run(`Boolean(${task(groupParentTaskId)})`));
+      const readOriginalGroupProjection = filter => load('features/personal_bot_thread_tasks.ts').readPersonalBotThreadTasks(uid, {
+        assistantId: first.assistantId, filter, includeConversationRuns: true, limit: 50,
+      });
+      try {
+        await waitFor('group form parent task card', () => run(`Boolean(${task(groupParentTaskId)})`));
+      } catch (error) {
+        const { maskId } = load('util/log-redact.ts');
+        const selected = await run(`document.querySelector('.assistant-item[aria-current="page"]')?.dataset.assistantShellId`);
+        const scopedRead = taskReads.findLast(read => read.assistantId === first.assistantId);
+        const filter = scopedRead?.filter ?? { kind: 'all-readable-spaces' };
+        const root = await taskStore.readCogSeedTask(uid, groupParentTaskId);
+        const runRecord = await load('features/group_chat/run_store.ts').readRun(uid, formCid, groupFormTask.groupChatRunId);
+        const direct = await readOriginalGroupProjection(filter).then(response => ({ parent: response.items.some(item => item.id === groupParentTaskId),
+          child: response.items.some(item => item.id === groupFormTask.taskId) }), failure => ({ error: failure.message }));
+        throw new Error(`${error.message}: ${JSON.stringify({ selectedIsOwner: selected === first.assistantId,
+          filter, rootId: maskId(groupParentTaskId), childId: maskId(groupFormTask.taskId), runId: maskId(groupFormTask.groupChatRunId),
+          storedRoot: root && { status: root.status, actorKind: root.groupChatActorKind, sameOwner: root.ownerId === uid,
+            sameConversation: root.conversationId === formCid, sameRun: root.groupChatRunId === groupFormTask.groupChatRunId,
+            spaceId: root.spaceId, actorIsOwner: root.agentId === first.assistantId },
+          storedChild: { status: groupFormTask.status, actorKind: groupFormTask.groupChatActorKind, spaceId: groupFormTask.spaceId },
+          frozenOwnerMatches: runRecord?.input_snapshot.personal_bot_owner_id === first.assistantId,
+          isFrozenMember: runRecord?.input_snapshot.member_agent_ids.includes(first.assistantId), direct,
+          reads: taskReads.slice(-6).map(read => ({ selectedIsOwner: read.assistantId === first.assistantId, filter: read.filter,
+            parent: read.ids?.includes(groupParentTaskId), child: read.ids?.includes(groupFormTask.taskId), error: read.error })),
+        })}`);
+      }
+      const scopedRead = taskReads.findLast(read => read.assistantId === first.assistantId && read.ids?.includes(groupParentTaskId));
+      assert.ok(scopedRead?.ids.includes(groupFormTask.taskId), 'IPC returns the original child with its parent card');
+      const groupProjection = await readOriginalGroupProjection(scopedRead.filter);
+      const projectedRoot = groupProjection.items.find(item => item.id === groupParentTaskId);
+      const projectedChild = groupProjection.items.find(item => item.id === groupFormTask.taskId);
+      assert.equal(projectedRoot?.cid, formCid);
+      assert.equal(projectedRoot?.runId, groupFormTask.groupChatRunId);
+      assert.equal(projectedChild?.parentTaskId, projectedRoot.id);
+      assert.equal(projectedChild?.spaceId, projectedRoot.spaceId);
+      assert.equal(projectedChild?.waitingFor?.messageId, groupMessage.id);
       await run(`${task(groupParentTaskId)}.querySelector('summary').click()`);
       const groupInput = query(`[data-thread-task-id="${groupParentTaskId}"] [data-task-form-input="FixtureGroupNote"]`);
       const groupSubmit = query(`[data-thread-task-id="${groupParentTaskId}"] [data-task-form-submit]`);
@@ -1178,8 +1213,12 @@ ${JSON.stringify({ fields: [
       try {
         await waitFor('group form parent task card after switching', () => run(`Boolean(${task(groupParentTaskId)})`));
       } catch (error) {
+        const { maskId } = load('util/log-redact.ts');
         const selected = await run(`document.querySelector('.assistant-item[aria-current="page"]')?.dataset.assistantShellId`);
-        throw new Error(`${error.message}: ${JSON.stringify({ selected, expected: groupParentTaskId, reads: taskReads.slice(-6) })}`);
+        throw new Error(`${error.message}: ${JSON.stringify({ selected: maskId(selected), expected: maskId(groupParentTaskId),
+          reads: taskReads.slice(-6).map(read => ({ assistant: maskId(read.assistantId), filter: read.filter,
+            parent: read.ids?.includes(groupParentTaskId), child: read.ids?.includes(groupFormTask.taskId), error: read.error })),
+        })}`);
       }
       await run(`if (!${task(groupParentTaskId)}.querySelector('details').open) ${task(groupParentTaskId)}.querySelector('summary').click()`);
       await waitFor('group form restored after switching', () => run(`Boolean(${groupInput})`));

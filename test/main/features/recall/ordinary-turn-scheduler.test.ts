@@ -287,7 +287,7 @@ async function captureRows() {
   return Promise.all(fs.readdirSync(directory).filter(name => name.endsWith('.json'))
     .map(name => capture.readRecallCapture(uid, name.slice(0, -5))));
 }
-function startScheduler(f: Fixture) {
+function startScheduler(f: Pick<Fixture, 'capture'>) {
   const stop = f.capture.startRecallCaptureOrchestrator();
   stoppers.push(stop);
   return stop;
@@ -317,7 +317,7 @@ async function waitForDraft(f: Fixture) {
   expect((await captureRows()).map(row => row.id)).toEqual([f.queued.id]);
   return candidate;
 }
-async function nightlyAt(f: Fixture, day: number) {
+async function nightlyAt(f: Pick<Fixture, 'capture'>, day: number) {
   // Exercise the original automatic nightly window; no manual authorization,
   // catch-up override, parent-held fake lane or new scheduler is supplied.
   vi.setSystemTime(new Date(2027, 0, day, 3));
@@ -388,6 +388,66 @@ describe('PR327 ordinary turn original scheduler', () => {
     expect(state.calls).toHaveLength(modelCalls);
     expect((await candidateState()).map(row => row.id)).toEqual([candidate.id]);
     expect(await receiptFiles()).toHaveLength(1);
+  });
+
+  it('recovers a settled BOT turn from its original owner without re-running legacy daily captures', async () => {
+    const source = await delivered('nightly-missed-terminal-notification');
+    state.userMessageId = source.sourceMessage.id;
+    const capture = await import('../../../../src/main/features/recall/capture-service');
+    const f = { capture };
+    startScheduler(f);
+
+    const store = await import('../../../../src/main/features/recall/store');
+    const legacyCaptures = ['queued', 'failed'].map(status => ({
+      ownerId: uid, schemaVersion: 1, taxonomyVersion: 2, id: `capture-legacy-${status}`,
+      conversationId: cid, terminalRunId: 'nightly-sweep-2027-01-01T190000000Z',
+      executionPolicy: 'nightly', status, visibility: 'internal', screeningStatus: 'pending',
+      anchorMessageId: source.sourceMessage.id, messageIds: [source.sourceMessage.id, source.terminal.id],
+      reviewDay: '2027-01-01', attempt: 1, candidateIds: [],
+      createdAt: '2027-01-02T00:00:00.000Z', updatedAt: '2027-01-02T00:00:00.000Z',
+    }));
+    for (const legacy of legacyCaptures) await store.writeRecallJsonRecord(uid, 'captures', legacy.id, legacy);
+
+    expect(await candidateState()).toEqual([]);
+    expect(await nightlyAt(f, 3)).toMatchObject({ ran: true });
+    const rows = await captureRows();
+    const turnRows = rows.filter(row => row.executionPolicy === 'turn');
+    expect(turnRows).toEqual([expect.objectContaining({
+      executionPolicy: 'turn', terminalRunId: source.run.run_id, status: 'review_ready',
+      sourceOrigin: { kind: 'conversation_turn', version: 1, assistantId, workspaceId, conversationId: cid,
+        runId: source.run.run_id, terminalMessageId: source.terminal.id, turnId: source.terminal.turn_id },
+    })]);
+    for (const legacy of legacyCaptures) expect(await store.readRecallJsonRecord(uid, 'captures', legacy.id)).toEqual(legacy);
+    expect(new Set(state.calls.map(call => call.sessionId.replace(/^memory-[^-]+-recall-/, '')))).toEqual(new Set([turnRows[0].id]));
+    const candidates = await candidateState();
+    expect(candidates).toEqual([expect.objectContaining({
+      scopePolicy: { agentIds: [assistantId], workspaceIds: [workspaceId] },
+      captureProvenance: expect.objectContaining({ pipeline: 'conversation_turn', sourceOrigin: turnRows[0].sourceOrigin }),
+    })]);
+    const modelCalls = state.calls.length;
+    expect(await nightlyAt(f, 3)).toMatchObject({ ran: true });
+    expect(state.calls).toHaveLength(modelCalls);
+    expect((await candidateState()).map(row => row.id)).toEqual([candidates[0].id]);
+    expect(await receiptFiles()).toHaveLength(1);
+  });
+
+  it('does not learn a settled BOT turn whose historical source scope is missing', async () => {
+    const source = await delivered('nightly-missing-frozen-scope');
+    state.userMessageId = source.sourceMessage.id;
+    const { conversationMessageReadFile } = await import('../../../../src/main/util/project-layout');
+    const transcript = conversationMessageReadFile(uid, cid);
+    const rows = fs.readFileSync(transcript, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+    const terminal = rows.find(row => row.id === source.terminal.id);
+    expect(terminal?.source_scope).toBeDefined();
+    delete terminal.source_scope;
+    fs.writeFileSync(transcript, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+    const capture = await import('../../../../src/main/features/recall/capture-service');
+    startScheduler({ capture });
+
+    expect(await nightlyAt({ capture }, 3)).toMatchObject({ ran: true, receipt: { candidateIds: [], captureIds: [] } });
+    expect(await candidateState()).toEqual([]);
+    expect(await receiptFiles()).toHaveLength(0);
+    expect(state.calls).toHaveLength(0);
   });
 
   it('original nightly retry keeps the same failed turn, one attempt per review day and the existing automatic limit of three', async () => {

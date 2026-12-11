@@ -29,6 +29,8 @@ let window;
 let streamListener = null;
 let holdRunsFor = null;
 let releaseRuns = null;
+let holdNextList = false;
+let releaseList = null;
 
 async function seed() {
   load('util/device.ts')._setDeviceFingerprintForTests({ id: '02:00:00:00:00:10', name: 'Fixture desktop' });
@@ -55,6 +57,7 @@ async function seed() {
   const plain = await auto.createTask(uid, {
     enabled: false, title: 'Plain daily', content: 'A plain automation task.',
     schedule: { type: 'daily', hour: 8, minute: 15 },
+    recipient: { kind: 'commander' },
   });
   if (!plain.ok) throw new Error(`plain task: ${plain.error}`);
   plainId = plain.task.id;
@@ -89,6 +92,8 @@ ipcMain.on('cogseed.streamCancel', () => {
 });
 ipcMain.handle('cogseed.invoke', async (event, { channel, payload }) => {
   if (event.sender !== window?.webContents) throw new Error('unexpected sender');
+  const activeUser = load('features/users.ts').getActiveUserId();
+  if (channel === 'personal_bot.list_bots' && activeUser !== uid) return { ok: true, bots: [], hidden_agent_ids: [] };
   if (channel === 'personal_bot.list_bots') return { ok: true, bots: [
     { agent_id: ownerId, name: 'Routine fixture assistant', description: '', enabled: true },
     { agent_id: anotherOwnerId, name: 'Second assistant', description: '', enabled: true },
@@ -101,12 +106,20 @@ ipcMain.handle('cogseed.invoke', async (event, { channel, payload }) => {
     return { task: result.task };
   }
   if (channel === 'spaces.list') return { ok: true, spaces: [] };
+  if (channel === 'personal_bot.workspaces_list') {
+    const spaces = await load('features/personal_bot_workspace.ts').listPersonalBotWorkspaces(uid, payload.assistantId);
+    return { ok: true, spaces };
+  }
   if (channel === 'config.getUiLanguage') return { ok: true, uiLanguage: 'zh' };
   if (channel === 'prefs.getOnboarding') return { ok: true, completed: true };
   if (channel === 'log.record') return { ok: true };
   if (channel === 'autoTasks.list') {
     calls.list += 1;
-    return { tasks: await load('features/auto_tasks.ts').listTasksForDisplay(uid) };
+    const hold = holdNextList;
+    holdNextList = false;
+    const tasks = await load('features/auto_tasks.ts').listTasksForDisplay(activeUser);
+    if (hold) await new Promise(resolve => { releaseList = resolve; });
+    return { tasks };
   }
   if (channel === 'autoTasks.currentDevice') {
     calls.device += 1;
@@ -130,13 +143,11 @@ ipcMain.handle('cogseed.invoke', async (event, { channel, payload }) => {
   }
   if (channel === 'personal_bot.routine_runs') {
     calls.runs.push(payload);
+    const result = await load('features/personal_bot.ts').readPersonalBotRoutineRuns(activeUser, String(payload?.routineId || ''), Number(payload?.limit) || 50);
     if (holdRunsFor && payload?.routineId === holdRunsFor) {
-      await new Promise(resolve => {
-        const wait = () => { releaseRuns = resolve; };
-        wait();
-      });
+      await new Promise(resolve => { releaseRuns = resolve; });
     }
-    return load('features/personal_bot.ts').readPersonalBotRoutineRuns(uid, String(payload?.routineId || ''), Number(payload?.limit) || 50);
+    return result;
   }
   return { ok: false, error: `unsupported isolated channel: ${channel}` };
 });
@@ -176,6 +187,7 @@ app.whenReady().then(async () => {
     await click('[data-auto-scope]');
     await waitFor('auto tasks', () => run(`Boolean(${query(`[data-auto-task-id="${waitId}"]`)}) && Boolean(${query(`[data-auto-task-id="${plainId}"]`)})`));
     pass('auto page reads the real task list and device owner', calls.list > 0 && calls.device > 0);
+    pass('the default Commander task is reachable in the explicit all-tasks view', await run(`${query('[data-auto-scope]')}?.textContent.includes('返回当前助手')`));
     await selectAutoTask(run, waitId);
     await waitFor('waiting routine receipt', () => run(`Boolean(${query('[data-auto-awaiting]')} && ${query('[data-auto-receipt-status]')})`));
     pass('repeat rule and timezone are shown', await run(`${query('[data-auto-schedule]')}?.textContent.includes('每周') && ${query('[data-auto-timezone]')}?.textContent.includes('Asia/Shanghai')`));
@@ -268,8 +280,47 @@ app.whenReady().then(async () => {
     const created = await load('features/auto_tasks.ts').getTask(uid, templateTaskId);
     pass('a saved template belongs to the current assistant and starts paused', calls.create.length === 1
       && created?.personal_bot?.agentId === anotherOwnerId && created?.enabled === false);
+
+    holdRunsFor = templateTaskId;
+    await selectAutoTask(run, templateTaskId);
+    await waitFor('held second-assistant detail response', () => typeof releaseRuns === 'function');
+    holdNextList = true;
+    await click('[data-auto-refresh]');
+    await waitFor('held second-assistant list response', () => typeof releaseList === 'function');
+    const space = await load('features/spaces.ts').createSpace(uid, { name: 'Routine workspace', extra_agents: [ownerId] });
+    if (!space.ok) throw new Error(`routine workspace: ${space.error}`);
+    const scoped = await load('features/auto_tasks.ts').createTask(uid, {
+      enabled: false, title: 'Workspace routine', content: 'Read the workspace plan.',
+      schedule: { type: 'daily', hour: 8, minute: 45 },
+      recipient: { kind: 'agent', id: ownerId, name: 'Routine fixture assistant' },
+      personal_bot: { agentId: ownerId, space_id: space.space.space_id, timezone: 'Asia/Shanghai' },
+    });
+    if (!scoped.ok) throw new Error(`workspace routine: ${scoped.error}`);
+    const scopedRow = query(`[data-auto-task-id="${scoped.task.id}"]`);
     await click(`[data-assistant-shell-id="${ownerId}"]`);
-    await waitFor('first assistant tasks restored', () => run(`Boolean(${query(`[data-auto-task-id="${waitId}"]`)}) && !${query(`[data-auto-task-id="${templateTaskId}"]`)}`));
+    const firstAssistantRestored = () => run(`Boolean(${query(`[data-auto-task-id="${waitId}"]`)} && ${scopedRow})
+      && !${query(`[data-auto-task-id="${templateTaskId}"]`)} && !${query(`[data-auto-task-id="${plainId}"]`)}`);
+    await waitFor('first assistant tasks restored', firstAssistantRestored);
+    await selectAutoTask(run, waitId);
+    await waitFor('first assistant receipt restored', () => run(`Boolean(${query('[data-auto-awaiting]')})`));
+    holdRunsFor = null;
+    releaseRuns();
+    releaseRuns = null;
+    releaseList();
+    releaseList = null;
+    await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    pass('the first assistant keeps its original detail after the delayed replies',
+      await run(`Boolean(${query('[data-auto-awaiting]')}) && ${query('[data-auto-detail-title]')}?.textContent.includes('Weekday routine')`));
+    await click('[data-auto-back]');
+    pass('the first assistant keeps its restored list after the delayed replies', await firstAssistantRestored());
+    const spaceButton = `[data-bot-space-id="${space.space.space_id}"]`;
+    await waitFor('first assistant workspace entry', () => run(`Boolean(${query(spaceButton)})`));
+    await click(spaceButton);
+    await waitFor('workspace routine available', () => run(`Boolean(${scopedRow}) && ${query(spaceButton)}?.getAttribute('aria-current') === 'true'`));
+    await selectAutoTask(run, scoped.task.id);
+    await waitFor('workspace receipt read', () => run(`Boolean(${query('[data-auto-detail-status="empty"]')})`));
+    pass('workspace routine reads its own receipt and switching never starts another execution',
+      calls.runs.at(-1)?.routineId === scoped.task.id && calls.manual.length === 1 && calls.replay.length === 1);
 
     window.setContentSize(640, 740);
     await waitFor('narrow switch assistant button', () => run(`${query('.thread-directory-back')}?.getClientRects().length > 0`));
@@ -286,10 +337,23 @@ app.whenReady().then(async () => {
     await waitFor('auto page left', () => run(`!${query('[data-auto]')}`));
     pass('leaving auto cancels the routine event stream', calls.canceled > 0);
 
+    await click('[data-bot-detail-tab="routines"]');
+    await waitFor('second assistant tasks before account switch', () => run(`Boolean(${query(`[data-auto-task-id="${templateTaskId}"]`)})`));
+    holdRunsFor = templateTaskId;
+    await selectAutoTask(run, templateTaskId);
+    await waitFor('held old-account detail response', () => typeof releaseRuns === 'function');
+    holdNextList = true;
+    await click('[data-auto-refresh]');
+    await waitFor('held old-account list response', () => typeof releaseList === 'function');
     load('features/users.ts').activateUser(otherUid);
     window.webContents.send('hub-account:login-result', { result: 'success' });
-    await waitFor('account reset', () => run(`!${query('[data-auto]')}`));
-    pass('account switch clears the auto view', true);
+    const accountCleared = () => run(`!${query('[data-auto]')} && !${query('[data-assistant-shell-id]')}`);
+    await waitFor('account reset', accountCleared);
+    holdRunsFor = null;
+    releaseRuns();
+    releaseList();
+    await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    pass('late routine responses cannot restore the previous account’s view', await accountCleared());
 
     window.destroy();
     console.log(JSON.stringify(report));

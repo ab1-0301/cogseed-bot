@@ -2,7 +2,10 @@
  * dispatch path. Parent integration must use list/admit plus authorize at the
  * existing send choke point (including after dial and before durable writes). */
 import { currentHubIdentity, isHubIdentityCurrent } from '../hub_account/transport';
-import { getServicePeerPin, hasOutboundServiceGrant, isServiceGranted, listServicePeerPins, localServiceSigningKey, readOutboundServiceExecutionGrant, SERVICE_EXECUTION_CAPABILITY } from '../contacts/service-authorizations';
+import {
+  getServicePeerPin, hasOutboundServiceGrant, listOutboundServiceExecutionGrantReferences, listServicePeerPins,
+  localServiceSigningKey, readOutboundServiceExecutionGrant, SERVICE_EXECUTION_CAPABILITY,
+} from '../contacts/service-authorizations';
 import { publicServiceAgentId, signServiceEnvelope, signServiceChallenge, verifyServiceEnvelope, serviceDigest, SERVICE_PROOF_MAX_AGE_MS, type ServiceEnvelopeProof, type ServicePeerPin } from './service-identity';
 import type { P3394Envelope } from './envelope';
 import type { P3394HttpChannelOptions, P3394HttpDialConfig } from './http-channel';
@@ -27,10 +30,22 @@ export function createServiceSendAdmission(userId: string, resolveHostExecution:
   return {
     async list(capability: string): Promise<ServicePeerPin[]> {
       const { execution, scope } = await host();
+      const callerBotId = execution.callerBotId;
+      const assertCurrent = () => {
+        if (!isHubIdentityCurrent(userId, scope) || !execution.isCurrent()) throw new Error('service_host_execution_changed');
+      };
+      assertCurrent();
       const pins = await listServicePeerPins(userId);
+      assertCurrent();
+      if (capability === SERVICE_EXECUTION_CAPABILITY) {
+        const refs = await listOutboundServiceExecutionGrantReferences(userId, callerBotId, capability, assertCurrent);
+        assertCurrent();
+        const eligiblePinIds = new Set(refs.map(ref => ref.pinId));
+        return pins.filter(pin => eligiblePinIds.has(pin.id));
+      }
       const eligible: ServicePeerPin[] = [];
-      for (const pin of pins) if (await hasOutboundServiceGrant(userId, pin.id, execution.callerBotId, capability)) eligible.push(pin);
-      if (!isHubIdentityCurrent(userId, scope) || !execution.isCurrent()) throw new Error('service_host_execution_changed');
+      for (const pin of pins) if (await hasOutboundServiceGrant(userId, pin.id, callerBotId, capability)) eligible.push(pin);
+      assertCurrent();
       return eligible;
     },
     async admit(input: { pinId: string; capability: string; envelope: P3394Envelope; bearerToken: string }): Promise<{

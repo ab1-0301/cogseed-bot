@@ -449,21 +449,23 @@ async function currentFormationSource(userId: string, proof: KstarFormationProve
       await (await import('./task-learning-boundary')).assertSecondaryLearningAllowed(userId, ownedSource.guardInputs);
       (await import('../../model/core-agent/session-store')).captureSessionAccountGuard(userId)();
     }
-    for (const raw of ownedSource ? ownedSource.sourceRefs : [...episode.evidenceRefs, ...review.evidenceRefs, ...projection.sourceRefs]) {
+    const storedRefs: CognitionSourceRef[] = [];
+    for (const raw of [...episode.evidenceRefs, ...review.evidenceRefs, ...projection.sourceRefs]) {
       const normalized = normalizeCognitionSourceRefsForWrite([raw]);
       if (normalized.length !== 1) throw new Error('KSTAR malformed source evidence binding');
-      sourceRefs.push(normalized[0]);
+      // Attachment and context writers do not hold the formation source locks.
+      // Apply the hold to every declared file before narrowing to the original
+      // task's authoritative references. Committed reads bypass this path.
+      if (normalized[0].kind === 'artifact_file') throw new Error('KSTAR file evidence lacks a participating mutation owner; draft held');
+      storedRefs.push(normalized[0]);
     }
+    sourceRefs.push(...(ownedSource?.sourceRefs ?? storedRefs));
   }
   if (proof.reviewIds.some(id => !foundReviews.has(id))) throw new Error('KSTAR review episode mismatch');
   const sources = [];
   const parents = new Map<string, { id: string; projectId?: string; workspaceId?: string; kind?: string }>();
   const bindings = new Map<string, string>();
   for (const ref of sourceRefs) {
-    // Attachment unlink and context write/delete do not participate in the
-    // source owners held through candidate commit. A current read cannot fence
-    // them: hold NEW drafts until those file variants have a real owning seam.
-    // Historical/committed reads never enter currentFormationSource.
     if (ref.kind === 'artifact_file') throw new Error('KSTAR file evidence lacks a participating mutation owner; draft held');
     // Message identities cannot substitute for an owning locator.
     // Do not enumerate other chats to invent the missing parent at admission.

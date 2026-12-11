@@ -1,0 +1,74 @@
+:root[data-color-theme="light"] {
+  color-scheme: light;
+}
+
+/* Override the semantic tokens for the BOT entry, including the shared controls. */
+:root[data-color-theme="dark"] {
+  color-scheme: dark;
+  --color-bg: #151619;
+  --color-sidebar-top: #191a1e;
+  --color-sidebar-bottom: #1c1e22;
+  --color-surface: #222428;
+  --color-surface-2: #2b2d32;
+  --color-surface-3: #33353b;
+  --color-surface-4: #292b30;
+  --color-surface-subtle: #27292e;
+  --surface-raised: var(--color-surface-subtle);
+  --color-border-soft: #3a3d43;
+  --color-line-subtle: rgb(255 255 255 / 6%);
+  --color-line-hairline: rgb(255 255 255 / 8%);
+  --color-line: rgb(255 255 255 / 10%);
+  --color-line-field: rgb(255 255 255 / 14%);
+  --color-line-strong: rgb(255 255 255 / 18%);
+  --color-line-control: rgb(255 255 255 / 26%);
+  --color-overlay-hover: rgb(255 255 255 / 6%);
+  --color-overlay-fill: rgb(255 255 255 / 8%);
+  --color-overlay-disabled: rgb(255 255 255 / 10%);
+  --color-ink: #f0f1f3;
+  --color-ink-body: #e0e1e4;
+  --color-ink-2: #d4d6da;
+  --color-ink-3: #bfc2c8;
+  --color-muted: #a8adb6;
+  --color-faint: #9196a0;
+  --color-brand: #62c99d;
+  --color-brand-hover: #81d8b2;
+  --color-brand-soft: #20382e;
+  --color-accent: #72d2a7;
+  --color-accent-hover: #91e2ba;
+  --color-accent-wash: rgb(114 210 167 / 10%);
+  --color-focus-halo: rgb(114 210 167 / 18%);
+  --bot-primary-background: #08764f;
+  --control-primary-bg: linear-gradient(135deg, var(--bot-primary-background), #086545);
+  --control-primary-bg-hover: #086545;
+  --color-success: #8cd1ab;
+  --color-success-soft: #273531;
+  --color-warning: #f0c175;
+  --color-warning-text: #e7bf7c;
+  --color-warning-soft: #3a3023;
+  --color-danger: #f4a89b;
+  --color-danger-hover: #ffc0b5;
+  --color-danger-soft: #3c2928;
+  --color-danger-line: rgb(244 168 155 / 32%);
+  --color-danger-action-hover: rgb(244 168 155 / 12%);
+  --color-info: #a0bfff;
+  --color-info-soft: #283547;
+  --color-scrim: rgb(0 0 0 / 60%);
+  --color-grid-line: rgb(255 255 255 / 4%);
+  --color-home-background: none;
+}
+
+:root[data-color-theme="dark"] .bot-account-panel {
+  background: var(--surface-raised);
+}
+
+:root[data-color-theme="dark"] .bot-login-art {
+  background: var(--color-surface-subtle);
+}
+
+:root[data-color-theme="dark"] :is(.message-role, .workspace-space-icon) {
+  color: var(--candidate-ink-2);
+}
+
+:root[data-color-theme="dark"] .text-button {
+  color: var(--candidate-ink-2);
+}

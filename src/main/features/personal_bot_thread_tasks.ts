@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 import { safeId } from '../storage';
 import { userPersonalBotDelegationFile, userPersonalBotRoutineRunsFile } from '../paths';
-import { createReadInputProof } from '../util/read-input-proof';
+import { createReadInputProof, ReadInputChangedError } from '../util/read-input-proof';
 import { conversationMessageReadFile } from '../util/project-layout';
 import { captureSessionAccountGuard } from '../model/core-agent/session-store';
 import { getConversationSourceSnapshot, getMessagesPage, listPersonalBotConversationSources } from './chats';
@@ -88,6 +88,20 @@ export async function readPersonalBotThreadTasks(
   userId: string, request: PersonalBotThreadTasksRequest,
 ): Promise<{ items: PersonalBotThreadTaskItem[] }> {
   const account = captureSessionAccountGuard(userId);
+  try {
+    return await readPersonalBotThreadTaskSnapshot(userId, request, account);
+  } catch (error) {
+    if (!(error instanceof ReadInputChangedError)) throw error;
+    // One fresh snapshot can absorb the final writes of a group turn. Keep
+    // the original account generation and recheck all source permissions.
+    account();
+    return readPersonalBotThreadTaskSnapshot(userId, request, account);
+  }
+}
+
+async function readPersonalBotThreadTaskSnapshot(
+  userId: string, request: PersonalBotThreadTasksRequest, account: () => void,
+): Promise<{ items: PersonalBotThreadTaskItem[] }> {
   const proof = createReadInputProof();
   const limit = request?.limit ?? 50;
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('personal thread task limit must be 1..100');
@@ -161,16 +175,19 @@ export async function readPersonalBotThreadTasks(
       || group && (!run || !run.input_snapshot.member_agent_ids.includes(assistantId)
         || task.agentId && !run.input_snapshot.member_agent_ids.includes(task.agentId))) continue;
     const parent = task.parentTaskId ? rowsById.get(task.parentTaskId) : undefined;
-    const parentTaskId = parent && parent.conversationId === cid && parent.groupChatRunId === runId ? parent.taskId : undefined;
+    const parentTaskId = parent && parent.ownerId === userId && parent.conversationId === cid && parent.groupChatRunId === runId
+      && (!group || parent.executionKind === 'group-chat' && !parent.parentTaskId && !parent.groupChatTurnId
+        && (parent.spaceId === undefined || parent.spaceId === spaceId)) ? parent.taskId : undefined;
     if (task.parentTaskId && !parentTaskId) continue;
 
     let waitingFor = status === 'unknown' ? undefined : deriveWaitingFor(task);
-    if (group && status === 'waiting_user' && task.groupChatMessageId && task.groupChatTurnId && task.agentId) {
+    if (group && parentTaskId && task.groupChatActorKind === 'agent' && status === 'waiting_user'
+      && task.groupChatMessageId && task.groupChatTurnId && task.agentId) {
       proof.file(conversationMessageReadFile(userId, cid, projectId));
       const { history } = await getMessagesPage(userId, cid, 100_000, undefined, projectId, { strict: true, includeDeleted: true });
       const originals = history.filter(message => message.id === task.groupChatMessageId);
       const source = originals[0];
-      if (originals.length === 1 && source.form && !source.deleted_at && !source.dispatch && source.turn_end
+      if (originals.length === 1 && source.form && !source.native_form_owner && !source.deleted_at && !source.dispatch && source.turn_end
         && source.from === task.agentId && source.form.agent_id === task.agentId && source.run_id === runId
         && source.turn_id === task.groupChatTurnId) {
         waitingFor = { who: 'user', what: 'form', entry: 'task-detail', taskId: task.taskId,
@@ -253,12 +270,16 @@ export async function readPersonalBotThreadTasks(
   for (const guard of sourceGuards.values()) guard?.();
   proof.assertCurrent();
   account();
-  return { items: candidates.flatMap(({ item, groupRun, showConversationRun }): PersonalBotThreadTaskItem[] => {
+  const items = candidates.flatMap(({ item, groupRun, showConversationRun }): PersonalBotThreadTaskItem[] => {
     if (!groupRun || groupEvidence.has(groupRun)) return [item];
     return showConversationRun ? [{ ...item, conversationRun: true }] : [];
   })
     .sort((left, right) => Number(Boolean(left.conversationRun)) - Number(Boolean(right.conversationRun))
-      || right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id)).slice(0, limit) };
+      || right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
+  // The page counts cards. Child records supply the original form and receipt
+  // controls, so keep them only alongside their admitted parent card.
+  const roots = new Set(items.filter(item => !item.parentTaskId).slice(0, limit).map(item => item.id));
+  return { items: items.filter(item => roots.has(item.parentTaskId ?? item.id)) };
 }
 
 async function readTaskWorkflowHints(
