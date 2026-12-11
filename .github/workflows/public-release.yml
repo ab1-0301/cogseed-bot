@@ -20,8 +20,8 @@ jobs:
     outputs:
       peeled-sha: ${{ steps.verify.outputs.peeled-sha }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 24
       - name: Verify exact public main tip and required workflow attempts
@@ -29,7 +29,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/verify-release-gates.mjs
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           ref: ${{ steps.verify.outputs.peeled-sha }}
       - name: Verify source version matches tag
@@ -41,15 +41,14 @@ jobs:
     environment: release-signing
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           ref: ${{ needs.gate.outputs.peeled-sha }}
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm --prefix src/renderer-next ci
       - name: Create temporary keychain
         run: |
           KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
@@ -84,23 +83,23 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           node -e "const fs=require('node:fs'); const p=require('./package.json'); p.build.mac.notarize=true; p.build.files.push('!**/archive/**', '!**/*.tar.gz'); fs.writeFileSync('package.json', JSON.stringify(p,null,2)+'\\n')"
-          npm run build:mac -- --publish never
+          npx electron-builder --mac --publish never
       - name: Verify packaged build metadata
         run: |
           npm run verify:package:build-info -- \
             --channel=release \
-            --app=dist/package/mac-arm64/CogSeed.app \
-            --app=dist/package/mac/CogSeed.app
+            --app=dist/mac-arm64/CogSeed.app \
+            --app=dist/mac/CogSeed.app
       - name: Assert packaged Electron fuse baseline
-        run: node scripts/check-fuses.cjs dist/package/mac-arm64/CogSeed.app dist/package/mac/CogSeed.app
+        run: node scripts/check-fuses.cjs dist/mac-arm64/CogSeed.app dist/mac/CogSeed.app
       - name: Packaged launch smoke
         run: npm run verify:package:launch
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v4
         with:
           name: CogSeed-macOS-${{ needs.gate.outputs.peeled-sha }}
           path: |
-            dist/package/*.dmg
-            dist/package/*.zip
+            dist/*.dmg
+            dist/*.zip
           if-no-files-found: error
           retention-days: 14
       - name: Cleanup keychain
@@ -112,15 +111,14 @@ jobs:
     needs: gate
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           ref: ${{ needs.gate.outputs.peeled-sha }}
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm --prefix src/renderer-next ci
       - run: node scripts/write-build-info.cjs --channel=release
         env:
           COGSEED_HUB_API_BASE: ${{ vars.COGSEED_HUB_API_BASE_URL }}
@@ -128,7 +126,7 @@ jobs:
       - name: Verify packaged build metadata
         run: npm run verify:package:build-info -- --channel=release
       - name: Assert packaged Electron fuse baseline
-        run: node scripts/check-fuses.cjs dist/package/win-unpacked/CogSeed.exe
+        run: node scripts/check-fuses.cjs dist/win-unpacked/CogSeed.exe
       - name: Packaged launch smoke
         run: npm run verify:package:launch
       - name: Packaged STT smoke
@@ -136,19 +134,18 @@ jobs:
       - name: Generate Windows update feed entry
         shell: pwsh
         run: |
-          $exe = @(Get-ChildItem dist/package/CogSeed-*-win-x64.exe)
+          $exe = @(Get-ChildItem dist/CogSeed-*-win-x64.exe)
           if (-not $exe) { throw "no win-x64 installer found in dist/" }
           if ($exe.Count -gt 1) { throw "multiple win-x64 installers found: $($exe.Name -join ', ')" }
           $hash = (Get-FileHash $exe[0].FullName -Algorithm SHA256).Hash.ToLower()
           # LF-terminated "sha256  filename" sidecar so `sha256sum -c` verifies it.
           "$hash  $($exe[0].Name)`n" | Out-File -Encoding ascii -NoNewline "$($exe[0].FullName).sha256"
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $release = @{ version = $version; platform = 'win32'; arch = 'x64'; file = $exe[0].Name; size = $exe[0].Length; sha256 = $hash; notes = $env:GITHUB_REF_NAME; mandatory = $false; released_at = [DateTime]::UtcNow.ToString('o') }
-          @{ releases = @($release) } | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 dist/package/win-feed.json
-      - uses: actions/upload-artifact@v7
+          node updates-server/publish.cjs $exe[0].FullName --platform win32 --arch x64 `
+            --notes "${{ github.ref_name }}" --catalog dist/win-feed.json --no-copy
+      - uses: actions/upload-artifact@v4
         with:
           name: CogSeed-windows-x64-${{ needs.gate.outputs.peeled-sha }}
-          path: dist/package/CogSeed-*-win-x64.exe
+          path: dist/CogSeed-*-win-x64.exe
           if-no-files-found: error
           retention-days: 14
       # The publish job downloads every `CogSeed-*` artifact and validates an
@@ -159,12 +156,12 @@ jobs:
       # external dependency), so today the artifact is consumed manually or
       # expires with the artifact retention window.
       - name: Upload Windows update feed metadata
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: updates-win-feed-${{ needs.gate.outputs.peeled-sha }}
           path: |
-            dist/package/*.exe.sha256
-            dist/package/win-feed.json
+            dist/*.exe.sha256
+            dist/win-feed.json
           if-no-files-found: error
           retention-days: 14
 
@@ -176,10 +173,10 @@ jobs:
       actions: read
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
           ref: ${{ needs.gate.outputs.peeled-sha }}
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v4
         with:
           pattern: CogSeed-*-${{ needs.gate.outputs.peeled-sha }}
           path: artifacts
@@ -213,7 +210,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/verify-release-gates.mjs --publish-target
       - name: Upload draft GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           draft: true
           generate_release_notes: false

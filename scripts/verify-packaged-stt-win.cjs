@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { cleanupTemporaryRoot, terminateChild } = require('./verify-packaged-launch.cjs');
+const { cleanupTemporaryRoot } = require('./verify-packaged-launch.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const DEFAULT_SPEECH_FIXTURE = path.join(ROOT, 'test', 'fixtures', 'stt', 'sherpa-onnx-zh-0.wav');
@@ -32,7 +32,7 @@ const MARKER_FIELDS = Object.freeze([
 ]);
 
 function expectedWindowsExecutable(root = ROOT) {
-  return path.join(root, 'dist', 'package', 'win-unpacked', 'CogSeed.exe');
+  return path.join(root, 'dist', 'win-unpacked', 'CogSeed.exe');
 }
 
 function verifySpeechFixture(file) {
@@ -160,6 +160,25 @@ function waitForMarker(markerPath, child, timeoutMs = configuredSmokeTimeoutMs()
   });
 }
 
+function terminateChild(child, graceMs = 5_000) {
+  if (child.exitCode != null || child.signalCode != null) return Promise.resolve();
+  return new Promise((resolve) => {
+    let forceTimer;
+    const onClose = () => {
+      if (forceTimer) clearTimeout(forceTimer);
+      child.off('close', onClose);
+      resolve();
+    };
+    child.once('close', onClose);
+    forceTimer = setTimeout(() => {
+      if (child.exitCode == null && child.signalCode == null) {
+        try { child.kill('SIGKILL'); } catch (_) {}
+      }
+    }, graceMs);
+    try { child.kill('SIGTERM'); } catch (_) {}
+  });
+}
+
 async function launchSmoke(executable) {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-packaged-stt-'));
   const markerPath = path.join(tempRoot, 'stt-smoke.json');
@@ -168,8 +187,7 @@ async function launchSmoke(executable) {
   const launchEnv = { ...process.env };
   delete launchEnv.COGSEED_WORKSPACE_ROOT;
   delete launchEnv.COGSEED_RUNTIME_CONTAINER;
-  const child = spawn(executable, ['--user-data-dir=' + path.join(tempRoot, 'profile'), '--use-fake-device-for-media-stream',
-    '--use-file-for-fake-audio-capture=' + wavPath], {
+  const child = spawn(executable, [], {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
@@ -178,7 +196,7 @@ async function launchSmoke(executable) {
       LOCALAPPDATA: path.join(tempRoot, 'local-app-data'),
       APPDATA: path.join(tempRoot, 'app-data'),
       COGSEED_PACKAGED_STT_SMOKE_FILE: markerPath,
-      COGSEED_WORKSPACE_ROOT: path.join(tempRoot, 'data'),
+      COGSEED_PACKAGED_STT_SMOKE_WAV: wavPath,
     },
   });
   let stderr = '';

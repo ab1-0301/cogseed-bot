@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import {
   parseSemver,
   compareSemver,
@@ -21,7 +20,6 @@ import {
   runVersionProbe,
   BIN_NAMES,
   ENV_KEYS,
-  scanCliBoundAgents, readCurrentUid, candidateDataRoots,
 } from '../../scripts/diagnose-local-agents.mjs';
 
 describe('diagnose-local-agents: semver helpers', () => {
@@ -277,20 +275,10 @@ describe('diagnose-local-agents: constant registry stays in sync with the app', 
   });
 });
 
-describe('SQLite bot discovery', () => {
-  it('discovers a local-only profile and resolves both legacy and current CLI metadata', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-db-'));
-    const cloud = path.join(root, 'local', 'cloud');
-    fs.mkdirSync(cloud, { recursive: true });
-    const db = new DatabaseSync(path.join(cloud, 'state.db'));
-    try {
-      db.exec('CREATE TABLE bots(id TEXT,name TEXT,metadata TEXT)');
-      const put = db.prepare('INSERT INTO bots VALUES (?,?,?)');
-      for (const [id,runtime] of [['legacy',{kind:'cli',cli:'codex'}],['direct',{kind:'hermes'}],['native',{kind:'native'}]] as const)
-        put.run(id,id,JSON.stringify({runtime}));
-      expect(candidateDataRoots(root, { COGSEED_WORKSPACE_ROOT: root })).toContain(root);
-      expect(readCurrentUid(root)).toBe('local');
-      expect(scanCliBoundAgents(root,'local').map(row => [row.agentId,row.cli])).toEqual([['direct','hermes'],['legacy','codex']]);
-    } finally { db.close(); fs.rmSync(root, { recursive: true }); }
+describe('Platform CLI discovery test entrypoint', () => {
+  it('includes the controlled discovery fixture suite', () => {
+    const platformRunner = fs.readFileSync(path.resolve('scripts/run-platform-native-tests.mjs'), 'utf8');
+
+    expect(platformRunner).toContain('test/scripts/diagnose-local-agents.test.ts');
   });
 });

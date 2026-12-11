@@ -253,28 +253,26 @@ CogSeed 是一个适合扩展的 Agent Workspace。按你想做的事选择入�
 | 方向 | 你能得到什么 | 从哪里开始 | 成熟度 |
 |---|---|---|---|
 | **Skill** | 提交可复用 Skill 候选 | [社区 Skill 最小试点](./community/skills/README.zh-CN.md)：目录模板、评测案例、提交流程 | 社区试点；贡献接受、应用导入与分发是独立环节 |
-| **Agent Adapter** | 接入一种新的本地 Agent | 现有实现见 `src/main/runtime/executors/cli.ts` | 源码扩展 |
-| **MCP / 连接器** | 接入一个外部服务 | 在应用内配置。传输适配器见 `src/main/domains/mcp-client.ts`。 | 应用内接入 / 源码扩展 |
+| **Agent Adapter** | 接入一种新的本地 Agent | `src/main/features/local_agents/backends/` 下的现有实现 | 源码扩展 |
+| **MCP / 连接器** | 接入一个外部服务 | 应用内直接配置；源码扩展见 `src/main/features/connectors/` | 应用内接入 / 源码扩展 |
 | **产品贡献** | 修复功能或补足体验 | [`good first issue`](https://github.com/bonc-ai/cogseed/labels/good%20first%20issue) · [`help wanted`](https://github.com/bonc-ai/cogseed/labels/help%20wanted) · [`documentation`](https://github.com/bonc-ai/cogseed/labels/documentation) | 持续维护 |
 
 Skill 和 MCP 扩展不需要 Fork 主仓库；Fork 主要用于源码修改、Adapter 实现或定制内部版本。
 
 ### 从源码运行
 
-在 Clean-Core 源码目录安装桌面端和渲染器依赖。
+以下命令用于运行 v1.2.0 发布版源码。
 
 ```bash
-git clone https://github.com/bonc-ai/cogseed.git
+git clone --branch v1.2.0 https://github.com/bonc-ai/cogseed.git
 cd cogseed
 npm ci
-npm --prefix src/renderer-next ci
 ./run.sh        # macOS / Linux
 ```
 
 Windows 使用 `run.cmd`。环境要求（Node.js 24.x、npm 11.11.0）、开发命令和打包说明见[中文开发指南](./docs/DEVELOPMENT.zh-CN.md)，其中也包含工程边界。
 
-React 渲染器通过 `window.cogseed` 允许列表访问主进程。`npm run dev` 启动热更新。`npm run test:backend` 和 `npm run renderer:test` 分别运行后端和渲染器测试。`npm run build` 将应用输出到 `dist/main` 和 `dist/renderer`，平台安装包输出到 `dist/package`。
-源码环境首次使用离线嵌入模型、语音识别或内置技能运行时，请执行 `npm run runtime:prepare:dev`。打包流程会为目标平台准备这些资源。
+开发契约：Renderer 只能通过允许列表中的 `window.cogseed` 桥接访问主进程；开发启动器把源码版状态隔离在 `.cogseed` 根目录下；经过校验的应用深链使用 `cogseed://` 协议。提交源码改动前请运行 `npm test`，完整边界与验证命令见[中文开发指南](./docs/DEVELOPMENT.zh-CN.md)。
 
 ### 提交贡献
 
@@ -312,7 +310,7 @@ CogSeed 是与你持续协作的个人伴侣智能体。它把工作中经你确
 - 产品建议、使用经验和想法讨论请到 [Discussions](https://github.com/bonc-ai/cogseed/discussions)
 - 安全问题请不要创建公开 Issue，通过 GitHub Private Vulnerability Reporting 私下提交，详见 [SECURITY.md](./SECURITY.md)
 
-桌面端通过 Peer Bridge 交换 P3394 消息。[协议定义](./src/main/runtime/executors/peer-protocol.ts)
+CogSeed 提供面向 Agent 互通的 P3394 Gateway；实现范围、接入方式和审查说明见 [p3394-gateway/README.md](./p3394-gateway/README.md)。
 
 ---
 

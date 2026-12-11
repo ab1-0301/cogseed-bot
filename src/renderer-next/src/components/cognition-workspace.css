@@ -1,0 +1,158 @@
+.cognition-workspace-panel {
+  container-type: inline-size;
+}
+
+.cognition-workspace .recall-kstar {
+  padding-inline: clamp(18px, 4cqi, 40px);
+}
+
+.cognition-workspace .plugin-header {
+  flex-wrap: wrap;
+}
+
+.cognition-workspace-view > .plugin-header {
+  display: flex;
+  align-items: center;
+}
+
+.cognition-workspace-view h3,
+.cognition-workspace-view h4,
+.cognition-workspace-view p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.cognition-workspace-view h3,
+.cognition-workspace-view h4 {
+  font-size: var(--font-size-md, 14px);
+}
+
+.cognition-workspace-block {
+  display: grid;
+  gap: var(--space-3);
+  padding-block: var(--space-5);
+  border-bottom: 1px solid var(--candidate-line);
+}
+
+.cognition-workspace-heading,
+.cognition-workspace-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.cognition-workspace-heading > div,
+.cognition-workspace-row-copy {
+  display: grid;
+  flex: 1 1 235px;
+  min-width: 0;
+  gap: var(--space-1);
+}
+
+.cognition-workspace-search,
+.cognition-window-form input {
+  min-height: 34px;
+  padding: 4px 8px;
+  border: 1px solid var(--candidate-line);
+  border-radius: var(--radius-control, 8px);
+  background: var(--candidate-surface);
+  color: var(--candidate-ink);
+  font: inherit;
+}
+
+.cognition-workspace-search {
+  width: min(100%, 400px);
+  margin-block: var(--space-3);
+}
+
+.cognition-window-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-3);
+}
+
+.cognition-window-form > label {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.cognition-window-form > button {
+  align-self: end;
+}
+
+.cognition-workspace-switch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: fit-content;
+}
+
+.cognition-workspace-switch input {
+  accent-color: var(--color-accent);
+}
+
+.cognition-workspace-note,
+.cognition-workspace-row-copy time {
+  color: var(--candidate-muted);
+}
+
+.cognition-workspace-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.cognition-workspace-list > li {
+  padding-block: var(--space-3);
+  border-bottom: 1px solid var(--candidate-line);
+}
+
+.cognition-workspace-list > li:last-child {
+  border-bottom: 0;
+}
+
+.cognition-workspace-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+}
+
+.cognition-workspace-facts dt {
+  color: var(--candidate-muted);
+}
+
+.cognition-workspace-facts dd {
+  margin: 0 var(--space-2) 0 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@container (max-width: 650px) {
+  .cognition-workspace .recall-kstar-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cognition-workspace .recall-kstar-layout[data-kstar-has-selection="true"] .recall-kstar-list,
+  .cognition-workspace .recall-kstar-layout[data-kstar-has-selection="false"] .recall-kstar-detail {
+    display: none;
+  }
+
+  .cognition-workspace .recall-kstar-back {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    align-self: flex-start;
+  }
+}
+
+.cognition-ontology-list .cognition-workspace-search {
+  margin-block: 0 var(--space-2);
+}
+
+.cognition-ontology-fact {
+  display: contents;
+}

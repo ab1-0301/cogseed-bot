@@ -1,37 +1,26 @@
-import { fileURLToPath, URL } from 'node:url';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import tailwindcss from '@tailwindcss/vite';
+
+const contentSecurityPolicy = [
+  "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:", "font-src 'self'", 'frame-src cogseed-plugin:',
+  "base-uri 'none'", "form-action 'none'",
+].join('; ');
 
 export default defineConfig({
   base: './',
-  plugins: [react(), tailwindcss()],
-  resolve: {
-    alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url)),
-    },
-  },
-  server: {
-    host: '127.0.0.1',
-    port: 5179,
-    strictPort: true,
-  },
+  plugins: [react(), {
+    name: 'cogseed-renderer-content-policy',
+    apply: 'build',
+    transformIndexHtml: () => [{
+      tag: 'meta',
+      attrs: { 'http-equiv': 'Content-Security-Policy', content: contentSecurityPolicy },
+      injectTo: 'head-prepend',
+    }],
+  }],
   build: {
-    outDir: fileURLToPath(new URL('../../dist/renderer', import.meta.url)),
+    outDir: 'dist',
     emptyOutDir: true,
-    sourcemap: false,
     target: 'chrome128',
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (!id.includes('/node_modules/')) return undefined;
-          if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) return 'react';
-          if (id.includes('/@tanstack/') || id.includes('/zustand/')) return 'query';
-          if (id.includes('/marked/') || id.includes('/dompurify/')) return 'markdown';
-          if (id.includes('/lucide-react/')) return 'icons';
-          return undefined;
-        },
-      },
-    },
   },
 });

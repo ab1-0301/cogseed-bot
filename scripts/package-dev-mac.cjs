@@ -18,7 +18,7 @@ function createDevBuilderConfig(baseConfig = {}, identity = {}, options = {}) {
   config.productName = 'CogSeed Dev';
   if (options.electronDist) config.electronDist = options.electronDist;
   delete config.protocols;
-  config.directories = { ...(config.directories || {}), output: options.outputDir || path.join('dist','package','dev') };
+  config.directories = { ...(config.directories || {}), output: options.outputDir || 'dist-dev' };
   const files = Array.isArray(config.files) ? [...config.files] : [];
   if (!files.includes('.build/build-info.json')) files.push('.build/build-info.json');
   config.files = files;
@@ -54,7 +54,7 @@ function resolveLocalElectronDist({
 
 function expectedDevAppPath(root = ROOT, arch = process.arch) {
   const outputDir = arch === 'x64' ? 'mac' : `mac-${arch}`;
-  return path.join(root, 'dist', 'package', 'dev', outputDir, 'CogSeed Dev.app');
+  return path.join(root, 'dist-dev', outputDir, 'CogSeed Dev.app');
 }
 
 function run(command, args) {
@@ -64,19 +64,26 @@ function run(command, args) {
 }
 
 function signPackagedDevApp(appPath) {
-  // Sign this local development bundle after electron-builder has written its fuses.
+  // electron-builder applies Electron fuses after its afterPack hook. That hook
+  // performs the local ad-hoc signature used by this development package, so
+  // the fuse write invalidates the signature unless we sign once more here.
+  // Release builds use their official signing stage, which already runs after
+  // fuses; this is deliberately limited to the local packaged-dev verifier.
   run('codesign', ['--force', '--deep', '--sign', '-', appPath]);
   run('codesign', ['--verify', '--deep', appPath]);
 }
 
 function main() {
   if (process.platform !== 'darwin') throw new Error('package:dev:mac is supported only on macOS');
+  run(process.execPath, [path.join(ROOT, 'scripts', 'write-build-info.cjs'), '--channel=packaged-dev']);
   const packageJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const electronVersion = require(path.join(ROOT, 'node_modules', 'electron', 'package.json')).version;
-  const [flag, ...extra] = process.argv.slice(2);
-  const arch = flag === undefined ? process.arch : /^--arch=(arm64|x64)$/.exec(flag)?.[1];
-  if (extra.length || !['arm64', 'x64'].includes(arch)) throw new Error('Usage: package-dev-mac.cjs [--arch=arm64|x64]');
+  const arch = process.arch;
+  if (!['arm64', 'x64'].includes(arch)) throw new Error(`package:dev:mac does not support architecture ${arch}`);
   const electronDist = resolveLocalElectronDist({ electronVersion, arch });
+  if (!electronDist) {
+    throw new Error(`Electron ${electronVersion} ${arch} zip is not cached; run the normal dependency setup once before packaging`);
+  }
   const config = createDevBuilderConfig(packageJson.build, { channel: 'packaged-dev' }, { electronDist, arch });
   const configPath = path.join(ROOT, '.build', 'electron-builder-dev.json');
   fs.mkdirSync(path.dirname(configPath), { recursive: true });

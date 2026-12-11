@@ -30,7 +30,7 @@ describe('Windows packaged STT smoke', () => {
     const buildIndex = steps.findIndex((step) => step.run === 'npm run build:win');
     const launchIndex = steps.findIndex((step) => step.run === 'npm run verify:package:launch');
     const smokeIndex = steps.findIndex((step) => step.run === 'npm run verify:package:stt:win');
-    const uploadIndex = steps.findIndex((step) => step.uses?.startsWith('actions/upload-artifact@'));
+    const uploadIndex = steps.findIndex((step) => step.uses === 'actions/upload-artifact@v4');
 
     expect(fs.existsSync(scriptPath)).toBe(true);
     expect(packageJson.scripts?.['verify:package:stt:win']).toBe('node scripts/verify-packaged-stt-win.cjs');
@@ -131,7 +131,7 @@ describe('Windows packaged STT smoke', () => {
 
   it('targets the unpacked Windows executable produced by build:win', () => {
     expect(verifier.expectedWindowsExecutable('C:\\repo')).toBe(
-      path.join('C:\\repo', 'dist', 'package', 'win-unpacked', 'CogSeed.exe'),
+      path.join('C:\\repo', 'dist', 'win-unpacked', 'CogSeed.exe'),
     );
   });
 

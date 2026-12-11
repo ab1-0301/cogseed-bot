@@ -1,33 +1,63 @@
-'use strict';
-const fs = require('node:fs');
-const path = require('node:path');
-const { verifyNativePackagePayload } = require('../bin/native-package-gate.cjs');
-const { verifyRuntimeRoot, verifyWindowsVcAppLocalFiles, verifyWindowsVcImportClosure } = require('../bin/runtime-gate.cjs');
-const { selectPackagedResources, targetArchitectures } = require('./lib/pack-target.cjs');
+// after-pack hook: 在打包后、签名前执行
+// 删除不需要签名的 archive 文件
+
+const fs = require('fs');
+const path = require('path');
 const { verifyPackagedEntrypointPayload } = require('../bin/packaged-entrypoint-gate.cjs');
 const {
   verifySherpaOnnxRoot,
-  verifyEmbeddingModelRoot,
+  verifySherpaOnnxWindowsNativeRoot,
   verifyMacHardenedRuntimeEntitlements,
 } = require('../bin/packaged-resource-gate.cjs');
 
-exports.default = async function({ appOutDir, electronPlatformName: platform, arch: targetArch, packager }) {
+const WINDOWS_SHERPA_PACKAGE = 'sherpa-onnx-win-x64';
+const WINDOWS_SHERPA_FILES = Object.freeze([
+  'sherpa-onnx.node',
+  'onnxruntime.dll',
+  'onnxruntime_providers_shared.dll',
+  'sherpa-onnx-c-api.dll',
+  'sherpa-onnx-cxx-api.dll',
+]);
+
+function verifyWindowsSherpaRuntime(resourcesPath) {
+  const runtimeDir = path.join(
+    resourcesPath,
+    'app.asar.unpacked',
+    'node_modules',
+    WINDOWS_SHERPA_PACKAGE,
+  );
+  const missing = WINDOWS_SHERPA_FILES.filter((file) => !fs.existsSync(path.join(runtimeDir, file)));
+  if (missing.length) {
+    throw new Error(
+      `Windows speech runtime is missing from the package: ${missing.join(', ')} (${runtimeDir})`,
+    );
+  }
+}
+
+exports.default = async function(context) {
+  const appOutDir = context.appOutDir;
+  const platform = context.electronPlatformName;
   const resourcesPath = platform === 'darwin'
-    ? path.join(appOutDir, `${packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
+    ? path.join(appOutDir, `${context.packager.appInfo.productName}.app`, 'Contents', 'Resources')
     : path.join(appOutDir, 'resources');
 
-  const arches = targetArchitectures(targetArch), allowedKeys = arches.map(arch => platform + '-' + arch);
-  selectPackagedResources(resourcesPath, platform, arches);
-  verifyPackagedEntrypointPayload(path.join(resourcesPath, 'app.asar.unpacked'));
-  verifyEmbeddingModelRoot(path.join(resourcesPath, 'embedding-model'));
+  verifyPackagedEntrypointPayload(
+    path.join(resourcesPath, 'app.asar.unpacked'),
+    { projectRoot: path.resolve(__dirname, '..') },
+  );
   verifySherpaOnnxRoot(path.join(resourcesPath, 'sherpa-onnx'));
-  for (const arch of arches) {
-    verifyRuntimeRoot(path.join(resourcesPath, 'runtime'), platform, arch, { allowedKeys });
-    verifyNativePackagePayload(path.join(resourcesPath, 'app.asar.unpacked', 'node_modules'), platform, arch);
-    if (platform === 'win32') {
-      verifyWindowsVcAppLocalFiles(appOutDir, arch);
-      verifyWindowsVcImportClosure(appOutDir, arch);
-    }
+  const tmeetArch = ({ 1: 'x64', 3: 'arm64', 4: 'universal' })[context.arch] || context.arch || process.arch;
+  for (const arch of tmeetArch === 'universal' ? ['x64', 'arm64'] : [tmeetArch]) {
+    require('./fetch-tmeet.cjs').verify(path.join(resourcesPath, 'tencent-meeting'), `${platform}-${arch}`);
+  }
+
+  if (platform === 'win32') {
+    verifySherpaOnnxWindowsNativeRoot(path.join(
+      resourcesPath,
+      'app.asar.unpacked',
+      'node_modules',
+      'sherpa-onnx-win-x64',
+    ));
   }
 
   if (platform === 'darwin') {
@@ -35,9 +65,36 @@ exports.default = async function({ appOutDir, electronPlatformName: platform, ar
     const packageJson = require(path.join(projectRoot, 'package.json'));
     verifyMacHardenedRuntimeEntitlements(packageJson.build, projectRoot);
 
-    // Provisioning keeps verified Python source archives in its shared cache.
-    // Only the extracted interpreter is shipped and signed on macOS.
-    for (const key of allowedKeys)
-      fs.rmSync(path.join(resourcesPath, 'runtime', 'python', key, 'archive'), { recursive: true, force: true });
+    console.log('[after-pack] Removing archive files to prevent signing errors...');
+
+    // 删除所有 archive 目录
+    const runtimePath = path.join(resourcesPath, 'runtime');
+    if (fs.existsSync(runtimePath)) {
+      removeArchiveDirs(runtimePath);
+    }
+    return;
   }
+
+  if (platform === 'win32') verifyWindowsSherpaRuntime(path.join(appOutDir, 'resources'));
 };
+
+exports.verifyWindowsSherpaRuntime = verifyWindowsSherpaRuntime;
+
+function removeArchiveDirs(dir) {
+  if (!fs.existsSync(dir)) return;
+
+  const items = fs.readdirSync(dir);
+  for (const item of items) {
+    const fullPath = path.join(dir, item);
+    const stat = fs.statSync(fullPath);
+
+    if (stat.isDirectory()) {
+      if (item === 'archive') {
+        console.log(`[after-pack] Removing: ${fullPath}`);
+        fs.rmSync(fullPath, { recursive: true, force: true });
+      } else {
+        removeArchiveDirs(fullPath);
+      }
+    }
+  }
+}

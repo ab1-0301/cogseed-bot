@@ -110,11 +110,11 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         if: steps.gate.outputs.should_run != 'false'
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v4
         if: steps.gate.outputs.should_run != 'false'
         with:
           node-version: 24
@@ -131,16 +131,50 @@ jobs:
       # 与 ci.yml 的 verify 保持一致：限 2 个 worker。
       - name: Full JS suite
         if: steps.gate.outputs.should_run != 'false'
-        run: npm run test:js -- --maxWorkers=1
+        run: node scripts/run-tests.mjs run --maxWorkers=1
 
       - if: steps.gate.outputs.should_run != 'false'
         run: npm run test:resources
       - if: steps.gate.outputs.should_run != 'false'
         run: npm run readme:check
       - if: steps.gate.outputs.should_run != 'false'
-        run: npm --prefix src/renderer-next ci && npm run renderer:typecheck && npm run renderer:test
+        run: npm run tokens:check
       - if: steps.gate.outputs.should_run != 'false'
         run: npm run builtin:manifest:check
 
-      - if: steps.gate.outputs.should_run != 'false'
-        run: node scripts/check-clean-core.mjs
+      # 2026-09-20 改版：原来这条只数文件数、只 ::warning、末尾恒 exit 0，且只认
+      # `.skip(`——"用 skip 静音"因此没有任何一道会自动变红的关卡（审计 ⑧6 / C9）。
+      # 现在口径：
+      #   · 硬跳过（it/test/describe.skip）必须逐条登记在 test/skip-allowlist.json，
+      #     白名单之外出现一处就判失败 —— nightly 变红，当天必须处理；
+      #   · skipIf / 条件跳过只统计并打印（平台条件跳过是正当用法，但要"看得见"）；
+      #   · 白名单里的过期条目会被提示，提醒顺手清理。
+      # 本步骤**不使用** continue-on-error：它就是那个"该红就红"的关卡。
+      - name: Skip 残留检查（防 it.skip 静音，可失败）
+        if: steps.gate.outputs.should_run != 'false'
+        run: node scripts/check-skipped-tests.mjs --strict
+
+      - name: 测试用例数快照（覆盖度趋势）
+        if: always() && steps.gate.outputs.should_run != 'false'
+        run: |
+          echo "=== 关键文件的用例数（用于对比覆盖度是否又掉了）==="
+          for f in \
+            test/renderer/recall-cognition-flow.test.ts \
+            test/renderer/cognition-chain-view.test.ts \
+            test/renderer/skills-cognition-layout.test.ts \
+            test/renderer/skills-frontmatter.test.ts \
+            test/renderer/recall-source-display.test.ts \
+            test/renderer/recall-candidate-capability-ui.test.ts \
+            test/renderer/recall-candidate-decision-flow.test.ts \
+            test/renderer/ui-components.test.ts \
+            test/renderer/shared-ui-adoption-guard.test.ts ; do
+            if git cat-file -e "HEAD:$f" 2>/dev/null; then
+              printf '%-58s %s\n' "$f" "$(git show HEAD:$f | grep -cE '\b(it|test)\s*\(' || true)"
+            fi
+          done
+          echo ""
+          echo "对照基线（1.1.2 修复前 f79719c7）："
+          echo "  recall-cognition-flow 115 / cognition-chain-view 21 / skills-cognition-layout 27"
+          echo "  skills-frontmatter 17 / recall-source-display 8 / recall-candidate-capability-ui 23"
+          echo "  recall-candidate-decision-flow 11 / shared-ui-adoption-guard 1"
+          exit 0

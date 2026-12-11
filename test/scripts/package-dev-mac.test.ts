@@ -16,7 +16,7 @@ describe('isolated mac development packaging', () => {
       productName: 'CogSeed',
       protocols: [{ schemes: ['cogseed'] }],
       directories: { output: 'dist' },
-      files: ['dist/main/index.js'],
+      files: ['bootstrap.cjs'],
       extraMetadata: { retained: true },
       mac: { category: 'public.app-category.productivity', target: ['dmg'] },
     };
@@ -28,7 +28,7 @@ describe('isolated mac development packaging', () => {
       appId: 'com.cogseed.desktop.dev',
       productName: 'CogSeed Dev',
       electronDist: '/cache/electron.zip',
-      directories: { output: path.join('dist','package','dev') },
+      directories: { output: 'dist-dev' },
       extraMetadata: { retained: true, cogseedBuildChannel: 'packaged-dev' },
       mac: {
         category: 'public.app-category.productivity',
@@ -38,12 +38,21 @@ describe('isolated mac development packaging', () => {
       },
     });
     expect(config.protocols).toBeUndefined();
-    expect(config.files).toEqual(expect.arrayContaining(['dist/main/index.js', '.build/build-info.json']));
+    expect(config.files).toEqual(expect.arrayContaining(['bootstrap.cjs', '.build/build-info.json']));
   });
 
   it('computes the isolated app bundle path', () => {
-    expect(expectedDevAppPath('/repo', 'arm64')).toBe(path.join('/repo', path.join('dist','package','dev'), 'mac-arm64', 'CogSeed Dev.app'));
-    expect(expectedDevAppPath('/repo', 'x64')).toBe(path.join('/repo', path.join('dist','package','dev'), 'mac', 'CogSeed Dev.app'));
+    expect(expectedDevAppPath('/repo', 'arm64')).toBe(path.join('/repo', 'dist-dev', 'mac-arm64', 'CogSeed Dev.app'));
+    expect(expectedDevAppPath('/repo', 'x64')).toBe(path.join('/repo', 'dist-dev', 'mac', 'CogSeed Dev.app'));
+  });
+
+  it('packages React as the only renderer in the development bundle', () => {
+    const { build } = require('../../package.json');
+    const config = createDevBuilderConfig(build, { channel: 'packaged-dev' });
+    expect(config.files).toContain('src/renderer-next/dist/**/*');
+    expect(config.files).toContain('src/renderer/locales/*.json');
+    expect(config.files).not.toContain('src/renderer/**/*');
+    expect(config.files).not.toContain('src/renderer/index.html');
   });
 
   it('uses a cached Electron zip and rejects a renamed source bundle', () => {

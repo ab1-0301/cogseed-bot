@@ -72,6 +72,7 @@
   "chat.agent_edit_error": "⚠️ 编辑智能体失败：{message}",
   "cli_launch_confirm.denied": "外接智能体「{name}」未获允许在本对话中启动。如需使用，请在确认提示中允许。",
   "chat.default_title": "新对话",
+  "checkpoint.branch_title": "分支 · {title}",
   "chat.conv_space_bound": "已移至空间「{name}」",
   "chat.conv_space_move_already_there": "当前会话已在空间「{name}」。",
   "chat.conv_space_move_not_found": "找不到有权访问的已有工作空间「{name}」。请核对名称。",

@@ -1,20 +1,20 @@
 'use strict';
 
-// Read the checkout identity and source-only debugger options for the launch scripts.
+// Source launch metadata only. Never loaded by packaged bootstrap.
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { createHash } = require('node:crypto');
-const { sourceRuntimeIdentity } = require('../prepare-source-runtime.cjs');
+const { selectRuntimeVariant } = require('../../src/main/install-data-root.cjs');
 
 function sourceLaunchConfig(root, env = process.env) {
   const owner = fs.realpathSync(root);
   const pkg = JSON.parse(fs.readFileSync(path.join(owner, 'package.json'), 'utf8'));
   const identity = JSON.parse(fs.readFileSync(path.join(owner, 'src/resources/identity.json'), 'utf8'));
-  if (pkg.main !== 'dist/main/index.js' || identity.runtimeVariant !== 'cogseed' || identity.envPrefix !== 'COGSEED') {
+  if (pkg.main !== 'bootstrap.cjs' || identity.runtimeVariant !== 'cogseed' || identity.envPrefix !== 'COGSEED') {
     throw new Error('unsupported source identity contract');
   }
-  const { variant, appName } = sourceRuntimeIdentity(pkg.cogseedSourceRuntimeVariant);
+  const variant = selectRuntimeVariant({ sourceVariant: pkg.cogseedSourceRuntimeVariant });
   for (const key of ['COGSEED_RUNTIME_VARIANT', 'COGSEED_SOURCE_RUNTIME_VARIANT']) {
     if (env[key] && env[key] !== variant) {
       throw new Error(`source runtime is locked to ${variant}; ${key}=${env[key]} is not allowed`);
@@ -41,6 +41,7 @@ function sourceLaunchConfig(root, env = process.env) {
     if (ports[1]) args.push(`--inspect=127.0.0.1:${ports[1]}`);
     if (ports[0]) args.push('--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${ports[0]}`);
   }
+  const { appName } = require('../prepare-source-runtime.cjs').sourceRuntimeIdentity(variant);
   const key = createHash('sha256').update(owner).digest('hex').slice(0, 16);
   return { variant, appName, runLog: path.join(os.tmpdir(), `cogseed-${variant}-${key}-run.log`), args };
 }

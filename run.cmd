@@ -3,7 +3,7 @@ REM CogSeed source launcher with isolated runtime variants.
 setlocal EnableExtensions EnableDelayedExpansion
 set "APP_DIR=%~dp0"
 if "%APP_DIR:~-1%"=="\" set "APP_DIR=%APP_DIR:~0,-1%"
-set "VARIANT="
+set "VARIANT=cogseed"
 
 :parse_args
 if "%~1"=="" goto args_done
@@ -14,10 +14,15 @@ echo [CogSeed] Unknown argument: !ARG! 1>&2
 goto usage_error
 
 :args_done
-if defined NODE_OPTIONS (
-  echo [CogSeed] Inherited NODE_OPTIONS is not allowed in the source launcher. 1>&2
+if defined COGSEED_RUNTIME_VARIANT if not "%COGSEED_RUNTIME_VARIANT%"=="cogseed" (
+  echo [CogSeed] This worktree is locked to the cogseed runtime; COGSEED_RUNTIME_VARIANT=%COGSEED_RUNTIME_VARIANT% is not allowed. 1>&2
   exit /b 2
 )
+if defined COGSEED_WORKSPACE_ROOT (
+  echo [CogSeed] This worktree manages its own cogseed data root; inherited COGSEED_WORKSPACE_ROOT is not allowed. 1>&2
+  exit /b 2
+)
+set "COGSEED_RUNTIME_VARIANT=cogseed"
 
 REM ELECTRON_RUN_AS_NODE makes the Electron binary run as plain Node, and it is
 REM inherited from whichever shell or IDE launched this script. Never let it
@@ -29,6 +34,8 @@ if not exist "%APP_DIR%\package.json" (
   echo [CogSeed] %APP_DIR%\package.json not found; check the project directory layout. 1>&2
   exit /b 1
 )
+
+echo [CogSeed] Starting source runtime: !VARIANT!
 
 set "COGSEED_BUILD_CHANNEL=dev"
 for /f "delims=" %%G in ('git -C "%APP_DIR%" rev-parse HEAD 2^>nul') do set "COGSEED_BUILD_COMMIT=%%G"
@@ -53,28 +60,15 @@ if errorlevel 1 (
   exit /b 1
 )
 
-REM The first three lines are the variant, display name and log path.
-REM Remaining lines contain validated loopback debugger options.
-set "DEBUG_ARGS="
-set /a FIELD=0
-for /f "usebackq delims=" %%G in (`node "%APP_DIR%\scripts\lib\source-launch.cjs" "%APP_DIR%"`) do (
-  set /a FIELD+=1
-  if !FIELD! equ 1 set "VARIANT=%%G"
-  if !FIELD! gtr 3 set "DEBUG_ARGS=!DEBUG_ARGS! %%G"
-)
-if not defined VARIANT exit /b 2
-set "COGSEED_RUNTIME_VARIANT=!VARIANT!"
-echo [CogSeed] Starting source runtime: !VARIANT!
-
 call node "%APP_DIR%\scripts\ensure-deps.cjs"
 if errorlevel 1 exit /b 1
-call node "%APP_DIR%\scripts\ensure-sqlite-electron-abi.mjs"
+call node "%APP_DIR%\scripts\ensure-dev-dependencies.cjs"
 if errorlevel 1 exit /b 1
 call node "%APP_DIR%\scripts\prepare-source-runtime.cjs" --variant=!VARIANT!
 if errorlevel 1 exit /b 1
 
 pushd "%APP_DIR%"
-call npm run start:electron -- !DEBUG_ARGS! --cogseed-runtime-variant=!VARIANT!
+call npm run start:electron -- --cogseed-runtime-variant=!VARIANT!
 set "RC=%ERRORLEVEL%"
 popd
 exit /b %RC%
@@ -85,5 +79,5 @@ exit /b 2
 
 :usage_ok
 echo Usage: run.cmd
-echo This worktree uses the source runtime identity in package.json.
+echo This worktree is locked to the cogseed runtime identity.
 exit /b 0

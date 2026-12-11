@@ -72,6 +72,7 @@
   "chat.agent_edit_error": "⚠️ Agent edit failed: {message}",
   "cli_launch_confirm.denied": "External agent “{name}” was not allowed to launch in this conversation. Allow it in the confirmation prompt to use it.",
   "chat.default_title": "New conversation",
+  "checkpoint.branch_title": "Branch · {title}",
   "chat.conv_space_bound": "Moved to space \"{name}\"",
   "chat.conv_space_move_already_there": "This conversation is already in \"{name}\".",
   "chat.conv_space_move_not_found": "No accessible workspace named \"{name}\" was found. Check the name.",

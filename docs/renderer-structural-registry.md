@@ -1,19 +1,82 @@
 # Renderer Structural Component Registry
 
-## Renderer-next conversation and workspace history
+## 2026-12-08 本地 React 架构候选
 
-| ID | Composition | Status | Scope | Owner |
-| --- | --- | --- | --- | --- |
-| THREAD-PV-001 | Live tool output and turn controls | Proposed | The message step owns its output disclosure. The composer owns guidance, queued messages and connector insertions through its existing controls and menu. | @bonc-ai/reviewers |
-| HIST-PV-001 | Inspector History | Proposed | Checkpoint diffs, inline revert confirmation and branch navigation compose the shared Button and Badge inside the existing inspector. | @bonc-ai/reviewers |
-| SEC-PV-002 | Security settings | Proposed | Rule scope and sandbox domains use the settings forms, Select, Button and Badge. | @bonc-ai/reviewers |
-| MCP-PV-002 | Connector discovery | Proposed | Resource and prompt lists open the shared Modal for reading, supplying arguments and copying content. | @bonc-ai/reviewers |
+`BOT-NEXT-PV-010`（Proposed，2026-12-11）。CogSeed BOT 登录页是工作台挂载前的页面组合。品牌图使用现有应用资源，登录与协议按钮使用共享 `uiButton`，状态通知用原生状态及警报语义。主进程验证 Hub 会话，浏览器登录与回跳沿用现有账号服务。退出和账号删除通过账号事件重新检查并卸载工作台。
 
-## Connector elicitation in the thread
+`BOT-NEXT-PV-012`（Proposed，2026-12-11）。助手详情的任务卡复用共享按钮和现有原生对话框，显示当前工作区的检查点列表、差异、恢复及回执。恢复依据主进程返回的预览版本。分支复用历史详情和同一输入区，发送绑定独立分支工作区。该页面组合随助手及空间范围卸载，由 `@bonc-ai/reviewers` 审查。
 
-| ID | Composition | Status | Scope | Owner |
-| --- | --- | --- | --- | --- |
-| MCP-PV-001 | InlineApprovalCard connector fields | Proposed | A connector supplies a flat form schema. The existing thread approval card collects the values and submits them with its approval buttons. The host validates the response. | @bonc-ai/reviewers |
+### `BOT-NEXT-PV-013` — 认知资产的 Markdown-first 本体工作台
+
+- **ID**: `BOT-NEXT-PV-013`
+- **Scope**: `src/renderer-next/src/components/CognitionOntology.tsx`（挂载于 `RecallKstar` 的原“本体”分类）、`OntologyMarkdown.tsx`。旧 `KnowledgeAssets` 保留为旧数据/迁移兼容视图。
+- **Status**: `Proposed`
+- **Allowed boundary**: 本体分类内一个业务自有工作台：完整本体列表、搜索/启用状态筛选、Markdown 正文阅读与就地编辑、关系披露、版本快照查看与回退、创建/停用/恢复；无文档时显示旧版本体兼容视图和迁移重试入口。不新增模态壳、浮层、导航或第二套 Renderer；创建和确认复用 `ContactsDialog`。
+- **Required shared seams**: 沿用 `RecallKstar` 分类、`ContactsDialog`、`LegacyIcon`（`icons.js`）、运行中心/认知既有列表、共享 `uiButton`、`uiIconButton`、`uiInput`、`uiTextarea`、`uiSelect` 和 tokens；Markdown 由共享 `renderMarkdown` 清洗后生成，双链与来源采用共享按钮，可见文案走 renderer locales；无字面 `z-index`、内联 SVG 或 emoji。
+- **Rationale**: 本体正文是用户长期阅读和直接编辑的主界面，经典 `cognition-ontology-md.js` 的纯 Markdown 阅读和版本契约需要接到唯一 React Shell；当前没有可复用的 Markdown 编辑器/工作台 seam，先作为页面组合保留。
+- **Decision owner**: `@bonc-ai/reviewers`, TBD
+- **Decision date**: Proposed 2026-12-11
+- **Review trigger**: 第二个页面需要同样的 Markdown 正文工作台，或 `cognition.ontologyMd.*` 契约/迁移策略发生变化。
+- **Related PR/issue**: TBD
+
+### `BOT-NEXT-PV-011` — 运行中心任务详情内的运行中追加指令
+
+- **ID**: `BOT-NEXT-PV-011`
+- **Scope**: `src/renderer-next/src/components/RunCenterSteer.tsx`，挂载于 `RunCenter.tsx` 的原生任务详情；只处理 `cogseed-native` 任务。
+- **Status**: `Proposed`
+- **Allowed boundary**: 详情内一个业务自有面板，包含补充要求输入、提交动作，以及只读的已接收/已并入/未消费状态历史。任务运行中可提交；任务结束后隐藏输入并只读展示状态。不新增模态、浮层、导航或第二条任务/轮次调度；不改变原任务、原运行 lease 和 IPC。
+- **Required shared seams**: 沿用运行中心详情结构、共享 `uiTextarea` 与 `uiButton`、原生状态语义。可见文案走 renderer locales，布局使用既有 tokens。
+- **Rationale**: 追加指令需要贴近原任务详情，而经典群聊输入区不承载 CogSeed 任务 lease。当前 React 侧没有可复用的任务级 composer seam；先保留为页面组合，待第二个页面需要同一稳定契约时再提案共享。
+- **Decision owner**: `@bonc-ai/reviewers`, TBD
+- **Decision date**: Proposed 2026-12-11
+- **Review trigger**: 第二个页面需要同样的任务级追加指令 composer，或运行中心详情结构/任务 IPC 契约发生变化。
+- **Related PR/issue**: TBD
+
+
+2026-12-10 补充 `BOT-NEXT-PV-001`。React 本体资产详情采用私仓的内容、依据与来源、使用摘要和版本披露布局。沿用现有资产详情结构和原生 `details`。来源证据由 `recall.reviewEvidence.read` 按当前账号及资产读取。只有宿主当前状态为可用时展示摘录。
+
+同日补充审批和认知技能子页。审批的「需要关注」「已处理」沿用共享 `uiTabs`，复用候选现有确认弹窗，操作后从原候选队列或待办读回。认知技能从原技能版本摘要读取当前版本和历史，关闭详情后焦点返回触发按钮。桌面一级入口及当前认知资产分类继续归 `BOT-NEXT-PV-009`。
+
+`BOT-NEXT-PV-001`（Proposed）。运行中心内的本机执行记录、认知资产内的
+KSTAR 复盘、空间项目关联详情属于候选页面的业务组合。沿用原导航、图标、词条和
+tokens。运行中心原生任务中止沿用原确认方式、动作权限和 IPC。KSTAR 审阅和本体资产停用沿用候选原生模态，窄窗从列表进入详情并恢复列表焦点。资产详情组合原版本、来源和复用回执。
+页面读写结果见 [隔离 Electron 验收](acceptance-evidence/w02-a-react-candidate.md)。
+运行中心恢复经典任务、智能体、协作页签，保留本机执行记录。任务详情使用原会话近期协议、原出站账本及原委派回执呈现各自状态，宽窗列表与详情同屏，窄窗进入详情并恢复触发控件焦点。认知资产恢复运行总控台、审批、本体和认知技能，保留 KSTAR 复盘。
+候选会话窄窗保留助手目录与会话之间的返回入口。返回时优先聚焦原助手行，行已被筛除时聚焦目录搜索。头像读取原 IPC 目录并复用 `renderAvatarHtml`，头像大小取决于所在的目录、会话标题或消息。
+正式 Renderer 的结构决定由 `@bonc-ai/reviewers` 审查。
+
+`BOT-NEXT-PV-002`（Proposed）。候选「连接与技能」沿用旧子导航中的 MCP
+与工具、插件、技能顺序及词条。MCP 与技能列表呈现原注册信息和设置状态。
+页签可用键盘切换。连接器和技能启停复用候选原生模态，实际启用状态以列表读回为依据。详情内包提供的界面放进沙盒 iframe。原插件服务校验入口、方法和运行权限。技能卡复用主题 token 和现有启停确认，以名称、简介、一次启用状态及来源呈现；没有安全记录时不重复展示占位。候选测试覆盖来源、启停和结果脱敏。正式导航接入沿用
+`SHELL-PV-001` 的审查范围。
+
+`BOT-NEXT-PV-003`（Proposed）。本地候选恢复原 Runtime 操作审批。采用
+Electron 的原生模态和原审批词条及状态，宿主授权和审计沿用现有服务。
+桌面及窄窗记录见 [候选验收](acceptance-evidence/w02-a-react-candidate.md)。
+
+`BOT-NEXT-PV-004`（Proposed）。原等待表单的文件、目录和回执控件放在原任务卡。
+文件选择、上传、目录选择和表单确认使用现有 IPC 与原宿主 writer。候选组合沿用
+原图标、词条和控件 tokens，呈现上传、取消、错误和回执状态。原账户、表单或视图
+变化时隔离迟到结果。桌面与窄窗记录见 [候选验收](acceptance-evidence/w02-a-react-candidate.md#w02-n--w10-file-and-directory-fields)。
+
+`BOT-NEXT-PV-005`（Proposed）。候选通讯录按原入口呈现联系人、申请和往来详情。
+页签复用 `uiTabs` 和 `hydrateUiTabs`，详情沿用原联系人 owner、主题 token 与既有词条。
+桌面分列与窄窗返回是通讯录的页面组合。键盘、原账户与详情迟到回执见
+[候选验收](acceptance-evidence/w02-a-react-candidate.md#w07-c1--w10-contacts-and-history)。
+
+`BOT-NEXT-PV-006`（Proposed）。候选知识库使用原目录和索引流，业务页拥有面包屑、
+文件状态和纯文本预览的组合。个人与空间库复用目录和预览视图，切换时按原库作用域重建目录和订阅。库内导航保留相对路径，预览通过原有 IPC。目录刷新与
+迟到预览按当前账户和选中项隔离。检测到重复文件时，候选原生模态显示已有路径与目标目录。确认通过原导入服务创建副本。空间库在同一组合中使用原空间写入通道，名称以写入回执返回的相对路径为准。见 [候选验收](acceptance-evidence/w02-a-react-candidate.md#w07-d1--w10-personal-library)。
+
+`BOT-NEXT-PV-007`（Proposed）。候选自动化页由计划列表与回执详情组成。窄窗支持返回并恢复原行焦点。启用、暂停、立即运行和补跑复用候选原生模态。计划详情显示已接纳和执行回执。列表跟随当前助手；可查看全部以访问历史任务。快捷模板使用旧版词条和时间，点击预填现有模态，保存通过既有创建通道绑定当前助手并以暂停状态入列。归属设备、等待对账、依赖拒绝和写后读回由原计划、回执与设备服务提供。见 [候选验收](acceptance-evidence/w02-a-react-candidate.md#w07-e1-e2--w10-automation)。
+
+`BOT-NEXT-PV-008`（Proposed）。唯一 React Shell 的分级布局沿用 `SHELL-PV-001` 的一级模块边界。自动任务归会话次级，连接与技能、运行中心的侧栏使用 `uiTabs`，根据窗口宽度切换方向。会话搜索和任务详情共用业务侧栏，窄窗进入详情后保留会话草稿，返回恢复触发控件焦点。空间列表和详情采用相同的窄窗返回语义。macOS 原生红绿灯上方的可拖拽带独立于业务控件。见 [导航调整与原版核对](superpowers/specs/2026-12-08-bot-ui-design.md#2026-12-09-导航与窗口调整)。
+
+`BOT-NEXT-PV-009`（Proposed）。按老 BOT 原型组合单助手栏和账户菜单，账户菜单复用 `uiUserMenuTrigger` 和 `uiUserMenuPanel`。 工作空间、通讯录、知识库、认知资产等业务模块并列。设置使用经典分类和现有设置通道，返回应用时恢复打开设置前的模块。设置、认知资产、运行中心复用桌面分类栏和窄窗顶部页签。工作空间列表由宿主对当前助手投影。添加空间和协作者复用原生对话框，主进程保存并读回原空间成员。输入区沿原 CogSeed 的工具顺序，附件、模型、语音和提交回执使用原会话服务。每个助手与空间拥有独立草稿，发送时按原请求固化范围与 @ 协作者。外接智能体的登记和空间关联继续使用各自宿主入口，执行资格受原工作区策略控制。 助手页的顶部仅保留助手详情，历史搜索归入详情面板。输入区使用原底栏顺序和紧凑控件，空间选择与消息范围同步。原生 Popover 承载按钮和键入 @ 的同一成员菜单，并提供空间成员管理入口。 两套桌面入口的输入区浮层共用外观样式。React 输入区沿用经典桌面的最大宽度、按钮高度和焦点描边，空间选项的完整说明留在原生选择器。 空间中心和助手侧栏共用创建配置，表单复用 uiInput、uiTextarea、uiSelect、uiCheckbox。空间名称、类型、目标、说明、模板、资源与可信本地目录在一次写入中保存，空间中心读回后打开详情。空间设置复用编辑配置。
+
+补充「助手详情」闭环（2026-12-10）。沿用 BOT-NEXT-PV-008/009 的侧栏和页签，使用共享 uiButton 和已有确认弹窗。任务卡读取当前助手的原运行，运行中心和自动任务按原标识定位。历史在同一时间线按来源只读打开，返回时恢复详情页签和触发控件。规则撤销沿用原引用服务。产物从主进程授权投影读取，预览沿用隔离弹窗，打开和导出使用原文件校验和系统入口。
+
+「例程」页签直接承载 BOT-NEXT-PV-007 的自动任务列表和详情（2026-12-10）。去除助手侧栏底部的助手与自动任务快捷入口，以助手列表回到工作台。计划列表默认随当前助手，保留全部任务筛选。侧栏内按列表和详情单列切换，沿用原确认、回执及创建模态。
 
 ## 2026-12-02 消息当前运行状态
 
@@ -705,3 +768,17 @@ COG-PV-029/030/032 保持 **Proposed**，本地实施授权不晋升 reviewer �
 ### `COG-PV-029/030/032` 任务闭环接线纠正（2026-12-03）
 
 沿现有任务卡、页头状态、原表单与运行中心审批按钮，修正宿主呈现态/等待对象消费和账号、空间变化后的迟到响应隔离。等待入口仅定位原 message/form 或原 task/gate，审批仍由原 collaboration action 提交；运行中心等待当前账号的有效列表后才定位，不新增审批、任务调度或 overlay。复用共享按钮、状态与原详情结构，四语文案由原 locales 提供。定向真实 Renderer fixture 证据位于 `docs/superpowers/evidence/2026-12-02-personal-bot-next-stage/DS-03-CODEX-RENDERER-FIX/`。既有 Proposed 状态不晋升；页面夹具与真实客户端旅程分别记录。
+
+### `BOT-PV-002` — Native task shell output preview
+
+- **Status**: Proposed.
+- **Scope**: `src/renderer-next/src/components/Composer.tsx` in the active assistant workspace.
+- **Boundary**: A read-only native `figure` with separately labeled `pre` elements for stdout and stderr. The original accepted submission owns a short-lived preview with an explicit gap or truncation notice. Switching workspace clears the visible preview. Returning to the same workspace can recover its buffered output within the current account lifecycle. No additional navigation or shared control.
+- **Decision owner**: `@bonc-ai/reviewers`.
+
+### `BOT-PV-003` — Cognition approval details
+
+- **Status**: Proposed.
+- **Scope**: `src/renderer-next/src/components/CognitionGrowth.tsx`, inside the current cognition activity view.
+- **Boundary**: The candidate editor, source text, scan changes and skill-evolution confirmation remain tied to the selected business record. Dialogs use the BOT's existing `ContactsDialog` and preserve its keyboard and focus behavior. No new top-level navigation.
+- **Decision owner**: `@bonc-ai/reviewers`.

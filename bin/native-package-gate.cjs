@@ -1,37 +1,227 @@
+#!/usr/bin/env node
 'use strict';
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { assertExecutableArch } = require('./runtime-gate.cjs');
-const { verifySherpaOnnxWindowsNativeRoot } = require('./packaged-resource-gate.cjs');
 
-function verifyNativePackagePayload(modules, platform, arch) {
-  const windows = platform === 'win32', mac = platform === 'darwin';
-  const vec = 'sqlite-vec-' + (windows ? 'windows' : platform) + '-' + arch + '/vec0.' + (windows ? 'dll' : mac ? 'dylib' : 'so');
-  const tokenizer = mac ? 'darwin-universal' : platform + '-' + arch + (windows ? '-msvc' : '-gnu');
-  const binding = '@anush008/tokenizers-' + tokenizer + '/tokenizers.' + tokenizer + '.node';
-  const sherpa = 'sherpa-onnx-' + (windows ? 'win' : platform) + '-' + arch;
-  if (windows) verifySherpaOnnxWindowsNativeRoot(path.join(modules, sherpa), { arch });
-  const checks = [
-    ['better-sqlite3/build/Release/better_sqlite3.node'],
-    [vec, 'sqlite-vec/node_modules/' + vec],
-    [binding, '@anush008/tokenizers/node_modules/' + binding],
-  ];
-  if (!windows) {
-    const extension = mac ? '.dylib' : '.so';
-    for (const file of ['sherpa-onnx.node', ...['libonnxruntime', 'libsherpa-onnx-c-api', 'libsherpa-onnx-cxx-api'].map(name => name + extension)])
-      checks.push([path.join(sherpa, file)]);
+// Single source of truth for native files shipped from node_modules. The gate
+// is deliberately closed-world: adding a new .node/.dll/.dylib/.so or esbuild
+// executable to the packaged app fails until it is registered here. This keeps
+// afterPack and final-artifact validation aligned with the app's real payload.
+const TARGETS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64']);
+
+function targetKey(platform, arch) {
+  return `${platform}-${arch}`;
+}
+
+function slash(value) {
+  return value.split(path.sep).join('/');
+}
+
+function joinRelative(...parts) {
+  return parts.filter(Boolean).join('/');
+}
+
+function isFile(file) {
+  return fs.existsSync(file) && fs.statSync(file).isFile();
+}
+
+function readJson(label, file) {
+  if (!isFile(file)) {
+    throw new Error(`[native-package-gate] missing ${label}: ${file}`);
   }
-  const onnx = ['onnxruntime-node', 'fastembed/node_modules/onnxruntime-node'].find(dir => fs.existsSync(path.join(modules, dir, 'package.json')));
-  if (!onnx) throw new Error('Missing unpacked ONNX Runtime package');
-  const { version } = JSON.parse(fs.readFileSync(path.join(modules, onnx, 'package.json'), 'utf8'));
-  const napi = path.join(onnx, 'bin/napi-v3', platform, arch);
-  checks.push([path.join(napi, 'onnxruntime_binding.node')], [path.join(napi, windows ? 'onnxruntime.dll' :
-    mac ? 'libonnxruntime.' + version + '.dylib' : 'libonnxruntime.so.' + version)]);
-  for (const alternatives of checks) {
-    const file = alternatives.map(name => path.join(modules, name)).find(name => fs.existsSync(name));
-    if (!file) throw new Error('Missing unpacked native dependency: ' + alternatives.join(' or '));
-    assertExecutableArch(file, platform, arch);
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (err) {
+    throw new Error(`[native-package-gate] invalid ${label}: ${file}: ${err.message}`);
   }
 }
-module.exports = { verifyNativePackagePayload };
+
+function firstExistingFile(nodeModules, label, candidates) {
+  const existing = candidates.filter((relativePath) => isFile(path.join(nodeModules, ...relativePath.split('/'))));
+  if (existing.length !== 1) {
+    const detail = existing.length === 0
+      ? `none of ${candidates.join(', ')}`
+      : `multiple candidates: ${existing.join(', ')}`;
+    throw new Error(`[native-package-gate] expected exactly one ${label}; found ${detail}`);
+  }
+  return existing[0];
+}
+
+function onnxRuntimePackage(nodeModules) {
+  const packageJson = firstExistingFile(nodeModules, 'FastEmbed onnxruntime-node package.json', [
+    'fastembed/node_modules/onnxruntime-node/package.json',
+    'onnxruntime-node/package.json',
+  ]);
+  const pkg = readJson(
+    'FastEmbed onnxruntime-node package.json',
+    path.join(nodeModules, ...packageJson.split('/')),
+  );
+  if (!/^\d+\.\d+\.\d+(?:[-+].+)?$/.test(String(pkg.version || ''))) {
+    throw new Error(`[native-package-gate] invalid FastEmbed onnxruntime-node version: ${pkg.version || '(missing)'}`);
+  }
+  return {
+    base: packageJson.slice(0, -'/package.json'.length),
+    version: String(pkg.version).split(/[-+]/, 1)[0],
+  };
+}
+
+function nativePackageContract(nodeModules, platform, arch) {
+  const key = targetKey(platform, arch);
+  if (!TARGETS.has(key)) {
+    throw new Error(`[native-package-gate] unsupported packaged native target: ${key}`);
+  }
+
+  const mac = platform === 'darwin';
+  const esbuildPackage = mac ? `darwin-${arch}` : 'win32-x64';
+  const sqlitePackage = mac ? `sqlite-vec-darwin-${arch}` : 'sqlite-vec-windows-x64';
+  const canvasPackage = mac ? `canvas-darwin-${arch}` : 'canvas-win32-x64-msvc';
+  const tokenizersPackage = mac ? 'tokenizers-darwin-universal' : 'tokenizers-win32-x64-msvc';
+  const onnxRuntime = onnxRuntimePackage(nodeModules);
+  const onnxBase = `${onnxRuntime.base}/bin/napi-v3/${platform}/${arch}`;
+  const onnxVersion = onnxRuntime.version;
+
+  const specs = [
+    {
+      id: 'esbuild-platform',
+      candidates: [mac
+        ? `@esbuild/${esbuildPackage}/bin/esbuild`
+        : `@esbuild/${esbuildPackage}/esbuild.exe`],
+    },
+    { id: 'esbuild-launcher', candidates: ['esbuild/bin/esbuild'] },
+    {
+      id: 'sqlite-vec',
+      candidates: [
+        `sqlite-vec/node_modules/${sqlitePackage}/${mac ? 'vec0.dylib' : 'vec0.dll'}`,
+        `${sqlitePackage}/${mac ? 'vec0.dylib' : 'vec0.dll'}`,
+      ],
+    },
+    {
+      id: 'canvas',
+      candidates: [
+        `@napi-rs/canvas/node_modules/@napi-rs/${canvasPackage}/${mac ? `skia.darwin-${arch}.node` : 'skia.win32-x64-msvc.node'}`,
+        `@napi-rs/${canvasPackage}/${mac ? `skia.darwin-${arch}.node` : 'skia.win32-x64-msvc.node'}`,
+      ],
+    },
+    {
+      id: 'tokenizers',
+      candidates: [
+        `@anush008/tokenizers/node_modules/@anush008/${tokenizersPackage}/${mac ? 'tokenizers.darwin-universal.node' : 'tokenizers.win32-x64-msvc.node'}`,
+        `@anush008/${tokenizersPackage}/${mac ? 'tokenizers.darwin-universal.node' : 'tokenizers.win32-x64-msvc.node'}`,
+      ],
+    },
+    { id: 'better-sqlite3', candidates: ['better-sqlite3/build/Release/better_sqlite3.node'] },
+    { id: 'node-pty', candidates: ['node-pty/build/Release/pty.node'] },
+    { id: 'onnxruntime-binding', candidates: [joinRelative(onnxBase, 'onnxruntime_binding.node')] },
+    {
+      id: 'onnxruntime-core',
+      candidates: [joinRelative(onnxBase, mac ? `libonnxruntime.${onnxVersion}.dylib` : 'onnxruntime.dll')],
+    },
+  ];
+
+  if (mac) {
+    specs.push({ id: 'fsevents', candidates: ['fsevents/fsevents.node'] });
+  }
+  return specs;
+}
+
+function isNativePayloadFile(name) {
+  return name === 'esbuild'
+    || name === 'esbuild.exe'
+    || /\.node$/i.test(name)
+    || /\.dll$/i.test(name)
+    || /\.dylib$/i.test(name)
+    || /\.so(?:\.|$)/i.test(name);
+}
+
+function collectNativePayloadFiles(root, current = root, out = []) {
+  if (!fs.existsSync(current)) return out;
+  for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+    const absolute = path.join(current, entry.name);
+    if (entry.isDirectory()) {
+      collectNativePayloadFiles(root, absolute, out);
+    } else if (entry.isFile() && isNativePayloadFile(entry.name)) {
+      out.push(slash(path.relative(root, absolute)));
+    }
+  }
+  return out;
+}
+
+function requiredNativeVerificationEntries(platform, arch) {
+  const key = targetKey(platform, arch);
+  if (!TARGETS.has(key)) {
+    throw new Error(`[native-package-gate] unsupported packaged native target: ${key}`);
+  }
+  const ids = [
+    'esbuild-platform',
+    'esbuild-launcher',
+    'sqlite-vec',
+    'canvas',
+    'tokenizers',
+    'better-sqlite3',
+    'node-pty',
+    'onnxruntime-binding',
+    'onnxruntime-core',
+    ...(platform === 'darwin' ? ['fsevents'] : []),
+  ];
+  return ids.map((id) => `native:${id}:${key}`);
+}
+
+function verifyNativePackagePayload(nodeModules, platform, arch, options = {}) {
+  if (!fs.existsSync(nodeModules) || !fs.statSync(nodeModules).isDirectory()) {
+    throw new Error(`[native-package-gate] missing packaged node_modules: ${nodeModules}`);
+  }
+  const key = targetKey(platform, arch);
+  const declared = new Set();
+  const verified = [];
+  for (const spec of nativePackageContract(nodeModules, platform, arch)) {
+    const relativePath = firstExistingFile(nodeModules, spec.id, spec.candidates);
+    const absolute = path.join(nodeModules, ...relativePath.split('/'));
+    assertExecutableArch(absolute, platform, arch, options);
+    declared.add(relativePath);
+    verified.push(`native:${spec.id}:${key}`);
+  }
+
+  // node-pty ships TWO real payloads on install: the source-built
+  // `build/Release/pty.node` (declared in the contract above) AND the
+  // electron-ABI prebuilt under `bin/<platform>-<arch>-<abi>/node-pty.node`
+  // (downloaded by ensure-node-pty-electron-abi). The prebuilt dir name
+  // carries the ABI number, which changes per Electron major — scan the
+  // actual directory instead of pinning a version.
+  const nodePtyBinRoot = path.join(nodeModules, 'node-pty', 'bin');
+  if (fs.existsSync(nodePtyBinRoot)) {
+    for (const entry of fs.readdirSync(nodePtyBinRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const absDir = path.join(nodePtyBinRoot, entry.name);
+      for (const file of fs.readdirSync(absDir)) {
+        if (isNativePayloadFile(file)) {
+          declared.add(slash(path.join('node-pty', 'bin', entry.name, file)));
+        }
+      }
+    }
+  }
+
+  const actual = collectNativePayloadFiles(nodeModules).sort();
+  const unexpected = actual.filter((relativePath) => !declared.has(relativePath));
+  if (unexpected.length > 0) {
+    throw new Error('[native-package-gate] unregistered native package payload(s): '
+      + `${unexpected.join(', ')}. Register each real runtime dependency in native-package-gate.cjs.`);
+  }
+
+  const missingResults = requiredNativeVerificationEntries(platform, arch)
+    .filter((entry) => !verified.includes(entry));
+  if (missingResults.length > 0) {
+    throw new Error(`[native-package-gate] verifier has no result for: ${missingResults.join(', ')}`);
+  }
+  return verified;
+}
+
+module.exports = {
+  TARGETS,
+  collectNativePayloadFiles,
+  nativePackageContract,
+  requiredNativeVerificationEntries,
+  targetKey,
+  verifyNativePackagePayload,
+};

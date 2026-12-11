@@ -1,12 +1,19 @@
 #!/usr/bin/env node
 // Assert the packaged Electron fuse privacy baseline.
-
+//
+// The shipped binary doubles as the app's Node runtime for child processes
+// (embed worker, MCP connectors, local CLI agents, p3394 gateway, kernel
+// worker): the RunAsNode fuse MUST stay enabled until those spawn paths are
+// migrated to the bundled runtime node binary. Everything else must match the
+// privacy baseline below; CI packaging jobs run this script so a drift fails
+// the build instead of silently shipping.
 'use strict';
 
 const { spawnSync } = require('node:child_process');
 
 const EXPECTED = Object.freeze({
-  RunAsNode: false,
+  // 架构依赖（子进程复用 Electron 二进制当 Node），暂不可关。
+  RunAsNode: true,
   // 阻断 NODE_OPTIONS / --inspect 注入路径。
   EnableNodeOptionsEnvironmentVariable: false,
   EnableNodeCliInspectArguments: false,
@@ -34,14 +41,6 @@ function readFuses(appPath) {
 
 function main() {
   const targets = process.argv.slice(2);
-  if (targets.length === 1 && targets[0] === '--config') {
-    const configured = require('../package.json').build.electronFuses;
-    for (const [name, expected] of Object.entries(EXPECTED)) {
-      if (configured[name[0].toLowerCase() + name.slice(1)] !== expected) throw new Error('Fuse mismatch: ' + name);
-    }
-    process.stdout.write('Five configured Electron fuses match the packaging contract.\n');
-    return;
-  }
   if (targets.length === 0) {
     throw new Error('usage: node scripts/check-fuses.cjs <app|exe path>...');
   }

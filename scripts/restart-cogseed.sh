@@ -11,6 +11,7 @@ set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 source "$APP_DIR/scripts/lib/source-launch.sh"
+DATA_LOGS="$HOME/.cogseed/runtime-variants/${VARIANT}/data/logs"
 # shellcheck source=lib/runtime-pids.sh
 source "$APP_DIR/scripts/lib/runtime-pids.sh"
 
@@ -127,7 +128,7 @@ restart() {
   stop
   start
   wait_ready
-  echo "[restart-cogseed] launcher log: $RUN_LOG"
+  echo "[restart-cogseed] app logs: ${DATA_LOGS}/$(date +%Y-%m-%d).log"
 }
 
 case "${1:-restart}" in

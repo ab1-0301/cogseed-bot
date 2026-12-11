@@ -1,7 +1,6 @@
 .DS_Store
 /data
 /node_modules
-/src/renderer-next/node_modules/
 /resources/embedding-model
 /resources/officecli
 /resources/sherpa-onnx
@@ -63,6 +62,7 @@ package.json.new
 /.build
 /build-info.json
 /dist-dev
+/dist-dev-react
 build-info.json
 
 # Per-machine tool permissions. Plans under .claude/plans/ are shared

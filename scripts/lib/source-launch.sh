@@ -17,5 +17,6 @@ DEBUG_ARGS=()
 for ((i=3; i<${#LAUNCH_FIELDS[@]}; i++)); do
   DEBUG_ARGS+=("${LAUNCH_FIELDS[$i]}")
 done
-# The Electron entry reads the package variant before acquiring its instance lock.
+# Bootstrap selects the package-locked variant from argv; identity.json's
+# production environment normalizer must never receive a source variant.
 unset COGSEED_RUNTIME_VARIANT COGSEED_SOURCE_RUNTIME_VARIANT

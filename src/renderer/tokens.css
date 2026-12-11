@@ -1,0 +1,628 @@
+/* CogSeed open-source design-system tokens.
+ *
+ * The independent opensource-design-system package is the visual reference;
+ * this file is the production token seam for the classic Electron renderer.
+ * Existing aliases remain available so business pages can migrate gradually.
+ */
+
+:root {
+  /* Base colors */
+  --color-brand: #0E9F6E;
+  --color-brand-hover: #0A7A55;
+  --color-brand-soft: #E2F5EC;
+  --color-accent-wash: rgba(14, 159, 110, 0.09);
+  --color-accent: #0A7A55;
+  --color-accent-hover: #086545;
+  --color-accent-gradient: linear-gradient(135deg, #0A7A55, #086545);
+  --color-ink: #14281E;
+  --color-ink-body: #243D30;
+  --color-ink-2: #3E5A4C;
+  --color-ink-3: #4C685A;
+  --color-muted: #5C7064; /* WCAG：浅底(#edf3ef)上需 ≥4.5，#5E7467 为 4.48，最小加深一档（白底 4.93→5.31） */
+  --color-faint: #9CAEA2;
+  /* Legacy aliases used by the plugins page; keep their colors stable. */
+  --text-primary: var(--color-ink);
+  --text-tertiary: var(--color-faint);
+  --border-soft: var(--color-border-soft);
+  --color-line-subtle: rgba(20, 40, 30, 0.06);
+  --color-line-hairline: rgba(20, 40, 30, 0.07);
+  --color-line: rgba(20, 40, 30, 0.09);
+  --color-line-field: rgba(20, 40, 30, 0.12);
+  --color-line-strong: rgba(20, 40, 30, 0.14);
+  --color-line-control: rgba(20, 40, 30, 0.22);
+  --color-surface: #FFFFFF;
+  --color-surface-2: #EDF3EF;
+  --color-surface-3: #DCE5DF;
+  --color-surface-subtle: #F7FAF8;
+  --color-sidebar-top: #F4F8F5;
+  --color-sidebar-bottom: #EDF3EF;
+  --color-surface-4: #FAFCFB;
+  --color-border-soft: #E3EAE6;
+  --color-bg: #FBFDFC;
+  --color-black: #000000;
+  --color-white: #FFFFFF;
+  --color-white-55: rgba(255, 255, 255, 0.55);
+  --color-shadow-soft: rgba(0, 0, 0, 0.2);
+  --color-success: #1E6E4E;
+  --color-success-soft: #E8F1EC;
+  --color-warning: #B5761F;
+  --color-warning-soft: #FBF1E2;
+  --color-warning-text: #8A5A14;
+  --color-danger: #A33A2B;
+  --color-danger-hover: #8A3024;
+  --color-danger-soft: #F8EBE8;
+  --color-danger-line: rgba(163, 58, 43, 0.28);
+  --color-danger-action-hover: rgba(163, 58, 43, 0.08);
+  --color-control-stop: #5B6470;
+  --color-control-stop-hover: #46505B;
+  --color-scrim: rgba(20, 40, 30, 0.28);
+  /* Command palettes share the modal scrim; the separate alias remains for
+     compatibility with older gallery and business-page selectors. */
+  --color-command-scrim: var(--color-scrim);
+  --color-focus-halo: rgba(14, 159, 110, 0.12);
+  --color-overlay-hover: rgba(20, 40, 30, 0.05);
+  --color-overlay-fill: rgba(20, 40, 30, 0.06);
+  --color-overlay-disabled: rgba(20, 40, 30, 0.08);
+  --color-grid-line: rgba(14, 159, 110, 0.035);
+  --color-home-background:
+    radial-gradient(700px 430px at 88% -6%, rgba(14, 159, 110, 0.15) 0%, rgba(14, 159, 110, 0) 70%),
+    radial-gradient(540px 390px at 10% 6%, rgba(66, 184, 130, 0.10) 0%, rgba(66, 184, 130, 0) 72%),
+    linear-gradient(180deg, rgba(237, 248, 241, 0.95) 0%, rgba(255, 255, 255, 0) 48%);
+  --color-info: #2563EB;
+  --color-info-soft: #EAF2F8;
+  --color-violet: #8B5CF6;
+  --color-violet-soft: #C084FC;
+  --color-teal: #0D706C;
+  --color-overlay-ink: #0F172A;
+  --color-shadow-ink: #144737;
+  --color-shadow-run: #1C3026;
+
+  /* Typography: local system fonts only. */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", Arial, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --font-size-1: 11px;
+  --font-size-2: 12px;
+  --font-size-3: 13px;
+  --font-size-4: 14px;
+  --font-size-5: 16px;
+  --font-size-6: 20px;
+  --font-size-display: 32px;
+  --font-size-body: 15px;
+  --font-size-body-lg: 16px;
+  --font-size-caption: 12.5px;
+  --font-size-ui: 14px;
+  --font-size-ui-sm: 13px;
+  --font-size-meta: 12px;
+  --font-size-label: 12px;
+  --font-size-numeric: 13px;
+  --font-size-title: 15px;
+  --font-size-dialog-title: 18px;
+  --font-size-heading: 22px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --line-height-tight: 1.2;
+  --line-height-row: 1.35;
+  --line-height-title: 1.4;
+  --line-height-body: 1.6;
+  --tracking-display: -0.025em;
+  --tracking-title: -0.01em;
+  --tracking-normal: 0;
+
+  /* 4px spacing grid. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 52px;
+  --space-page: 88px;
+
+  /* Base radii and semantic radius aliases. */
+  --radius-1: 6px;
+  --radius-2: 8px;
+  --radius-3: 12px;
+  --radius-pill: 999px;
+  --radius-xs: 4px;
+  --radius-sm: 7px;
+  --radius-field: 9px;
+  --radius-item: 10px;
+  --radius-popover: 11px;
+  --radius-window: 14px;
+  --radius-chip: var(--radius-xs);
+  --radius-icon-button: var(--radius-sm);
+  --radius-control: var(--radius-2);
+  --radius-card: var(--radius-3);
+  --radius-dialog: var(--radius-window);
+
+  /* Layout and control metrics from the open-source reference. */
+  --layout-rail-width: 72px;
+  --layout-sidebar-width: 280px;
+  --layout-titlebar-height: 52px;
+  --layout-thread-width: 760px;
+  --layout-thread-home-width: 720px;
+  --layout-composer-width-min: 480px;
+  --layout-composer-width-max: 900px;
+  --layout-resource-detail-width: 880px;
+  --layout-info-panel-width: 336px;
+  --layout-card-grid-width: 1232px;
+  --card-width-min: 280px;
+  --card-grid-gap: var(--space-4);
+  --card-width-max: 400px;
+  --card-grid-width-max: var(--layout-card-grid-width);
+  --control-height-sm: 28px;
+  --control-height: 32px;
+  --control-height-lg: 36px;
+  --icon-size: 16px;
+  --row-height-nav: 36px;
+  --row-height-list: 34px;
+  --row-height-table: 44px;
+
+
+  /* ── Process-stream palette (chat-stream 活动流；PR209 P0-4 token 化) ── */
+  --color-stream-ink: #1f2937;          /* 正文主色（浅色） */
+  --color-stream-dim: #bcc2cc;          /* 次要说明文字 */
+  --color-stream-chip: #8b93a0;         /* 徽章/暗色次要 */
+  --color-stream-chip-2: #a6adb8;       /* 图标/动词（暗色） */
+  --color-stream-target: #99a1ac;       /* 目标文本 */
+  --color-stream-think: #9aa2ad;        /* 思考正文 */
+  --color-stream-dir: #6d7480;          /* 目录/暗色弱化 */
+  --color-stream-muted: #6f7883;        /* 加载/弱动词 */
+  --color-stream-pale: #b9c0ca;         /* 最弱提示 */
+  --color-stream-fail: #D64545;         /* 失败动词 */
+  --color-stream-fail-2: #B92222;       /* 失败重音 */
+  --color-stream-fail-3: #B22222;       /* 失败边框（旧值 rgb(178,34,34)） */
+  --color-stream-ok: #16803D;           /* 成功（旧值 rgb(22,128,61)） */
+  --color-stream-warn: #CA8A04;         /* 审批/警告（旧值 rgb(202,138,4)） */
+  --color-stream-hover: rgba(127, 127, 127, .07);
+  --color-stream-guide: rgba(127, 127, 127, .22);   /* 输出块竖线 */
+  --color-stream-guide-2: rgba(127, 127, 127, .18); /* 思考全文竖线 */
+  --color-stream-guide-3: rgba(127, 127, 127, .35); /* 展开箭头底 */
+  --color-stream-sel: rgba(34, 197, 94, .1);
+  --color-stream-btn: rgba(255, 255, 255, .6);
+  --color-stream-dark-hover: rgba(255, 255, 255, .06);
+  --color-stream-dark-line: rgba(255, 255, 255, .16);
+  --color-stream-dark-line-2: rgba(255, 255, 255, .22);
+  --color-stream-dark-btn: rgba(255, 255, 255, .06);
+  --color-stream-dark-ink: #c8cdd5;
+  --color-stream-dark-card: rgba(255, 255, 255, .04);
+  --color-stream-dark-deep: rgba(0, 0, 0, .28);
+  --color-stream-danger-line: rgba(220, 38, 38, .32);
+  --color-stream-danger-bg: rgba(220, 38, 38, .06);
+
+  --color-stream-hover-2: rgba(127, 127, 127, .09);
+  --color-stream-hover-3: rgba(127, 127, 127, .1);
+  --color-stream-ok-2: #1A7F37;
+  --color-stream-fail-4: #CF222E;
+  --color-stream-fail-bg: rgba(239, 68, 68, .08);
+  --color-stream-overlay: rgba(0, 0, 0, .05);
+  --color-stream-white: #FFFFFF;
+  --color-stream-ok-3: #16A34A;
+  --color-stream-danger: #DC2626;
+  --color-stream-dark-hover-2: rgba(255, 255, 255, .07);
+  --color-stream-fallback: #E5E7EB;
+
+  /* ── Cognition assets palette（认知资产页专属配色，2026-09-14 从
+        cognition-assets.css 上移到 tokens.css。值与原字面量逐一对齐；
+        同族微差色（Δ≤8/255）合并为同一 token，肉眼不可辨。图示四层用的
+        土壤/根/枝/冠配色也在这里。新样式请引用这些 token，不要再写字面量。） ── */
+  --color-ca-green: #189a5c;
+  --color-ca-green-deep: #0f7a47;
+  --color-ca-green-text: #1c7d50;
+  --color-ca-green-text-deep: #116b40;
+  --color-ca-green-bg: #e9f5ee;          /* 合并 #eaf5ee */
+  --color-ca-green-fill: #ddf0e4;        /* 合并 #dcecdf */
+  --color-ca-green-line: #8fcfae;
+  --color-ca-green-line-2: #cfe7d7;      /* 合并 #cfe0d4 */
+  --color-ca-green-line-3: #c6dfcd;      /* 合并 #cbe6d3 */
+  --color-ca-green-mid: #7a9b88;
+  --color-ca-green-dim: #6f8378;
+  --color-ca-ink: #1d1f1e;
+  --color-ca-ink-2: #54595e;             /* 合并 #5c6166 */
+  --color-ca-ink-3: #8a9098;
+  --color-ca-ink-4: #9aa0a6;
+  --color-ca-ink-faint: #b7bdb7;
+  --color-ca-dot-empty: #c9ccc9;
+  --color-ca-line: #e8eae8;
+  --color-ca-line-dim: #e6e6e2;          /* 合并 #e2e6e2 / #ececea */
+  --color-ca-fill-empty: #eef1ee;
+  --color-ca-paper: #fafaf9;             /* 合并 #f7f7f5 / #fbfbfa / #fbfcfa */
+  --color-ca-hover: #f6f8f6;
+  --color-ca-chip-bg: #f1f2f0;
+  --color-ca-amber-bg: #fdf6e7;
+  --color-ca-amber-ink: #96690f;
+  --color-ca-amber-ink-2: #8a6717;
+  --color-ca-amber-ink-3: #6d5417;
+  --color-ca-amber-line: #f0dcb2;        /* 合并 #ecd9b0 */
+  --color-ca-amber-hover: #faeecf;
+  --color-ca-amber-dot: #e2a33f;
+  --color-ca-soil: #ece4d6;
+  --color-ca-soil-line: #ddd0ba;
+  --color-ca-soil-hover: #e4d8c2;
+  --color-ca-soil-ink: #6f5a3a;
+  --color-ca-red: #ce4840; /* WCAG：白字需 ≥4.5，#cf4a42 为 4.46，最小加深一档 */
+  --color-ca-red-line: #ecc8c4;
+  --color-ca-red-bg: #fdf0ef;
+  --color-ca-row-hover: rgba(0, 0, 0, 0.03);
+  /* 认知树图示（HTML 原型 v7 移植）：树干/枝条/张叶/树冠/光斑的层次色 */
+  --color-ca-trunk: #c3a179;
+  --color-ca-trunk-hi: #d9b791;
+  --color-ca-trunk-lo: #8f6745;
+  --color-ca-branch-hi: #c49f78;
+  --color-ca-branch-lo: #a57c57;
+  --color-ca-leaf-hi: #c7e8d2;
+  --color-ca-leaf-lo: #eaf7ef;
+  --color-ca-crown-1: #f2faf4;
+  --color-ca-crown-2: #dcefe3;
+  --color-ca-crown-3: #c8e3d1;
+  --color-ca-orb-1: #7fd3a4;
+  --color-ca-orb-2: #26a366;
+  --color-ca-orb-3: #0f7a47;
+  --color-ca-soil-band: #eceae4;
+  --color-ca-stage-top: #fcfdfc;
+  --color-ca-stage-bottom: #f0efe9;
+  --color-ca-blue: #3b74c4;
+  --color-ca-blue-bg: #eef4fb;
+  --color-ca-switch-track: #dadce0;
+  --color-ca-line-strong: #cfd4d0;
+  --color-white-92: rgba(255, 255, 255, 0.92);
+  --color-white-82: rgba(255, 255, 255, 0.82);
+
+  /* Elevation and focus */
+  --shadow-sm: 0 1px 2px rgba(20, 40, 30, 0.06);
+  --shadow-card: 0 1px 2px rgba(20, 40, 30, 0.04), 0 8px 24px rgba(20, 40, 30, 0.05);
+  --shadow-card-hover: 0 6px 18px rgba(20, 40, 30, 0.05);
+  --shadow-composer: var(--shadow-card);
+  --shadow-dialog: 0 24px 60px rgba(20, 40, 30, 0.18);
+  --shadow-ca-card: 0 1px 2px rgba(20, 24, 20, 0.05);
+  --shadow-ca-hover: 0 2px 10px rgba(20, 24, 20, 0.09);
+  --shadow-ca-float: 0 14px 40px rgba(20, 24, 20, 0.18);
+  --focus-width: 1px;
+  --focus-offset: 2px;
+
+  /* Motion */
+  --duration-control: 120ms;
+  --duration-ui: 160ms;
+  --duration-panel: 200ms;
+  --easing-ui: ease-out;
+
+  /* Layer order is the contract; large values keep migration safe. */
+  --z-base: 0;
+  --z-raised: 5;
+  --z-sticky: 20;
+  --z-sidebar-peek: 50;
+  --z-popover: 1000;
+  --z-tour: 9000;
+  --z-overlay: 10000;
+  --z-modal: 12000;
+  --z-modal-popover: 14000;
+  --z-command: 16000;
+  --z-toast: 20000;
+
+  /* Semantic component layer */
+  --text-body: var(--color-ink-body);
+  --text-heading: var(--color-ink);
+  --text-secondary: var(--color-ink-3);
+  --text-muted: var(--color-muted);
+  --text-faint: var(--color-faint);
+  --surface-app: var(--color-bg);
+  --surface-card: var(--color-surface);
+  --surface-subtle: var(--color-surface-subtle);
+  --surface-raised: var(--color-surface);
+  --line-subtle: var(--color-line-subtle);
+  --line-default: var(--color-line);
+  --line-hairline: var(--color-line-hairline);
+  --line-field: var(--color-line-field);
+  --line-strong: var(--color-line-strong);
+  --control-primary-bg: var(--color-accent-gradient);
+  --control-primary-bg-hover: var(--color-accent-hover);
+  --control-primary-text: var(--color-white);
+  --control-secondary-bg: var(--color-surface);
+  --control-secondary-bg-hover: var(--color-surface-2);
+  --control-secondary-text: var(--color-ink-2);
+  --control-danger-bg-hover: var(--color-danger-action-hover);
+  --control-danger-text: var(--color-danger);
+  --status-success-bg: var(--color-success-soft);
+  --status-success-text: var(--color-success);
+  --status-warning-bg: var(--color-warning-soft);
+  --status-warning-text: var(--color-warning-text);
+  /* 转写纠错面板的状态色（视觉规范 §二-1）：只用于标记状态，不大面积铺色。
+     - 已接受：低饱和墨绿（不是亮绿，长时间看不刺眼）
+     - 谨慎：暖橙（不是红，避免紧张感）
+     - 待核：浅灰蓝
+     - 忽略：中性灰 */
+  /* 阅读侧"说话人淡色"三档（视觉规范 §四-2）：极淡、仅辅助分辨说话人切换。
+     注意不能复用 surface 层——`--surface-subtle` 与 `--color-surface-2` 同色会撞档。 */
+  --speaker-tint-0: var(--color-white);
+  --speaker-tint-1: #F2F7F4;
+  --speaker-tint-2: #EFF2F7;
+  /* 与设计系统语义层同值的项一律别名，不重复写字面量（同步 develop #263 后的核对结果）：
+     --status-success-bg === --color-success-soft === #E8F1EC，故别名复用。 */
+  --state-accepted-bg: var(--status-success-bg);
+  --state-accepted-text: #2F6B52;
+  --state-accepted-line: rgba(47, 107, 82, 0.28);
+  --state-caution-bg: #FDF0E3;
+  --state-caution-text: #B45309;
+  --state-caution-line: rgba(180, 83, 9, 0.30);
+  --state-review-bg: #EDF1F7;
+  --state-review-text: #4A5A73;
+  --state-review-line: rgba(74, 90, 115, 0.26);
+  --state-ignored-bg: #F2F4F3;
+  --state-ignored-text: #6B7280;
+  --state-ignored-line: rgba(107, 114, 128, 0.24);
+  --status-danger-bg: var(--color-danger-soft);
+  --status-danger-text: var(--color-danger);
+
+  /* Compatibility aliases for gradual migration. */
+  --bg: var(--color-bg);
+  --surface: var(--color-surface);
+  --surface-2: var(--color-surface-2);
+  --surface-3: var(--color-surface-3);
+  --text: var(--color-ink);
+  --text-2: var(--color-ink-2);
+  --text-3: var(--color-muted);
+  --muted: var(--color-muted);
+  --border: var(--color-line);
+  --border-strong: var(--color-line-strong);
+  --primary: var(--color-brand);
+  --primary-hover: var(--color-brand-hover);
+  --primary-soft: var(--color-brand-soft);
+  --primary-text: var(--color-brand-hover);
+  --success: var(--color-success);
+  --success-soft: var(--color-success-soft);
+  --warn: var(--color-warning);
+  --danger: var(--color-danger);
+  --danger-hover: var(--color-danger-hover);
+  --control-stop: var(--color-control-stop);
+  --control-stop-hover: var(--color-control-stop-hover);
+}
+
+/* 认知资产面板（cognition-assets）专属色——2026-09-30 从 css 字面量收编：
+   值为收编前的实际渲染值（原 var() 兜底/字面量原样搬运，视觉零变化），
+   tokens:check 门禁归零。 */
+:root {
+  --cognition-ink-soft: #6b7263;
+  --cognition-ink-faint: #8a9080;
+  --cognition-line: #d8dcd3;
+  --cognition-line-soft: #e3e6de;
+  --cognition-tint: #eceee7;
+  --status-attention: #c58a23;
+  --color-shadow-lift: rgba(0, 0, 0, 0.12);
+}
+
+/* CogSeed HTML prototype tokens */
+:root {
+  --cp-color-273d32: #273d32;
+  --cp-color-74867b: #74867b;
+  --cp-color-dce6df: #dce6df;
+  --cp-color-49765d: #49765d;
+  --cp-color-315a43: #315a43;
+  --cp-color-eef5f0: #eef5f0;
+  --cp-color-f8faf8: #f8faf8;
+  --cp-color-e6f1e9: #e6f1e9;
+  --cp-color-8d691f: #8d691f;
+  --cp-color-a0473f: #a0473f;
+  --cp-color-19382720: #19382720;
+  --cp-px-16: 16px;
+  --cp-px-60: 60px;
+  --cp-px-14: 14px;
+  --cp-color-fff: #fff;
+  --cp-color-ceddd2: #ceddd2;
+  --cp-px-1: 1px;
+  --cp-px-5: 5px;
+  --cp-px-8: 8px;
+  --cp-color-f0f6f2: #f0f6f2;
+  --cp-px-6: 6px;
+  --cp-px-9: 9px;
+  --cp-px-18: 18px;
+  --cp-color-7dae8c: #7dae8c;
+  --cp-px-3: 3px;
+  --cp-px-2: 2px;
+  --cp-color-d0ddd4: #d0ddd4;
+  --cp-px-4: 4px;
+  --cp-px-10: 10px;
+  --cp-color-598e6b: #598e6b;
+  --cp-color-92ba9d20: #92ba9d20;
+  --cp-px-94: 94px;
+  --cp-px-27: 27px;
+  --cp-px-7: 7px;
+  --cp-px-12: 12px;
+  --cp-px-20: 20px;
+  --cp-px-11: 11px;
+  --cp-color-f1f5f2: #f1f5f2;
+  --cp-color-688171: #688171;
+  --cp-color-faf5e8: #faf5e8;
+  --cp-color-ede1c7: #ede1c7;
+  --cp-color-fdf0ed: #fdf0ed;
+  --cp-color-f1d9d4: #f1d9d4;
+  --cp-color-3d7350: #3d7350;
+  --cp-color-eaf5ec: #eaf5ec;
+  --cp-color-d4e8da: #d4e8da;
+  --cp-px-22: 22px;
+  --cp-color-92a096: #92a096;
+  --cp-color-8fb599: #8fb599;
+  --cp-px-26: 26px;
+  --cp-px-30: 30px;
+  --cp-px-1900: 1900px;
+  --cp-color-819388: #819388;
+  --cp-color-f0f5f1: #f0f5f1;
+  --cp-color-e5f0e8: #e5f0e8;
+  --cp-color-c9e0d0: #c9e0d0;
+  --cp-color-346c49: #346c49;
+  --cp-px-540: 540px;
+  --cp-px-32: 32px;
+  --cp-px-15: 15px;
+  --cp-color-879b8b: #879b8b;
+  --cp-color-809386: #809386;
+  --cp-px-430: 430px;
+  --cp-px-330: 330px;
+  --cp-px-385: 385px;
+  --cp-color-bdcec1: #bdcec1;
+  --cp-color-f5f8f5: #f5f8f5;
+  --cp-px-34: 34px;
+  --cp-color-65806d: #65806d;
+  --cp-color-e8efea: #e8efea;
+  --cp-px-44: 44px;
+  --cp-color-f5f9f5: #f5f9f5;
+  --cp-color-e8f2eb: #e8f2eb;
+  --cp-color-659275: #659275;
+  --cp-px-13: 13px;
+  --cp-px-17: 17px;
+  --cp-color-84968a: #84968a;
+  --cp-color-7a8e80: #7a8e80;
+  --cp-color-588066: #588066;
+  --cp-color-86a18e: #86a18e;
+  --cp-color-7a8e81: #7a8e81;
+  --cp-color-d2dfd5: #d2dfd5;
+  --cp-color-1b432403: #1b432403;
+  --cp-color-6f8a77: #6f8a77;
+  --cp-color-6f8777: #6f8777;
+  --cp-px-88: 88px;
+  --cp-color-f2f7f3: #f2f7f3;
+  --cp-color-c9dfd1: #c9dfd1;
+  --cp-color-f6f8f6: #f6f8f6;
+  --cp-color-fbf7ee: #fbf7ee;
+  --cp-color-e9ddc3: #e9ddc3;
+  --cp-color-8a6c32: #8a6c32;
+  --cp-color-fff3ef: #fff3ef;
+  --cp-color-ebd2c9: #ebd2c9;
+  --cp-color-994e3e: #994e3e;
+  --cp-color-eff8f0: #eff8f0;
+  --cp-color-cce2d0: #cce2d0;
+  --cp-color-43734e: #43734e;
+  --cp-color-98a69b: #98a69b;
+  --cp-color-d9e7dd: #d9e7dd;
+  --cp-color-90a095: #90a095;
+  --cp-px-300: 300px;
+  --cp-px-35: 35px;
+  --cp-color-7f9385: #7f9385;
+  --cp-px-31: 31px;
+  --cp-color-afc4b5: #afc4b5;
+  --cp-color-d7e4da: #d7e4da;
+  --cp-color-eff4f0: #eff4f0;
+  --cp-color-e0eae3: #e0eae3;
+  --cp-color-e4ece6: #e4ece6;
+  --cp-color-7d9384: #7d9384;
+  --cp-color-7b9082: #7b9082;
+  --cp-color-668871: #668871;
+  --cp-px-43: 43px;
+  --cp-px-24: 24px;
+  --cp-color-cbd7ce: #cbd7ce;
+  --cp-color-0001: #0001;
+  --cp-color-bfd0c3: #bfd0c3;
+  --cp-px-245: 245px;
+  --cp-px-102: 102px;
+  --cp-px-21: 21px;
+  --cp-color-f1f7f3: #f1f7f3;
+  --cp-color-7c9283: #7c9283;
+  --cp-color-91a195: #91a195;
+  --cp-color-809487: #809487;
+  --cp-px-132: 132px;
+  --cp-color-90a196: #90a196;
+  --cp-color-2f533d: #2f533d;
+  --cp-color-894b3e: #894b3e;
+  --cp-color-203d324d: #203d324d;
+  --cp-px-25: 25px;
+  --cp-px-23: 23px;
+  --cp-color-83978a: #83978a;
+  --cp-color-819789: #819789;
+  --cp-color-6c8574: #6c8574;
+  --cp-color-f2f6f3: #f2f6f3;
+  --cp-color-e2ebe5: #e2ebe5;
+  --cp-color-f3f7f4: #f3f7f4;
+  --cp-color-879d8e: #879d8e;
+  --cp-color-8d9f92: #8d9f92;
+  --cp-color-3e7250: #3e7250;
+  --cp-color-6c9679: #6c9679;
+  --cp-color-fafcfb: #fafcfb;
+  --cp-color-7daa8b: #7daa8b;
+  --cp-color-eff7f1: #eff7f1;
+  --cp-color-7b9484: #7b9484;
+  --cp-px-85: 85px;
+  --cp-color-8b9e91: #8b9e91;
+  --cp-px-19: 19px;
+  --cp-color-6b8372: #6b8372;
+  --cp-color-809688: #809688;
+  --cp-color-9aaba0: #9aaba0;
+  --cp-color-f7faf7: #f7faf7;
+  --cp-color-e5ede7: #e5ede7;
+  --cp-color-cbe1d2: #cbe1d2;
+  --cp-color-9bad9f: #9bad9f;
+  --cp-color-c0d1c5: #c0d1c5;
+  --cp-color-f6f9f6: #f6f9f6;
+  --cp-px-700: 700px;
+  --cp-px-425: 425px;
+  --cp-px-340: 340px;
+  --cp-px-335: 335px;
+  --cp-px-195: 195px;
+  --cp-px-180: 180px;
+  --cp-px-440: 440px;
+  --cp-color-204d3220: #204d3220;
+  --cp-px-40: 40px;
+  --cp-color-18352535: #18352535;
+  --cp-px-185: 185px;
+  --cp-px-260: 260px;
+  --cp-px-45: 45px;
+  --cp-px-135: 135px;
+  --cp-px-104: 104px;
+  --cp-px-39: 39px;
+  --cp-px-78: 78px;
+  --cp-px-92: 92px;
+  --cp-px-28: 28px;
+  --cp-px-250: 250px;
+  --cp-px-1500: 1500px;
+  --cp-color-708676: #708676;
+  --cp-color-8a9b8f: #8a9b8f;
+  --cp-color-91a095: #91a095;
+  --cp-color-829387: #829387;
+  --cp-color-e7ddc5: #e7ddc5;
+  --cp-color-fffdf8: #fffdf8;
+  --cp-color-8a713b: #8a713b;
+  --cp-color-819185: #819185;
+  --cp-px-83: 83px;
+  --cp-px-190: 190px;
+  --cp-px-220: 220px;
+  --cp-px-170: 170px;
+  --cp-color-c9ddcf: #c9ddcf;
+  --cp-px-360: 360px;
+  --cp-px-350: 350px;
+  --cp-color-2f4436: #2f4436;
+  --cp-px-96: 96px;
+  --cp-px-320: 320px;
+  --cp-px-140: 140px;
+  --cp-px-148: 148px;
+  --cp-px-230: 230px;
+  --cp-color-d4e2d9: #d4e2d9;
+  --cp-color-3f5a49: #3f5a49;
+  --cp-color-244f3210: #244f3210;
+  --cp-px-184: 184px;
+  --cp-color-9bbca7: #9bbcA7;
+  --cp-color-fbfdfb: #fbfdfb;
+  --cp-color-c6dfce: #c6dfce;
+  --cp-color-6e9a7e: #6e9a7e;
+  --cp-color-e4f0e7: #e4f0e7;
+  --cp-color-839588: #839588;
+  --cp-color-799684: #799684;
+  --cp-color-c7d9cd: #c7d9cd;
+  --cp-color-d6e5db: #d6e5db;
+  --cp-color-244b3424: #244b3424;
+  --cp-color-244b3410: #244b3410;
+  --cp-px-38: 38px;
+  --cp-color-43594b: #43594b;
+  --cp-color-487a59: #487a59;
+  --cp-color-eaf4ee: #eaf4ee;
+  --cp-color-315f41: #315f41;
+  --cp-color-deece2: #deece2;
+  --cp-color-e4f1e9: #e4f1e9;
+  --cp-color-d2e6d9: #d2e6d9;
+  --cp-px-42: 42px;
+  --cp-px-46: 46px;
+  --cp-color-829185: #829185;
+  --cp-color-386d4b: #386d4b;
+  --cp-color-6a9175: #6a9175;
+  --cp-px-650: 650px;
+  --cp-color-d7e2da: #d7e2da;
+  --cp-px-880: 880px;
+}
