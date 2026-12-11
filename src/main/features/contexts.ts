@@ -581,7 +581,9 @@ export function writeContextFile(relpath: string, content: string): Result<{ pat
   return writeContextFileForUser(getActiveUserId(), relpath, content);
 }
 
-export function writeContextFileForUser(uid: string, relpath: string, content: string): Result<{ path: string }> {
+export function writeContextFileForUser(
+  uid: string, relpath: string, content: string, options: { createOnly?: boolean } = {},
+): Result<{ path: string }> {
   let p: string;
   try { p = resolvePathForRoot(contextsRootForUser(uid), relpath); }
   catch (err) { return { ok: false, error: (err as Error).message }; }
@@ -606,8 +608,13 @@ export function writeContextFileForUser(uid: string, relpath: string, content: s
     const dup = checkDuplicateContentForUser(uid, sha1, relpath);
     if (dup) return dup;
   }
-  try { fs.writeFileSync(p, body, 'utf8'); }
-  catch (err) { return { ok: false, error: (err as Error).message }; }
+  try { fs.writeFileSync(p, body, { encoding: 'utf8', flag: options.createOnly ? 'wx' : 'w' }); }
+  catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+      return { ok: false, code: 'target_exists', error: 'destination already exists' };
+    }
+    return { ok: false, error: (err as Error).message };
+  }
   if (uid === getActiveUserId()) invalidateIndex();
   if (path.basename(p) !== CONTEXTS_INDEX_FILENAME) {
     search.upsertContext(uid, relpath);

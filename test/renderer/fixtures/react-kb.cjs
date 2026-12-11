@@ -52,7 +52,7 @@ async function seed() {
   fs.writeFileSync(path.join(dir, 'notes', 'same.md'), '# Same name\n\nSecond synthetic file.\n');
   fs.writeFileSync(path.join(dir, 'beta.txt'), 'Beta synthetic file.\n');
   for (const label of ['A', 'B']) {
-    const result = await load('features/spaces.ts').createSpace(uid, { name: `Space ${label}` });
+    const result = await load('features/spaces.ts').createSpace(uid, { name: `Space ${label} with a long knowledge library title for the narrow workspace window` });
     if (!result.ok) throw new Error('Cannot create the isolated space');
     const spaceId = result.space.space_id;
     sharedScopes.push(spaceId);
@@ -79,6 +79,11 @@ ipcMain.on('cogseed.streamStart', (event, request) => {
   kbStreamSender = event.sender;
   kbStreamRequest = request;
   const channel = `stream:${request.requestId}`;
+  if (request.channel === 'kbqa.askStream') {
+    event.sender.send(channel, { type: 'delta', text: 'Fixture grounded draft' });
+    event.sender.send(channel, { type: 'done' });
+    return;
+  }
   const spaceId = request.payload?.spaceId;
   const listener = payload => {
     if (payload?.userId !== owner || (spaceId && payload.spaceId !== spaceId)) return;
@@ -152,6 +157,10 @@ ipcMain.handle('cogseed.invoke', async (event, { channel, payload }) => {
     if (!result || result.ok === false) return { ok: false, error: (result && result.error) || 'file not found' };
     return { ok: true, kind: /\.md$/i.test(String(payload.path)) ? 'markdown' : 'text', name: path.basename(payload.path), path: payload.path, content: result.content };
   }
+  if (channel === 'contexts.read') return load('features/contexts.ts').readContextFile(payload.path);
+  if (channel === 'contexts.write') return load('features/contexts.ts').writeContextFileForUser(uid, payload.path, payload.content, { createOnly: payload.createOnly === true });
+  if (channel === 'contexts.update') return load('features/contexts.ts').updateContextFileForUser(uid, payload.path, payload.content);
+  if (channel === 'library.transfer') return load('features/library_transfer.ts').transferLibraryEntries(uid, payload);
   if (channel === 'contexts.mkdir') {
     d2Calls.mkdir.push(payload?.path);
     const created = await load('features/contexts.ts').createContextDir(String(payload?.path || ''));
@@ -288,6 +297,22 @@ app.whenReady().then(async () => {
     await waitFor('removed file after refresh', () => run(`!${query('[data-kb-file-path="notes/added.md"]')}`));
     pass('tree refresh reads additions and removals from the original directory', calls.tree > beforeRemove);
 
+    for (const width of [760, 520]) {
+      window.setContentSize(width, 720);
+      await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      pass(`KB toolbar controls fit and can receive focus at ${width}px`, await run(`(() => {
+        const main = document.querySelector('main.workspace');
+        const bounds = main.getBoundingClientRect();
+        const controls = ['scope', 'mkdir', 'import-files', 'import-folder', 'refresh']
+          .map(name => document.querySelector('[data-kb-' + name + ']'));
+        const title = document.querySelector('[data-kb] h1');
+        return title.scrollWidth <= title.clientWidth + 1 && main.scrollWidth <= main.clientWidth + 1 && controls.every(control => {
+          const rect = control.getBoundingClientRect();
+          control.focus();
+          return rect.width && rect.left >= bounds.left && rect.right <= bounds.right && document.activeElement === control;
+        });
+      })()`));
+    }
     window.setContentSize(760, 720);
     await waitFor('narrow KB back', () => run(`${query('[data-kb-back]')}?.getClientRects().length > 0`));
     pass('narrow KB layout exposes the directory back path', true);
@@ -432,9 +457,74 @@ app.whenReady().then(async () => {
     await waitFor('space mkdir readback', () => run(`Boolean(${query('[data-kb-dir-path="notes/space-new"]')})`));
     pass('space create, rename and delete use native filesystem writers', true);
 
+    const notesRoot = load('paths.ts').userContextsDir(uid);
+    fs.writeFileSync(path.join(notesRoot, 'notes', 'legacy-rich.md'), '<p><strong>Legacy formatting</strong></p><script type="application/json">null</script>');
+    await click('[data-kb-tab="notes"]');
+    await waitFor('legacy note listed', () => run(`Boolean(${query('[data-kb-note="notes/legacy-rich.md"]')})`));
+    await click('[data-kb-note="notes/legacy-rich.md"]');
+    await waitFor('existing rich note opened', () => run(`${query('[data-kb-note-editor] strong')}?.textContent === 'Legacy formatting'`));
+    pass('legacy note formatting survives with scripts removed', await run(`!${query('[data-kb-note-editor] script')}`));
+
+    await click('[data-kb-note-create]');
+    await setInput('[data-kb-note-title]', 'Fixture note');
+    await click('[data-kb-note-confirm]');
+    await waitFor('created note read back', () => run(`${query('[data-kb-note-editor]')}?.textContent.includes('Fixture note')`));
+    await run(`(() => {
+      const editor = ${query('[data-kb-note-editor]')};
+      const paragraph = document.createElement('p');
+      paragraph.textContent = 'Fixture edited note body';
+      editor.append(paragraph);
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await click('[data-kb-tab="library"]');
+    await waitFor('library tab restored', () => run(`Boolean(${query('[data-kb-scope]')})`));
+    await click('[data-kb-tab="notes"]');
+    pass('tab switching preserves the selected note and unsaved edit', await run(
+      `${query('[data-kb-note-editor]')}?.textContent.includes('Fixture edited note body')`));
+    await openBotModule(run, 'contacts');
+    await waitFor('contacts replaces the notebook', () => run(`Boolean(${query('[data-bot-module="contacts"]')})`));
+    await openBotModule(run, 'kb');
+    await waitFor('return to the notebook preserves the unsaved edit', () => run(
+      `${query('[data-kb-note-editor]')}?.getClientRects().length > 0 && ${query('[data-kb-note-editor]')}?.textContent.includes('Fixture edited note body')`));
+    await click('[data-kb-note-ai]');
+    await waitFor('same editor receives a grounded draft', () => run(
+      `${query('[data-kb-note-editor]')}?.textContent.includes('Fixture grounded draft')`));
+    await waitFor('draft stream closed', () => run(`!${query('[data-kb-note-save]')}.disabled`));
+    await click('[data-kb-note-save]');
+    const savedPath = path.join(notesRoot, 'notes', 'Fixture note.md');
+    await waitFor('note edit persisted', () => fs.readFileSync(savedPath, 'utf8').includes('Fixture edited note body'));
+    await waitFor('save completed', () => run(`!${query('[data-kb-note-create]')}.disabled`));
+    await click('[data-kb-note-create]');
+    await setInput('[data-kb-note-title]', 'Fixture note');
+    await click('[data-kb-note-confirm]');
+    await waitFor('same name is rejected in the dialog', () => run(
+      `Boolean(${query('[data-contacts-dialog] [role="alert"]')})`));
+    pass('the duplicate name leaves existing notes intact', fs.readFileSync(savedPath, 'utf8').includes('Fixture grounded draft'));
+    await click('[data-kb-note-cancel]');
+    await click('[data-kb-note-archive]');
+    await waitFor('archive targets read', () => run(`Boolean(${query('[data-kb-note-destination]')})`));
+    await run(`(() => {
+      const destination = ${query('[data-kb-note-destination]')};
+      destination.value = 'personal:empty';
+      destination.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await click('[data-kb-note-confirm]');
+    await waitFor('note archive read back', () => run(`!${query('[data-kb-note="notes/Fixture note.md"]')}`));
+    pass('archiving moves the saved rich note to the selected library', !fs.existsSync(savedPath)
+      && fs.readFileSync(path.join(notesRoot, 'empty', 'Fixture note.md'), 'utf8').includes('Fixture edited note body'));
+    await click('[data-kb-note="notes/legacy-rich.md"]');
+    await waitFor('delete target opened', () => run(`Boolean(${query('[data-kb-note-editor] strong')})`));
+    await click('[data-kb-note-delete]');
+    await click('[data-kb-note-confirm]');
+    await waitFor('deleted note removed from list', () => run(`!${query('[data-kb-note="notes/legacy-rich.md"]')}`));
+    pass('deleting a note uses the library delete owner', !fs.existsSync(path.join(notesRoot, 'notes', 'legacy-rich.md')));
+    await click('[data-kb-tab="library"]');
+    await waitFor('file view restored', () => run(`Boolean(${query('[data-kb-scope]')})`));
+
     const streamCountBeforeLeave = calls.streams;
     await openBotModule(run, 'contacts');
-    await waitFor('kb unmounted', () => run(`!${query('[data-kb]')}`));
+    await waitFor('file browser unmounted and knowledge base is hidden', () => run(
+      `!${query('[data-kb-space]')} && !${query('[data-kb]')}?.getClientRects().length`));
     pass('leaving KB cancels the original event stream', calls.canceled > 0 && calls.streams >= streamCountBeforeLeave);
 
     // Re-enter and switch account; the old stream must not be reused.

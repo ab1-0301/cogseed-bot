@@ -1,9 +1,10 @@
 import { safeId } from '../storage';
 import { captureSessionAccountGuard } from '../model/core-agent/session-store';
 import { createPersonalAssistantForUser, listAgentAvailabilitySpecsForUser } from './agents';
-import { addPersonalBotToShelf, resolvePersonalBotAgent, validatePersonalBotSpace } from './personal_bot';
+import { addPersonalBotToShelf, isPersonalBotAgentDefinition, resolvePersonalBotAgent, validatePersonalBotSpace } from './personal_bot';
 import { addSpaceResource, createSpace, getSpace, inspectSpaceScope, listSpaces } from './spaces';
 import type { WorkspaceCreation } from '../../shared/workspace-creation-contract';
+import type { WorkspaceResourceUpdate } from '../../shared/workspace-creation-contract';
 
 function workspaceId(value: string): string {
   if (!safeId(value)) throw new Error('invalid workspace id');
@@ -33,17 +34,45 @@ export async function listPersonalBotWorkspaces(userId: string, assistantId: str
   return visible.filter(space => space !== null);
 }
 
+export async function listPersonalBotWorkspaceSkills(userId: string, assistantId: string, spaceId: string) {
+  const account = captureSessionAccountGuard(userId);
+  const allowed = await validatePersonalBotSpace(userId, workspaceId(spaceId), assistantId);
+  if (!allowed?.size) return [];
+  const { listSkillCatalogForUser } = await import('./skills');
+  const skills = await listSkillCatalogForUser(userId);
+  account();
+  return skills.filter(row => allowed.has(row.id) && row.enabled !== false)
+    .map(row => ({ id: row.id, name: row.name }));
+}
+
+export async function listWorkspaceAssistants(userId: string, spaceId: string) {
+  const account = captureSessionAccountGuard(userId);
+  const scope = await inspectSpaceScope(userId, workspaceId(spaceId), { strict: true, operation: 'execute' });
+  account();
+  if (scope.state !== 'restricted') throw new Error('workspace scope unavailable');
+  if (!scope.agents.size) return [];
+  const agents = await listAgentAvailabilitySpecsForUser(userId, { agentIds: scope.agents });
+  account();
+  return agents.filter(row => scope.agents.has(row.agent.agent_id) && canAssociateWorkspaceAgent(row) && isPersonalBotAgentDefinition(row.agent))
+    .map(row => ({ id: row.agent.agent_id, name: row.agent.name }));
+}
+
 export async function assertWorkspaceRoleResources(userId: string, templateId: string) {
   const { getRoleTemplateSummary } = await import('./personal_ontology_contract');
   const template = await getRoleTemplateSummary(userId, templateId);
   if (!template) throw new Error('invalid workspace template');
   const required = template.bundle?.skillIds ?? [];
-  if (!required.length) return;
+  const requiredAgents = template.bundle?.agentIds ?? [];
+  if (!required.length && !requiredAgents.length) return;
   const { listSkillSpecsForAgentMetadata } = await import('../model/core-agent/skill-registry');
   const { readDisabledSets } = await import('./component_enabled');
-  const skills = await listSkillSpecsForAgentMetadata(userId);
+  const [skills, agents] = await Promise.all([
+    required.length ? listSkillSpecsForAgentMetadata(userId) : [],
+    requiredAgents.length ? listAgentAvailabilitySpecsForUser(userId) : [],
+  ]);
   const disabled = readDisabledSets(userId).skills;
-  if (required.some(id => disabled.has(id) || !skills.some(skill => skill.id === id && !skill.ownerAgent))) {
+  if (required.some(id => disabled.has(id) || !skills.some(skill => skill.id === id && !skill.ownerAgent))
+    || requiredAgents.some(id => !agents.some(row => row.agent.agent_id === id && canAssociateWorkspaceAgent(row)))) {
     throw new Error('workspace_template_resources_unavailable');
   }
 }
@@ -55,7 +84,8 @@ export async function createConfiguredWorkspace(userId: string, input: Workspace
     assistantId && resolvePersonalBotAgent(userId, assistantId),
     extra_agents.length ? listAgentAvailabilitySpecsForUser(userId) : [],
     extra_skills.length ? import('./skills').then(owner => owner.listSkillCatalogForUser(userId)) : [],
-    configuration.primary_template_id ? assertWorkspaceRoleResources(userId, configuration.primary_template_id) : undefined,
+    Promise.all([configuration.primary_template_id, ...(configuration.secondary_template_ids ?? [])]
+      .filter((id): id is string => Boolean(id)).map(id => assertWorkspaceRoleResources(userId, id))),
   ]);
   if (extra_agents.some(id => id === 'commander' || !agents.some(row => row.agent.agent_id === id && canAssociateWorkspaceAgent(row)))) {
     throw new Error('collaborator unavailable');
@@ -70,6 +100,21 @@ export async function createConfiguredWorkspace(userId: string, input: Workspace
   if (created.ok === false) throw new Error(created.error);
   assertCurrent();
   return created.space;
+}
+
+export async function assertWorkspaceResourceChanges(userId: string, input: WorkspaceResourceUpdate) {
+  const agentIds = input.agentChanges?.add ?? [];
+  const skillIds = input.skillChanges?.add ?? [];
+  const [agents, skills] = await Promise.all([
+    agentIds.length ? listAgentAvailabilitySpecsForUser(userId) : [],
+    skillIds.length ? import('./skills').then(owner => owner.listSkillCatalogForUser(userId)) : [],
+  ]);
+  if (agentIds.some(id => id === 'commander' || !agents.some(row => row.agent.agent_id === id && canAssociateWorkspaceAgent(row)))) {
+    throw new Error('collaborator unavailable');
+  }
+  if (skillIds.some(id => !skills.some(skill => skill.id === id && skill.enabled !== false))) {
+    throw new Error('workspace skill unavailable');
+  }
 }
 
 export async function linkPersonalBotWorkspace(userId: string, assistantId: string, spaceId: string) {

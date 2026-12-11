@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { actOnRunCenterCollaboration, readRunCenterCollaboration, type BoardTask, type RunCenterCollaboration as Snapshot, type RunCenterCollaborationAction } from '../api/runCenter';
+import { actOnRunCenterCollaboration, readRunCenterCollaboration, runCenterTaskTitle, type BoardTask, type RunCenterCollaboration as Snapshot, type RunCenterCollaborationAction } from '../api/runCenter';
 import type { useI18n } from '../i18n';
 import { LegacyIcon } from './LegacyIcon';
 
@@ -21,7 +21,7 @@ export function RunCenterCollaboration({ t, accountGeneration, tasks, loading, e
     && ((task.participantCount ?? 0) >= 2 || task.executionKind === 'group-chat' || task.conversationMode === 'group')), [tasks]);
   const selection = runs.find(task => selectedId === task.taskId);
   const query = search.trim().toLocaleLowerCase();
-  const visibleRuns = runs.filter(task => [task.title, task.taskId].some(value => value.toLocaleLowerCase().includes(query)));
+  const visibleRuns = runs.filter(task => [runCenterTaskTitle(task, t), task.taskId].some(value => value.toLocaleLowerCase().includes(query)));
 
   function openRun(taskId: string) {
     setSelectedId(taskId);
@@ -61,7 +61,7 @@ export function RunCenterCollaboration({ t, accountGeneration, tasks, loading, e
           {visibleRuns.map(task => <button key={task.taskId} type="button" className="run-center-task"
             data-run-center-collaboration-task={task.taskId} aria-current={task.taskId === selectedId || undefined}
             onClick={() => openRun(task.taskId)}>
-            <span className="run-center-task-title">{task.title}</span>
+            <span className="run-center-task-title">{runCenterTaskTitle(task, t)}</span>
             <span className="run-center-task-meta">{t(`run_center.status_${task.status}`, task.status)}</span>
           </button>)}
           {!visibleRuns.length && <p className="section-empty">{t('run_center.no_matches', '没有匹配的运行记录')}</p>}
@@ -70,7 +70,7 @@ export function RunCenterCollaboration({ t, accountGeneration, tasks, loading, e
           aria-label={t('run_center.collaboration_summary', '协作概览')}>
           {selection ? <>
             <button className="text-button run-center-back" type="button" onClick={closeRun}>{t('run_center.back_to_runs', '返回运行队列')}</button>
-            <h3>{selection.title}</h3>
+            <h3>{runCenterTaskTitle(selection, t)}</h3>
             <CollaborationDetail key={selection.taskId} task={selection} t={t} accountGeneration={accountGeneration} onRefresh={onRefresh} />
           </> : <p className="section-empty">{t('run_center.select_collaboration', '选择一条运行记录以查看协作情况')}</p>}
         </section>

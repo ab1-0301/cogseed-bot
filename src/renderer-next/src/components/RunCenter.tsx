@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import '../../../renderer/modules/run-center-model.js';
 import '../../../renderer/modules/run-center-board.js';
-import { actOnRunCenterTask, readRunCenterBoard, readRunCenterRuntime, readRunCenterTask, watchRunCenterBoard, type BoardTask, type BoardGroup, type RunCenterTask, type RunCenterTaskAction, type RuntimeStatus } from '../api/runCenter';
+import { actOnRunCenterTask, readRunCenterBoard, readRunCenterRuntime, readRunCenterTask, runCenterTaskTitle, watchRunCenterBoard, type BoardTask, type BoardGroup, type RunCenterTask, type RunCenterTaskAction, type RuntimeStatus } from '../api/runCenter';
 import type { useI18n } from '../i18n';
 import { LegacyIcon } from './LegacyIcon';
 import { NavigationTabs } from './NavigationTabs';
@@ -11,6 +11,7 @@ import { RunCenterAgents } from './RunCenterAgents';
 import { RunCenterCollaboration } from './RunCenterCollaboration';
 import { RunCenterCreate } from './RunCenterCreate';
 import { RunCenterSteer } from './RunCenterSteer';
+import { SharedButton } from './SharedFormControls';
 import './run-center.css';
 
 type T = ReturnType<typeof useI18n>['t'];
@@ -28,20 +29,24 @@ const ACTIONS = [
 
 const timeWindows = { all: 0, today: 1, '7d': 7, '30d': 30 };
 
-const COLUMNS = ['pending', 'running', 'attention', 'completed', 'archived'] as const;
+const OVERVIEW_COLUMNS = ['attention', 'running', 'pending'] as const;
+const RECENT_TASK_LIMIT = 6;
 type RunModel = { members: BoardTask[] };
 type Attempt = { key: string; representative: BoardTask; status: string; members: BoardTask[] };
 const { CogSeedRunCenterBoard } = window as typeof window & {
   CogSeedRunCenterBoard: {
     buildRunModels(projection: { tasks: BoardTask[]; groups: BoardGroup[] }): RunModel[];
     buildAttemptModels(run: RunModel): Attempt[];
+    userStateForTask(task: BoardTask): { attention: boolean; action: string; priority: number };
   };
 };
 
-function taskDisplayColumn(task: BoardTask): BoardTask['column'] {
-  if (task.column !== 'archived') return task.column;
-  // The board projection also uses this fallback column for cancellations and background runs.
-  if (task.status === 'cancelled') return 'completed';
+function taskDisplayColumn(task: BoardTask, active: boolean): BoardTask['column'] {
+  if (task.column !== 'archived') {
+    if (CogSeedRunCenterBoard.userStateForTask(task).attention) return 'attention';
+    return active ? 'running' : task.column;
+  }
+  // The host uses its fallback column for background runs that are still executing.
   if (task.status === 'background') return 'running';
   return task.column;
 }
@@ -50,10 +55,18 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function RunCenter({ t, accountGeneration, initialTaskId }: {
+function formatTaskTime(value: string) {
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? new Date(at).toLocaleString(document.documentElement.lang || undefined, {
+    dateStyle: 'short', timeStyle: 'short',
+  }) : value;
+}
+
+export function RunCenter({ t, accountGeneration, initialTaskId, agents = [] }: {
   t: T;
   accountGeneration: { current: number };
   initialTaskId?: string;
+  agents?: readonly { agent_id: string; name: string }[];
 }) {
   const [tab, setTab] = useState<Tab>('tasks');
   const tabs = useMemo(() => TABS.map(value => ({
@@ -193,7 +206,7 @@ export function RunCenter({ t, accountGeneration, initialTaskId }: {
       const updated = await actOnRunCenterTask(taskId, action);
       if (!mounted.current || account !== accountGeneration.current) return;
       if (selection === detailRequest.current) {
-        if (action === 'archive' && !archived) closeTask();
+        if (action === 'archive' && (mode !== 'queue' || !archived)) closeTask();
         else setDetail(updated);
       }
       await loadBoard();
@@ -239,24 +252,43 @@ export function RunCenter({ t, accountGeneration, initialTaskId }: {
   }
 
   const sourceKinds = [...new Set(tasks.map(task => task.sourceKind))];
-  const taskAgents = [...new Set(tasks.flatMap(task => task.agentId ? [task.agentId] : []))];
+  const taskAgents = [...new Set(tasks.map(task => task.agentId || 'commander'))];
+  const agentNames = new Map(agents.map(agent => [agent.agent_id, agent.name]));
+  const agentName = (id = 'commander') => agentNames.get(id)
+    || (id === 'commander' ? t('run_center.commander', '指挥者') : id);
   const query = search.trim().toLocaleLowerCase();
+  const hasFilters = Boolean(query || source || agent || time !== 'all');
   const earliest = Date.now() - timeWindows[time] * 86_400_000;
-  const visibleTasks = tasks.filter(task => (archived || taskDisplayColumn(task) !== 'archived')
-    && (!source || task.sourceKind === source) && (!agent || task.agentId === agent)
-    && (time === 'all' || Date.parse(task.updatedAt) >= earliest)
-    && (!query || [task.title, task.sessionTitle, task.taskId, task.agentId].some(value => value?.toLocaleLowerCase().includes(query))));
   const activeIds = new Set(runtime?.activeTaskIds || []);
+  const displayColumn = (task: BoardTask) => taskDisplayColumn(task, activeIds.has(task.taskId));
+  const visibleTasks = tasks.filter(task => (displayColumn(task) !== 'archived'
+    || (mode === 'queue' && (archived || task.status === 'cancelled')))
+    && (!source || task.sourceKind === source) && (!agent || (task.agentId || 'commander') === agent)
+    && (time === 'all' || Date.parse(task.updatedAt) >= earliest)
+    && (!query || [runCenterTaskTitle(task, t), task.sessionTitle, task.taskId, task.agentId, agentName(task.agentId)]
+      .some(value => value?.toLocaleLowerCase().includes(query))))
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  const recentTasks = visibleTasks.filter(task => displayColumn(task) === 'completed');
 
   function taskButton(task: BoardTask) {
+    const suggestedAction = CogSeedRunCenterBoard.userStateForTask(task).action;
+    const suggested = ACTIONS.find(item => item.action !== 'archive' && item.action === suggestedAction && task.actions?.[item.flag]);
+    const action = suggested || ACTIONS.find(item => item.action !== 'archive' && task.actions?.[item.flag]);
     return (
       <button key={task.taskId} type="button" className={`run-center-task${selectedId === task.taskId ? ' is-selected' : ''}`}
         data-run-center-task-id={task.taskId} aria-current={selectedId === task.taskId || undefined}
         onClick={() => openTask(task.taskId)}>
-        <span className="run-center-task-title">{task.title}</span>
+        <span className="run-center-task-title">{runCenterTaskTitle(task, t)}</span>
         <span className="run-center-task-meta">
           <span>{t(`run_center.status_${task.status}`, task.status)}</span>
-          {activeIds.has(task.taskId) && <span className="run-center-active">{t('rendererNext.runCenter.active', '运行中')}</span>}
+          {activeIds.has(task.taskId) && task.status !== 'running'
+            && <span className="run-center-active">{t('rendererNext.runCenter.active', '运行中')}</span>}
+          {action && <span className="run-center-task-action">{t(`run_center.${action.label}`, action.fallback)}</span>}
+        </span>
+        <span className="run-center-task-meta">
+          <span>{agentName(task.agentId)}</span>
+          <span>{t(`run_center.source_${task.sourceKind}`, task.sourceKind)}</span>
+          <time dateTime={task.updatedAt}>{formatTaskTime(task.updatedAt)}</time>
         </span>
       </button>
     );
@@ -297,7 +329,7 @@ export function RunCenter({ t, accountGeneration, initialTaskId }: {
         {state === 'ready' && !tasks.length && (
           <div className="empty-thread" data-run-center-status="empty">
             <LegacyIcon name="activity" />
-            <h3>{t('rendererNext.runCenter.empty', '还没有运行中的任务')}</h3>
+            <h3>{t('run_center.empty', '暂无运行记录')}</h3>
           </div>
         )}
         {(tasks.length > 0 || selectedId) && (
@@ -312,39 +344,52 @@ export function RunCenter({ t, accountGeneration, initialTaskId }: {
                 </select>
                 <select value={agent} onChange={event => setAgent(event.target.value)} aria-label={t('run_center.run_agent_filter', '按智能体筛选')}>
                   <option value="">{t('run_center.run_agent_all', '全部智能体')}</option>
-                  {taskAgents.map(value => <option key={value} value={value}>{value}</option>)}
+                  {taskAgents.map(value => <option key={value} value={value}>{agentName(value)}</option>)}
                 </select>
                 <select value={time} onChange={event => setTime(event.target.value as keyof typeof timeWindows)}
                   aria-label={t('run_center.time_filter', '按时间筛选')}>
                   {Object.keys(timeWindows).map(value => <option key={value} value={value}>{t(`run_center.time_${value}`, value)}</option>)}
                 </select>
-                <button type="button" className="text-button run-center-archive-toggle" data-run-center-archive-scope
-                  aria-pressed={archived} onClick={() => setArchived(value => !value)}>
-                  <LegacyIcon name="archive" />{t('run_center.include_archived', '包含归档')}
-                </button>
                 <div className="run-center-mode" role="group" aria-label={t('run_center.display_mode', '运行显示方式')}>
-                  {(['board', 'queue'] as const).map(value => <button type="button" className="text-button" key={value}
-                    data-run-center-mode={value} aria-pressed={mode === value} onClick={() => setMode(value)}>
-                    {t(`run_center.mode_${value}`, value === 'board' ? '看板' : '队列')}
-                  </button>)}
+                  <SharedButton role="ghost" label={t('run_center.mode_board', '看板')} className="text-button"
+                    attrs={{ 'data-run-center-mode': 'board', 'aria-pressed': String(mode === 'board') }}
+                    onClick={() => setMode('board')} />
+                  <SharedButton role="ghost" label={t('rendererNext.runCenter.fullQueue', '完整队列')} className="text-button"
+                    attrs={{ 'data-run-center-mode': 'queue', 'aria-pressed': String(mode === 'queue') }}
+                    onClick={() => setMode('queue')} />
                 </div>
+                {mode === 'queue' && <SharedButton role="ghost" icon="archive"
+                  label={t('run_center.include_archived', '包含归档')} className="text-button run-center-archive-toggle"
+                  attrs={{ 'data-run-center-archive-scope': true, 'aria-pressed': String(archived) }}
+                  onClick={() => setArchived(value => !value)} />}
               </div>
-              {!visibleTasks.length && <p className="section-empty">{t('run_center.no_matches', '没有匹配的运行记录')}</p>}
-              {mode === 'board' && visibleTasks.length > 0 && <div className="run-center-columns">
-                {COLUMNS.filter(column => archived || column !== 'archived').map(column => {
-                  const columnTasks = visibleTasks.filter(task => taskDisplayColumn(task) === column);
-                  return <section className="run-center-column" key={column} data-run-center-column={column}>
-                    <div className="run-center-column-head">
-                      <span>{t(`rendererNext.runCenter.column.${column}`, column)}</span>
-                      <span className="count">{columnTasks.length}</span>
-                    </div>
-                    {columnTasks.map(taskButton)}
-                  </section>;
-                })}
+              {mode === 'board' && <div className="run-center-overview">
+                <div className="run-center-columns">
+                  {OVERVIEW_COLUMNS.map(column => {
+                    const columnTasks = visibleTasks.filter(task => displayColumn(task) === column);
+                    const orderedTasks = column === 'attention'
+                      ? columnTasks.sort((left, right) => CogSeedRunCenterBoard.userStateForTask(left).priority
+                        - CogSeedRunCenterBoard.userStateForTask(right).priority)
+                      : columnTasks;
+                    return <section className="run-center-column" key={column} data-run-center-column={column}>
+                      <h3 className="run-center-column-head">
+                        <span>{t(`rendererNext.runCenter.column.${column}`, column)}</span>
+                        <span className="count">{columnTasks.length}</span>
+                      </h3>
+                      {orderedTasks.map(taskButton)}
+                    </section>;
+                  })}
+                </div>
+                {recentTasks.length > 0 && <section className="run-center-column run-center-recent" data-run-center-column="completed">
+                  <h3 className="run-center-column-head">{t('sidebar.recent_tasks', '最近任务')}</h3>
+                  {(hasFilters ? recentTasks : recentTasks.slice(0, RECENT_TASK_LIMIT)).map(taskButton)}
+                </section>}
               </div>}
-              {mode === 'queue' && <div className="run-center-queue">
-                {[...visibleTasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(taskButton)}
+              {mode === 'queue' && visibleTasks.length > 0 && <div className="run-center-queue">
+                {visibleTasks.map(taskButton)}
               </div>}
+              {!visibleTasks.some(task => mode === 'queue' || displayColumn(task) !== 'archived')
+                && <p className="section-empty">{t('run_center.no_matches', '没有匹配的运行记录')}</p>}
             </div>
             <aside ref={detailRef} className="plugin-detail run-center-detail" data-run-center-detail aria-label={t('rendererNext.runCenter.detail', '运行详情')}>
               {selectedId && <button className="text-button run-center-back" type="button" onClick={closeTask}>
@@ -360,13 +405,14 @@ export function RunCenter({ t, accountGeneration, initialTaskId }: {
               )}
               {selectedId && detailState === 'ready' && detail && (
                 <>
-                  <div className="plugin-detail-head"><h3>{detail.title}</h3>
+                  <div className="plugin-detail-head"><h3>{runCenterTaskTitle(detail, t)}</h3>
                     <span className="plugin-status">{t(`run_center.status_${detail.status}`, detail.status)}</span></div>
                   <dl className="plugin-facts">
                     <dt>{t('rendererNext.runCenter.taskId', '任务')}</dt><dd>{detail.taskId}</dd>
                     <dt>{t('rendererNext.runCenter.source', '来源')}</dt><dd>{t(`run_center.source_${detail.sourceKind}`, detail.sourceKind)}</dd>
-                    {detail.agentId && <><dt>{t('rendererNext.runCenter.agent', '助手')}</dt><dd>{detail.agentId}</dd></>}
-                    <dt>{t('rendererNext.runCenter.updated', '更新')}</dt><dd>{detail.updatedAt}</dd>
+                    <dt>{t('rendererNext.runCenter.agent', '助手')}</dt><dd>{agentName(detail.agentId)}</dd>
+                    <dt>{t('rendererNext.runCenter.updated', '更新')}</dt>
+                    <dd><time dateTime={detail.updatedAt}>{formatTaskTime(detail.updatedAt)}</time></dd>
                     <dt>{t('rendererNext.runCenter.state', '状态')}</dt><dd>{detail.executionState || detail.status}</dd>
                     {detail.errorCode && <><dt>{t('rendererNext.runCenter.error', '错误')}</dt><dd>{detail.errorCode}</dd></>}
                     <dt>{t('rendererNext.runCenter.runtime', 'Runtime')}</dt>

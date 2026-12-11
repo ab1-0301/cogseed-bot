@@ -1,9 +1,9 @@
 /** Account-scoped navigation membership only. Agent definitions, configuration
  * and execution authority remain in their owning registry. No module path cache. */
 import * as fs from 'node:fs';
-import { userPersonalBotShelfFile, userPersonalBotShelfVisibilityFile } from '../paths';
+import { userLastPersonalBotFile, userPersonalBotShelfFile, userPersonalBotShelfVisibilityFile } from '../paths';
 import { fileEditLock } from '../util/locks';
-import { readJson, safeId, writeJson } from '../storage';
+import { readJson, readJsonSync, safeId, writeJson, writeJsonSync } from '../storage';
 
 interface Shelf { version: 1; agentIds: string[] }
 interface ShelfVisibility { version: 1; hiddenAgentIds: string[] }
@@ -82,4 +82,18 @@ export async function addPersonalBotShelfId(userId: string, agentId: string): Pr
     if (!ids.includes(agentId)) await writeShelfUnlocked(userId, [...ids, agentId]);
     if (hidden.includes(agentId)) await writeVisibilityUnlocked(userId, hidden.filter((id) => id !== agentId));
   });
+}
+
+/** Local per-account navigation preference. A missing or damaged preference
+ * must not prevent the directory from loading. */
+export function readLastPersonalBotId(userId: string): string | undefined {
+  if (!safeId(userId)) throw new Error('invalid user id');
+  const record = readJsonSync<{ agentId?: unknown } | null>(userLastPersonalBotFile(userId));
+  const id = record?.agentId;
+  return typeof id === 'string' && safeId(id) ? id : undefined;
+}
+
+export function rememberLastPersonalBotId(userId: string, agentId: string): void {
+  if (!safeId(userId) || !safeId(agentId)) throw new Error('invalid assistant selection');
+  if (readLastPersonalBotId(userId) !== agentId) writeJsonSync(userLastPersonalBotFile(userId), { agentId });
 }

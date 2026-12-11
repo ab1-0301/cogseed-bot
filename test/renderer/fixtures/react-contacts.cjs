@@ -288,6 +288,16 @@ app.whenReady().then(async () => {
       `getComputedStyle(${query('.assistant-sidebar')}).display === 'flex'`,
     ));
 
+    await setInput('[data-contacts-search]', 'Unmatched fixture contact');
+    await waitFor('filtered empty roster', () => run(`Boolean(${query('[data-contacts-status="empty"]')})`));
+    pass('empty roster uses the shared empty state across the whole panel', await run(`(() => {
+      const empty = ${query('[data-contacts-status="empty"]')};
+      const panel = ${query('[role="tabpanel"]')};
+      return Boolean(empty.querySelector('.ui-empty-state')) && !${query('[data-contact-detail]')}
+        && Math.abs(panel.getBoundingClientRect().width - empty.getBoundingClientRect().width) < 2;
+    })()`));
+    await setInput('[data-contacts-search]', '');
+
     await click('[data-contacts-filter="online"]');
     await waitFor('online filter', () => run(`${query('[data-contact-id="cs_contact_a"]')} !== null && ${query('[data-contact-id="cs_contact_b"]')} === null && ${query('[data-contact-id="cs_contact_c"]')} === null`));
     pass('online filter shows only real online contacts', true);
@@ -304,6 +314,18 @@ app.whenReady().then(async () => {
     pass('shared tabs move keyboard focus to requests', await run(`document.activeElement === ${query('[data-contacts-tab="requests"]')}`));
     await click('[data-contacts-requests-retry]');
     await waitFor('requests retry', () => run(`Boolean(${query('[data-request-direction="in"]')}) && Boolean(${query('[data-request-direction="out"]')})`));
+    window.setContentSize(520, 720);
+    await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    pass('request navigation and actions fit a 520px window', await run(`(() => {
+      const main = document.querySelector('main.workspace');
+      const bounds = main.getBoundingClientRect();
+      const controls = document.querySelectorAll('[data-contacts-tab], .contacts-request-actions button');
+      return main.scrollWidth <= main.clientWidth + 1 && controls.length > 2 && [...controls].every(control => {
+        const rect = control.getBoundingClientRect();
+        return rect.width && rect.left >= bounds.left && rect.right <= bounds.right;
+      });
+    })()`));
+    window.setContentSize(1280, 800);
     pass('incoming and outgoing requests remain separate', await run(`Boolean(${query('[data-request-direction="in"]')}) && Boolean(${query('[data-request-direction="out"]')}) && Array.from(document.querySelectorAll('[data-request-direction="in"]')).some(row => row.textContent.includes('联系人甲'))`));
     pass('request states are visible', await run(`Array.from(document.querySelectorAll('[data-contact-request-id]')).some(row => row.textContent.includes('过期') || row.textContent.includes('等待'))`));
     await click('[data-contacts-tab="contacts"]');

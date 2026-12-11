@@ -36,6 +36,9 @@ const skillSchema = z.object({
   readOnly: z.boolean().optional(),
   version: z.string().optional(),
   status: z.string().optional(),
+  category: z.string().optional(),
+  ownerAgent: z.string().optional(),
+  cognitionOwned: z.boolean().optional(),
   security: skillSecurity.optional(),
 }).strip();
 

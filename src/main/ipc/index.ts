@@ -1588,19 +1588,22 @@ const invokeHandlers: Record<string, InvokeHandler> = {
 
   // S5：Hub 空间模板一次建好空间（严格引用、按 request_id 去重）；结果码原样回给渲染层，不抛错。
   'spaces.createFromTemplate': async (args = {}, ctx) => {
-    const { request_id, template, name, goal, instructions, project_dir, role_templates, extra_agents, extra_skills, base_agents } = args;
+    const { request_id, template, name, goal, instructions, project_dir, role_templates, extra_agents, extra_skills, base_agents, space_type, connector_types } = args;
     const refList = (v: unknown) => (Array.isArray(v) && v.length <= 50 ? v : null);
     if (!template || typeof template !== 'object' || typeof name !== 'string'
       || !refList(role_templates) || !refList(extra_agents) || !refList(extra_skills)
       || (goal !== undefined && typeof goal !== 'string') || (instructions !== undefined && typeof instructions !== 'string')
       || (project_dir !== undefined && typeof project_dir !== 'string')
+      || (space_type !== undefined && !spaces.isSpaceType(space_type))
+      || (connector_types !== undefined && (!Array.isArray(connector_types) || connector_types.length > 50
+        || connector_types.some(type => typeof type !== 'string' || !type || type.length > 64)))
       || (base_agents !== undefined && (!Array.isArray(base_agents) || base_agents.length > 8))) {
       throw new Error('invalid template space request');
     }
     return spaces.createSpaceFromTemplate(ctx.userId, {
       request_id, template, name, goal, instructions, project_dir,
-      role_templates, extra_agents, extra_skills, base_agents, app_version: marketplace.currentAppVersion(),
-    });
+      role_templates, extra_agents, extra_skills, base_agents, space_type, connector_types, app_version: marketplace.currentAppVersion(),
+    }, captureSessionAccountGuard(ctx.userId));
   },
 
   'spaces.update': async (args, ctx) => {
@@ -1615,11 +1618,19 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       main_skill_ref, gate_status, shared, join_mode, member_permission,
     } = args || {};
     if (!safeId(spaceId)) throw new Error('invalid spaceId');
-    if (typeof primary_template_id === 'string' && primary_template_id) {
-      const { assertWorkspaceRoleResources } = await import('../features/personal_bot_workspace');
-      await assertWorkspaceRoleResources(ctx.userId, primary_template_id);
-    }
+    const { workspaceResourceUpdateSchema } = await import('../../shared/workspace-creation-contract');
+    const resourceUpdate = workspaceResourceUpdateSchema.parse(args ?? {});
+    const { assertWorkspaceRoleResources, assertWorkspaceResourceChanges } = await import('../features/personal_bot_workspace');
+    const account = captureSessionAccountGuard(ctx.userId);
+    const roles = [primary_template_id, ...(Array.isArray(secondary_template_ids) ? secondary_template_ids.slice(0, 2) : [])]
+      .filter((id): id is string => typeof id === 'string' && Boolean(id));
+    await Promise.all([
+      ...roles.map(id => assertWorkspaceRoleResources(ctx.userId, id)),
+      assertWorkspaceResourceChanges(ctx.userId, resourceUpdate),
+    ]);
+    account();
     const result = await spaces.updateSpace(ctx.userId, spaceId, {
+      ...resourceUpdate,
       name, icon, template_id,
       ...(Object.prototype.hasOwnProperty.call(args || {}, 'primary_template_id') ? { primary_template_id } : {}),
       ...(Object.prototype.hasOwnProperty.call(args || {}, 'secondary_template_ids') ? { secondary_template_ids } : {}),
@@ -1634,7 +1645,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
       ...(Object.prototype.hasOwnProperty.call(args || {}, 'shared') ? { shared: args.shared } : {}),
       ...(Object.prototype.hasOwnProperty.call(args || {}, 'join_mode') ? { join_mode: args.join_mode } : {}),
       ...(Object.prototype.hasOwnProperty.call(args || {}, 'member_permission') ? { member_permission: args.member_permission } : {}),
-    });
+    }, account);
     if (!result.ok) throw new Error((result as { error: string }).error);
     return { space: result.space };
   },
@@ -1747,6 +1758,12 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'spaces.conversations.list': async ({ spaceId } = {}, ctx) => {
     if (!safeId(spaceId)) throw new Error('invalid spaceId');
     return { conversations: await chats.listSpaceConversations(ctx.userId, spaceId) };
+  },
+
+  'spaces.assistants.list': async ({ spaceId } = {}, ctx) => {
+    if (!safeId(spaceId)) throw new Error('invalid spaceId');
+    const { listWorkspaceAssistants } = await import('../features/personal_bot_workspace');
+    return { assistants: await listWorkspaceAssistants(ctx.userId, spaceId) };
   },
 
   'spaces.artifacts.list': async ({ spaceId } = {}, ctx) => {
@@ -2312,7 +2329,19 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     if (!Array.isArray(types) || types.length > 50 || types.some((t: unknown) => typeof t !== 'string' || !t || t.length > 64)) {
       throw new Error('invalid connector_types');
     }
-    return templateRefs.resolveTemplateRequirements(ctx.userId, refs, types, marketplace.currentAppVersion());
+    const result = templateRefs.resolveTemplateRequirements(ctx.userId, refs, types, marketplace.currentAppVersion());
+    return { ...result, items: result.items.map(item => templateRefs.canInstallPackagedTemplateRef(item)
+      ? { ...item, packaged_install: true } : item) };
+  },
+
+  'templates.refs.installPackaged': async ({ refs } = {}, ctx) => {
+    if (!Array.isArray(refs) || refs.length > 100 || refs.some(ref => !ref || ref.source !== 'builtin'
+      || !['role_template', 'agent', 'skill', 'builtin_capability'].includes(ref.kind) || !safeId(ref.id))) {
+      throw new Error('invalid packaged template refs');
+    }
+    const account = captureSessionAccountGuard(ctx.userId);
+    await templateRefs.installPackagedTemplateRefs(ctx.userId, refs, marketplace.currentAppVersion(), account);
+    return { installed: true };
   },
 
   // ── Group chat (replaces legacy conversations.send / .stream / .markFormSubmitted) ──
@@ -3141,11 +3170,13 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
 
   // Cognition asset APIs below expose the canonical formal-asset types.
-  'cognition.assets.list': async ({ type, limit } = {}, ctx) => {
+  'cognition.assets.list': async ({ type, limit, spaceId } = {}, ctx) => {
     const allowed = new Set(['cognition', 'personal', 'rule', 'template', 'skill_method', 'fact']);
     if (type !== undefined && !allowed.has(String(type))) throw new Error('invalid cognition asset type');
+    if (spaceId !== undefined && !safeId(spaceId)) throw new Error('invalid spaceId');
     const { listKnowledgeRecords } = await import('../features/cognition/knowledge-service');
-    const all = (await listKnowledgeRecords(ctx.userId, { includeOwnerOnly: true })).filter(row => type === undefined || row.type === type);
+    const all = (await listKnowledgeRecords(ctx.userId, { includeOwnerOnly: true, workspaceId: spaceId }))
+      .filter(row => type === undefined || row.type === type);
     const n = limit === undefined ? undefined : Number(limit);
     const bounded = Number.isFinite(n) && (n as number) > 0 ? Math.min(n as number, 500) : undefined;
     return { ok: true, assets: bounded ? all.slice(0, bounded) : all, total: all.length };
@@ -3961,8 +3992,13 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     return { agent: data };
   },
 
-  'agents.delete': async ({ agent_id }, ctx) => {
+  'agents.delete': async ({ agent_id, recycle_native }, ctx) => {
     if (!agents.isValidAgentId(agent_id)) throw new Error('invalid agent_id');
+    if (recycle_native === true) {
+      const assertCurrent = captureBotDesktopScope(ctx.userId);
+      const { recycleNativeAssistant } = await import('../features/assistant_lifecycle/recycle-native');
+      return { deleted: await recycleNativeAssistant(ctx.userId, agent_id, assertCurrent) };
+    }
     await (await import('../features/eduseed_bot_lifecycle')).deleteManagedEduSeedBot(ctx.userId, agent_id);
     // P3394 外接智能体删除联动：先停掉其受管网关（否则节点会因心跳复活），
     // 再清掉团队投影映射（按 agent_id 清，覆盖 nodeId ≠ cli 的自报节点，
@@ -4942,8 +4978,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   }),
 
   // Create / overwrite a text file (md/txt/json/...).
-  'contexts.write': async ({ path, content }) => {
-    return contexts.writeContextFile(path || '', content || '');
+  'contexts.write': async ({ path, content, createOnly }, ctx) => {
+    return contexts.writeContextFileForUser(ctx.userId, path || '', content || '', { createOnly: createOnly === true });
   },
 
   // Edit an existing text file (refuses to create).

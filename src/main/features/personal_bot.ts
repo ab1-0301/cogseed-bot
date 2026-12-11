@@ -87,6 +87,7 @@ export interface PersonalBotSummary {
   icon?: string;
   color?: string;
   enabled: boolean;
+  source: Agent['source'];
 }
 
 export interface PersonalBotSessionSummary {
@@ -130,6 +131,7 @@ async function projection(userId: string, agent: Agent, proof?: ReadInputProof):
     ...(agent.icon ? { icon: agent.icon } : {}),
     ...(agent.color ? { color: agent.color } : {}),
     enabled: isLocallyAvailable(agent) && isAgentChatDispatchable(policy),
+    source: agent.source,
   };
 }
 
@@ -447,7 +449,7 @@ function normalizePersonalBotSpace(spaceId: unknown): string | null {
 export async function validatePersonalBotSpace(
   userId: string, spaceId: string | null, agentId: string, proof?: ReadInputProof,
   operation: 'read' | 'execute' = 'execute',
-): Promise<void> {
+): Promise<ReadonlySet<string> | undefined> {
   if (spaceId === null) return;
   const { inspectSpaceScope } = await import('./spaces');
   const scope = await inspectSpaceScope(userId, spaceId, { strict: true, proof, operation });
@@ -457,6 +459,7 @@ export async function validatePersonalBotSpace(
   if (scope.state !== 'restricted' || !scope.agents.has(agentId)) {
     throw new PersonalBotError('personal bot is outside the space scope', 'agent_outside_space');
   }
+  return scope.skills;
 }
 
 export async function listPersonalBotSessionGroups(

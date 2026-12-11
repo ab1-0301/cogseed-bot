@@ -163,7 +163,7 @@ export interface SpaceAssetRef {
 const SPACE_TYPES: readonly SpaceType[] = ['complex_project', 'professional_work', 'recurring_routine', 'temporary_task'];
 const GATE_STATUSES: readonly SpaceGateStatus[] = ['not_checked', 'passed', 'failed'];
 
-function isSpaceType(v: unknown): v is SpaceType {
+export function isSpaceType(v: unknown): v is SpaceType {
   return typeof v === 'string' && (SPACE_TYPES as readonly string[]).includes(v);
 }
 function isGateStatus(v: unknown): v is SpaceGateStatus {
@@ -1011,9 +1011,9 @@ export async function readSpaceOrigin(uid: string, spaceId: string): Promise<Spa
  * 本模块没有跨进程锁（`_writeSpace` 也没有），所以这里不再假装有锁；并发安全由调用方的
  * 「同一 uid + request_id 串行」保证。
  */
-export async function writeSpaceOrigin(uid: string, spaceId: string, origin: SpaceOrigin): Promise<void> {
+export async function writeSpaceOrigin(uid: string, spaceId: string, origin: SpaceOrigin, assertCurrent?: () => void): Promise<void> {
   if (!spaceId || !SPACE_ID_RE.test(spaceId)) throw new Error('invalid space id');
-  await writeJson(spaceOriginFile(uid, spaceId), origin);
+  await writeJson(spaceOriginFile(uid, spaceId), origin, assertCurrent && (() => { assertCurrent(); return true; }));
   _notifyDirty();
 }
 
@@ -1038,6 +1038,8 @@ export interface CreateSpaceFromTemplateInput {
   goal?: string;
   instructions?: string;
   project_dir?: string;
+  space_type?: SpaceType;
+  connector_types?: string[];
   /** 第一个为主角色模板，其余为副角色模板（最多 2 个）。 */
   role_templates: TemplateRef[];
   extra_agents: TemplateRef[];
@@ -1050,7 +1052,7 @@ export interface CreateSpaceFromTemplateInput {
 
 export type CreateSpaceFromTemplateResult =
   | { ok: true; space: Space; reused?: true }
-  | { ok: false; code: 'invalid_request' | 'refs_not_ready' | SpaceError; items?: RefResolution[] };
+  | { ok: false; code: 'invalid_request' | 'refs_not_ready' | 'connectors_not_ready' | SpaceError; items?: RefResolution[] };
 
 /**
  * 用 Hub 空间模板建空间：一次调用完成「建空间 + 写资源 + 写来源」。
@@ -1073,18 +1075,19 @@ function _withCreateQueue<T>(key: string, task: () => Promise<T>): Promise<T> {
 }
 
 export async function createSpaceFromTemplate(
-  uid: string, input: CreateSpaceFromTemplateInput,
+  uid: string, input: CreateSpaceFromTemplateInput, assertCurrent?: () => void,
 ): Promise<CreateSpaceFromTemplateResult> {
   if (!input || typeof input.request_id !== 'string' || !REQUEST_ID_RE.test(input.request_id)
     || !input.template || typeof input.template.template_id !== 'string' || !input.template.template_id) {
     return { ok: false, code: 'invalid_request' };
   }
-  return _withCreateQueue(`${uid}:${input.request_id}`, () => _createSpaceFromTemplateLocked(uid, input));
+  return _withCreateQueue(`${uid}:${input.request_id}`, () => _createSpaceFromTemplateLocked(uid, input, assertCurrent));
 }
 
 async function _createSpaceFromTemplateLocked(
-  uid: string, input: CreateSpaceFromTemplateInput,
+  uid: string, input: CreateSpaceFromTemplateInput, assertCurrent?: () => void,
 ): Promise<CreateSpaceFromTemplateResult> {
+  assertCurrent?.();
   const existing = await _spaceIdForRequest(uid, input.request_id);
   if (existing) {
     const space = await getSpace(uid, existing);
@@ -1097,6 +1100,12 @@ async function _createSpaceFromTemplateLocked(
   const notReady = resolveTemplateRefs(uid, [...roleRefs, ...agentRefs, ...skillRefs], input.app_version || '')
     .filter((r) => r.state !== 'ready');
   if (notReady.length) return { ok: false, code: 'refs_not_ready', items: notReady };
+  if (input.connector_types?.length) {
+    const { connectorReadyForType } = await import('./connectors/readiness');
+    if (input.connector_types.some(type => connectorReadyForType(uid, type).state !== 'ready')) {
+      return { ok: false, code: 'connectors_not_ready' };
+    }
+  }
 
   const spaceId = genSpaceId();
   const origin: SpaceOrigin = {
@@ -1109,6 +1118,7 @@ async function _createSpaceFromTemplateLocked(
   const options: Parameters<typeof createSpaceAdmitted>[1] = {
     space_id: spaceId,
     name: input.name,
+    space_type: input.space_type,
     primary_template_id: roleRefs[0]?.id,
     secondary_template_ids: roleRefs.slice(1).map((r) => r.id),
     sustained_outcome: input.goal || undefined,
@@ -1122,15 +1132,15 @@ async function _createSpaceFromTemplateLocked(
   return withAssistantLifecycleAdmissions(uid, ids, () =>
     fileEditLock(userSpacesDir(uid)).runExclusive(async () => {
       // Preserve origin-before-space ordering inside the admitted short commit.
-      await writeSpaceOrigin(uid, spaceId, origin);
-      const created = await createSpaceAdmitted(uid, options);
-      if (!created.ok) {
-        // 空间没建出来：把刚写的来源清掉，别留一份指向不存在空间的记录。
-        await fsp.unlink(spaceOriginFile(uid, spaceId)).catch(() => {});
-        return { ok: false as const, code: (created as { error: SpaceError }).error };
+      await writeSpaceOrigin(uid, spaceId, origin, assertCurrent);
+      try {
+        const created = await createSpaceAdmitted(uid, options, assertCurrent);
+        if (!created.ok) return { ok: false as const, code: (created as { error: SpaceError }).error };
+        log.info(`created space from template user=${uid} sid=${created.space.space_id} template=${origin.template_id}@${origin.version}`);
+        return { ok: true as const, space: created.space };
+      } finally {
+        if (!fs.existsSync(spaceMetaFile(uid, spaceId))) await fsp.unlink(spaceOriginFile(uid, spaceId)).catch(() => {});
       }
-      log.info(`created space from template user=${uid} sid=${created.space.space_id} template=${origin.template_id}@${origin.version}`);
-      return { ok: true as const, space: created.space };
     }));
 }
 
@@ -1286,7 +1296,9 @@ export async function createSpaceFromDraft(
   return { ok: true, space: space.space, ...(corrections.length ? { corrections } : {}) };
 }
 
-export async function updateSpace(uid: string, spaceId: string, opts: Parameters<typeof updateSpaceAdmitted>[2]): ReturnType<typeof updateSpaceAdmitted> {
+export async function updateSpace(uid: string, spaceId: string, opts: Parameters<typeof updateSpaceAdmitted>[2],
+  assertCurrent?: () => void,
+): ReturnType<typeof updateSpaceAdmitted> {
   opts = structuredClone(opts);
   return withSpaceBindingMutation(uid, spaceId, cur => ({
     ...cur,
@@ -1295,7 +1307,15 @@ export async function updateSpace(uid: string, spaceId: string, opts: Parameters
     ...(opts.secondary_template_ids !== undefined ? { secondary_template_ids: (opts.secondary_template_ids || []).filter(Boolean).slice(0, 2) } : {}),
     ...(opts.base_agent !== undefined ? { base_agent: opts.base_agent || undefined, base_agents: opts.base_agent ? [opts.base_agent] : [] } : {}),
     ...(opts.base_agents !== undefined ? { base_agents: opts.base_agents || [], base_agent: opts.base_agents?.[0] } : {}),
-  }), () => updateSpaceAdmitted(uid, spaceId, opts));
+    ...(opts.agentChanges ? { extra_agents: applyResourceChanges(cur.extra_agents, opts.agentChanges) } : {}),
+  }), () => updateSpaceAdmitted(uid, spaceId, opts, assertCurrent));
+}
+
+interface ResourceChanges { add?: string[]; remove?: string[] }
+
+function applyResourceChanges(current: string[], changes: ResourceChanges): string[] {
+  const removed = new Set(changes.remove);
+  return [...new Set([...current.filter(id => !removed.has(id)), ...(changes.add ?? [])])];
 }
 
 async function updateSpaceAdmitted(
@@ -1318,7 +1338,11 @@ async function updateSpaceAdmitted(
     shared?: boolean;
     join_mode?: 'direct' | 'apply' | 'invite';
     member_permission?: 'view_export' | 'view_only' | 'hidden';
+    projectDir?: string | null;
+    agentChanges?: ResourceChanges;
+    skillChanges?: ResourceChanges;
   },
+  assertCurrent?: () => void,
 ): Promise<{ ok: true; space: Space } | { ok: false; error: SpaceError }> {
   const cur = await _readSpace(uid, spaceId);
   if (!cur) return { ok: false, error: 'not_found' };
@@ -1355,6 +1379,14 @@ async function updateSpaceAdmitted(
     else if (opts.instructions.length > SPACE_INSTRUCTIONS_CHAR_LIMIT) return { ok: false, error: 'too_long' };
     else cur.instructions = opts.instructions || undefined;
   }
+  if (opts.projectDir === null) cur.project_dir = undefined;
+  else if (opts.projectDir !== undefined) {
+    const checked = normaliseSpaceProjectDir(opts.projectDir);
+    if (checked.ok === false) return { ok: false, error: checked.error };
+    cur.project_dir = checked.path;
+  }
+  if (opts.agentChanges) cur.extra_agents = applyResourceChanges(cur.extra_agents, opts.agentChanges);
+  if (opts.skillChanges) cur.extra_skills = applyResourceChanges(cur.extra_skills, opts.skillChanges);
   if (opts.base_agent !== undefined) {
     cur.base_agent = opts.base_agent === null || !opts.base_agent ? undefined : opts.base_agent;
     cur.base_agents = cur.base_agent ? [cur.base_agent] : [];
@@ -1390,7 +1422,7 @@ async function updateSpaceAdmitted(
     } else return { ok: false, error: 'invalid_member_permission' };
   }
   cur.updated_at = nowIso();
-  await _writeSpace(uid, cur);
+  await _writeSpace(uid, cur, assertCurrent);
   // 改名时同步目录名（best-effort；失败保持旧名，标记保证路径仍可解析）
   if (cur.name !== prevName) syncSpaceDirName(uid, spaceId, cur.name);
   return { ok: true, space: cur };

@@ -340,11 +340,22 @@ async function readPin(
   }
 }
 
+function assertWorkspaceSkillSelection(
+  allowed: ReadonlySet<string> | undefined, selections: SubmitPayloadFingerprintInput['use_selections'],
+): void {
+  if (allowed && selections?.some(selection => selection.kind === 'skill' && !allowed.has(selection.id))) {
+    throw new PersonalBotThreadSubmissionError(
+      'E_PERSONAL_BOT_THREAD_SKILL_OUTSIDE_SPACE', 'Selected skill is unavailable in this workspace',
+    );
+  }
+}
+
 async function loadPinnedSource(
   userId: string,
   pin: Pick<PersonalBotThreadPin, 'cid' | 'target'>,
   operation: 'read' | 'execute',
   proof: ReturnType<typeof createReadInputProof>,
+  selections?: SubmitPayloadFingerprintInput['use_selections'],
 ): Promise<PinnedSourceSnapshot> {
   // Original source snapshot owns real index/meta inputs and its own account
   // guard; never use the display getConversation cache here.
@@ -368,7 +379,8 @@ async function loadPinnedSource(
   }
   try {
     await resolvePersonalBotAgent(userId, pin.target.assistantId, operation === 'execute' ? { submit: true, proof } : { proof });
-    await validatePersonalBotSpace(userId, pin.target.spaceId, pin.target.assistantId, proof, operation);
+    const skills = await validatePersonalBotSpace(userId, pin.target.spaceId, pin.target.assistantId, proof, operation);
+    assertWorkspaceSkillSelection(skills, selections);
     proof.assertCurrent();
     source.assertCurrent();
   } catch (error) {
@@ -436,7 +448,7 @@ export async function capturePersonalBotThreadDispatch(
   if (!pin || payload.cid !== pin.cid || submitPayloadFingerprint(payload) !== pin.submitHash) {
     throw new PersonalBotThreadSubmissionError('E_PERSONAL_BOT_THREAD_CONFLICT', 'personal bot thread submission payload or source conflict');
   }
-  const source = await loadPinnedSource(userId, pin, 'execute', access);
+  const source = await loadPinnedSource(userId, pin, 'execute', access, payload.use_selections);
   const assertScope = captureConversationSourceScopeGuard(userId, source.conversation);
   const assertWorkspace = await checkpointBranchGuard(userId, pin.target, source);
   const assertFiles = await adoptedPinCurrent(userId, pin, source);
@@ -530,7 +542,8 @@ export async function pinPersonalBotThreadSubmission(
       current();
       await resolvePersonalBotAgent(userId, target.assistantId, { submit: true, proof });
       current();
-      await validatePersonalBotSpace(userId, target.spaceId, target.assistantId, proof, 'execute');
+      const skills = await validatePersonalBotSpace(userId, target.spaceId, target.assistantId, proof, 'execute');
+      assertWorkspaceSkillSelection(skills, payload.use_selections);
       current();
       if (adoption) {
         const verified = await verifyPersonalDraftSelection(userId, {

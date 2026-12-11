@@ -1,12 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { getSpace, listSpaceConversations, listSpaces, type SpaceConversation, type SpaceItem, type SpaceOrigin } from '../api/spaces';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import {
+  getSpace, listSpaceConversations, listSpaces, listWorkspaceArtifacts, listWorkspaceAssets, openWorkspaceArtifact,
+  openWorkspaceDirectory, type SpaceConversation, type SpaceItem, type SpaceOrigin, type WorkspaceArtifact, type WorkspaceAsset,
+} from '../api/spaces';
+import type { WorkspaceTemplateSelection } from '../api/workspaceTemplates';
 import type { useI18n } from '../i18n';
 import { LegacyIcon } from './LegacyIcon';
 import { WorkspaceAction } from './WorkspaceConfiguration';
 import { WorkspaceSetupDialog } from './WorkspaceSetupDialog';
+import { WorkspaceTemplatePicker } from './WorkspaceTemplatePicker';
+import { WorkspaceAssetDetails, WorkspaceStartTask, WorkspaceTaskHistory } from './WorkspaceDetailDialogs';
+import { SharedTabs } from './SharedPageParts';
 
 type T = ReturnType<typeof useI18n>['t'];
 type LoadState = 'loading' | 'ready' | 'error';
+type WorkspaceTab = 'tasks' | 'artifacts' | 'assets';
+type DetailAction = { kind: 'task'; task: SpaceConversation } | { kind: 'asset'; asset: WorkspaceAsset } | { kind: 'start' };
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -23,11 +32,12 @@ function displayDate(value: string | undefined, lang: string): string {
   return new Date(at).toLocaleString(lang);
 }
 
-export function WorkspaceSpaces({ t, lang, accountGeneration, onChanged }: {
+export function WorkspaceSpaces({ t, lang, accountGeneration, onChanged, onStartTask }: {
   t: T;
   lang: string;
   accountGeneration: { current: number };
   onChanged: () => void;
+  onStartTask?: (assistantId: string, spaceId: string) => Promise<void>;
 }) {
   const [spaces, setSpaces] = useState<SpaceItem[]>([]);
   const [state, setState] = useState<LoadState>('loading');
@@ -38,18 +48,29 @@ export function WorkspaceSpaces({ t, lang, accountGeneration, onChanged }: {
   const [detailState, setDetailState] = useState<LoadState>('loading');
   const [detailError, setDetailError] = useState('');
   const [conversationsState, setConversationsState] = useState<LoadState>('loading');
-  const [setup, setSetup] = useState<{ fromTemplate: boolean; initial?: SpaceItem }>();
+  const [setup, setSetup] = useState<{ selection?: WorkspaceTemplateSelection; initial?: SpaceItem }>();
+  const [templatePicker, setTemplatePicker] = useState(false);
+  const [tab, setTab] = useState<WorkspaceTab>('tasks');
+  const [artifacts, setArtifacts] = useState<WorkspaceArtifact[]>([]);
+  const [assets, setAssets] = useState<WorkspaceAsset[]>([]);
+  const [collectionState, setCollectionState] = useState<LoadState>('loading');
+  const [collectionRevision, setCollectionRevision] = useState(0);
+  const [detailAction, setDetailAction] = useState<DetailAction>();
+  const [actionError, setActionError] = useState('');
+  const tabPanelId = useId();
   const listRequest = useRef(0);
   const detailRequest = useRef(0);
   const mounted = useRef(true);
   const list = useRef<HTMLElement>(null);
   const detailPanel = useRef<HTMLElement>(null);
 
-  const loadList = useCallback(async () => {
+  const loadList = useCallback(async (background = false) => {
     const request = ++listRequest.current;
     const account = accountGeneration.current;
-    setState('loading');
-    setError('');
+    if (!background) {
+      setState('loading');
+      setError('');
+    }
     try {
       const next = await listSpaces();
       if (request !== listRequest.current || !mounted.current || account !== accountGeneration.current) return;
@@ -57,7 +78,7 @@ export function WorkspaceSpaces({ t, lang, accountGeneration, onChanged }: {
       setState('ready');
       setSelectedId((current) => current && next.some((space) => space.space_id === current) ? current : null);
     } catch (cause) {
-      if (request !== listRequest.current || !mounted.current || account !== accountGeneration.current) return;
+      if (request !== listRequest.current || !mounted.current || account !== accountGeneration.current || background) return;
       setSpaces([]);
       setError(errorText(cause));
       setState('error');
@@ -74,25 +95,29 @@ export function WorkspaceSpaces({ t, lang, accountGeneration, onChanged }: {
     const request = ++detailRequest.current;
     const account = accountGeneration.current;
     setSelectedId(spaceId);
+    setTab('tasks');
+    setDetailAction(undefined);
+    setActionError('');
     setDetail(null);
     setConversations([]);
     setDetailState('loading');
     setConversationsState('loading');
     setDetailError('');
     if (matchMedia('(max-width: 800px)').matches) requestAnimationFrame(() => detailPanel.current?.focus());
+    const current = () => request === detailRequest.current && mounted.current && account === accountGeneration.current;
+    void listSpaceConversations(spaceId).then(result => {
+      if (!current()) return;
+      setConversations(result.conversations);
+      setConversationsState('ready');
+    }, () => { if (current()) setConversationsState('error'); });
     try {
-      const [resource, conversationResult] = await Promise.all([
-        getSpace(spaceId),
-        listSpaceConversations(spaceId),
-      ]);
-      if (request !== detailRequest.current || !mounted.current || account !== accountGeneration.current) return;
+      const resource = await getSpace(spaceId);
+      if (!current()) return;
       if (resource.space.space_id !== spaceId) throw new Error(t('rendererNext.spaces.detailFailed', '读取空间详情失败'));
       setDetail(resource);
       setDetailState('ready');
-      setConversations(conversationResult.conversations);
-      setConversationsState('ready');
     } catch (cause) {
-      if (request !== detailRequest.current || !mounted.current || account !== accountGeneration.current) return;
+      if (!current()) return;
       setDetail(null);
       setConversations([]);
       setDetailError(errorText(cause));
@@ -101,18 +126,44 @@ export function WorkspaceSpaces({ t, lang, accountGeneration, onChanged }: {
     }
   }, [accountGeneration, t]);
 
+  useEffect(() => {
+    if (!selectedId || tab === 'tasks') return;
+    let active = true;
+    const account = accountGeneration.current;
+    const current = () => active && account === accountGeneration.current;
+    setCollectionState('loading');
+    const operation = tab === 'artifacts'
+      ? listWorkspaceArtifacts(selectedId).then(rows => { if (current()) setArtifacts(rows); })
+      : listWorkspaceAssets(selectedId).then(rows => { if (current()) setAssets(rows); });
+    void operation.then(() => { if (current()) setCollectionState('ready'); }, () => {
+      if (current()) setCollectionState('error');
+    });
+    return () => { active = false; };
+  }, [accountGeneration, collectionRevision, selectedId, tab]);
+
   function returnToList() {
     const id = selectedId;
     detailRequest.current += 1;
     setSelectedId(null);
+    setDetailAction(undefined);
     if (id) requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-space-id="${CSS.escape(id)}"]`)?.focus());
   }
 
   const selected = selectedId ? spaces.find((space) => space.space_id === selectedId) : null;
+  const primaryRole = detail?.space.primary_template_id || detail?.space.template_id;
   const projectLinked = Boolean(detail?.space.project_dir);
   const sourceLabel = detail?.origin?.template_name
     ? `${detail.origin.template_name}${detail.origin.version ? ` · ${detail.origin.version}` : ''}`
     : t('rendererNext.spaces.noOrigin', '无模板来源');
+
+  async function runDetailAction(operation: () => Promise<void>) {
+    const request = detailRequest.current;
+    const account = accountGeneration.current;
+    setActionError('');
+    try { await operation(); } catch (cause) {
+      if (mounted.current && account === accountGeneration.current && request === detailRequest.current) setActionError(errorText(cause));
+    }
+  }
 
   return (
     <section className="workspace-spaces" data-spaces aria-labelledby="workspace-spaces-title">
@@ -122,8 +173,8 @@ export function WorkspaceSpaces({ t, lang, accountGeneration, onChanged }: {
           <h2 id="workspace-spaces-title">{t('rendererNext.spaces.title', '我的空间')}</h2>
         </div>
         <div className="workspace-spaces-actions">
-          <WorkspaceAction label={t('ws.from_template')} marker="from-template" onClick={() => setSetup({ fromTemplate: true })} />
-          <WorkspaceAction label={t('ws.create_space')} role="primary" marker="new-space" onClick={() => setSetup({ fromTemplate: false })} />
+          <WorkspaceAction label={t('ws.from_template')} marker="from-template" onClick={() => setTemplatePicker(true)} />
+          <WorkspaceAction label={t('ws.create_space')} role="primary" marker="new-space" onClick={() => setSetup({})} />
           <button type="button" className="icon-button" data-spaces-refresh aria-label={t('rendererNext.refresh', '刷新')}
             title={t('rendererNext.refresh', '刷新')} onClick={() => void loadList()} disabled={state === 'loading'}>
             <LegacyIcon name="refresh" />
@@ -185,16 +236,23 @@ export function WorkspaceSpaces({ t, lang, accountGeneration, onChanged }: {
                   <h3>{spaceName(detail.space, t)}</h3>
                   <span className="plugin-status">{detail.space.space_type
                     ? t(`ws.space_type.${detail.space.space_type}`, detail.space.space_type) : t('rendererNext.spaces.space', '空间')}</span>
+                </div>
+                <div className="workspace-spaces-actions">
                   <WorkspaceAction label={t('rendererNext.workspaceSetup.edit')} marker="edit-space"
-                    onClick={() => setSetup({ fromTemplate: false, initial: detail.space })} />
+                    onClick={() => setSetup({ initial: detail.space })} />
+                  {onStartTask && <WorkspaceAction label={t('rendererNext.spaces.startTask')} marker="start-space-task" role="primary"
+                    onClick={() => setDetailAction({ kind: 'start' })} />}
+                  <WorkspaceAction label={t('rendererNext.spaces.openDirectory')} marker="open-space-directory"
+                    onClick={() => void runDetailAction(() => openWorkspaceDirectory(selectedId))} />
                 </div>
                 <p className="section-empty">{detail.space.description || detail.space.sustained_outcome || t('rendererNext.spaces.noDescription', '无摘要')}</p>
                 <dl className="plugin-facts">
                   <dt>{t('rendererNext.spaces.origin', '来源')}</dt><dd data-space-origin>{sourceLabel}</dd>
-                  {detail.space.primary_template_id && <><dt>{t('rendererNext.workspaceSetup.role')}</dt>
-                    <dd>{t(`ws.role_template.${detail.space.primary_template_id}.name`, detail.space.primary_template_id)}</dd></>}
-                  {typeof (selected?.agent_count ?? selected?.extra_agents?.length) === 'number' &&
-                    <><dt>{t('rendererNext.assistants')}</dt><dd>{selected?.agent_count ?? selected?.extra_agents?.length}</dd></>}
+                  {primaryRole && <><dt>{t('ws.primary_role')}</dt>
+                    <dd>{t('ws.role_template.' + primaryRole + '.name', primaryRole)}</dd></>}
+                  {Boolean(detail.space.secondary_template_ids?.length) && <><dt>{t('ws.secondary_role')}</dt>
+                    <dd>{detail.space.secondary_template_ids?.map(id => t('ws.role_template.' + id + '.name', id)).join(' · ')}</dd></>}
+                  {detail.space.extra_agents && <><dt>{t('rendererNext.assistants')}</dt><dd>{detail.space.extra_agents.length}</dd></>}
                   {typeof (selected?.skill_count ?? selected?.extra_skills?.length) === 'number' &&
                     <><dt>{t('connections.tab.skills')}</dt><dd>{selected?.skill_count ?? selected?.extra_skills?.length}</dd></>}
                   <dt>{t('rendererNext.spaces.project', '项目关联')}</dt><dd>{projectLinked ? t('rendererNext.spaces.projectLinked', '已绑定本地项目目录（路径不显示）') : t('rendererNext.spaces.projectLocal', '使用空间内部工作区')}</dd>
@@ -202,37 +260,74 @@ export function WorkspaceSpaces({ t, lang, accountGeneration, onChanged }: {
                   <dt>{t('rendererNext.spaces.updated', '更新')}</dt><dd>{displayDate(detail.space.updated_at, lang)}</dd>
                 </dl>
                 <div className="workspace-space-conversations">
-                  <div className="run-center-column-head">
-                    <span>{t('rendererNext.spaces.conversations', '空间内会话')}</span>
-                    <span className="count">{conversations.length}</span>
-                  </div>
-                  {conversationsState === 'loading' && <div className="state-row" role="status">{t('rendererNext.spaces.conversationsLoading', '正在读取会话…')}</div>}
-                  {conversationsState === 'error' && <p className="plugin-install-error" role="alert">{t('rendererNext.spaces.conversationsFailed', '读取空间会话失败')}</p>}
-                  {conversationsState === 'ready' && !conversations.length && <p className="section-empty">{t('rendererNext.spaces.conversationsEmpty', '该空间还没有会话。')}</p>}
-                  {conversationsState === 'ready' && conversations.map((conversation) => (
+                  <SharedTabs label={t('rendererNext.spaces.detail')} value={tab} className="workspace-detail-tabs"
+                    items={(['tasks', 'artifacts', 'assets'] as const).map(kind => ({ value: kind,
+                      label: t(kind === 'tasks' ? 'rendererNext.spaces.tasks' : 'ws.tab_' + kind),
+                      attrs: { 'data-workspace-tab': kind, id: tabPanelId + '-' + kind, 'aria-controls': tabPanelId },
+                    }))}
+                    onChange={kind => { setActionError(''); if (kind !== 'tasks') setCollectionState('loading'); setTab(kind); }} />
+                  <div id={tabPanelId} role="tabpanel" aria-labelledby={tabPanelId + '-' + tab}>
+                  {actionError && <p className="plugin-install-error" role="alert">{actionError}</p>}
+                  {tab === 'tasks' && conversationsState === 'loading' && <div className="state-row" role="status">{t('rendererNext.spaces.tasksLoading')}</div>}
+                  {tab === 'tasks' && conversationsState === 'error' && <div className="plugin-install-error" role="alert">
+                    {t('rendererNext.spaces.tasksFailed')}
+                    <WorkspaceAction label={t('rendererNext.retry')} marker="retry-space-tasks" onClick={() => void selectSpace(selectedId)} />
+                  </div>}
+                  {tab === 'tasks' && conversationsState === 'ready' && !conversations.length && <p className="section-empty">{t('rendererNext.spaces.tasksEmpty')}</p>}
+                  {tab === 'tasks' && conversationsState === 'ready' && conversations.map((conversation) => (
                     <div className="workspace-conversation-row" key={conversation.conversation_id} data-space-conversation-id={conversation.conversation_id}>
-                      <span>{conversation.title || t('rendererNext.spaces.untitledConversation', '未命名会话')}</span>
+                      <WorkspaceAction label={conversation.title || t('rendererNext.spaces.untitledTask')} marker="open-space-task"
+                        onClick={() => setDetailAction({ kind: 'task', task: conversation })} />
                       <span className="workspace-space-meta">
                         {conversation.processing && <span>{t('rendererNext.spaces.processing', '进行中')}</span>}
                         <span>{displayDate(conversation.updated_at || conversation.last_active_at || conversation.created_at, lang)}</span>
                       </span>
                     </div>
                   ))}
+                  {tab !== 'tasks' && collectionState === 'loading' && <p className="state-row" role="status">{t('common.loading')}</p>}
+                  {tab !== 'tasks' && collectionState === 'error' && <div className="plugin-install-error" role="alert">
+                    {t('rendererNext.spaces.detailFailed')}
+                    <WorkspaceAction label={t('rendererNext.retry')} marker="retry-space-collection" onClick={() => setCollectionRevision(value => value + 1)} />
+                  </div>}
+                  {tab === 'artifacts' && collectionState === 'ready' && (artifacts.length ? artifacts.map((artifact, index) => (
+                    <div className="workspace-conversation-row" key={artifact.path || artifact.artifactId || index}>
+                      <WorkspaceAction label={artifact.name} marker="open-space-artifact" disabled={!artifact.path && !artifact.artifactId}
+                        onClick={() => void runDetailAction(() => openWorkspaceArtifact(selectedId, artifact))} />
+                      <span>{artifact.time ? displayDate(new Date(artifact.time * 1000).toISOString(), lang) : ''}</span>
+                    </div>
+                  )) : <p className="section-empty">{t('ws.artifacts_empty')}</p>)}
+                  {tab === 'assets' && collectionState === 'ready' && (assets.length ? assets.map(asset => (
+                    <div className="workspace-conversation-row" key={asset.id}>
+                      <WorkspaceAction label={asset.title || t('ws.untitled_asset')} marker="open-space-asset"
+                        onClick={() => setDetailAction({ kind: 'asset', asset })} />
+                      <span>{t('ws.asset_type.' + asset.type, asset.type)}</span>
+                    </div>
+                  )) : <p className="section-empty">{t('ws.assets_empty')}</p>)}
+                  </div>
                 </div>
               </>
             )}
           </section>
         </div>
       )}
-      {setup && <WorkspaceSetupDialog initial={setup.initial} fromTemplate={setup.fromTemplate}
-        t={t} accountGeneration={accountGeneration} onClose={() => setSetup(undefined)} onSaved={space => {
+      {templatePicker && <WorkspaceTemplatePicker t={t} accountGeneration={accountGeneration} onClose={() => setTemplatePicker(false)}
+        onChoose={selection => { setTemplatePicker(false); setSetup({ selection }); }} />}
+      {setup && <WorkspaceSetupDialog initial={setup.initial} selection={setup.selection}
+        t={t} lang={lang} accountGeneration={accountGeneration} onClose={() => setSetup(undefined)} onSaved={space => {
           setSetup(undefined);
           setSpaces(current => current.some(row => row.space_id === space.space_id)
             ? current.map(row => row.space_id === space.space_id ? { ...row, ...space } : row) : [...current, space]);
           setState('ready');
           void selectSpace(space.space_id);
+          void loadList(true);
           onChanged();
         }} />}
+      {selectedId && detailAction?.kind === 'task' && <WorkspaceTaskHistory task={detailAction.task} spaceId={selectedId}
+        t={t} accountGeneration={accountGeneration} onClose={() => setDetailAction(undefined)} />}
+      {selectedId && detailAction?.kind === 'asset' && <WorkspaceAssetDetails asset={detailAction.asset}
+        t={t} onClose={() => setDetailAction(undefined)} />}
+      {selectedId && detailAction?.kind === 'start' && onStartTask && <WorkspaceStartTask spaceId={selectedId}
+        t={t} accountGeneration={accountGeneration} onStartTask={onStartTask} onClose={() => setDetailAction(undefined)} />}
     </section>
   );
 }

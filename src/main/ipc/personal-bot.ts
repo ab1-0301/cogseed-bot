@@ -214,9 +214,20 @@ export const invokeHandlers: Record<string, Handler> = {
     account();
     // Additive: the renderer needs the hidden set only to keep a workbench
     // binding readable without re-adding it to the common rail.
-    const hidden_agent_ids = await (await import('../features/personal_bot_shelf')).readHiddenPersonalBotShelfIds(ctx.userId);
+    const shelf = await import('../features/personal_bot_shelf');
+    const hidden_agent_ids = await shelf.readHiddenPersonalBotShelfIds(ctx.userId);
     account();
-    return personalBotListBotsContract.result.parse({ bots, hidden_agent_ids });
+    const last_assistant_id = shelf.readLastPersonalBotId(ctx.userId);
+    return personalBotListBotsContract.result.parse({ bots, hidden_agent_ids, last_assistant_id });
+  },
+
+  'personal_bot.remember_assistant': async (payload, ctx) => {
+    const account = captureSessionAccountGuard(ctx.userId);
+    const assistantId = workspaceField(payload, 'assistantId');
+    const { rememberLastPersonalBotId } = await import('../features/personal_bot_shelf');
+    account();
+    rememberLastPersonalBotId(ctx.userId, assistantId);
+    return { saved: true };
   },
 
   'personal_bot.add_to_shelf': async (payload, ctx) => ({
@@ -227,6 +238,12 @@ export const invokeHandlers: Record<string, Handler> = {
     const assistantId = workspaceField(payload, 'assistantId');
     const { listPersonalBotWorkspaces } = await import('../features/personal_bot_workspace');
     return { spaces: await listPersonalBotWorkspaces(ctx.userId, assistantId) };
+  },
+  'personal_bot.workspace_skills': async (payload, ctx) => {
+    const assistantId = workspaceField(payload, 'assistantId');
+    const spaceId = workspaceField(payload, 'spaceId');
+    const { listPersonalBotWorkspaceSkills } = await import('../features/personal_bot_workspace');
+    return { skills: await listPersonalBotWorkspaceSkills(ctx.userId, assistantId, spaceId) };
   },
   'personal_bot.workspace_create': async (payload, ctx) => {
     const input = workspaceCreationSchema.safeParse(payload);

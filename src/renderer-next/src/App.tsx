@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  listBots, readThreadSearch, readThreadTasks,
+  addBotToShelf, listBots, readThreadSearch, readThreadTasks, rememberAssistant,
   type Bot, type SearchResult, type ThreadFilter, type ThreadItem, type ThreadTask,
 } from './api/directory';
 import { listSpaces, type SpaceItem } from './api/spaces';
@@ -31,6 +31,7 @@ import { BotConversationDetails, type AssistantDetailTab, type AssistantHistoryR
 import { BotDetailAction } from './components/BotDetailArtifacts';
 import { BotLogin } from './components/BotLogin';
 import { BotCreator } from './components/BotCreator';
+import { AssistantDelete } from './components/AssistantDelete';
 import { useBotTimeline } from './components/useBotTimeline';
 import { EduSeedBot } from './components/EduSeedBot';
 import { accountSettings, onboardingSettings } from './api/desktopSettings';
@@ -79,6 +80,7 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
   onEducationSignIn: () => Promise<void>;
 }) {
   const [view, setView] = useState(resumeEducationPlugin ? 'connections' : 'task');
+  const [knowledgeBaseVisited, setKnowledgeBaseVisited] = useState(false);
   const [detailDestination, setDetailDestination] = useState<string | undefined>(resumeEducationPlugin ? EDUSEED_PACKAGE : undefined);
   const settingsReturnView = useRef('task');
   const [narrowDirectory, setNarrowDirectory] = useState(!resumeEducationPlugin);
@@ -97,6 +99,9 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
   const [botsError, setBotsError] = useState('');
   const [educationId, setEducationId] = useState<string>();
   const [educationAssistantIds, setEducationAssistantIds] = useState<string[]>([]);
+  const [educationReady, setEducationReady] = useState(false);
+  const [lastAssistantId, setLastAssistantId] = useState<string>();
+  const startupPending = useRef(!resumeEducationPlugin);
   const directoryRequest = useRef(0);
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -179,6 +184,7 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
       const result = await listBots();
       if (!current()) return;
       setBots(result.bots.filter((bot) => !result.hidden.has(bot.agent_id)));
+      setLastAssistantId(result.lastAssistantId);
       setBotsState('ready');
     } catch (error) {
       if (!current() || background) return;
@@ -210,6 +216,8 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
         setEducationAssistantIds(assistantIds ?? []);
       } catch {
         // An unavailable education integration must not hide ordinary assistants.
+      } finally {
+        if (account === accountGeneration.current && request === generation) setEducationReady(true);
       }
     };
     void load();
@@ -396,6 +404,7 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
   }, [bots, query]);
 
   const selectedBot = bots.find((bot) => bot.agent_id === selectedId) ?? null;
+  const canRecycleSelected = selectedBot?.source === 'custom' && !educationAssistantIds.includes(selectedBot.agent_id);
   const actorsById = useMemo(() => new Map([...actors, ...bots].map(actor => [actor.agent_id, actor])), [actors, bots]);
 
   function openAssistant(id: string) {
@@ -403,6 +412,8 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
       openEducation(id);
       return;
     }
+    startupPending.current = false;
+    void rememberAssistant(id).catch(() => {});
     setHistoryRecord(undefined);
     if (id !== selectedId) {
       setDetailDestination(undefined);
@@ -420,6 +431,8 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
   }
 
   function openEducation(id: string) {
+    startupPending.current = false;
+    void rememberAssistant(id).catch(() => {});
     setEducationId(id);
     setEducationAssistantIds(ids => ids.includes(id) ? ids : [...ids, id]);
     setSelectedId(id);
@@ -429,6 +442,13 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
     void loadDirectory(true);
   }
 
+  useEffect(() => {
+    if (!startupPending.current || botsState !== 'ready' || !educationReady) return;
+    startupPending.current = false;
+    const initial = bots.find(bot => bot.agent_id === lastAssistantId && bot.enabled) ?? bots[0];
+    if (initial) openAssistant(initial.agent_id);
+  }, [bots, botsState, educationReady, lastAssistantId, openAssistant]);
+
   function onEducationRemoved(id: string) {
     if (selectedId === id) setSelectedId(null);
     if (educationId === id) setEducationId(undefined);
@@ -437,6 +457,27 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
     setDetailDestination(undefined);
     setNarrowDirectory(true);
     void loadDirectory(true);
+  }
+
+  function onAssistantRemoved(id: string) {
+    directoryRequest.current += 1;
+    workspaceSelections.current.delete(id);
+    setBots(rows => rows.filter(row => row.agent_id !== id));
+    setActors(rows => rows.filter(row => row.agent_id !== id));
+    setTeamRevision(revision => revision + 1);
+    if (activeAssistant.current === id) {
+      activeAssistant.current = null;
+      setSelectedId(null);
+      setHistoryRecord(undefined);
+      setDirectory(undefined);
+      setWorkspaceAction(null);
+      setThreadPanel(null);
+      setNarrowDirectory(true);
+      setSpaceValue('all');
+      requestAnimationFrame(() => assistantSearch.current?.focus());
+    }
+    void loadDirectory(true);
+    void loadActors();
   }
 
   function showCreatedBot(bot: Bot, open: boolean) {
@@ -451,6 +492,25 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
       setQuery('');
       openAssistant(bot.agent_id);
     }
+  }
+
+  async function startWorkspaceTask(assistantId: string, spaceId: string) {
+    const account = accountGeneration.current;
+    const sameAccount = () => account === accountGeneration.current;
+    if (educationAssistantIds.includes(assistantId)) throw new Error(t('rendererNext.workspaces.unavailable'));
+    const scope = await listBotWorkspaces(assistantId);
+    if (!sameAccount()) return;
+    if (!scope.some(space => space.space_id === spaceId)) throw new Error(t('rendererNext.workspaces.unavailable'));
+    if (!bots.some(bot => bot.agent_id === assistantId)) {
+      const bot = await addBotToShelf(assistantId);
+      if (!sameAccount()) return;
+      showCreatedBot(bot, false);
+    }
+    openAssistant(assistantId);
+    setThreadPanel(null);
+    workspaceSelections.current.set(assistantId, spaceId);
+    setDirectory({ assistantId, state: 'ready', spaces: scope });
+    setSpaceValue(spaceId);
   }
 
   function selectWorkspace(value: string) {
@@ -471,7 +531,9 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
   }
 
   function openModule(module: string, detailId?: string) {
+    startupPending.current = false;
     if (module === 'settings' && view !== 'settings') settingsReturnView.current = view;
+    if (module === 'kb') setKnowledgeBaseVisited(true);
     setView(module);
     setDetailDestination(detailId);
     setNarrowDirectory(module === 'task' && !selectedId);
@@ -684,12 +746,10 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
             onManagePlugin={() => openModule('connections', EDUSEED_PACKAGE)} onRemoved={onEducationRemoved} />
         ) : view === 'contacts' ? (
           <ContactsPage t={t} accountGeneration={accountGeneration} />
-        ) : view === 'kb' ? (
-          <KnowledgeBasePage t={t} accountGeneration={accountGeneration} />
         ) : view === 'run-center' ? (
-          <RunCenter t={t} accountGeneration={accountGeneration} initialTaskId={detailDestination} />
+          <RunCenter t={t} accountGeneration={accountGeneration} initialTaskId={detailDestination} agents={actors} />
         ) : view === 'workspace' ? (
-          <WorkspaceSpaces t={t} lang={lang} accountGeneration={accountGeneration} onChanged={() => {
+          <WorkspaceSpaces t={t} lang={lang} accountGeneration={accountGeneration} onStartTask={startWorkspaceTask} onChanged={() => {
             void loadSpaces();
             if (selectedId) void loadAssistantSpaces(selectedId).catch(() => {});
             setTeamRevision(value => value + 1);
@@ -698,7 +758,7 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
           <RecallKstar t={t} accountGeneration={accountGeneration} />
         ) : view === 'settings' ? (
           <BotSettings t={t} lang={lang} onNavigate={openModule} onBack={() => openModule(settingsReturnView.current)} />
-        ) : view !== 'task' ? (
+        ) : view !== 'task' && view !== 'kb' ? (
           <div className="placeholder">
             <LegacyIcon name={currentRail?.icon ?? 'message-square'} />
             <h2>{currentLabel}</h2>
@@ -708,6 +768,7 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
             </button>
           </div>
         ) : null}
+        {knowledgeBaseVisited && <KnowledgeBasePage t={t} accountGeneration={accountGeneration} visible={view === 'kb'} />}
         <section className="thread-view" hidden={view !== 'task'} aria-label={t('rendererNext.timeline', '助手时间线')}>
           <div className="thread-toolbar">
             {selectedBot && <button type="button" className="text-button thread-directory-back" data-thread-directory-back
@@ -742,6 +803,8 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
                     {threadPanel === 'search' ? t('rendererNext.search', '搜索') : t('rendererNext.detail.tabsLabel', '助手详情')}
                   </h3>
                   <div className="thread-panel-actions">
+                    {threadPanel === 'tasks' && canRecycleSelected && <AssistantDelete key={selectedBot.agent_id}
+                      assistant={selectedBot} t={t} accountGeneration={accountGeneration} onRemoved={onAssistantRemoved} />}
                     {threadPanel === 'tasks' && <button type="button" className="icon-button" data-thread-panel-toggle="search"
                       aria-label={t('rendererNext.historySearch', '搜索历史')} title={t('rendererNext.historySearch', '搜索历史')}
                       onClick={() => {
@@ -1005,7 +1068,7 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
                 {selectedBot && <Composer key={JSON.stringify([selectedBot.agent_id, hasNamedScope ? spaceValue : null, historyRecord?.checkpoint_branch ? sourceId : null])}
                   assistant={selectedBot} spaces={assistantSpaces} spaceId={hasNamedScope ? spaceValue : null}
                   branchCid={historyRecord?.checkpoint_branch ? sourceId : undefined}
-                  workspaceSelection={spaceValue} onSpaceChange={selectWorkspace} available={canReadScope}
+                  workspaceSelection={spaceValue} workspaceRevision={teamRevision} onSpaceChange={selectWorkspace} available={canReadScope}
                   onManageCollaborators={selectedSpace && canReadScope
                     ? () => setWorkspaceAction({ kind: 'team', assistant: selectedBot, space: selectedSpace })
                     : undefined}

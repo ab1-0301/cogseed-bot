@@ -5,7 +5,7 @@ import '../../../renderer/modules/ui-form.js';
 type Attrs = Record<string, string | number | boolean | undefined>;
 type ButtonOptions = {
   label: string;
-  role?: 'primary' | 'secondary' | 'ghost';
+  role?: 'primary' | 'secondary' | 'ghost' | 'danger';
   icon?: string;
   disabled?: boolean;
   className?: string;

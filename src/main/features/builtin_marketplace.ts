@@ -33,6 +33,7 @@ import {
   DEFAULT_MARKETPLACE_VERSION,
   normalizeInstallVersion,
   readInstalls,
+  withMarketplaceManifestWriteLock,
   writeInstalls,
   type AgentInstall,
   type SkillInstall,
@@ -45,6 +46,8 @@ const BUILTIN_CREATE_UID = '0';
 
 export interface BuiltinMarketplaceSeedOptions {
   shouldContinue?: () => boolean;
+  /** A user explicitly chose these packaged template dependencies. */
+  selected?: { agents: ReadonlySet<string>; skills: ReadonlySet<string> };
 }
 
 export interface BuiltinMarketplaceSeedResult {
@@ -644,6 +647,12 @@ export async function seedBuiltinMarketplaceForUser(
   uid: string,
   opts: BuiltinMarketplaceSeedOptions = {},
 ): Promise<BuiltinMarketplaceSeedResult> {
+  return withMarketplaceManifestWriteLock(uid, () => seedBuiltinMarketplaceLocked(uid, opts));
+}
+
+async function seedBuiltinMarketplaceLocked(
+  uid: string, opts: BuiltinMarketplaceSeedOptions,
+): Promise<BuiltinMarketplaceSeedResult> {
   const result: BuiltinMarketplaceSeedResult = {
     seeded_agents: 0,
     seeded_skills: 0,
@@ -655,7 +664,7 @@ export async function seedBuiltinMarketplaceForUser(
   // 检查引导是否完成，未完成则跳过自动安装内置 Agent
   try {
     const onboardingState = await import('./onboarding_state');
-    if (!onboardingState.getOnboardingCompleted()) {
+    if (!opts.selected && !onboardingState.getOnboardingCompleted()) {
       log.info('skip builtin marketplace seed: onboarding not completed yet');
       return result;
     }
@@ -670,6 +679,7 @@ export async function seedBuiltinMarketplaceForUser(
 
   for (const entry of _safeDirEntries(packagedBuiltinMarketplaceAgentsDir())) {
     if (!_canContinue(opts)) return result;
+    if (opts.selected && !opts.selected.agents.has(entry.name)) continue;
     const srcDir = path.join(packagedBuiltinMarketplaceAgentsDir(), entry.name);
     const agentJson = _readJsonObject(path.join(srcDir, 'agent.json'));
     if (!agentJson) {
@@ -683,9 +693,10 @@ export async function seedBuiltinMarketplaceForUser(
     }
     const agentDeletedAt = _deletedAt(manifest._deleted_at?.agents, installId);
     if (agentDeletedAt > 0) {
-      if (!_shouldBypassBuiltinAgentTombstone(srcDir, agentJson, agentDeletedAt)) continue;
+      if (!opts.selected && !_shouldBypassBuiltinAgentTombstone(srcDir, agentJson, agentDeletedAt)) continue;
       if (_clearDeletedAt(manifest, 'agents', installId)) manifestChanged = true;
-      log.info(`reseed builtin agent ${installId}: packaged content supersedes old uninstall tombstone`);
+      log.info(`reseed builtin agent ${installId}: ${opts.selected
+        ? 'explicit template install' : 'packaged content supersedes old uninstall tombstone'}`);
     }
     const manifestAgentIndex = manifest.agents.findIndex((a) => a.id === installId);
     const manifestAgent = manifestAgentIndex >= 0 ? manifest.agents[manifestAgentIndex] : null;
@@ -735,6 +746,7 @@ export async function seedBuiltinMarketplaceForUser(
 
   for (const entry of _safeDirEntries(packagedBuiltinMarketplaceSkillsDir())) {
     if (!_canContinue(opts)) return result;
+    if (opts.selected && !opts.selected.skills.has(entry.name)) continue;
     const srcDir = path.join(packagedBuiltinMarketplaceSkillsDir(), entry.name);
     if (!fs.existsSync(path.join(srcDir, 'SKILL.md'))) {
       log.warn(`skip builtin skill ${entry.name}: missing SKILL.md`);
@@ -743,9 +755,10 @@ export async function seedBuiltinMarketplaceForUser(
     const installId = entry.name;
     const skillDeletedAt = _deletedAt(manifest._deleted_at?.skills, installId);
     if (skillDeletedAt > 0) {
-      if (!_shouldBypassBuiltinSkillTombstone(srcDir, skillDeletedAt)) continue;
+      if (!opts.selected && !_shouldBypassBuiltinSkillTombstone(srcDir, skillDeletedAt)) continue;
       if (_clearDeletedAt(manifest, 'skills', installId)) manifestChanged = true;
-      log.info(`reseed builtin skill ${installId}: packaged content supersedes old uninstall tombstone`);
+      log.info(`reseed builtin skill ${installId}: ${opts.selected
+        ? 'explicit template install' : 'packaged content supersedes old uninstall tombstone'}`);
     }
     const packagedVersion = _builtinSkillVersion(srcDir);
     const packagedUpdatedAt = _builtinSkillUpdatedAt(srcDir);
@@ -805,6 +818,7 @@ export async function seedBuiltinMarketplaceForUser(
   }
 
   if (manifestChanged || result.manifest_agents || result.manifest_skills) {
+    if (!_canContinue(opts)) return result;
     await writeInstalls(uid, manifest);
   }
   if (result.seeded_agents || result.seeded_skills) {

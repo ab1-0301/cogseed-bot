@@ -23,7 +23,14 @@ export async function listBots() {
   return {
     bots: result.bots,
     hidden: new Set(result.hidden_agent_ids),
+    lastAssistantId: result.last_assistant_id,
   };
+}
+
+export function rememberAssistant(assistantId: string) {
+  return invokeContract({
+    channel: 'personal_bot.remember_assistant', result: z.object({ saved: z.literal(true) }),
+  }, { assistantId });
 }
 
 const addToShelfContract = {
