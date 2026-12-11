@@ -9,6 +9,8 @@ const contentSecurityPolicy = [
 
 export default defineConfig({
   base: './',
+  // Shared contracts live outside this package and must use its Zod copy.
+  resolve: { dedupe: ['zod'] },
   plugins: [react(), {
     name: 'cogseed-renderer-content-policy',
     apply: 'build',
