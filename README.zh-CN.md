@@ -261,16 +261,16 @@ Skill 和 MCP 扩展不需要 Fork 主仓库；Fork 主要用于源码修改、A
 
 ### 从源码运行
 
-以下命令用于运行 v1.2.0 发布版源码。
+使用 Node.js 24.x 和 npm 11.11.0 从源码启动 CogSeed BOT 桌面版。
 
 ```bash
-git clone --branch v1.2.0 https://github.com/bonc-ai/cogseed.git
-cd cogseed
+git clone --branch codex/bot-architecture-upgrade https://github.com/ab1-0301/cogseed-bot.git
+cd cogseed-bot
 npm ci
 ./run.sh        # macOS / Linux
 ```
 
-Windows 使用 `run.cmd`。环境要求（Node.js 24.x、npm 11.11.0）、开发命令和打包说明见[中文开发指南](./docs/DEVELOPMENT.zh-CN.md)，其中也包含工程边界。
+Windows 在命令提示符中执行 `npm ci` 后运行 `run.cmd`。启动脚本会先构建 React 前端，再打开 Electron。首次安装会下载 Electron 和模型资源。需要单独检查前端构建时，在仓库根目录运行 `node scripts/build-bot-renderer.cjs`。平台准备和打包说明见[中文开发指南](./docs/DEVELOPMENT.zh-CN.md)。
 
 开发契约：Renderer 只能通过允许列表中的 `window.cogseed` 桥接访问主进程；开发启动器把源码版状态隔离在 `.cogseed` 根目录下；经过校验的应用深链使用 `cogseed://` 协议。提交源码改动前请运行 `npm test`，完整边界与验证命令见[中文开发指南](./docs/DEVELOPMENT.zh-CN.md)。
 

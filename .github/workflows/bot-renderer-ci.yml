@@ -1,0 +1,26 @@
+name: BOT Renderer CI
+
+on:
+  pull_request:
+    branches: [codex/bot-architecture-upgrade]
+  push:
+    branches: [codex/bot-architecture-upgrade]
+
+permissions:
+  contents: read
+
+jobs:
+  clean-build:
+    name: Clean renderer build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        os: [macos-15, windows-2022]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # Keep root dependencies absent to exercise module resolution in shared contracts.
+      - run: node scripts/build-bot-renderer.cjs

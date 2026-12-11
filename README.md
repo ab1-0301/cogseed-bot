@@ -261,16 +261,16 @@ Skill and MCP extensions do not require forking the main repository. Fork it for
 
 ### Run from source
 
-These commands run the source code for the v1.2.0 release.
+Use Node.js 24.x and npm 11.11.0 to run the CogSeed BOT desktop app from source.
 
 ```bash
-git clone --branch v1.2.0 https://github.com/bonc-ai/cogseed.git
-cd cogseed
+git clone --branch codex/bot-architecture-upgrade https://github.com/ab1-0301/cogseed-bot.git
+cd cogseed-bot
 npm ci
 ./run.sh        # macOS / Linux
 ```
 
-On Windows, use `run.cmd`. See the [Development Guide](./docs/DEVELOPMENT.md) for requirements (Node.js 24.x and npm 11.11.0), development commands, and packaging instructions, including its engineering boundaries.
+On Windows, run `run.cmd` in Command Prompt after `npm ci`. The launcher builds the React frontend before opening Electron. The first install downloads Electron and model assets. To check the frontend build separately, run `node scripts/build-bot-renderer.cjs` from the repository root. See the [Development Guide](./docs/DEVELOPMENT.md) for platform prerequisites and packaging.
 
 Developer contract: the renderer reaches main only through the allow-listed
 `window.cogseed` bridge, development launchers keep source-build state under an
