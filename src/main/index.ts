@@ -594,8 +594,8 @@ function registerIpc(): void {
       if (readyState !== 'interactive' && readyState !== 'complete') {
         throw new Error(`launch smoke renderer is not ready: ${readyState || '(missing)'}`);
       }
-      if (payload?.assistantDirectoryReady !== true) {
-        throw new Error('React renderer did not read the assistant directory through IPC');
+      if (payload?.assistantDirectoryReady !== true && payload?.loginGateVerified !== true) {
+        throw new Error('React renderer did not verify the login gate or read the assistant directory through IPC');
       }
       const appAsar = path.join(process.resourcesPath, 'app.asar');
       // Electron's patched `fs` exposes an ASAR as a virtual directory, so
@@ -615,7 +615,8 @@ function registerIpc(): void {
         ipcPing: 'pong',
         rendererReadyState: readyState,
         rendererEntry: 'react',
-        assistantDirectoryReady: true,
+        assistantDirectoryReady: payload?.assistantDirectoryReady === true,
+        loginGateVerified: payload?.loginGateVerified === true,
         version: app.getVersion(),
         platform: process.platform,
         arch: process.arch,

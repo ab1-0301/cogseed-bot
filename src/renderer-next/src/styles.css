@@ -1,4 +1,5 @@
 @import "../../renderer/tokens.css";
+@import "../../renderer/ui-components.css" layer(shared-components);
 
 :root {
   color-scheme: light dark;
@@ -199,20 +200,35 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--color-accen
 .thread-toolbar { padding: 18px clamp(14px, 3vw, 28px) 0; }
 .thread-columns { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
 .thread-conversation {
+  --thread-inline-padding: clamp(var(--space-3), 3vw, var(--space-6));
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   grid-column: 1;
   grid-row: 1;
   min-width: 0;
   min-height: 0;
 }
 .thread-history {
+  grid-row: 2;
   min-height: 0;
   overflow: auto;
-  padding: 0 clamp(14px, 3vw, 28px);
-  scrollbar-gutter: stable;
+  overflow-anchor: none;
+  padding-inline: var(--thread-inline-padding);
+  scrollbar-gutter: stable both-edges;
 }
-.thread-history > * { max-width: 760px; margin-inline: auto; }
+.thread-history > * { max-width: var(--layout-thread-width); margin-inline: auto; }
+.thread-history-source { grid-row: 1; padding: var(--space-3) var(--thread-inline-padding); overflow-wrap: anywhere; }
+.thread-footer { grid-row: 3; position: relative; min-width: 0; }
+.thread-latest {
+  position: absolute;
+  inset-inline: var(--thread-inline-padding);
+  bottom: calc(100% + var(--space-2));
+  z-index: var(--z-raised);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.thread-latest button { background: var(--candidate-surface); box-shadow: var(--shadow-composer); pointer-events: auto; }
 .thread-panel-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .thread-panel-actions > [data-thread-panel-toggle="tasks"] {
   display: inline-flex;
@@ -266,9 +282,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--color-accen
 .empty-thread p { max-width: 430px; margin: 0; font-size: 12.5px; line-height: 1.6; }
 .thread-loading { justify-content: center; padding: 48px 0; }
 .thread-error { margin: 18px 0; }
-.paging-error { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 14px 0; color: var(--candidate-danger); font-size: 12px; }
-.load-more:disabled { opacity: .55; cursor: default; }
-.load-more { display: block; margin: 22px auto 0; padding: 7px 13px; border: 1px solid var(--candidate-line); border-radius: 8px; background: var(--candidate-surface); color: var(--candidate-ink-2); font-size: 12px; }
+.thread-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-2); padding-block: var(--space-3); }
+.thread-pagination [role="alert"] { color: var(--candidate-danger); font-size: var(--font-size-1); }
 .placeholder { display: grid; justify-items: center; gap: 8px; padding: 120px 24px; text-align: center; color: var(--candidate-muted); }
 .placeholder h2 { margin: 8px 0 0; color: var(--candidate-ink); font-size: 20px; }
 .placeholder p { max-width: 480px; margin: 0; font-size: 13px; line-height: 1.6; }

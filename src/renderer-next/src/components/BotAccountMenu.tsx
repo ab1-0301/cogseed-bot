@@ -5,6 +5,7 @@ import '../../../renderer/modules/ui-user-menu.js';
 type T = ReturnType<typeof useI18n>['t'];
 
 const destinations = [
+  { action: 'eduseed', icon: 'book-open', key: 'eduseed.bot.title', fallback: '教育 BOT' },
   { action: 'workspace', icon: 'folder', key: 'sidebar.workspace', fallback: '工作空间' },
   { action: 'contacts', icon: 'users', key: 'sidebar.contacts', fallback: '通讯录' },
   { action: 'kb', icon: 'book-open', key: 'sidebar.kb', fallback: '知识库' },

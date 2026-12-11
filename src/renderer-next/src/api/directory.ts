@@ -1,4 +1,5 @@
 import { personalBotListBotsContract, type PersonalBotListBotsResult } from '../../../shared/personal-bot-directory-contract';
+import { z } from 'zod';
 import {
   personalBotThreadPageContract,
   personalBotThreadSearchContract,
@@ -23,6 +24,15 @@ export async function listBots() {
     bots: result.bots,
     hidden: new Set(result.hidden_agent_ids),
   };
+}
+
+const addToShelfContract = {
+  channel: 'personal_bot.add_to_shelf',
+  result: z.object({ bot: personalBotListBotsContract.result.shape.bots.element }),
+} as const;
+
+export async function addBotToShelf(agentId: string) {
+  return (await invokeContract(addToShelfContract, { agentId })).bot;
 }
 
 export async function readThreadPage(assistantId: string, filter: ThreadFilter, cursor?: string, conversationId?: string) {

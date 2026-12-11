@@ -17,9 +17,11 @@ const ASAR_REQUIRED = Object.freeze([
   'src/main/util/image-transform.ts',
   'src/renderer-next/dist/index.html',
   'src/renderer/locales/zh.json',
+  'src/shared/eduseed-bot-contract.ts',
   'src/shared/personal-bot-actions-contract.ts',
   'src/shared/personal-bot-directory-contract.ts',
   'src/shared/personal-bot-thread-contract.ts',
+  'src/shared/workspace-checkpoints-contract.ts',
   'src/shared/workspace-creation-contract.ts',
   // 飞书图片链（G-17）的 webp 解码器 wasm：asarUnpack 后 asar 头中仍保留
   // 条目（内容指向 unpacked 树）——缺失=发布版图片功能必坏，打包校验必须拦下。
@@ -27,6 +29,7 @@ const ASAR_REQUIRED = Object.freeze([
 ]);
 const RESOURCE_REQUIRED = Object.freeze([
   ['builtin', '_manifest.json'],
+  ['builtin-packages', 'eduseed-course-client', 'manifest.json'],
   ['runtime', 'manifest.json'],
   ['officecli', 'officecli-mac-arm64'],
 ]);

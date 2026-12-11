@@ -679,11 +679,17 @@ const RUNTIME_COMMAND_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
  * must live inside the package's own skill_roots. Credentials come from the
  * per-package secrets file; they never enter the renderer.
  */
+interface PluginRuntimeInvokeOptions {
+  assertAuthority?: (method: 'legacy' | 'oauth', role: string | undefined,
+    personId: string | undefined, serverUrl: string) => void;
+}
+
 export async function invokePluginRuntime(
   uid: string,
   name: string,
   method: string,
   params: unknown,
+  options: PluginRuntimeInvokeOptions = {},
 ): Promise<PluginRuntimeInvoke> {
   if (method !== 'runtime') {
     return { ok: false, error: `unsupported method: ${method}` };
@@ -762,6 +768,7 @@ export async function invokePluginRuntime(
   };
   const studentId = bindingPersonId || config.student_id;
   const role = bindingRole || config.role;
+  options.assertAuthority?.(credential.method, role, studentId, credential.serverUrl);
   if (studentId) {
     injected.EDUSEED_STUDENT_ID = studentId;
   }

@@ -15,6 +15,9 @@ function fakeBundle() {
   fs.mkdirSync(path.join(resources, 'builtin'), { recursive: true });
   fs.mkdirSync(path.join(resources, 'runtime'), { recursive: true });
   fs.mkdirSync(path.join(resources, 'officecli'), { recursive: true });
+  const eduSeed = path.join(resources, 'builtin-packages', 'eduseed-course-client');
+  fs.mkdirSync(eduSeed, { recursive: true });
+  fs.writeFileSync(path.join(eduSeed, 'manifest.json'), '{}');
   fs.writeFileSync(path.join(resources, 'app.asar'), 'fake');
   fs.writeFileSync(path.join(resources, 'builtin', '_manifest.json'), '{}');
   fs.writeFileSync(path.join(resources, 'runtime', 'manifest.json'), '{}');
@@ -38,9 +41,11 @@ describe('packaged-dev verifier', () => {
         '/.build/build-info.json',
         '/src/main/index.ts', '/src/renderer-next/dist/index.html', '/src/renderer/locales/zh.json',
         '/src/main/util/image-transform.ts',
+        '/src/shared/eduseed-bot-contract.ts',
         '/src/shared/personal-bot-actions-contract.ts',
         '/src/shared/personal-bot-directory-contract.ts',
         '/src/shared/personal-bot-thread-contract.ts',
+        '/src/shared/workspace-checkpoints-contract.ts',
         '/src/shared/workspace-creation-contract.ts',
         `/${wasmEntry}`,
       ],
@@ -54,6 +59,7 @@ describe('packaged-dev verifier', () => {
   it('reports all missing bundle contracts instead of failing at the first one', () => {
     const appPath = fakeBundle();
     fs.rmSync(path.join(appPath, 'Contents', 'Resources', 'runtime'), { recursive: true });
+    fs.rmSync(path.join(appPath, 'Contents', 'Resources', 'builtin-packages'), { recursive: true });
     const result = verifyPackagedDevBundle(appPath, {
       listAsar: () => ['/package.json', '/src/renderer/index.html'],
       readAsarFile: () => Buffer.from('{}'),
@@ -65,7 +71,10 @@ describe('packaged-dev verifier', () => {
     expect(result.errors.join('\n')).toContain('missing app.asar entry: src/renderer-next/dist/index.html');
     expect(result.errors.join('\n')).toContain('unexpected classic renderer entry');
     expect(result.errors.join('\n')).toContain('missing app.asar entry: src/shared/personal-bot-thread-contract.ts');
+    expect(result.errors.join('\n')).toContain('missing app.asar entry: src/shared/workspace-checkpoints-contract.ts');
     expect(result.errors.join('\n')).toContain('missing app.asar entry: src/shared/workspace-creation-contract.ts');
+    expect(result.errors.join('\n')).toContain('missing app.asar entry: src/shared/eduseed-bot-contract.ts');
+    expect(result.errors.join('\n')).toContain('missing packaged resource: builtin-packages/eduseed-course-client/manifest.json');
     expect(result.errors.join('\n')).toContain('packaged-dev');
   });
 
