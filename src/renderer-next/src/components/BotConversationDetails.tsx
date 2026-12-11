@@ -36,6 +36,7 @@ const historyContract = {
   channel: 'personal_bot.list_sessions',
   result: z.object({ sessions: z.array(z.object({
     conversation_id: z.string(), title: z.string(), updated_at: z.string(), space_id: z.string().nullable(),
+    checkpoint_branch: z.literal(true).optional(),
   })) }),
 } as const;
 

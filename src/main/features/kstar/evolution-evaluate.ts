@@ -61,7 +61,10 @@ async function targetFromResult(userId: string, result: OntologyEvolutionResult)
         : 'failed';
   const recordIds = result.recordIds || [];
   let recordVersions: Record<string, number> = {};
-  if (status === 'applied' && recordIds.length) {
+  if (status === 'applied' && recordIds.length && result.commandId?.startsWith('md-evo:') && result.appliedRevision !== undefined) {
+    const version = result.appliedRevision;
+    recordVersions = Object.fromEntries(recordIds.map(id => [id, version]));
+  } else if (status === 'applied' && recordIds.length) {
     try {
       const { readOntologyDocument } = await import('../cognition/ontology/service');
       const doc = readOntologyDocument(userId);
@@ -214,7 +217,7 @@ async function reconcileAwaitingCard(
 
 /** Resolve durable source/target receipts before retry/done decisions. Never dispatch a model. */
 export async function reconcileEvolutionReceipts(userId: string, card: KstarEvolutionCardRecord,
-  options: Pick<RunKstarEvolutionOptions, 'invokedSkillIds' | 'signal'> = {}): Promise<KstarEvolutionCardRecord> {
+  options: Pick<RunKstarEvolutionOptions, 'invokedSkillIds' | 'signal' | 'trigger'> = {}): Promise<KstarEvolutionCardRecord> {
   // Existing explicitly approved packages are receipts, not new background
   // learning. Resolve only original target identities before draft/model gates.
   const packageReceipt = card.targets.some(target => target.kind === 'skill' && target.mode === 'create'
@@ -233,12 +236,15 @@ export async function reconcileEvolutionReceipts(userId: string, card: KstarEvol
     const reconciled = await reconcileAwaitingCard(userId, card);
     if (reconciled) return reconciled;
   }
-  const { pair } = await pickReview(userId, card);
+  const { pair, drafting } = await pickReview(userId, card);
   if (!pair) return card;
   const kind = reviewEvolutionTarget(pair.review);
   let targets: KstarEvolutionTarget[], status: KstarEvolutionCardRecord['status'];
   if (kind === 'ontology') {
-    const receipt = await evolveOntologyFromReview(userId, { card, ...pair, attempt: card.attempts.length + 1 });
+    const receipt = await evolveOntologyFromReview(userId, {
+      card, ...pair, attempt: card.attempts.length + 1,
+      ...(drafting ? { draftPendingReviewConfirmation: true as const } : {}),
+    }, { approvalMode: card.approvalMode ?? evolutionApprovalMode(options.trigger ?? card.attempts.at(-1)?.trigger) });
     if (!['applied', 'awaiting_confirmation'].includes(receipt.status)) return card;
     targets = [...card.targets.filter(t => t.kind !== 'ontology'), await targetFromResult(userId, receipt)]; status = cardStatus(receipt);
   } else if (kind === 'skill') {
@@ -380,7 +386,7 @@ export async function evaluateKstarEvolution(userId: string, requirementId: stri
     }
     const attemptNumber = card.attempts.length + 1;
     const checkpoint = { state: 'started' as const, fingerprint, attempt: attemptNumber, at: new Date().toISOString() };
-    card = await replaceEvolutionCard(userId, { ...card, status: 'evaluating', checkpoint });
+    card = await replaceEvolutionCard(userId, { ...card, status: 'evaluating', checkpoint, approvalMode });
     const finish = async (status: KstarEvolutionCardRecord['status'], outcome: KstarEvolutionAttempt['outcome'], reasons: string[],
       targets: KstarEvolutionTarget[] = card!.targets, evaluated = false, pair?: { review: KstarReviewRecord; episode: KstarEpisodeRecord }) => {
       const kinds = new Set(targets.map(t => t.kind));

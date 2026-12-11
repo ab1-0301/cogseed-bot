@@ -1,4 +1,5 @@
 import { taskLearningMetadata, type TaskLearningMetadata } from '../cogseed_backend/types';
+import { isShellOutputAccountCurrent, recordShellOutput, type ShellOutputProducer } from '../cogseed_backend/shell-output-replay';
 /**
  * MessageBus — the actor / message-passing core of group chat.
  *
@@ -1274,6 +1275,7 @@ async function p3394ProtocolProcessItem(input: {
 // ── Listener events (mirror the IPC streamEvents shape) ─────────────────
 
 export type GroupEvent =
+  | { type: 'tool.output'; cid: string; actor: string; turn_id: string; id: string; stream: 'stdout' | 'stderr'; text: string }
   /** A persisted group message. `turn_end: true` ONLY when this message is
    * the actor's own runTurn-end output (the "official" end-of-turn reply).
    * Tool-emitted side-effect messages (e.g. plan_set's plan announcement
@@ -2781,6 +2783,21 @@ export async function appendProjectedProcessEvent(input: ProjectedGroupProcessIn
     _recordTaskRunOutcome(state, kind === 'task.cancelled' ? 'cancelled' : 'waiting_input');
     await _syncStateStatus(state);
   }
+}
+
+/** Match the backend turn. Shell output with an exact source is available
+ * through the scoped reader so adjacent submits cannot share its payload. */
+export function emitBackendToolOutput(
+  uid: string, event: Extract<GroupEvent, { type: 'tool.output' }>, producer?: ShellOutputProducer,
+): void {
+  const state = getOrInitCid(uid, event.cid);
+  if (state.backendTurns.get(event.turn_id)?.actor !== event.actor) return;
+  if (producer) {
+    if (!isShellOutputAccountCurrent(uid, producer.account)) return;
+    recordShellOutput(uid, event.cid, producer, { stream: event.stream, text: event.text });
+    return;
+  }
+  if (event.text) emit(state, event);
 }
 
 export interface ProjectedAgentMessageInput extends TaskLearningMetadata {
@@ -7186,6 +7203,8 @@ async function runActorTurnBody(
   let recallProfileBlock = '';
   let recallAnswerEvidence: OntologyAnswerEvidenceBundle | undefined;
   let recallTaskGoal = '';
+  let markdownTaskScope: { agentId: string; resolvedWorkspaceId: string | null } | undefined;
+  let markdownStandingItems: import('../cognition/ontology/standing-injection').StandingOntologyItem[] = [];
   // Commander-granted assets actually injected into a delegated turn, kept for
   // the same usage ledger the Commander injection uses (outcome 'dispatched').
   let dispatchedUsage: Array<{ assetId: string; assetVersion: string }> = [];
@@ -7325,6 +7344,7 @@ async function runActorTurnBody(
       // 判断 7 的普通回合补充：只给本轮适用规则的指针，正文与读取回执仍由
       // cognition_ontology_query 产生；自动投影被 joint-v1 跳过时同样可用。
       let rulePointerBlock = '', semanticRulePointerBlock = '', rulePointerStatus = '';
+      let markdownStandingBlock = '', markdownPointerBlock = '';
       let updateRulePointerContext = () => {};
       if (item.fromActorId === USER_ID && !item.nested && !item.internalControl) {
         const pointerFence = () => { rulePointerAccountFence(); rootCognitionFence?.(); };
@@ -7461,6 +7481,38 @@ async function runActorTurnBody(
           unavailable();
           log.warn('source-admitted rule pointer selection unavailable', { cid: maskId(cid), error: logErrorRef(error) });
         }
+        const refreshStructuredPointers = refreshRulePointerPrompt;
+        refreshRulePointerPrompt = async () => {
+          await refreshStructuredPointers?.();
+          pointerFence();
+          const previousDelivery = assertRulePointerDelivery;
+          markdownTaskScope = undefined;
+          markdownStandingItems = [];
+          markdownStandingBlock = '';
+          markdownPointerBlock = '';
+          try {
+            const scope = await resolvePointerScope();
+            if (!scope) throw new Error('ontology workspace unavailable');
+            const { prepareCognitionBeforeTurn } = await import('../cognition/harness/cognition-harness');
+            const beforeTurn = await prepareCognitionBeforeTurn({
+              userId: uid, cid, fromUser: true, markdownOnly: true,
+              turnText: scope.taskText, taskGoal: recallTaskGoal,
+              projectId: scope.projectId, workspaceId: scope.workspaceId,
+              agentId: scope.agentId, resolvedWorkspaceId: scope.resolvedWorkspaceId,
+            });
+            if (!isDeepStrictEqual(scope, await resolvePointerScope())) throw new Error('ontology workspace changed');
+            beforeTurn.assertCurrent();
+            markdownTaskScope = { agentId: scope.agentId, resolvedWorkspaceId: scope.resolvedWorkspaceId };
+            markdownStandingItems = beforeTurn.standingItems;
+            markdownStandingBlock = beforeTurn.standingBlock;
+            markdownPointerBlock = beforeTurn.rulePointerBlock;
+            assertRulePointerDelivery = () => { pointerFence(); previousDelivery?.(); beforeTurn.assertCurrent(); };
+          } catch (error) {
+            pointerFence();
+            log.warn('Markdown ontology context unavailable', { cid: maskId(cid), error: logErrorRef(error) });
+          }
+          updateRulePointerContext();
+        };
         pointerFence();
       }
 
@@ -7470,7 +7522,8 @@ async function runActorTurnBody(
         ? recallCitations.slice(0, 12).map((citation) => `- ${citation.title} (${citation.assetId} v${citation.version})`).join('\n')
         : '';
       const pointerParts = () => ({
-        ...(rulePointerBlock ? { rulePointers: rulePointerBlock } : {}),
+        ...((rulePointerBlock || markdownPointerBlock) ? { rulePointers: [rulePointerBlock, markdownPointerBlock].filter(Boolean).join('\n') } : {}),
+        ...(markdownStandingBlock ? { standingOntology: markdownStandingBlock } : {}),
         ...(semanticRulePointerBlock ? { semanticRulePointers: semanticRulePointerBlock } : {}),
         ...(rulePointerStatus ? { rulePointerStatus } : {}),
       });
@@ -7493,7 +7546,7 @@ async function runActorTurnBody(
         if (recallProfileBlock) systemPrompt = `${systemPrompt}\n\n${recallProfileBlock}`;
         if (knowledgePointers) systemPrompt = `${systemPrompt}\n\n${knowledgePointers}`;
         updateRulePointerContext = () => {
-          const next = [rulePointerBlock,
+          const next = [markdownStandingBlock, rulePointerBlock, markdownPointerBlock,
             semanticRulePointerBlock ? `Stored rule candidates (applicability unknown/unconfirmed):\n${semanticRulePointerBlock}` : '',
             rulePointerStatus].filter(Boolean).join('\n');
           if (installedContext) systemPrompt = systemPrompt.replace(installedContext, () => next);
@@ -9671,6 +9724,25 @@ async function runActorTurnBody(
         } : {}),
       };
     }));
+    if (!cliAgent && !receptionTurn && (isCommander || isPersonalRoot) && !outcome.failureKind && !errText && !aborted) {
+      try {
+        const { finalizeCognitionAfterTurn } = await import('../cognition/harness/cognition-harness');
+        rulePointerAccountFence();
+        rootCognitionFence?.();
+        const receipt = await finalizeCognitionAfterTurn({
+          userId: uid, cid, turnId: item.turnId, turnSuccess: true, isCommander: true, markdownOnly: true,
+          projectId: turnProjectId, workspaceId: turnSpaceId,
+          agentId: markdownTaskScope?.agentId, resolvedWorkspaceId: markdownTaskScope?.resolvedWorkspaceId,
+          standingItems: markdownStandingItems,
+          existingCitationIds: persistedRecallCitations.map(citation => citation.record_id ?? citation.asset_id),
+        });
+        rulePointerAccountFence();
+        rootCognitionFence?.();
+        persistedRecallCitations.push(...receipt.addedCitations);
+      } catch (error) {
+        log.warn('Markdown ontology receipt reconciliation unavailable', { cid: maskId(cid), error: logErrorRef(error) });
+      }
+    }
     const persistedRecallFallback = !outcome.failureKind && !errText && !aborted ? recallFallback : undefined;
       // While dispatched actors are pending, this is an interim answer.
       // recordMemberRunTurnResult wakes the commander for one reporting round

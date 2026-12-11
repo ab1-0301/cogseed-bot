@@ -19,6 +19,7 @@ import {
   type RuntimeHostToolResult,
   type RuntimeHelloResponse,
   type RuntimeRunRequest,
+  type RuntimeSteerRequest,
 } from './protocol';
 
 const log = createLogger('cogseed-runtime:worker-process');
@@ -44,6 +45,9 @@ interface RuntimeWorkerConnection {
 
 export interface RuntimeWorkerService {
   run(request: RuntimeRunRequest, opts?: { signal?: AbortSignal | null; beforeDispatch?: () => void }): AsyncGenerator<RuntimeEventEnvelope, void, unknown>;
+  /** Host→worker steering frame. False means no matching live run, or the
+   * transport closed; the controller must then leave the task unchanged. */
+  steer(userId: string, requestId: string, messageId: string, content: string): boolean;
   shutdown(): Promise<void>;
 }
 
@@ -338,6 +342,28 @@ export function createRuntimeWorkerService(options: RuntimeWorkerServiceOptions 
     }
   }
 
+  function steer(userId: string, requestId: string, messageId: string, content: string): boolean {
+    const target = worker;
+    const run = pending.get(requestId);
+    if (!target || !run || run.done || run.request.user_id !== userId
+      || run.request.runtime_session_id === undefined
+      || typeof messageId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(messageId)
+      || typeof content !== 'string' || !content.trim() || content.length > 4_000) return false;
+    try {
+      sendFrame(target, {
+        type: 'steer',
+        protocol_version: COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION,
+        request_id: requestId,
+        runtime_session_id: run.request.runtime_session_id,
+        message_id: messageId,
+        content: content.trim(),
+      } satisfies RuntimeSteerRequest);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function shutdown(): Promise<void> {
     const target = worker;
     worker = null;
@@ -351,7 +377,7 @@ export function createRuntimeWorkerService(options: RuntimeWorkerServiceOptions 
     catch (error) { log.warn('runtime shutdown cleanup failed', { error: logErrorRef(error) }); }
   }
 
-  return { run, shutdown };
+  return { run, steer, shutdown };
 }
 
 export const defaultRuntimeWorkerService = createRuntimeWorkerService({

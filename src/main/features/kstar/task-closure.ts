@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { prepareTaskOwnedReview, continueTaskOwnedDraft, type TaskOwnedReviewDispatch } from './task-owned-review';
 import { reusableReviewLesson } from './review-lesson';
 import { createLogger } from '../../logger';
@@ -22,7 +23,7 @@ import {
 } from './episode-store';
 import { buildGroupKstarEpisode, buildRuntimeKstarEpisode, type GroupKstarEpisodeInput, type GroupKstarMessageInput, type RuntimeKstarEpisodeInput } from './episode-builder';
 import { proposeKstarCandidates } from './extraction-service';
-import { createInitialKstarReview, isKstarReviewEvolutionReady, readKstarReview, saveKstarReview, saveKstarReviewRecord, settleKstarReviewForSystem } from './review-service';
+import { createInitialKstarReview, isKstarReviewDraftEligible, isKstarReviewEvolutionReady, readKstarReview, saveKstarReview, saveKstarReviewRecord, settleKstarReviewForSystem } from './review-service';
 import { inferKstarReview, type KstarReviewInferenceOptions, type KstarReviewInferenceResult } from './review-inference';
 import { postKstarReviewCard } from './review-card';
 import { recordKstarImprovementOutcome } from './improvement-outcome';
@@ -753,12 +754,14 @@ async function transitionDraftReview(
   candidateId: string,
   target: 'confirmed' | 'skipped',
   actor: 'user' | 'system' = 'user',
+  options?: { expectedReview: KstarReviewRecord; isCurrent?: () => boolean },
 ): Promise<KstarReviewRecord> {
   return serializeClosure(confirmationLocks, `${userId}:${episodeId}`, async () => {
     const episode = await readKstarEpisode(userId, episodeId);
     if (!episode) throw new Error('kstar episode not found');
     const current = await readKstarReview(userId, episodeId);
     if (!current) throw new Error('kstar review not found');
+    if (options && !isDeepStrictEqual(current, options.expectedReview)) throw new Error('KSTAR review changed before decision');
     if (target === 'confirmed' && isKstarReviewEvolutionReady(current)) return current;
     if (target === 'skipped' && current.reviewStatus === 'skipped') return current;
     if (target === 'confirmed' && (current.reviewStatus === 'skipped' || current.reviewState === 'unknown'))
@@ -775,6 +778,12 @@ async function transitionDraftReview(
           needsConfirmation: false,
           confirmedAt: now,
           inferenceMethod: actor === 'system' ? 'auto' : 'user',
+          ...(isKstarReviewDraftEligible(current) ? { draftApproval: {
+            confirmedAt: now,
+            ...(current.confirmedAt !== undefined ? { originalConfirmedAt: current.confirmedAt } : {}),
+            ...(current.inferenceMethod !== undefined ? { originalInferenceMethod: current.inferenceMethod } : {}),
+            ...(current.needsConfirmation === false ? { originalNeedsConfirmation: false as const } : {}),
+          } } : {}),
         }
         : {
           reviewState: 'unknown',
@@ -782,7 +791,7 @@ async function transitionDraftReview(
           needsConfirmation: false,
           inferenceMethod: 'user',
         }),
-    }, episode.evidenceRefs);
+    }, episode.evidenceRefs, { expectedReview: current, isCurrent: options?.isCurrent });
     const { notifyCognitionWrite } = await import('../recall/store-events');
     notifyCognitionWrite(userId, 'kstar-reviews', 'update', next.id);
     log.info('kstar draft review transitioned', { userId, episodeId, candidateId, target });
@@ -795,8 +804,9 @@ export function confirmKstarReviewForDraftApproval(
   episodeId: string,
   candidateId: string,
   actor: 'user' | 'system' = 'user',
+  options?: { expectedReview: KstarReviewRecord; isCurrent?: () => boolean },
 ): Promise<KstarReviewRecord> {
-  return transitionDraftReview(userId, episodeId, candidateId, 'confirmed', actor);
+  return transitionDraftReview(userId, episodeId, candidateId, 'confirmed', actor, options);
 }
 
 /** Task-time automatic evolution accepted the review's concrete change. */
@@ -811,8 +821,9 @@ export function skipKstarReviewForDraftRejection(
   userId: string,
   episodeId: string,
   candidateId: string,
+  options?: { expectedReview: KstarReviewRecord; isCurrent?: () => boolean },
 ): Promise<KstarReviewRecord> {
-  return transitionDraftReview(userId, episodeId, candidateId, 'skipped');
+  return transitionDraftReview(userId, episodeId, candidateId, 'skipped', 'user', options);
 }
 
 /** Merge Commander-submitted completion evidence (kstar_control.finish) into

@@ -17,9 +17,9 @@ import {
 } from './kernel/model-adapter';
 import { createRuntimeToolRunner, type RuntimeToolRunner } from './kernel/tools/runner';
 import type { RuntimeHostToolClient } from './kernel/tools/host-tools';
-import type { RuntimeEventEnvelope, RuntimeRunRequest } from './protocol';
+import type { RuntimeEventEnvelope, RuntimeRunRequest, RuntimeSteerMessage } from './protocol';
 
-export type RuntimeExecutor = ((request: RuntimeRunRequest, opts?: { signal?: AbortSignal | null }) => AsyncIterable<RuntimeEventEnvelope>) & {
+export type RuntimeExecutor = ((request: RuntimeRunRequest, opts?: { signal?: AbortSignal | null; drainSteer?: () => RuntimeSteerMessage[] }) => AsyncIterable<RuntimeEventEnvelope>) & {
   disposeSession?(userId: string, runtimeSessionId: string): void;
   dispose?(): void;
 };
@@ -86,6 +86,9 @@ export function kernelEventToRuntimeEnvelope(event: RuntimeKernelEvent): Runtime
   if (event.type === 'model_delta') {
     return { type: 'event', ...base, status: 'running', ...(event.text ? { text: event.text } : {}) };
   }
+  if (event.type === 'tool_output') {
+    return { type: 'event', ...base, status: 'running', event: { stream: 'tool-output', data: { ...event.metadata, text: event.text } } };
+  }
   if (event.type === 'tool_call' || event.type === 'tool_result') {
     const isCall = event.type === 'tool_call';
     const meta = event.metadata ?? {};
@@ -134,6 +137,12 @@ export function kernelEventToRuntimeEnvelope(event: RuntimeKernelEvent): Runtime
       ...base,
       status: 'running',
       metadata: { ...meta, kernel_event: event.type },
+    };
+  }
+  if (event.type === 'steer_consumed') {
+    return {
+      type: 'event', ...base, status: 'running',
+      metadata: { ...(event.metadata ?? {}), kernel_event: 'steer_consumed' },
     };
   }
   if (event.type === 'result') {

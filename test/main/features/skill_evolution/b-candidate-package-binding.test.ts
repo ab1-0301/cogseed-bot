@@ -511,19 +511,24 @@ describe('B approved candidate to complete package exact-version binding', () =>
     }
   });
 
-  it('BPK3 refuses the actual version commit and restores the live tree when the original Run stops after final source verification', async () => {
+  it('BPK3 refuses the actual version commit and restores the live tree when its original message source is paused after final verification', async () => {
     // Same real source/proposal/confirmation/eval/publication route as BPK1;
     // only external scan/eval facts are fixed. No successful owner is mocked.
     const p = await confirmedCandidatePackage();
     const runs = await import('../../../../src/main/features/group_chat/run_store');
+    const controls = await import('../../../../src/main/features/recall/source-control');
     const ledger = p.versions.skillVersionsPath(uid, p.skillId);
     const live = path.join(root, uid, 'cloud', 'skills', p.skillId);
     const runId = p.f.f.run.run_id;
     const beforeRun = await runs.readRun(uid, cid, runId);
     expect(beforeRun, 'SOURCE_PRECONDITION: original formal Run must be completed').toMatchObject({ status: 'completed',
-      owner_final_delivery_step_id: p.f.f.run.owner_final_delivery_step_id });
+      summary_publication: { status: 'published' }, owner_final_delivery_step_id: p.f.f.run.owner_final_delivery_step_id });
     expect(beforeRun!.kstar_provenance_resolution, 'SOURCE_PRECONDITION: genuine original durable classification must exist')
       .toBeDefined();
+    const source = p.saved.candidate.sourceRefs.find(ref => ref.kind === 'conversation' && ref.subtype === 'message'
+      && ref.locator?.conversationId === cid && ref.locator.messageId === p.f.f.claim.message_id);
+    if (!source) throw new Error('SOURCE_PRECONDITION: candidate must retain the original accepted user message');
+    expect(await controls.isCognitionSourceEnabled(uid, source)).toBe(true);
     await expect(p.saved.api.verifyKstarFormationCandidate(uid, p.saved.candidate, { publication: true }))
       .resolves.toEqual(p.saved.provenance);
     const previousVersions = await p.versions.listSkillVersions(uid, p.skillId);
@@ -534,11 +539,12 @@ describe('B approved candidate to complete package exact-version binding', () =>
     const receiptBefore = await p.saved.store.readRecallJsonRecord(uid, 'capture-candidate-receipts', receiptId);
     const nativeWrite = fsp.writeFile.bind(fsp), nativeRename = fsp.rename.bind(fsp);
     let invalidated = false, lateVersionRenames = 0;
-    let boundary: { draft: any; liveScript: string; oldVersions: unknown; stopped: Awaited<ReturnType<typeof runs.stopRun>> } | undefined;
+    let boundary: { draft: any; liveScript: string; oldVersions: unknown;
+      paused: Awaited<ReturnType<typeof controls.pauseCognitionSource>> } | undefined;
     // Original after_swap -> captureSkillTree -> appendFullSkillVersion ->
     // writeJson reaches THIS actual ledger tmp write. Pause after native I/O,
-    // before returning to storage's own currentness/rename checks. This does
-    // not replace a verifier, fabricate a write verdict, or call stop as join.
+    // before returning to storage's own currentness/rename checks. Use the
+    // source-control owner to revoke the original message's learning authority.
     vi.spyOn(fsp, 'writeFile').mockImplementation((async (...args: any[]) => {
       await (nativeWrite as any)(...args);
       const file = String(args[0]);
@@ -547,9 +553,9 @@ describe('B approved candidate to complete package exact-version binding', () =>
         if (draft.records?.some((row: any) => row.source?.proposalId === p.proposed.proposalId)) {
           const liveScript = fs.readFileSync(path.join(live, 'scripts', 'reconcile.js'), 'utf8');
           const oldVersions = await p.versions.listSkillVersions(uid, p.skillId);
-          const stopped = await runs.stopRun(uid, cid, runId, { reason: 'user_stopped' });
+          const paused = await controls.pauseCognitionSource(uid, source);
           invalidated = true;
-          boundary = { draft, liveScript, oldVersions, stopped };
+          boundary = { draft, liveScript, oldVersions, paused };
         }
       }
     }) as typeof fsp.writeFile);
@@ -570,19 +576,17 @@ describe('B approved candidate to complete package exact-version binding', () =>
     expect(boundary!.oldVersions, 'RACE_PRECONDITION: revocation precedes the actual first version commit').toEqual([]);
     expect(boundary!.draft.records).toHaveLength(1);
     expect(boundary!.draft.records[0].source).toMatchObject({ proposalId: p.proposed.proposalId, ...p.binding });
-    expect(boundary!.stopped).toMatchObject({ status: 'stopped' });
-    expect(boundary!.stopped).not.toHaveProperty('owner_final_delivery_step_id');
-    expect(boundary!.stopped).not.toHaveProperty('kstar_provenance_resolution');
-    const actualRun = await runs.readRun(uid, cid, runId);
-    expect(actualRun).toMatchObject({ status: 'stopped' });
-    expect(actualRun).not.toHaveProperty('owner_final_delivery_step_id');
-    expect(actualRun).not.toHaveProperty('kstar_provenance_resolution');
+    expect(boundary!.paused).toMatchObject({ sourceId: source.id, locator: source.locator, availability: 'paused' });
+    expect(await controls.readCognitionSourceControl(uid, source)).toEqual(boundary!.paused);
+    expect(await runs.readRun(uid, cid, runId)).toEqual(beforeRun);
     expect(await p.saved.store.readRecallJsonRecord(uid, 'candidates', p.saved.candidate.id)).toEqual(candidateBefore);
     expect(await p.saved.store.readRecallJsonRecord(uid, 'capture-candidate-receipts', receiptId)).toEqual(receiptBefore);
     expect(fs.readFileSync(p.confirmationFile)).toEqual(p.confirmationBytes);
     expect(state.forbidden).toEqual([]);
-    const diagnostic = JSON.stringify({ result, lateVersionRenames, stopped: actualRun?.status });
-    expect(result, 'BPK3_FEATURE: original stopped source must prevent publication: ' + diagnostic).toMatchObject({ promoted: false });
+    const diagnostic = JSON.stringify({ result, lateVersionRenames, sourceAvailability: boundary!.paused.availability });
+    expect(result, 'BPK3_FEATURE: paused original source must prevent publication: ' + diagnostic).toMatchObject({
+      promoted: false, reason: 'skill original source changed before version commit',
+    });
     expect(lateVersionRenames, 'BPK3_FEATURE: no new version may durably commit after source revocation').toBe(0);
     expect(await p.versions.listSkillVersions(uid, p.skillId), diagnostic).toEqual(previousVersions);
     expect(fs.existsSync(live), 'BPK3_FEATURE: original mutation owner must roll back the newly swapped tree').toBe(false);

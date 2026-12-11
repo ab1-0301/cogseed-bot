@@ -13,6 +13,8 @@ import { nowIso, safeId } from '../../storage';
 import { logErrorRef, maskId } from '../../util/log-redact';
 import { listCognitionInbox } from '../../features/cognition';
 import { readOntologyView } from '../../features/cognition/ontology/service';
+import { listOntologiesMd } from '../../features/cognition/ontology-md/store';
+import { shouldPreferOntologyMdForStanding } from '../../features/cognition/ontology-md/standing';
 import { listSkillCapabilityIndexForUser } from '../../features/skills';
 import { listKstarRequirements } from '../../features/kstar/requirement-store';
 import {
@@ -152,25 +154,48 @@ async function readAssetSection(userId: string): Promise<Record<string, unknown>
   const degraded: string[] = [];
   let ontology: Record<string, unknown>;
   try {
-    const document = await readOntologyView(userId);
-    const records = Object.values(document.records);
-    const modules = records
-      .filter((record) => record.kind === 'module')
-      .map((module) => ({
-        id: module.id,
-        name: bounded(module.name, 200),
-        description: bounded(module.description, 160),
-        status: module.status,
-        access: module.access,
-        records: records.filter((record) => record.kind !== 'module' && record.moduleId === module.id).length,
-      }))
-      .sort((a, b) => a.id.localeCompare(b.id));
-    ontology = {
-      revision: document.revision,
-      counts: { total: records.length, modules: modules.length },
-      recordsByKind: countBy(records.map((record) => record.kind)),
-      modules,
-    };
+    if (shouldPreferOntologyMdForStanding(userId)) {
+      // This status tool receives no resolved workspace. Publish the totals
+      // only for the task-visible personal documents, plus a withheld count.
+      const all = listOntologiesMd(userId, { includeArchived: true });
+      const visible = all.filter(row => row.scope === 'personal' && row.access === 'task');
+      const totals = { concept: 0, entity: 0, rule: 0 };
+      for (const row of visible) {
+        totals.concept += row.counts.concepts;
+        totals.entity += row.counts.entities;
+        totals.rule += row.counts.rules;
+      }
+      ontology = {
+        source: 'ontology-md',
+        counts: { total: visible.length + totals.concept + totals.entity + totals.rule, modules: visible.length,
+          concepts: totals.concept, entities: totals.entity, rules: totals.rule },
+        recordsByKind: { module: visible.length, ...totals },
+        modules: visible.slice(0, 50).map(row => ({ id: `md:${row.id}`, name: bounded(row.title, 200),
+          description: bounded(row.description, 160), status: row.status, version: row.version,
+          records: row.counts.concepts + row.counts.entities + row.counts.rules })),
+        scopeExcluded: all.length - visible.length,
+      };
+    } else {
+      const document = await readOntologyView(userId);
+      const records = Object.values(document.records);
+      const modules = records
+        .filter((record) => record.kind === 'module')
+        .map((module) => ({
+          id: module.id,
+          name: bounded(module.name, 200),
+          description: bounded(module.description, 160),
+          status: module.status,
+          access: module.access,
+          records: records.filter((record) => record.kind !== 'module' && record.moduleId === module.id).length,
+        }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+      ontology = {
+        revision: document.revision,
+        counts: { total: records.length, modules: modules.length },
+        recordsByKind: countBy(records.map((record) => record.kind)),
+        modules,
+      };
+    }
   } catch (error) {
     degraded.push('ontology');
     ontology = { error: '本体读取失败' };

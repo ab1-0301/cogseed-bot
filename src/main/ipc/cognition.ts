@@ -13,6 +13,23 @@ import { SYSTEM_ONTOLOGY_MODULE_IDS } from '../features/cognition/skill-home';
 import { requestGraphGeneration } from '../features/cognition/ontology/graph-generation';
 import { ontologyRecordsKnownAt, searchOntologyRecords } from '../features/cognition/ontology/query';
 import { OntologyError } from '../features/cognition/ontology/model';
+import {
+  buildOntologyMdGraph,
+  createOntologyMd,
+  ensureOntologyMdMigrated,
+  listOntologiesMd,
+  mutateOntologyMd,
+  OntologyMdError,
+  readOntologyMd,
+  readOntologyMdVersion,
+  rollbackOntologyMd,
+  saveOntologyMd,
+  searchOntologiesMd,
+  setOntologyMdStatus,
+  type OntologyMdAccess,
+  type OntologyMdMutation,
+  type OntologyMdScope,
+} from '../features/cognition/ontology-md';
 import { getCurrentUiLang, getRendererTables } from '../i18n';
 import { safeId } from '../storage';
 import { BrowserWindow, dialog } from 'electron';
@@ -44,7 +61,7 @@ const ONTOLOGY_ERROR_REMEDIES = new Set(['archive_history', 'export_and_split'])
 /** Only ontology capacity diagnostics may cross the IPC boundary, and only
  * fixed non-negative counts plus a known remedy token. No messages or paths. */
 export function ontologyErrorDetails(channel: string, error: unknown): Record<string, unknown> | undefined {
-  if (!channel.startsWith('cognition.ontology.')) return undefined;
+  if (!channel.startsWith('cognition.ontology.') && !channel.startsWith('cognition.ontologyMd.')) return undefined;
   const details = (error as { details?: unknown })?.details;
   if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined;
   const source = details as Record<string, unknown>;
@@ -187,7 +204,12 @@ export const invokeHandlers = {
   }),
   'cognition.knowledge.resolve': async (payload: Payload, ctx: IpcContext) => {
     const id = String(payload.assetId || payload.id || '');
-    if (!safeId(id)) throw new OntologyError('invalid_input', 'invalid knowledge id');
+    if (id.startsWith('md:') || id.startsWith('md-rule:') || id.startsWith('md-entity:') || id.startsWith('md-concept:')) {
+      const { resolveOntologyMdDeepLink } = await import('../features/cognition/harness/cognition-harness');
+      return { target: resolveOntologyMdDeepLink(ctx.userId, id) };
+    }
+    const valid = safeId(id) || (id.startsWith('skill:') && safeId(id.slice(6)));
+    if (!valid) throw new OntologyError('invalid_input', 'invalid knowledge id');
     const { resolveKnowledgeTarget } = await import('../features/cognition/object-compat');
     return { target: resolveKnowledgeTarget(ctx.userId, id) ?? null };
   },
@@ -255,5 +277,111 @@ export const invokeHandlers = {
     const fs = await import('node:fs');
     fs.writeFileSync(result.filePath, json, 'utf-8');
     return { ok: true, canceled: false, filePath: result.filePath, bytes };
+  },
+  // ── Markdown-first 本体（ONTOLOGY.md）新内核接口 ──
+  'cognition.ontologyMd.list': async (payload: Payload, ctx: IpcContext) => {
+    const account = captureSessionAccountGuard(ctx.userId);
+    const migration = await ensureOntologyMdMigrated(ctx.userId, account);
+    account();
+    const includeArchived = payload.includeArchived === true;
+    const items = listOntologiesMd(ctx.userId, { includeArchived });
+    return { items, migration };
+  },
+  'cognition.ontologyMd.read': async (payload: Payload, ctx: IpcContext) => {
+    const account = captureSessionAccountGuard(ctx.userId);
+    await ensureOntologyMdMigrated(ctx.userId, account);
+    account();
+    const id = ontologyId(payload.id, 'ontology id');
+    const doc = readOntologyMd(ctx.userId, id);
+    if (!doc) throw new OntologyMdError('not_found', 'ontology not found');
+    return { doc };
+  },
+  'cognition.ontologyMd.create': async (payload: Payload, ctx: IpcContext) => {
+    const account = captureSessionAccountGuard(ctx.userId);
+    await ensureOntologyMdMigrated(ctx.userId, account);
+    account();
+    const title = ontologyText(payload.title, 'title', 200);
+    if (!title) throw new OntologyMdError('invalid_input', 'title is required');
+    const description = payload.description === undefined ? '' : ontologyText(payload.description, 'description', 1000);
+    const scope: OntologyMdScope = payload.scope === 'project' || payload.scope === 'workspace' ? payload.scope : 'personal';
+    const scopeId = typeof payload.scopeId === 'string' && payload.scopeId.trim() ? ontologyId(payload.scopeId, 'scope id') : undefined;
+    const access: OntologyMdAccess = payload.access === 'owner_only' ? 'owner_only' : 'task';
+    const id = typeof payload.id === 'string' && payload.id.trim() ? ontologyId(payload.id, 'ontology id') : undefined;
+    const markdown = typeof payload.markdown === 'string' ? payload.markdown : undefined;
+    if (scope !== 'personal' && !scopeId) throw new OntologyMdError('invalid_input', 'scope id is required');
+    const doc = await createOntologyMd(ctx.userId, { id, title, description, scope, scopeId, access, markdown, assertCurrent: account });
+    return { doc };
+  },
+  'cognition.ontologyMd.save': async (payload: Payload, ctx: IpcContext) => {
+    const account = captureSessionAccountGuard(ctx.userId);
+    const id = ontologyId(payload.id, 'ontology id');
+    if (typeof payload.markdown !== 'string') throw new OntologyMdError('invalid_input', 'markdown must be a string');
+    const expectedVersion = payload.expectedVersion === undefined ? undefined : positiveInteger(payload.expectedVersion, 'expectedVersion', 1);
+    const summary = typeof payload.summary === 'string' ? payload.summary.trim().slice(0, 200) : undefined;
+    const expectedRaw = typeof payload.expectedRaw === 'string' ? payload.expectedRaw : undefined;
+    const doc = await saveOntologyMd(ctx.userId, id, payload.markdown,
+      { expectedVersion, expectedRaw, summary, actor: 'user', assertCurrent: account, preserveAuthority: true });
+    return { doc };
+  },
+  'cognition.ontologyMd.mutate': async (payload: Payload, ctx: IpcContext) => {
+    const account = captureSessionAccountGuard(ctx.userId);
+    const id = ontologyId(payload.id, 'ontology id');
+    const mutation = payload.mutation as OntologyMdMutation | undefined;
+    if (!mutation || typeof mutation !== 'object'
+      || !['upsertRule', 'deleteRule', 'upsertEntity', 'upsertConcept', 'toggleIssue', 'updateMeta'].includes(mutation.kind)) {
+      throw new OntologyMdError('invalid_input', 'invalid mutation payload');
+    }
+    const expectedVersion = payload.expectedVersion === undefined ? undefined : positiveInteger(payload.expectedVersion, 'expectedVersion', 1);
+    const doc = await mutateOntologyMd(ctx.userId, id, mutation,
+      { expectedVersion, actor: 'user', assertCurrent: account, preserveAuthority: true });
+    return { doc };
+  },
+  'cognition.ontologyMd.version': async (payload: Payload, ctx: IpcContext) => {
+    const id = ontologyId(payload.id, 'ontology id');
+    const version = positiveInteger(payload.version, 'version', 1);
+    const markdown = readOntologyMdVersion(ctx.userId, id, version);
+    if (markdown === null) throw new OntologyMdError('not_found', 'version not found');
+    return { id, version, markdown };
+  },
+  'cognition.ontologyMd.rollback': async (payload: Payload, ctx: IpcContext) => {
+    const account = captureSessionAccountGuard(ctx.userId);
+    const id = ontologyId(payload.id, 'ontology id');
+    const targetVersion = positiveInteger(payload.targetVersion, 'targetVersion', 1);
+    const expectedVersion = payload.expectedVersion === undefined ? undefined : positiveInteger(payload.expectedVersion, 'expectedVersion', 1);
+    const expectedRaw = typeof payload.expectedRaw === 'string' ? payload.expectedRaw : undefined;
+    const doc = await rollbackOntologyMd(ctx.userId, id, targetVersion,
+      { expectedVersion, expectedRaw, assertCurrent: account, preserveAuthority: true });
+    return { doc };
+  },
+  'cognition.ontologyMd.lifecycle': async (payload: Payload, ctx: IpcContext) => {
+    const account = captureSessionAccountGuard(ctx.userId);
+    const id = ontologyId(payload.id, 'ontology id');
+    const expectedVersion = payload.expectedVersion === undefined ? undefined : positiveInteger(payload.expectedVersion, 'expectedVersion', 1);
+    const expectedRaw = typeof payload.expectedRaw === 'string' ? payload.expectedRaw : undefined;
+    if (payload.intent === 'archive' || payload.intent === 'restore') return {
+      doc: await setOntologyMdStatus(ctx.userId, id, payload.intent === 'archive' ? 'archived' : 'active', 'user',
+        { expectedVersion, expectedRaw, assertCurrent: account }),
+    };
+    throw new OntologyMdError('invalid_input', 'invalid lifecycle intent');
+  },
+  'cognition.ontologyMd.search': async (payload: Payload, ctx: IpcContext) => {
+    const account = captureSessionAccountGuard(ctx.userId);
+    await ensureOntologyMdMigrated(ctx.userId, account);
+    account();
+    const query = ontologyText(payload.query, 'query', 200);
+    const ontologyIdFilter = typeof payload.ontologyId === 'string' && payload.ontologyId.trim()
+      ? ontologyId(payload.ontologyId, 'ontology id')
+      : undefined;
+    const includeArchived = payload.includeArchived === true;
+    return { hits: searchOntologiesMd(ctx.userId, query, { includeArchived, ontologyId: ontologyIdFilter }) };
+  },
+  'cognition.ontologyMd.graph': async (payload: Payload, ctx: IpcContext) => {
+    const account = captureSessionAccountGuard(ctx.userId);
+    await ensureOntologyMdMigrated(ctx.userId, account);
+    account();
+    const ontologyIdFilter = typeof payload.ontologyId === 'string' && payload.ontologyId.trim()
+      ? ontologyId(payload.ontologyId, 'ontology id')
+      : undefined;
+    return { graph: buildOntologyMdGraph(ctx.userId, ontologyIdFilter) };
   },
 };

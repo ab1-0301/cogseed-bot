@@ -2,6 +2,41 @@
 
 ## 2026-12-08 本地 React 架构候选
 
+`BOT-NEXT-PV-010`（Proposed，2026-12-11）。CogSeed BOT 登录页是工作台挂载前的页面组合。品牌图使用现有应用资源，登录与协议按钮使用共享 `uiButton`，状态通知用原生状态及警报语义。主进程验证 Hub 会话，浏览器登录与回跳沿用现有账号服务。退出和账号删除通过账号事件重新检查并卸载工作台。
+
+`BOT-NEXT-PV-012`（Proposed，2026-12-11）。助手详情的任务卡复用共享按钮和现有原生对话框，显示当前工作区的检查点列表、差异、恢复及回执。恢复依据主进程返回的预览版本。分支复用历史详情和同一输入区，发送绑定独立分支工作区。该页面组合随助手及空间范围卸载，由 `@bonc-ai/reviewers` 审查。
+
+### `BOT-NEXT-PV-013` — 认知资产的 Markdown-first 本体工作台
+
+- **ID**: `BOT-NEXT-PV-013`
+- **Scope**: `src/renderer-next/src/components/CognitionOntology.tsx`（挂载于 `RecallKstar` 的原“本体”分类）、`OntologyMarkdown.tsx`。旧 `KnowledgeAssets` 保留为旧数据/迁移兼容视图。
+- **Status**: `Proposed`
+- **Allowed boundary**: 本体分类内一个业务自有工作台：完整本体列表、搜索/启用状态筛选、Markdown 正文阅读与就地编辑、关系披露、版本快照查看与回退、创建/停用/恢复；无文档时显示旧版本体兼容视图和迁移重试入口。不新增模态壳、浮层、导航或第二套 Renderer；创建和确认复用 `ContactsDialog`。
+- **Required shared seams**: 沿用 `RecallKstar` 分类、`ContactsDialog`、`LegacyIcon`（`icons.js`）、运行中心/认知既有列表、共享 `uiButton`、`uiIconButton`、`uiInput`、`uiTextarea`、`uiSelect` 和 tokens；Markdown 由共享 `renderMarkdown` 清洗后生成，双链与来源采用共享按钮，可见文案走 renderer locales；无字面 `z-index`、内联 SVG 或 emoji。
+- **Rationale**: 本体正文是用户长期阅读和直接编辑的主界面，经典 `cognition-ontology-md.js` 的纯 Markdown 阅读和版本契约需要接到唯一 React Shell；当前没有可复用的 Markdown 编辑器/工作台 seam，先作为页面组合保留。
+- **Decision owner**: `@bonc-ai/reviewers`, TBD
+- **Decision date**: Proposed 2026-12-11
+- **Review trigger**: 第二个页面需要同样的 Markdown 正文工作台，或 `cognition.ontologyMd.*` 契约/迁移策略发生变化。
+- **Related PR/issue**: TBD
+
+### `BOT-NEXT-PV-011` — 运行中心任务详情内的运行中追加指令
+
+- **ID**: `BOT-NEXT-PV-011`
+- **Scope**: `src/renderer-next/src/components/RunCenterSteer.tsx`，挂载于 `RunCenter.tsx` 的原生任务详情；只处理 `cogseed-native` 任务。
+- **Status**: `Proposed`
+- **Allowed boundary**: 详情内一个业务自有面板，包含补充要求输入、提交动作，以及只读的已接收/已并入/未消费状态历史。任务运行中可提交；任务结束后隐藏输入并只读展示状态。不新增模态、浮层、导航或第二条任务/轮次调度；不改变原任务、原运行 lease 和 IPC。
+- **Required shared seams**: 沿用运行中心详情结构、共享 `uiTextarea` 与 `uiButton`、原生状态语义。可见文案走 renderer locales，布局使用既有 tokens。
+- **Rationale**: 追加指令需要贴近原任务详情，而经典群聊输入区不承载 CogSeed 任务 lease。当前 React 侧没有可复用的任务级 composer seam；先保留为页面组合，待第二个页面需要同一稳定契约时再提案共享。
+- **Decision owner**: `@bonc-ai/reviewers`, TBD
+- **Decision date**: Proposed 2026-12-11
+- **Review trigger**: 第二个页面需要同样的任务级追加指令 composer，或运行中心详情结构/任务 IPC 契约发生变化。
+- **Related PR/issue**: TBD
+
+
+2026-12-10 补充 `BOT-NEXT-PV-001`。React 本体资产详情采用私仓的内容、依据与来源、使用摘要和版本披露布局。沿用现有资产详情结构和原生 `details`。来源证据由 `recall.reviewEvidence.read` 按当前账号及资产读取。只有宿主当前状态为可用时展示摘录。
+
+同日补充审批和认知技能子页。审批的「需要关注」「已处理」沿用共享 `uiTabs`，复用候选现有确认弹窗，操作后从原候选队列或待办读回。认知技能从原技能版本摘要读取当前版本和历史，关闭详情后焦点返回触发按钮。桌面一级入口及当前认知资产分类继续归 `BOT-NEXT-PV-009`。
+
 `BOT-NEXT-PV-001`（Proposed）。运行中心内的本机执行记录、认知资产内的
 KSTAR 复盘、空间项目关联详情属于候选页面的业务组合。沿用原导航、图标、词条和
 tokens。运行中心原生任务中止沿用原确认方式、动作权限和 IPC。KSTAR 审阅和本体资产停用沿用候选原生模态，窄窗从列表进入详情并恢复列表焦点。资产详情组合原版本、来源和复用回执。
@@ -733,3 +768,17 @@ COG-PV-029/030/032 保持 **Proposed**，本地实施授权不晋升 reviewer �
 ### `COG-PV-029/030/032` 任务闭环接线纠正（2026-12-03）
 
 沿现有任务卡、页头状态、原表单与运行中心审批按钮，修正宿主呈现态/等待对象消费和账号、空间变化后的迟到响应隔离。等待入口仅定位原 message/form 或原 task/gate，审批仍由原 collaboration action 提交；运行中心等待当前账号的有效列表后才定位，不新增审批、任务调度或 overlay。复用共享按钮、状态与原详情结构，四语文案由原 locales 提供。定向真实 Renderer fixture 证据位于 `docs/superpowers/evidence/2026-12-02-personal-bot-next-stage/DS-03-CODEX-RENDERER-FIX/`。既有 Proposed 状态不晋升；页面夹具与真实客户端旅程分别记录。
+
+### `BOT-PV-002` — Native task shell output preview
+
+- **Status**: Proposed.
+- **Scope**: `src/renderer-next/src/components/Composer.tsx` in the active assistant workspace.
+- **Boundary**: A read-only native `figure` with separately labeled `pre` elements for stdout and stderr. The original accepted submission owns a short-lived preview with an explicit gap or truncation notice. Switching workspace clears the visible preview. Returning to the same workspace can recover its buffered output within the current account lifecycle. No additional navigation or shared control.
+- **Decision owner**: `@bonc-ai/reviewers`.
+
+### `BOT-PV-003` — Cognition approval details
+
+- **Status**: Proposed.
+- **Scope**: `src/renderer-next/src/components/CognitionGrowth.tsx`, inside the current cognition activity view.
+- **Boundary**: The candidate editor, source text, scan changes and skill-evolution confirmation remain tied to the selected business record. Dialogs use the BOT's existing `ContactsDialog` and preserve its keyboard and focus behavior. No new top-level navigation.
+- **Decision owner**: `@bonc-ai/reviewers`.

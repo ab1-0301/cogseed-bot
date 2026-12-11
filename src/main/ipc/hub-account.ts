@@ -21,7 +21,9 @@
  * forwards `code` + message to the renderer.
  */
 import * as hubAccount from '../features/hub_account';
+import { shell } from 'electron';
 import { HubApiError } from '../features/hub_account';
+import { botDesktopAccess, botDesktopLegalUrl } from '../features/hub_account/bot-desktop-access';
 import { assertHubAccountReleaseEnabled, isHubAccountReleaseEnabled } from '../features/hub_account/gate';
 import { broadcastHubStateChanged } from '../features/hub_account/account-events';
 import { createLogger } from '../logger';
@@ -38,6 +40,14 @@ function requireReleaseGate(): void {
 }
 
 export const invokeHandlers = {
+  'hub-account.desktopAccess': async (_payload: unknown, ctx: { userId: string }) =>
+    botDesktopAccess(ctx.userId),
+
+  'hub-account.openLegal': async (payload: { document?: unknown }) => {
+    await shell.openExternal(botDesktopLegalUrl(payload?.document));
+    return { opened: true };
+  },
+
   'hub-account.status': async (_payload: unknown, ctx: { userId: string }) => ({
     // release_enabled 由本地发布 Gate 判定（渲染端据此决定展示登录卡还是关闭提示）；
     // 不随服务端状态走，保证 Gate 关闭时 UI 立即正确。

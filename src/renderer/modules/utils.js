@@ -983,6 +983,7 @@ function inlineFormat(text) {
 // :::chart-bar directives, etc). Call sites use `renderMarkdown(str)` without
 // caring about the level of support.
 const renderMarkdown = renderMarkdownFull;
+if (typeof window !== 'undefined') window.renderMarkdown = renderMarkdown;
 
 // Route supported external link clicks through main's strict validator +
 // shell.openExternal so they always land in the system handler regardless of

@@ -4,6 +4,7 @@
  * History and result reads share this owning service and ancestry checks.
  */
 import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { filterRuntimeToolCatalogByCapabilities, filterRuntimeToolCatalogByPolicy, getRuntimeToolCatalog } from '../cogseed_runtime/kernel/tools/catalog';
 import { promptRecordDigest, type RuntimeHistorySourceCoordinate, type RuntimeHistoryAuthorization } from '../cogseed_runtime/kernel/prompt-transcript';
 import { assertRuntimePathAllowed } from '../cogseed_runtime/kernel/tools/protected-paths';
@@ -163,7 +164,7 @@ async function authorizeHistoryReceipt(userId: string, request: RuntimeKernelReq
   const { name, input } = row.tool!;
   const hostScope = { userId, requestId: request.requestId, runtimeSessionId: request.runtimeSessionId,
     readOnlyRoots: request.readOnlyRoots, writableRoots: request.writableRoots, workingDir: request.workingDir };
-  const { deriveRuntimeTaskScope } = await import('./cognition-query-host-adapter');
+  const { currentRuntimeOntologyMdResult, deriveRuntimeTaskScope } = await import('./cognition-query-host-adapter');
   const derived = await deriveRuntimeTaskScope(hostScope);
   if ('error' in derived || derived.agentId !== request.agentId) return false;
   assertCapabilityScope(userId, capabilityScope);
@@ -217,7 +218,12 @@ async function authorizeHistoryReceipt(userId: string, request: RuntimeKernelReq
       // Cognition's owning query adapter rejects child/reception reads. A
       // receipt cannot inherit a grant after its task loses that authority.
       const { isA2AReceptionRequest } = await import('./runtime-tool-policy');
-      return !derived.childTask && !await isA2AReceptionRequest(userId, request.requestId, request.runtimeSessionId);
+      if (derived.childTask || await isA2AReceptionRequest(userId, request.requestId, request.runtimeSessionId)) return false;
+      if (name !== 'ontology_task_query' || row.tool!.result.isError) return true;
+      const parsed = JSON.parse(row.tool!.result.content);
+      if (parsed.source !== 'ontology-md') return true;
+      const { readReceipt: _receipt, ...recorded } = parsed;
+      return isDeepStrictEqual(recorded, await currentRuntimeOntologyMdResult(input, derived));
     }
     case 'ontology_graph_read':
       return row.request_id === request.requestId;

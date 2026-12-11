@@ -17,6 +17,7 @@ import { clearPendingContactQuestions } from './components/ContactConversationWo
 import { ActionApprovalHost } from './components/ActionApprovalHost';
 import { Composer, clearComposerPending } from './components/Composer';
 import { TaskContinuation, clearTaskContinuations } from './components/TaskContinuation';
+import { TaskCheckpoints } from './components/TaskCheckpoints';
 import { TaskForm, clearTaskFormPending } from './components/TaskForm';
 import { RunCenter } from './components/RunCenter';
 import { WorkspaceSpaces } from './components/WorkspaceSpaces';
@@ -26,6 +27,8 @@ import { BotSettings } from './components/BotSettings';
 import { BotWorkspaceDialog } from './components/BotWorkspaceDialog';
 import { BotConversationDetails, type AssistantDetailTab, type AssistantHistoryRecord } from './components/BotConversationDetails';
 import { BotDetailAction } from './components/BotDetailArtifacts';
+import { BotLogin } from './components/BotLogin';
+import { accountSettings, requiresDesktopLogin } from './api/desktopSettings';
 import { useI18n } from './i18n';
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'error';
@@ -457,6 +460,7 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
   }
 
   function openHistory(record: AssistantHistoryRecord) {
+    if (record.checkpoint_branch && (record.space_id ?? 'default') !== spaceValue) selectWorkspace(record.space_id ?? 'default');
     setHistoryRecord(record);
     setThreadPanel(null);
     requestAnimationFrame(() => history.current?.focus());
@@ -841,6 +845,12 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
                         </dl>
                         <BotDetailAction label={t('rendererNext.detail.openRun')} attrs={{ 'data-thread-open-run': task.id }}
                           onClick={() => openModule('run-center', task.id)} />
+                        {task.cid && <TaskCheckpoints key={task.cid} cid={task.cid} t={t} accountGeneration={accountGeneration}
+                          onFork={branch => {
+                            if (branch.assistantId !== selectedBot.agent_id) return;
+                            openHistory({ conversation_id: branch.cid, title: branch.title, space_id: branch.spaceId,
+                              updated_at: branch.updatedAt, checkpoint_branch: true });
+                          }} />}
                         {Array.isArray(task.steps) && task.steps.length > 0 && (
                           <div className="task-steps">
                             <h4>{t('rendererNext.taskSteps', '步骤')}</h4>
@@ -951,13 +961,14 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
                 )}
               </div>
               {selectedBot && (
-                <Composer key={JSON.stringify([selectedBot.agent_id, hasNamedScope ? spaceValue : null])}
+                <Composer key={JSON.stringify([selectedBot.agent_id, hasNamedScope ? spaceValue : null, historyRecord?.checkpoint_branch ? sourceId : null])}
                   assistant={selectedBot} spaces={assistantSpaces} spaceId={hasNamedScope ? spaceValue : null}
+                  branchCid={historyRecord?.checkpoint_branch ? sourceId : undefined}
                   workspaceSelection={spaceValue} onSpaceChange={selectWorkspace} available={canReadScope}
                   onManageCollaborators={selectedSpace && canReadScope
                     ? () => setWorkspaceAction({ kind: 'team', assistant: selectedBot, space: selectedSpace })
                     : undefined}
-                  visible={view === 'task' && !narrowDirectory && !historyRecord}
+                  visible={view === 'task' && !narrowDirectory && (!historyRecord || historyRecord.checkpoint_branch === true)}
                   collaborators={activeCollaborators} agents={actorsById} t={t}
                   onAccepted={refreshAfterComposer} accountGeneration={accountGeneration} />
               )}
@@ -976,10 +987,22 @@ function App() {
   const i18n = useI18n();
   const accountGeneration = useRef(0);
   const [accountKey, setAccountKey] = useState(0);
+  const [access, setAccess] = useState<'checking' | 'signed_out' | 'unavailable' | 'ready' | 'failed'>('checking');
+  const [loginFailed, setLoginFailed] = useState(false);
+  const accessRequest = useRef(0);
+
+  const refreshAccess = useCallback(async () => {
+    const request = ++accessRequest.current;
+    try {
+      const state = await requiresDesktopLogin() ? await accountSettings.desktopAccess() : 'ready';
+      if (request === accessRequest.current) setAccess(state);
+    } catch {
+      if (request === accessRequest.current) setAccess('failed');
+    }
+  }, []);
 
   useLayoutEffect(() => {
     const subscribe = window.cogseed?.onPushEvent;
-    if (!subscribe) return;
     const resetAccount = () => {
       accountGeneration.current += 1;
       clearComposerPending();
@@ -987,16 +1010,35 @@ function App() {
       clearTaskFormPending();
       clearPendingContactQuestions();
       setAccountKey(accountGeneration.current);
+      setLoginFailed(false);
+      setAccess('checking');
+      void refreshAccess();
     };
-    const stopLogin = subscribe('hub-account:login-result', event => {
+    const stopLogin = subscribe?.('hub-account:login-result', event => {
       if (event.result === 'success') resetAccount();
+      else if (event.result === 'failure') setLoginFailed(true);
     });
-    const stopAccount = subscribe('hub-account:state-changed', event => {
-      if (event.reason === 'signed_out' || event.reason === 'account_deleted') resetAccount();
+    const stopAccount = subscribe?.('hub-account:state-changed', event => {
+      if (event.reason === 'signed_out' || event.reason === 'account_deleted' || event.reason === 'session_expired') resetAccount();
     });
-    return () => { stopLogin(); stopAccount(); };
-  }, []);
+    const onFocus = () => void refreshAccess();
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('bot-login-required', resetAccount);
+    void refreshAccess();
+    return () => {
+      accessRequest.current += 1;
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('bot-login-required', resetAccount);
+      stopLogin?.();
+      stopAccount?.();
+    };
+  }, [refreshAccess]);
 
+  if (access !== 'ready') return <BotLogin t={i18n.t} screen={access} loginFailed={loginFailed} onRetry={() => {
+    setAccess('checking');
+    setLoginFailed(false);
+    void refreshAccess();
+  }} />;
   return <Workbench key={accountKey} {...i18n} accountGeneration={accountGeneration} />;
 }
 

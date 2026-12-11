@@ -295,6 +295,18 @@
   margin-inline: auto;
 }
 .app-shell--bot .composer .composer-status:empty { margin-top: 0; }
+.composer-tool-output {
+  max-width: var(--layout-thread-width);
+  margin: 4px auto;
+  font-size: 11.5px;
+}
+.composer-tool-output pre {
+  margin: 4px 0;
+  max-height: 6em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 .composer-perch {
   position: absolute;
@@ -523,4 +535,13 @@
     flex: 1 0 auto;
     min-block-size: 0;
   }
+}
+.checkpoint-patch {
+  max-block-size: 15rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: var(--space-3, 12px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
 }

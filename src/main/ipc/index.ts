@@ -184,6 +184,7 @@ import {
   actionApprovalRespondContract, conversationsSendStreamContract, groupChatAbortContract, groupChatSendContract,
 } from '../../shared/personal-bot-actions-contract';
 import { invokeHandlers as hubAccountHandlers } from './hub-account';
+import { authorizeBotDesktop } from '../features/hub_account/bot-desktop-access';
 import { invokeHandlers as a2aReceptionHandlers } from './a2a-reception';
 import { invokeHandlers as contributionHandlers } from './contribution';
 import { invokeHandlers as memoryHandlers } from './memory';
@@ -1040,6 +1041,10 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   'cogseed.task.retry': async (payload, ctx) => cogseedBackend.cogseedIpcService.retry(ctx.userId, payload),
   'cogseed.task.resume': async (payload, ctx) => cogseedBackend.cogseedIpcService.resume(ctx.userId, payload),
   'cogseed.task.action': async (payload, ctx) => cogseedBackend.cogseedIpcService.action(ctx.userId, payload),
+  // Runtime steering: one host-validated instruction into the live run. No
+  // second task/turn is enqueued; the controller keeps the original lease.
+  'cogseed.task.steer': async (payload, ctx) => cogseedBackend.cogseedIpcService.steer(ctx.userId, payload),
+  'cogseed.task.steer.status': async (payload, ctx) => cogseedBackend.cogseedIpcService.steerStatus(ctx.userId, payload),
   'cogseed.task.archived.purge': async (_payload, ctx) => cogseedBackend.cogseedIpcService.purgeArchived(ctx.userId),
   'cogseed.collaboration.action': async (payload, ctx) => cogseedBackend.cogseedIpcService.collaborationAction(ctx.userId, payload),
   'cogseed.task.events': async (payload, ctx) => cogseedBackend.cogseedIpcService.events(ctx.userId, payload),
@@ -3232,6 +3237,8 @@ const invokeHandlers: Record<string, InvokeHandler> = {
     // 记住哪个口有 total、哪个没有。
     const items = await cognition.listCognitionInbox(ctx.userId);
     const { listOpenCognitionScanProposals } = await import('../features/cognition/scan/proposals');
+    const { projectCognitionScanProposal } = await import('../features/cognition/scan/proposal-view');
+    const { describeScanProposal } = await import('../features/cognition/scan/inbox-view');
     const short = (value: unknown, limit: number): string => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
     const scanDetail = (proposal: Awaited<ReturnType<typeof listOpenCognitionScanProposals>>[number]): string => {
       const target = proposal.target?.title || proposal.target?.id || '新内容';
@@ -3266,8 +3273,9 @@ const invokeHandlers: Record<string, InvokeHandler> = {
         ...(proposal.target ? [proposal.target.id] : []),
         ...(proposal.mergeInto ? [proposal.mergeInto.id] : []),
       ])],
-      detail: scanDetail(proposal),
+      detail: proposal.ontologyMdPatch ? proposal.summary : scanDetail(proposal),
       actions: ['approve', 'reject'] as const,
+      scan: projectCognitionScanProposal(proposal, proposal.ontologyMdPatch ? describeScanProposal(ctx.userId, proposal) : undefined),
       at: proposal.createdAt,
     }));
     const all = [...items, ...scanItems];
@@ -8246,7 +8254,15 @@ export const p3394BridgeIpcPort = new P3394IpcChannel('ipc', {
   sendToRenderer: (payload) => broadcastToRenderer('p3394.bridge.push', payload),
 });
 
-export function register(): void {
+const botPreLoginChannels = new Set([
+  'config.getUiLanguage',
+  'config.getLocales',
+  'hub-account.desktopAccess',
+  'hub-account.start_login',
+  'hub-account.openLegal',
+]);
+
+export function register({ requireBotLogin = false }: { requireBotLogin?: boolean } = {}): void {
   onConsultationChanged(({ userId, conversationId }) => {
     if (userId === users.getActiveUserId()) broadcastToRenderer('a2a:consultation', { conversationId });
   });
@@ -8303,7 +8319,11 @@ export function register(): void {
     if (!handler) return { ok: false, error: `unknown channel: ${channel}` };
     try {
       const ctx = await resolveContext(event.sender);
+      const assertBotAccount = requireBotLogin && !botPreLoginChannels.has(channel) && channel !== 'hub-account.logout'
+        ? authorizeBotDesktop(ctx.userId) : undefined;
       const result = await handler(payload || {}, ctx);
+      // Account deletion may terminate the same session as part of its receipt.
+      if (channel !== 'hub-account.delete_account') assertBotAccount?.();
       return { ok: true, ...(result || {}) };
     } catch (err) {
       const normalized = normalizeAppError(err);
@@ -8412,7 +8432,9 @@ export function register(): void {
     }
     try {
       const ctx = await resolveContext(event.sender);
+      const assertBotAccount = requireBotLogin ? authorizeBotDesktop(ctx.userId) : undefined;
       const result = await _importLocalFileEntries(request, ctx);
+      assertBotAccount?.();
       return { ok: true, ...result };
     } catch (err) {
       const normalized = normalizeAppError(err);
@@ -8504,7 +8526,12 @@ export function register(): void {
     try {
       const ctx = await resolveContext(event.sender);
       if (state.cancelled || event.sender.isDestroyed()) return;
-      accountGuard = captureSessionAccountGuard(ctx.userId);
+      const assertLocalAccount = captureSessionAccountGuard(ctx.userId);
+      const assertBotAccount = requireBotLogin ? authorizeBotDesktop(ctx.userId) : undefined;
+      accountGuard = () => {
+        assertLocalAccount();
+        assertBotAccount?.();
+      };
       state.accountGuard = accountGuard;
       for await (const ev of handler(payload || {}, ctx, controller.signal)) {
         if (state.cancelled) break;

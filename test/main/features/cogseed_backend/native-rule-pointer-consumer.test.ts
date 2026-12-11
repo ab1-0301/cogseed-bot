@@ -138,6 +138,56 @@ async function assertNoReadReceipt(taskId: string) {
 }
 
 describe('native joint-v1 source-admitted rule pointer consumer', () => {
+  it('passes only admissible Markdown pointers and reads the exact version from the Native host', async () => {
+    const spaces = await import('../../../../src/main/features/spaces');
+    const spaceId = (await spaces.createSpace(uid, { name: 'Synthetic budget workspace' })).space.space_id;
+    const { createOntologyMd, mutateOntologyMd } =
+      await import('../../../../src/main/features/cognition/ontology-md/store');
+    const title = '预算核对标记';
+    const mdBody = 'MARKDOWN_TARGET_BODY_CHECK_ORIGINAL_RECEIPT';
+    const cid = 'native-markdown-pointer-reader';
+    const unrelated = Array.from({ length: 28 }, (_, index) => ({
+      title: `无关的一般条款 ${index}`, condition: '', body: `OTHER_MARKDOWN_RULE_${index}`,
+    }));
+    const { formatRuleMarkdown } = await import('../../../../src/main/features/cognition/ontology-md/model');
+    const sourceDoc = await createOntologyMd(uid, {
+      id: 'native-budget', title: '预算本体', scope: 'workspace', scopeId: spaceId,
+      markdown: `# 预算本体\n\n## 规则\n\n${unrelated.map(formatRuleMarkdown).join('\n\n')}`,
+    });
+    const written = await mutateOntologyMd(uid, sourceDoc.id, {
+      kind: 'upsertRule', title, condition: '核对预算支出时', body: mdBody,
+    });
+    const hidden = await createOntologyMd(uid, { id: 'native-private-budget', title: '私人预算', access: 'owner_only' });
+    await mutateOntologyMd(uid, hidden.id, { kind: 'upsertRule', title: '私人预算核对', condition: '核对预算支出时', body: 'HIDDEN_MD_BODY_MARKER' });
+    await conversation(cid, spaceId);
+    const run = await start(cid, '帮我核对预算支出', assistantId, spaceId);
+    const context = textContext(run.inputs[0]);
+    const mdRecordId = `md-rule:${sourceDoc.id}:${title}`;
+    expect(context).toContain(`recordId: ${mdRecordId}; module: md:${sourceDoc.id}`);
+    expect(context).not.toContain(mdBody);
+    expect(context).not.toContain('私人预算核对');
+    expect(written.parsed.rules).toHaveLength(29);
+    await assertNoReadReceipt(run.task.taskId);
+
+    const host = await import('../../../../src/main/features/cogseed_backend/cognition-query-host-adapter');
+    const scope = { userId: uid, requestId: run.task.requestId, runtimeSessionId: run.task.runtimeSessionId,
+      readOnlyRoots: [], writableRoots: [] };
+    const response = await host.runCognitionQueryHostTool('ontology_task_query',
+      { query: mdRecordId, module_id: `md:${sourceDoc.id}` }, scope);
+    expect(JSON.parse(response.content)).toMatchObject({ readReceipt: 'recorded',
+      rules: [expect.objectContaining({ body: mdBody, recordId: mdRecordId, version: written.parsed.meta.version })],
+    });
+    const { listOntologyQueryReadReceipts } = await import('../../../../src/main/features/cognition/ontology/query-receipt');
+    expect(await listOntologyQueryReadReceipts(uid, run.task.taskId)).toEqual([expect.objectContaining({
+      executionId: run.task.executionId,
+      recordRefs: [expect.objectContaining({ recordId: mdRecordId, recordVersion: written.parsed.meta.version })],
+    })]);
+    const defaultCid = 'native-markdown-no-space';
+    await conversation(defaultCid);
+    const defaultRun = await start(defaultCid, '帮我核对预算支出');
+    expect(textContext(defaultRun.inputs[0])).not.toContain(mdRecordId);
+  });
+
   it('adds only a pointer to actual request.context for the original assistant and approved space', async () => {
     const f = await approvedScope();
     await conversation('native-reader-positive', f.sourceSpace);

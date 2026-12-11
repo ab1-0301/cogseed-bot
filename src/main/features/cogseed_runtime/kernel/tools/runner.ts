@@ -5,7 +5,7 @@ import { unconfirmedConnectorResult } from '../../../tool-execution-contract';
 import { toolExceptionContent } from '../../../../util/tool-failure-identity';
 import { capToolResult, DEFAULT_INLINE_RESULT_TOKENS } from '../../../../util/tool-result-cap';
 import { parseConnectorSchemaSelection, connectorSchemaResult, connectorSchemaUnavailable } from '../../../../util/connector-schema-selection';
-import type { RuntimeToolPolicy } from '../types';
+import type { RuntimeOutputSink, RuntimeToolPolicy } from '../types';
 import { TOOL_CATALOG, type RuntimeToolCatalogEntry, type RuntimeToolName, getRuntimeToolCatalog, filterRuntimeToolCatalogByCapabilities, filterRuntimeToolCatalogByPolicy } from './catalog';
 import { RUNTIME_FILE_TOOLS, runRuntimeFileTool, type RuntimeToolCallContext, type RuntimeToolResult } from './file-tools';
 import { createReadReuseCache } from '../read-reuse';
@@ -22,6 +22,7 @@ import type { RuntimeHostToolClient } from './host-tools';
 
 export interface RuntimeResultEvidence extends ResultReadAuthority { ref: string }
 export interface RuntimeResultStep { epoch: number; evidence: readonly RuntimeResultEvidence[]; restoredReads?: readonly NonNullable<ResultReadResponse['retrieval']>[] }
+type RuntimeToolOptions = { signal?: AbortSignal | null; onOutput?: RuntimeOutputSink };
 
 export interface RuntimeToolRunnerOptions {
   serviceExecution?: true;
@@ -52,7 +53,7 @@ export interface RuntimeToolRunner {
   authorizeHistorySources?: RuntimeHistoryAuthorizer;
   beginModelStep?(input: RuntimeResultStep): void;
   readonly catalog: readonly RuntimeToolCatalogEntry[];
-  run(name: string, input: Record<string, unknown>, opts?: { signal?: AbortSignal | null }): Promise<RuntimeToolResult>;
+  run(name: string, input: Record<string, unknown>, opts?: RuntimeToolOptions): Promise<RuntimeToolResult>;
 }
 
 function isRuntimeFileTool(name: string): name is RuntimeToolName {
@@ -152,7 +153,7 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
       } catch { return null; }
     },
     catalog,
-    async run(name: string, input: Record<string, unknown>, _opts: { signal?: AbortSignal | null } = {}): Promise<RuntimeToolResult> {
+    async run(name: string, input: Record<string, unknown>, _opts: RuntimeToolOptions = {}): Promise<RuntimeToolResult> {
       // Unknown side effects may happen even when a shell/skill/connector fails.
       // Invalidate before dispatch so a partial mutation cannot leave a snapshot valid.
       if (['bash', 'run_skill', 'call_connector_tool'].includes(name)) readReuse.invalidateScope({ userId: options.userId, scopeHash: options.runtimeSessionId });
@@ -193,6 +194,7 @@ export function createRuntimeToolRunner(options: RuntimeToolRunnerOptions): Runt
           runtimeSessionId: options.runtimeSessionId,
           maxInlineTokens: capTokens,
           signal: _opts.signal,
+          onOutput: _opts.onOutput,
         });
       }
       if (name === 'run_skill') {

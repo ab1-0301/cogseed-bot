@@ -152,6 +152,7 @@ function sourceObjects(c: CognitionCompatibilityState, includePoValues = true): 
     if (!Number.isSafeInteger(version) || version < 1) throw new Error(`invalid asset version: ${String(a.id)}`);
     const projection = projected.get(String(a.id));
     const fieldName = projection?.g.fields.find(f => f.id === projection.v.fieldId)?.name;
+    const { assetMeta } = assetRecordToObjectFields(a as unknown as RecallAbilityAssetRecord);
     out.push({
       id: String(a.id),
       kind: assetType === 'rule' ? 'rule' : assetType === 'template' || assetType === 'skill_method' ? 'bundle' : 'assertion',
@@ -160,6 +161,7 @@ function sourceObjects(c: CognitionCompatibilityState, includePoValues = true): 
       status: status === 'revoked' ? 'paused' : status === 'purged' ? 'deleted' : status as CognitionObject['status'],
       version, createdAt: String(a.createdAt ?? ''), updatedAt: String(a.updatedAt ?? ''),
       managedSource: `recall:${String(a.id)}`,
+      ...(assetMeta ? { assetMeta } : {}),
       ...(assetType === 'template' || assetType === 'skill_method' ? { bundleKind: assetType === 'template' ? 'template' as const : 'method' as const } : {}),
       ...(assetType === 'personal' || assetType === 'fact' ? { fieldName: fieldName ?? String(a.title ?? ''), ...(projection ? { groupId: projection.g.id } : {}) } : {}),
       ...(a.deletedAt ? { deletedAt: String(a.deletedAt) } : {}),

@@ -28,6 +28,7 @@ import { safeId } from '../../storage';
 import { evolutionCardId, readEvolutionCard } from '../kstar/evolution-card';
 import { readKstarEpisode } from '../kstar/episode-store';
 import { isKstarReviewDraftEligible, isKstarReviewEvolutionReady, readKstarReview } from '../kstar/review-service';
+import type { KstarReviewRecord } from '../kstar/types';
 import type { RecallCandidateRecord, SaveRecallCandidateInput } from './candidate-service';
 
 export interface KstarFormationProvenance {
@@ -266,6 +267,20 @@ function canonical(value: unknown): string {
 }
 const digest = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex');
 
+function reviewSourceRevisionInput(review: KstarReviewRecord, proof: KstarFormationProvenance): KstarReviewRecord {
+  const approval = review.draftApproval;
+  if (!proof.draftPendingReviewConfirmation || !approval || approval.confirmedAt !== review.confirmedAt
+    || !isKstarReviewEvolutionReady(review)) return review;
+  const { draftApproval: _approval, ...content } = review;
+  // This is the exact workflow transition made by the draft approval owner.
+  // Keep every live content and source field so edits still invalidate the proof.
+  return {
+    ...content,
+    reviewStatus: 'pending', reviewState: 'inferred', confirmedAt: approval.originalConfirmedAt,
+    inferenceMethod: approval.originalInferenceMethod, needsConfirmation: approval.originalNeedsConfirmation,
+  };
+}
+
 export function kstarFormationCaptureKey(proof: KstarFormationProvenance): string {
   if (!proof.sourceRevision || !proof.cardFingerprint) throw new Error('KSTAR source revision is required');
   return `kstar-${digest({ cardId: proof.cardId, sourceRevision: proof.sourceRevision, fingerprint: proof.cardFingerprint, target: proof.target })}`;
@@ -496,7 +511,8 @@ async function currentFormationSource(userId: string, proof: KstarFormationProve
   const autoMode = proof.approvalMode === 'auto';
   const taskOwnedMode = proof.taskOwnedDraft === true;
   if ((mode === 'new_write' || mode === 'source_brief') && !draftMode && !autoMode && !taskOwnedMode && (!settings.kstarDraftsEnabled || !settings.kstarDraftGrantEpoch)) throw new Error('KSTAR explicit draft grant unavailable');
-  const sourceRevision = digest({ requirement, task, episodes, reviews, projections,
+  const sourceRevision = digest({ requirement, task, episodes,
+    reviews: reviews.map(review => reviewSourceRevisionInput(review, proof)), projections,
     ...(sourceOrigin ? { sourceOrigin, taskOwnedSources } : {}),
     conversation: { id: requirement.conversationId, projectId, workspaceId: conversation.space_id, kind: conversation.kind },
     messages: messages.map(row => row.message), parents: [...parents.values()].sort((a, b) => a.id.localeCompare(b.id)), sources });
@@ -524,6 +540,36 @@ export async function assertKstarSkillEvolutionSourceCurrent(userId: string, pro
     throw new Error('KSTAR task source origin mismatch');
   if (current.provenance.sourceRevision !== normalized.sourceRevision) throw new Error('KSTAR source revision changed');
   if (['blocked', 'superseded'].includes(current.card.status)) throw new Error('KSTAR evolution source is paused or blocked');
+}
+
+/** Revalidate a Markdown proposal against the original KSTAR source. The
+ * Markdown proposal owner validates its own content and target baseline. */
+export async function assertKstarOntologyEvolutionSourceCurrent(
+  userId: string,
+  proof: KstarFormationProvenance,
+  options: { acceptPendingReview?: boolean; newDraft?: boolean; automatic?: boolean; recoverCommitted?: boolean } = {},
+) {
+  const normalized = normalizeKstarFormationProvenance(proof);
+  if (!normalized || normalized.target !== 'ontology' || !normalized.sourceRevision
+    || (normalized.approvalMode === 'auto') !== (options.automatic === true)
+    || normalized.taskOwnedDraft || (!normalized.draftPendingReviewConfirmation && !normalized.grantEpoch)) {
+    throw new Error('KSTAR Markdown source binding missing');
+  }
+  // Automatic review confirmation changes the card fingerprint. A caller
+  // that already verified the exact durable commit may reconcile it against
+  // the current card while still requiring the original source revision.
+  const card = options.automatic && options.recoverCommitted ? await readEvolutionCard(userId, normalized.cardId) : null;
+  const current = await currentFormationSource(userId, card ? { ...normalized, cardFingerprint: card.fingerprint } : normalized,
+    options.newDraft ? 'new_write' : 'publication');
+  if (!current.draftAuthorized || current.provenance.grantEpoch !== normalized.grantEpoch)
+    throw new Error('KSTAR draft grant changed or revoked');
+  if (!current.provenance.sourceOrigin || canonical(current.provenance.sourceOrigin) !== canonical(normalized.sourceOrigin))
+    throw new Error('KSTAR task source origin mismatch');
+  if (current.provenance.sourceRevision !== normalized.sourceRevision) throw new Error('KSTAR source revision changed');
+  if (!options.acceptPendingReview && !isKstarReviewEvolutionReady(current.review))
+    throw new Error('KSTAR review requires confirmation');
+  if (['blocked', 'superseded'].includes(current.card.status)) throw new Error('KSTAR evolution source is paused or blocked');
+  return current;
 }
 
 /** Capture before externally authorized model dispatch. Caller supplies the

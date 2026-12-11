@@ -45,11 +45,14 @@ export const personalBotThreadPageContract = {
 export type PersonalBotThreadPageInput = z.input<typeof personalBotThreadPageContract.request>;
 export type PersonalBotThreadPageResult = z.output<typeof personalBotThreadPageContract.result>;
 
-const statusTarget = z.object({
-  kind: z.literal('new-work'),
+const workScope = z.object({
   assistantId: z.string(),
   spaceId: z.string().nullable(),
-}).passthrough();
+});
+const statusTarget = z.discriminatedUnion('kind', [
+  workScope.extend({ kind: z.literal('new-work') }).passthrough(),
+  workScope.extend({ kind: z.literal('checkpoint-branch'), cid: z.string() }).passthrough(),
+]);
 
 const statusClaim = z.object({
   state: z.enum(['preparing', 'message_persisted', 'accepted']),
@@ -242,12 +245,6 @@ export const personalBotThreadContinuationStatusContract = {
 export type PersonalBotThreadContinuationInput = z.input<typeof personalBotThreadContinuationContract.request>;
 export type PersonalBotThreadContinuationResult = z.output<typeof personalBotThreadContinuationContract.result>;
 
-const threadPinTarget = z.object({
-  kind: z.literal('new-work'),
-  assistantId: z.string(),
-  spaceId: z.string().nullable(),
-}).passthrough();
-
 /**
  * `thread_pin` binds a new-work intent before the original transport sends it.
  * The host strips its own `isCurrent` fence; the remaining payload stays
@@ -258,7 +255,7 @@ export const personalBotThreadPinContract = {
   channel: 'personal_bot.thread_pin',
   request: z.object({
     requestId: z.string(),
-    target: threadPinTarget,
+    target: statusTarget,
     content: z.string(),
   }).passthrough(),
   result: statusReceipt.nullable(),

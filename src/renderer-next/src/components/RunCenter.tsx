@@ -10,6 +10,7 @@ import { P3394ProtocolEvidence } from './P3394ProtocolEvidence';
 import { RunCenterAgents } from './RunCenterAgents';
 import { RunCenterCollaboration } from './RunCenterCollaboration';
 import { RunCenterCreate } from './RunCenterCreate';
+import { RunCenterSteer } from './RunCenterSteer';
 import './run-center.css';
 
 type T = ReturnType<typeof useI18n>['t'];
@@ -394,6 +395,8 @@ export function RunCenter({ t, accountGeneration, initialTaskId }: {
                     </button>}
                   </div>
                   {actionError && <p className="plugin-install-error" role="alert">{actionError}</p>}
+                  <RunCenterSteer key={detail.taskId} t={t} task={detail} active={activeIds.has(detail.taskId)}
+                    accountGeneration={accountGeneration} />
                   {detail.resultDeliveryState && <p className="section-empty">
                     {t('run_center.label_delivery', '结果写回')} · {t(`run_center.delivery_${detail.resultDeliveryState}`, detail.resultDeliveryState)}
                   </p>}

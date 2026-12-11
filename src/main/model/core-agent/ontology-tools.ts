@@ -8,12 +8,17 @@ import {
   ONTOLOGY_TASK_USAGE_RECEIPT_POLICY,
   runOntologyTaskQuery,
 } from '../../features/cognition/ontology/task-query';
+import { ontologyUsageCitation } from '../../features/cognition/ontology/usage-receipt';
 import type { OntologySourceContext } from '../../features/cognition/ontology/source-admission';
 import { createLogger } from '../../logger';
 import { t } from '../../i18n';
 import { MANAGEMENT_PAGE_TOKENS, managementContentChunk, managementReadVersion } from '../../features/cognition/management-read';
 import { readOntologyInventory, readOntologyManagementRecord } from '../../features/cognition/ontology/inventory';
 import { resolveOntologyRecordRefForUser } from '../../features/cognition/ontology/record-ref';
+import { readOntologyMdRecord, canResolveOntologyMdRecordId, queryOntologyMdInventory } from '../../features/cognition/ontology-md/query';
+import { shouldPreferOntologyMdForStanding } from '../../features/cognition/ontology-md/standing';
+import { ontologyMdReadRef, ontologyMdTaskContext, ontologyMdTopicRefs, readOntologyMdTaskTopic } from '../../features/cognition/ontology-md/task-read';
+import { recordOntologyMdReadReceipt } from '../../features/cognition/harness/cognition-harness';
 import { esticogseedToolResultTokens } from '../../util/tool-result-cap';
 import { logErrorRef, maskId } from '../../util/log-redact';
 import { cognitionQueryFailure, queryModuleId } from './cognition-query-error';
@@ -71,6 +76,37 @@ async function resolveReceiptRunId(options: OntologyToolsOptions): Promise<strin
   }
   return options.turnId;
 }
+
+function explicitMarkdownId(id: string): boolean {
+  return /^md(?:-(?:rule|entity|concept))?:/.test(id);
+}
+
+async function markdownToolResult(options: OntologyToolsOptions, context: OntologySourceContext, input: ToolInput,
+  payload: Record<string, unknown>, refs: OntologyQueryReadRef[]) {
+  const key = 'md-' + managementReadVersion({
+    recordId: input.recordId, query: input.query, moduleId: input.moduleId, limit: input.limit,
+    context: ontologyMdTaskContext(context),
+  });
+  if (input.contentCursor !== undefined) {
+    return { content: JSON.stringify({
+      ...managementContentChunk(options.userId, 'ontology', key, payload, input.contentCursor),
+      readReceipt: { status: 'partial_content' },
+    }) };
+  }
+  if (esticogseedToolResultTokens(JSON.stringify(payload)) > MANAGEMENT_PAGE_TOKENS) {
+    return { content: JSON.stringify({ mode: payload.mode, source: 'ontology-md', contentState: 'requires_chunk_read',
+      managementRead: {
+        ...(input.recordId !== undefined ? { recordId: input.recordId, expectedRevision: payload.version }
+          : { query: input.query, moduleId: input.moduleId, limit: input.limit }),
+        contentCursor: 0,
+      },
+      useBoundary: t('cognition.read.use_boundary'),
+    }) };
+  }
+  const readReceipt = await recordOntologyMdReadReceipt(options.userId, await resolveReceiptRunId(options), refs);
+  return { content: JSON.stringify({ ...payload, readReceipt }) };
+}
+
 export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] {
   const tool: AgentTool = {
     name: 'cognition_ontology_query',
@@ -79,14 +115,14 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
       '查询本体：按主题查当前/历史事实与任务规则。moduleId只能填查询结果中的正式ID；只有名称时先填query，不猜ID。'
       + '只读；结果带来源和版本，unknown=开始时间或条件未确认。'
       + 'rule的matched只表示条件匹配，不代表已检查/采用/执行；default/required/suggestion按原等级说明。truncated非零=结果不完整，不能断言已全覆盖。'
-      + '带query按主题查；带recordId读完整内容（大条目用contentCursor分批）；都不带则分页列出全部内容（默认25最多50，含私有/暂停/归档，来源不可读给占位）；也可按moduleId读模块子树或按kind筛选。'
+      + '带query按主题查；带recordId读完整内容（大结果用contentCursor分批）；都不带则列出本体。结构化记录支持分页和kind过滤；Markdown 文档支持按返回的文档ID读取。'
       + '主题查询不返回仅自己可见和其他项目/工作区内容；scopeExcluded只报排除数，modules空但scopeExcluded非零=存在但未提供，不能断言本体为空。失败按指引处理，不等于不存在。'
       + '空结果不等于没有知识：主体不明先问或换名重试；确实为空时预测记checked_empty（查询词、returned=0），不要记not_applicable。',
     inputSchema: {
       type: 'object',
       properties: {
         query: { type: 'string', maxLength: 200, description: '要查询的人物、项目、关系或主题；例如 CogSeed、负责人、周报接收人。' },
-        recordId: { type: 'string', maxLength: 160, description: '读取该条完整内容的管理合同；正式本体记录 ID，也接受 mod-<模块>/<记录> 引用和旧资产 ID（先用主题查询或全量分页拿到）。' },
+        recordId: { type: 'string', maxLength: 300, description: '读取完整本体条目。使用查询返回的 md: 或 md-rule:/md-entity:/md-concept: 引用，也接受旧版正式记录 ID、mod-<模块>/<记录> 引用和旧资产 ID。' },
         limit: { type: 'integer', minimum: 1, maximum: 50, description: '全量分页每页条数，默认25。' },
         cursor: { type: 'string', description: '全量分页上页 nextCursor；仅分页一致性，不是授权。' },
         expectedRevision: { type: 'integer', minimum: 0, description: '延续分页或单条读取时要求的主档 revision；变化拒绝，不能拼接新旧版本。' },
@@ -104,8 +140,29 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
     async execute(input: ToolInput) {
       try {
         const context = options.resolveContext ? await options.resolveContext() : options.context || {};
+        const mdContext = ontologyMdTaskContext(context);
         if (input.recordId !== undefined) {
-          const resolved = await resolveOntologyRecordRefForUser(options.userId, String(input.recordId), context);
+          const requestedRecord = String(input.recordId);
+          if (explicitMarkdownId(requestedRecord)) {
+            const record = readOntologyMdRecord(options.userId, requestedRecord, { context: mdContext });
+            const typedKind = /^md-(rule|entity|concept):/.exec(requestedRecord)?.[1];
+            if (record?.accessible === false || !record || (typedKind && record.kind !== typedKind))
+              throw new OntologyError('not_found', '该记录当前不存在或不可读取');
+            const moduleId = String(record.ontologyId || record.id);
+            const version = Number(record.version);
+            if (input.expectedRevision !== undefined && input.expectedRevision !== version)
+              throw new OntologyError('baseline_changed', '本体版本已变化');
+            const ref = ontologyMdReadRef(moduleId, requestedRecord, version,
+              typedKind === 'concept' ? 'definition' : typedKind === 'entity' ? 'entity' : typedKind === 'rule' ? 'rule' : 'module');
+            return await markdownToolResult(options, context, input, {
+              ...record, recordId: requestedRecord,
+              ...(ref?.kind === 'rule' ? {
+                citation: ontologyUsageCitation(ref.moduleId, ref.recordId, ref.recordVersion),
+                usageReceiptPolicy: ONTOLOGY_TASK_USAGE_RECEIPT_POLICY,
+              } : {}),
+            }, ref ? [ref] : []);
+          }
+          const resolved = await resolveOntologyRecordRefForUser(options.userId, requestedRecord, context);
           const recordId = validateOntologyId(resolved.recordId);
           const result = await readOntologyManagementRecord(options.userId, recordId, input.contentCursor, input.expectedRevision, context);
           if (input.contentCursor === undefined && esticogseedToolResultTokens(JSON.stringify(result.content)) > MANAGEMENT_PAGE_TOKENS)
@@ -132,6 +189,16 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
           const filters = ['at', 'purpose', 'taskKind', 'entityId']
             .filter(field => input[field] !== undefined && input[field] !== '');
           if (filters.length) throw new OntologyError('invalid_input', `全量分页不接受 ${filters.join('/')} 过滤参数；请提供 query 或 recordId`);
+          const requestedModule = typeof input.moduleId === 'string' ? input.moduleId : undefined;
+          const markdownInventory = requestedModule ? explicitMarkdownId(requestedModule) : shouldPreferOntologyMdForStanding(options.userId);
+          if (markdownInventory && input.kind === undefined && input.cursor === undefined && input.expectedRevision === undefined) {
+            const inventory = queryOntologyMdInventory(options.userId, {
+              ...(requestedModule ? { moduleId: requestedModule } : {}),
+              ...(typeof input.limit === 'number' ? { limit: input.limit } : {}),
+              scope: { context: mdContext },
+            });
+            return await markdownToolResult(options, context, input, inventory, []);
+          }
           if (input.contentCursor !== undefined) throw new OntologyError('invalid_input', 'contentCursor 需要配合 query 或 recordId');
           const page = await readOntologyInventory(options.userId, {
             limit: input.limit, cursor: input.cursor, expectedRevision: input.expectedRevision,
@@ -152,6 +219,33 @@ export function createOntologyTools(options: OntologyToolsOptions): AgentTool[] 
           return { content: JSON.stringify(page) };
         }
         if (query.length > 200) throw new OntologyError('invalid_input', '请输入不超过200字的查询主题');
+        const requestedModule = typeof input.moduleId === 'string' ? input.moduleId : undefined;
+        const mdModule = requestedModule && explicitMarkdownId(requestedModule)
+          ? requestedModule
+          : undefined;
+        if (mdModule && (input.at || input.entityId !== undefined)) {
+          throw new OntologyError('invalid_input', 'Markdown 本体按主题查询，历史日期和实体 ID 筛选适用于结构化本体');
+        }
+        if (!input.at && input.entityId === undefined && (mdModule
+          || (shouldPreferOntologyMdForStanding(options.userId) && (!requestedModule || canResolveOntologyMdRecordId(options.userId, requestedModule))))) {
+          const result = readOntologyMdTaskTopic(options.userId, query, requestedModule, context);
+          if (!result.emptyResult || mdModule) {
+            let queryAttemptId: string | undefined;
+            if (result.emptyResult && input.contentCursor === undefined) {
+              try {
+                const attempt = await recordOntologyQueryEmptyResult(options.userId, await resolveReceiptRunId(options), {
+                  query, scopeExcludedCount: result.scopeExcluded.ownerOnly + result.scopeExcluded.otherScope,
+                });
+                queryAttemptId = attempt?.id;
+              } catch (error) {
+                log.warn('markdown ontology empty query attempt receipt failed', { error: logErrorRef(error as Error) });
+              }
+            }
+            return await markdownToolResult(options, context, input,
+              { ...result, ...(queryAttemptId ? { queryAttemptId } : {}), usageReceiptPolicy: ONTOLOGY_TASK_USAGE_RECEIPT_POLICY },
+              ontologyMdTopicRefs(result));
+          }
+        }
         const moduleId = queryModuleId(input.moduleId);
         for (const field of ['purpose', 'taskKind'] as const) if (typeof input[field] === 'string' && input[field]!.length > 200) throw new OntologyError('invalid_input', `${field} is too long`);
         const at = typeof input.at === 'string' && input.at ? input.at : localCalendarDay();

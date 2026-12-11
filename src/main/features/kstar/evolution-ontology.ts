@@ -80,7 +80,7 @@ function evidenceLabels(review: KstarReviewRecord, episode: KstarEpisodeRecord):
 export function buildOntologyEvolutionSystemPrompt(): string {
   return [
     'You draft one bounded ontology formation proposal from a KSTAR retrospective.',
-    'This is an ontology-only proposal, not a cognition body: the cognition/judgment requirements below do not apply.',
+    'Draft standalone ontology records. For rules, write the full requirement in the rule record.',
     'Return ONLY the proposal object itself as strict JSON: {"reason":"...","evidence":["..."],"actions":[...],"refs":[...],"identityEvidence":[]}.',
     'Use only supplied evidence labels. Do not invent IDs, sources, facts or people. If the lesson does not justify an ontology change, return {"skip":true}.',
     'Never use sharedBody or requirementSource:"cognition_body" in an ontology-only proposal.',
@@ -131,6 +131,12 @@ export async function evolveOntologyFromReview(
     commandId: recovered.ontologyFormation?.commandId, baselineRevision: recovered.ontologyFormation?.baselineRevision,
     requiresTReview: recovered.ontologyFormation?.requiresTReview,
   };
+  const labels = evidenceLabels(source.review, source.episode);
+  const { evolveOntologyMdFromReview } = await import('./evolution-ontology-md');
+  const markdown = await evolveOntologyMdFromReview(userId, { ...input, card: source.card, review: source.review, episode: source.episode }, options, {
+    lesson, labels, proof: source.provenance, workspaceId: source.workspaceId, projectId: source.projectId,
+  });
+  if (markdown) return markdown;
   if (!options.runModel) return { status: 'blocked', reason: 'externally_authorized_model_dispatch_required' };
   const runModel = options.runModel;
   const doc = readOntologyDocument(userId);
@@ -140,7 +146,6 @@ export async function evolveOntologyFromReview(
     ...(source.projectId ? { projectId: source.projectId } : {}),
   });
   const candidateId = candidateIdForCaptureKey(captureKey);
-  const labels = evidenceLabels(source.review, source.episode);
   let raw: unknown;
   try {
     assertActive();

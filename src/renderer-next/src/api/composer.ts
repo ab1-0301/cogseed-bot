@@ -7,11 +7,13 @@ import {
   type PersonalBotThreadStatusResult,
 } from '../../../shared/personal-bot-thread-contract';
 import { invokeContract, streamChannel } from './bridge';
+import { personalBotShellOutputContract, type PersonalBotShellOutputInput } from '../../../shared/personal-bot-shell-output-contract';
 import type { BotExecutionConfig } from '../components/BotComposerTools';
 
 export interface ComposerTarget {
   assistantId: string;
   spaceId: string | null;
+  branchCid?: string;
 }
 
 export interface ComposerIntent {
@@ -46,7 +48,10 @@ export async function pickComposerDraft(
 export async function pinComposerSubmission(requestId: string, content: string, target: ComposerTarget, draftAttachments?: DraftSelection, intent?: ComposerIntent) {
   return invokeContract(personalBotThreadPinContract, {
     requestId,
-    target: { kind: 'new-work', assistantId: target.assistantId, spaceId: target.spaceId },
+    target: {
+      assistantId: target.assistantId, spaceId: target.spaceId,
+      ...(target.branchCid ? { kind: 'checkpoint-branch', cid: target.branchCid } : { kind: 'new-work' }),
+    },
     content,
     ...(draftAttachments?.selected.length ? { draftAttachments } : {}),
     ...(intent?.collaboratorId ? { mentionAgentIds: [intent.collaboratorId] } : {}),
@@ -56,6 +61,10 @@ export async function pinComposerSubmission(requestId: string, content: string, 
 
 export async function readComposerStatus(requestId: string) {
   return invokeContract(personalBotThreadStatusContract, { requestId }) as Promise<PersonalBotThreadStatusResult>;
+}
+
+export function readComposerShellOutput(input: PersonalBotShellOutputInput) {
+  return invokeContract(personalBotShellOutputContract, input);
 }
 
 export function sendComposerStream(

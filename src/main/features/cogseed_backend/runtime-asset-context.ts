@@ -296,6 +296,7 @@ export async function buildRuntimeOntologyContext(
  * time; the controller separately re-derives live task/conversation scope. */
 export async function buildRuntimeRulePointerContext(
   userId: string,
+  conversationId: string,
   taskText: string,
   scope: OntologySourceContext,
 ): Promise<{ refresh: () => Promise<RuntimeContextItem[]> }> {
@@ -304,6 +305,24 @@ export async function buildRuntimeRulePointerContext(
   const { readOntologyDocument } = await import('../cognition/ontology/service');
   const doc = readOntologyDocument(userId);
   const selection = await pointers.selectSourceAdmittedRulePointers(userId, taskText, scope);
+  const { prepareCognitionBeforeTurn } = await import('../cognition/harness/cognition-harness');
+  const { ontologyMdReadRef, ontologyMdTaskContext } = await import('../cognition/ontology-md/task-read');
+  const markdown = await prepareCognitionBeforeTurn({
+    userId, cid: conversationId, fromUser: true, turnText: taskText, markdownOnly: true,
+    ...ontologyMdTaskContext(scope),
+  }).catch(error => {
+    log.warn('markdown rule pointer context unavailable', { error: (error as Error).name });
+    return undefined;
+  });
+  const markdownPointers = [
+    ...(markdown?.rulePointers ?? []),
+    ...(markdown?.standingItems ?? []).filter(item => item.kind === 'rule').map(item => ({
+      recordId: item.recordId, moduleId: item.moduleId, title: item.title,
+      strength: item.strength ?? 'required', match: 'content' as const, score: 0,
+      applicableWhen: [], forbiddenWhen: [],
+    })),
+  ].filter(pointer => ontologyMdReadRef(pointer.moduleId, pointer.recordId, 1, 'rule'))
+    .map(pointer => ({ ...pointer, moduleId: `md:${pointer.moduleId}` }));
   const render = (value: typeof selection): RuntimeContextItem[] => {
     const lines: string[] = [];
     if (value.pointers.length) lines.push('### Applicable stored rules (not read yet)',
@@ -318,17 +337,34 @@ export async function buildRuntimeRulePointerContext(
     lines.push('Full text is not included. Read with ontology_task_query using query=recordId and module_id=module before relying on a rule. A pointer does not prove reading, adoption, execution or effectiveness.');
     return [{ type: 'text', label: 'Stored rule pointers', content: lines.join('\n') }];
   };
+  const renderMarkdown = (): RuntimeContextItem[] => {
+    if (!markdown || !markdownPointers.length) return [];
+    try { markdown.assertCurrent(); }
+    catch {
+      return [{ type: 'text', label: 'Markdown rule pointers',
+        content: 'Markdown rule pointer coverage changed. Refresh with ontology_task_query before using these rules.' }];
+    }
+    const lines = pointers.renderRulePointerLines({ pointers: markdownPointers }, { maxChars: 1_650, maxLineChars: 550 });
+    if (!lines) return [];
+    return [{ type: 'text', label: 'Markdown rule pointers', content: [
+      '### Stored Markdown rules',
+      lines,
+      'Read the exact rule with ontology_task_query using query=recordId and module_id=module. Check any conditions and exceptions before use.',
+    ].join('\n') }];
+  };
   return { refresh: async () => {
     const current = readOntologyDocument(userId);
     // A changed ontology must be ranked in a later task, not silently mixed
     // with this selection or replaced with the old synchronous selector.
-    if (current.revision !== doc.revision) return render({ ...selection, pointers: [], semanticPointers: [], complete: false });
+    if (current.revision !== doc.revision) return [
+      ...render({ ...selection, pointers: [], semanticPointers: [], complete: false }), ...renderMarkdown(),
+    ];
     const statuses = await sources.assessOntologySources(userId, current, scope);
     const admitted = (pointer: typeof selection.pointers[number]) => statuses.get(pointer.recordId) === 'allowed'
       && statuses.get(pointer.moduleId) === 'allowed'
       && isDeepStrictEqual(current.records[pointer.recordId], doc.records[pointer.recordId]);
-    return render({ ...selection, pointers: selection.pointers.filter(admitted),
+    return [...render({ ...selection, pointers: selection.pointers.filter(admitted),
       semanticPointers: selection.semanticPointers.filter(admitted),
-      complete: selection.complete && ![...statuses.values()].includes('unavailable') });
+      complete: selection.complete && ![...statuses.values()].includes('unavailable') }), ...renderMarkdown()];
   } };
 }

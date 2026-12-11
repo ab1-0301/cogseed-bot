@@ -22,8 +22,14 @@ export interface OntologyQueryReadReceipt extends RecallJsonRecord {
   createdAt: string;
 }
 
+const MD_RECORD_REF_RE = /^md(?:-(?:rule|entity|concept))?:[A-Za-z0-9_-]{1,120}(?::[^\u0000-\u001f\u007f/\\]{1,160})?$/;
+
+export function validOntologyRecordRefId(id: string): boolean {
+  return safeId(id) || MD_RECORD_REF_RE.test(id);
+}
+
 function validateRef(value: OntologyQueryReadRef): OntologyQueryReadRef {
-  if (!value || !safeId(value.moduleId) || !safeId(value.recordId)
+  if (!value || !safeId(value.moduleId) || !validOntologyRecordRefId(value.recordId)
     || !Number.isSafeInteger(value.recordVersion) || value.recordVersion < 1
     || !READ_REF_KINDS.has(value.kind)
     || !['user', 'candidate', 'legacy'].includes(value.sourceKind)) {

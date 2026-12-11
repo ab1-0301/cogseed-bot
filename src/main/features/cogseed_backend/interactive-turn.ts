@@ -94,6 +94,7 @@ export async function startCogSeedInteractiveFollowup(
         ...(input.onAccepted ? {onAccepted:input.onAccepted} : {}),
         ...(input.nativeFormMessageId ? {nativeFormMessageId:input.nativeFormMessageId} : {}),
         ...(input.groupChatRunId ? { groupChatRunId: input.groupChatRunId } : {}),
+        ...(input.groupChatSourceMessageId ? { shellOutputSourceMessageId: input.groupChatSourceMessageId } : {}),
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
         workingDir,
       });

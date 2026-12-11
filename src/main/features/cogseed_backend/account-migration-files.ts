@@ -3,21 +3,32 @@
  * JSONL files plus the minimal `cloud/chats/_index.json` owned by the original
  * chats reader. No SQL, sync, activation or production path is touched.
  *
+ * Global attachments (`cloud/chat_attachments/<cid>/<name>`) join only when the
+ * canonical conversation index and files prove a unique non-project/non-space
+ * owner. Orphan, project/space-bound, folder and illegal layouts are per-file
+ * `pending` records with a reason; import never writes a reason-bearing pending
+ * entry, so ownership is never inferred from a directory name.
+ *
  * Every public operation validates the complete account scope and the real,
  * authorized source/target roots, then serializes on one account+target lock.
  * A journal is only resumed after its content, scope, entries and paths are
  * validated; source bytes are re-hashed before an exclusive target write.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
+import { createReadStream } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { fileEditLock } from '../../util/locks';
 import { safeId, writeJson } from '../../storage';
+import { ALLOWED_EXTENSIONS } from '../chat_attachments';
 import { inventoryAccountData, type AccountInventoryEntry } from './account-migration-inventory';
 import { validatePendingResultDeliveryRecord } from './result-delivery-store';
 import { validateKstarEpisodeRecord } from '../kstar/episode-store';
 import { validateKstarReviewRecord } from '../kstar/review-service';
+import { parseAbilityAssetRecord, parseAbilityAssetVersion } from '../recall/asset-service';
+import { validateRecallRecord } from '../recall/store';
+import { mergeAssetHistory, readAssetHistory } from '../cognition/asset-migration-integrity';
+import { MAX_PERSONAL_BOT_RULES } from '../personal_bot_rules';
 import type { KstarEpisodeRecord } from '../kstar/types';
 import type {
   AccountMigrationEntry, AccountMigrationJournal, AccountMigrationPhase, AccountMigrationScope,
@@ -64,8 +75,55 @@ const PENDING_RESULT_REL = /^local\/cogseed\/pending-result-deliveries\/(cogseed
 const SPACE_CHAT_INDEX_REL = /^cloud\/spaces\/[^/]+\/chats\/_index\.json$/;
 const SPACE_CHAT_FILE_REL = /^cloud\/spaces\/[^/]+\/chats\/[A-Za-z0-9_-]+\.jsonl$/;
 const PROJECT_META_REL = /^cloud\/projects\/[A-Za-z0-9_-]+\/project\.json$/;
+const PROJECT_CHAT_INDEX_REL = /^cloud\/projects\/[A-Za-z0-9_-]+\/chats\/_index\.json$/;
+const PROJECT_CHAT_FILE_REL = /^cloud\/projects\/([A-Za-z0-9_-]+)\/chats\/([A-Za-z0-9_-]+)\.jsonl$/;
+const PROJECT_ATTACHMENT_REL = /^cloud\/projects\/([A-Za-z0-9_-]+)\/chat_attachments\/([^/]+)\/([^/]+)$/;
+const SPACE_ATTACHMENT_REL = /^cloud\/spaces\/([^/]+)\/chat_attachments\/([^/]+)\/([^/]+)$/;
+const ROUTINE_CONFIG_REL = /^cloud\/auto_tasks\/(at_[0-9a-f]{8})\/config\.json$/;
+const ROUTINE_LEDGER_REL = /^local\/personal_bot\/routine-runs\.jsonl$/;
+const COGNITION_STORE_REL = /^cloud\/cognition\/cognition-store\.json$/;
+const PERSONAL_ONTOLOGY_REL = /^cloud\/cognition\/personal-ontology\.json$/;
+const ROUTING_RULES_REL = /^cloud\/cognition\/routing-rules\.json$/;
+const COGNITION_VERSION_REL = /^cloud\/cognition\/cognition-versions\/([A-Za-z0-9_-]+)\.jsonl$/;
+const ABILITY_ASSET_REL = /^cloud\/recall\/records\/ability-assets\/([A-Za-z0-9_-]+)\.json$/;
+const ABILITY_VERSION_REL = /^cloud\/recall\/jsonl\/ability-asset-versions\/([A-Za-z0-9_-]+)\.jsonl$/;
+const LIBRARY_ROOT_PREFIX = 'cloud/contexts/';
+const SPACE_LIBRARY_REL = /^cloud\/spaces\/([^/]+)\/contexts\/(.+)$/;
+const DISCOVER_SUBSCRIPTIONS_REL = 'cloud/discover/subscriptions.json';
+const DISCOVER_FEISHU_REL = 'cloud/discover/feishu-wiki-imports.json';
+const LIBRARY_TEXT_EXTS: ReadonlySet<string> = new Set([
+  '.md', '.markdown', '.txt', '.csv', '.tsv', '.json', '.yaml', '.yml', '.log',
+  '.html', '.htm', '.xml', '.toml', '.ini', '.conf',
+  '.py', '.pyi', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs',
+  '.sh', '.bash', '.zsh', '.ps1', '.cmd', '.bat', '.rb', '.go', '.rs', '.java', '.kt',
+  '.c', '.cpp', '.cc', '.h', '.hpp', '.css', '.scss', '.less',
+  '.sql', '.graphql', '.gql',
+]);
+const PERSONAL_LIBRARY_EXTS: ReadonlySet<string> = new Set([
+  ...LIBRARY_TEXT_EXTS,
+  '.pdf', '.docx', '.docm', '.xlsx', '.xlsm', '.pptx', '.pptm',
+  '.png', '.jpg', '.jpeg', '.webp', '.gif',
+]);
+const SPACE_LIBRARY_EXTS: ReadonlySet<string> = new Set([
+  ...LIBRARY_TEXT_EXTS,
+  '.pdf', '.docx', '.docm', '.xlsx', '.xlsm', '.pptx', '.pptm',
+  '.png', '.jpg', '.jpeg', '.webp', '.gif',
+  '.mp4', '.webm', '.mov', '.m4v', '.ogv',
+]);
+const LIBRARY_MAX_BASENAME_WEIGHT = 100;
+const SPACE_LIBRARY_MAX_NAME_LENGTH = 200;
 const SHELF_REL = /^cloud\/personal_bot\/assistant-shelf\.json$/;
 const SHELF_VISIBILITY_REL = /^cloud\/personal_bot\/assistant-shelf-visibility\.json$/;
+const PERSONAL_BOT_RULES_REL = /^cloud\/personal_bot\/rules\/([A-Za-z0-9_-]+)\.json$/;
+/** One direct global attachment: `cloud/chat_attachments/<cid>/<name>`. Folder
+ * snapshots and draft pools are separate layouts, not files of this kind. */
+const ATTACHMENT_FILE_REL = /^cloud\/chat_attachments\/([^/]+)\/([^/]+)$/;
+const MAX_ATTACHMENT_NAME_LENGTH = 200;
+/** Largest existing per-kind upload cap (`chat_attachments.ts`: video/archive
+ * 200MB). Attachment bytes are hashed/copied while streaming, so the generic
+ * 8MB inventory hash cap would otherwise reject ordinary legacy videos. */
+const MAX_ATTACHMENT_HASH_BYTES = 200 * 1024 * 1024;
+const GLOBAL_CONVERSATION_SCOPE = JSON.stringify([null, null]);
 const SHA256 = /^[a-f0-9]{64}$/;
 const PHASES = new Set<AccountMigrationPhase>(['preview', 'validate', 'transform', 'write', 'verify']);
 const ENTRY_STATUSES = new Set(['pending', 'written', 'skipped', 'conflict', 'failed']);
@@ -97,6 +155,312 @@ function assertScopeShape(scope: AccountMigrationScope): void {
 function within(root: string, candidate: string): boolean {
   const rel = path.relative(root, candidate);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function attachmentFileIdentity(relPath: string): { cid: string; name: string } | null {
+  const match = ATTACHMENT_FILE_REL.exec(relPath);
+  return match ? { cid: match[1], name: match[2] } : null;
+}
+
+function projectChatFileIdentity(relPath: string): { pid: string; cid: string } | null {
+  const match = PROJECT_CHAT_FILE_REL.exec(relPath);
+  return match ? { pid: match[1], cid: match[2] } : null;
+}
+
+function projectAttachmentIdentity(relPath: string): { pid: string; cid: string; name: string } | null {
+  const match = PROJECT_ATTACHMENT_REL.exec(relPath);
+  return match ? { pid: match[1], cid: match[2], name: match[3] } : null;
+}
+
+function spaceAttachmentIdentity(relPath: string): { dir: string; cid: string; name: string } | null {
+  const match = SPACE_ATTACHMENT_REL.exec(relPath);
+  return match ? { dir: match[1], cid: match[2], name: match[3] } : null;
+}
+
+function globalAttachmentRel(cid: string, name: string): string {
+  return `cloud/chat_attachments/${cid}/${name}`;
+}
+
+function projectAttachmentRel(pid: string, cid: string, name: string): string {
+  return `cloud/projects/${pid}/chat_attachments/${cid}/${name}`;
+}
+
+interface AttachmentPlan {
+  owner: 'global' | 'space' | 'project';
+  ownerId?: string;
+  targetRelPath: string;
+  failure: string | null;
+}
+
+function attachmentOwnerOf(entry: AccountMigrationEntry): 'global' | 'space' | 'project' {
+  return entry.attachmentOwner ?? 'global';
+}
+
+/** Mirror `chat_attachments.safeCid` + `safeAttachmentName` for the global
+ * per-cid pool. Anything the original upload/resolve path would not accept is
+ * a deferred record, never a target file. */
+function attachmentPathReason(cid: string, name: string): string | null {
+  if (!cid || cid === '.' || cid === '..' || cid.includes('\\') || cid.includes('\0')) {
+    return 'attachment-path-unverified';
+  }
+  if (name !== name.trim() || !name || name === '.' || name === '..'
+    || name.startsWith('.') || name.length > MAX_ATTACHMENT_NAME_LENGTH
+    || name.includes('\\') || name.includes('\0')) {
+    return 'attachment-name-unverified';
+  }
+  const ext = path.posix.extname(name).toLowerCase();
+  if (!ALLOWED_EXTENSIONS.has(ext)) return 'attachment-name-unverified';
+  return null;
+}
+
+/** Deferred attachment records may describe nested/folder layouts, project or
+ * space pools that are not migrated yet. They are never written, but the
+ * journal still rejects arbitrary relative paths before an operator sees them. */
+function safeDeferredAttachmentRel(relPath: string): boolean {
+  const prefixes = ['cloud/chat_attachments/', 'cloud/spaces/', 'cloud/projects/', 'cloud/contexts/'];
+  if (!prefixes.some(prefix => relPath.startsWith(prefix))) return false;
+  return relPath.split('/').every(segment => Boolean(segment) && segment !== '.' && segment !== '..'
+    && !segment.includes('\\') && !segment.includes('\0'));
+}
+
+function attachmentEntryPathIsValid(entry: AccountMigrationEntry): boolean {
+  if (typeof entry.sourceRelPath !== 'string' || typeof entry.targetRelPath !== 'string') return false;
+  if (entry.status === 'pending' && entry.reason) {
+    return entry.targetRelPath === entry.sourceRelPath && safeDeferredAttachmentRel(entry.sourceRelPath);
+  }
+  const owner = attachmentOwnerOf(entry);
+  const global = attachmentFileIdentity(entry.sourceRelPath);
+  const project = projectAttachmentIdentity(entry.sourceRelPath);
+  const space = spaceAttachmentIdentity(entry.sourceRelPath);
+  const identity = global ?? (project ? { cid: project.cid, name: project.name } : space ? { cid: space.cid, name: space.name } : null);
+  if (!identity || attachmentPathReason(identity.cid, identity.name) !== null) return false;
+  if (entry.sourceIdHint !== `${identity.cid}/${identity.name}` || entry.scopeKey !== identity.cid) return false;
+  if (owner === 'global') {
+    return !entry.attachmentOwnerId && Boolean(global) && entry.targetRelPath === entry.sourceRelPath;
+  }
+  if (!entry.attachmentOwnerId || !safeId(entry.attachmentOwnerId)) return false;
+  if (owner === 'space') {
+    return Boolean(global || space)
+      && entry.targetRelPath === globalAttachmentRel(identity.cid, identity.name);
+  }
+  return Boolean(global || (project && project.pid === entry.attachmentOwnerId))
+    && entry.targetRelPath === projectAttachmentRel(entry.attachmentOwnerId, identity.cid, identity.name);
+}
+
+/** Parent proof depends on the confirmed owner: global conversation, the exact
+ * space conversation, or the exact project conversation. */
+const DOUBLE_WIDTH_CHAR = /[㐀-鿿가-힯぀-ゟ゠-ヿ]/;
+function libraryNameWeight(value: string): number {
+  let weight = 0;
+  for (const ch of value) weight += DOUBLE_WIDTH_CHAR.test(ch) ? 2 : 1;
+  return weight;
+}
+
+/** Derived/hidden library entries are rebuilt by their owner, never copied:
+ * `.kb`, `.personal_ontology_groups`, other dot paths, and any `_INDEX.md`. */
+function isDerivedLibraryRel(relPath: string): boolean {
+  if (path.posix.basename(relPath) === '_INDEX.md') return true;
+  return relPath.split('/').some(segment => segment.startsWith('.'));
+}
+
+function libraryPathFailure(relPath: string, space: boolean): string | null {
+  if (typeof relPath !== 'string' || !relPath || relPath.startsWith('/') || path.isAbsolute(relPath)) {
+    return space ? 'space-library-path-unverified' : 'library-path-unverified';
+  }
+  const segments = relPath.split('/');
+  if (segments.some(segment => !segment || segment === '.' || segment === '..'
+    || segment.startsWith('.') || segment.includes('\\') || segment.includes('\0'))) {
+    return space ? 'space-library-path-unverified' : 'library-path-unverified';
+  }
+  const name = segments[segments.length - 1];
+  if (name === '_INDEX.md') return 'library-derived-index';
+  if (space) {
+    if (name.length > SPACE_LIBRARY_MAX_NAME_LENGTH || !SPACE_LIBRARY_EXTS.has(path.posix.extname(name).toLowerCase())) {
+      return 'unsupported-space-library-format';
+    }
+  } else if (libraryNameWeight(name) > LIBRARY_MAX_BASENAME_WEIGHT
+    || !PERSONAL_LIBRARY_EXTS.has(path.posix.extname(name).toLowerCase())) {
+    return 'unsupported-library-format';
+  }
+  return null;
+}
+
+function personalLibraryRel(relPath: string): string | null {
+  return relPath.startsWith(LIBRARY_ROOT_PREFIX) ? relPath.slice(LIBRARY_ROOT_PREFIX.length) : null;
+}
+
+function spaceLibraryIdentity(relPath: string): { dir: string; rel: string } | null {
+  const match = SPACE_LIBRARY_REL.exec(relPath);
+  return match ? { dir: match[1], rel: match[2] } : null;
+}
+
+function libraryEntryPathIsValid(entry: AccountMigrationEntry): boolean {
+  if (typeof entry.sourceRelPath !== 'string' || typeof entry.targetRelPath !== 'string') return false;
+  if (entry.targetRelPath !== entry.sourceRelPath) return false;
+  if (entry.status === 'pending' && entry.reason) {
+    return safeDeferredAttachmentRel(entry.sourceRelPath);
+  }
+  if (entry.objectKind === 'library_file') {
+    const rel = personalLibraryRel(entry.sourceRelPath);
+    return rel !== null && entry.scopeKey === 'library' && entry.sourceIdHint === rel
+      && libraryPathFailure(rel, false) === null;
+  }
+  if (entry.objectKind === 'space_library_file') {
+    const identity = spaceLibraryIdentity(entry.sourceRelPath);
+    return Boolean(identity) && entry.sourceIdHint === `${entry.scopeKey}/${identity!.rel}`
+      && libraryPathFailure(identity!.rel, true) === null;
+  }
+  return entry.targetRelPath === entry.sourceRelPath
+    && (entry.sourceRelPath === DISCOVER_SUBSCRIPTIONS_REL || entry.sourceRelPath === DISCOVER_FEISHU_REL);
+}
+
+function attachmentParentEntry(entry: AccountMigrationEntry, entries: AccountMigrationEntry[]): AccountMigrationEntry | null {
+  const owner = attachmentOwnerOf(entry);
+  if (owner === 'space') {
+    return entries.find(row => row.objectKind === 'space_conversation_file'
+      && row.scopeKey === entry.attachmentOwnerId && row.sourceIdHint === entry.scopeKey) ?? null;
+  }
+  if (owner === 'project') {
+    return entries.find(row => row.objectKind === 'project_conversation_file'
+      && row.scopeKey === entry.attachmentOwnerId && row.sourceIdHint === entry.scopeKey) ?? null;
+  }
+  return entries.find(row => row.objectKind === 'conversation_file'
+    && row.sourceIdHint === entry.scopeKey && row.scopeKey === GLOBAL_CONVERSATION_SCOPE) ?? null;
+}
+
+function validRoutineTime(hour: unknown, minute: unknown): boolean {
+  return Number.isInteger(hour) && Number(hour) >= 0 && Number(hour) <= 23
+    && Number.isInteger(minute) && Number(minute) >= 0 && Number(minute) <= 59;
+}
+
+/** Conservative shape check mirroring `auto_tasks._isValidTaskShape` for the
+ * bytes we copy. Routine semantics remain the owner's; migration never calls
+ * the scheduler or reconciliation writers. */
+function routineConfigFailure(taskId: string, raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'damaged-routine-config';
+  const task = raw as Record<string, unknown>;
+  if (task.id !== taskId) return 'routine-id-mismatch';
+  if (typeof task.content !== 'string' || typeof task.enabled !== 'boolean') return 'damaged-routine-config';
+  if (task.project_id !== undefined && task.project_id !== null) return 'routine-project-unverified';
+  const schedule = task.schedule as Record<string, unknown> | undefined;
+  if (!schedule || typeof schedule !== 'object') return 'damaged-routine-config';
+  if (schedule.type === 'one_time') {
+    if (typeof schedule.at !== 'string' || !Number.isFinite(Date.parse(schedule.at))) return 'damaged-routine-config';
+  } else if (schedule.type === 'daily') {
+    if (!validRoutineTime(schedule.hour, schedule.minute)) return 'damaged-routine-config';
+  } else if (schedule.type === 'weekly') {
+    if (!validRoutineTime(schedule.hour, schedule.minute)
+      || !Number.isInteger(schedule.weekday) || Number(schedule.weekday) < 0 || Number(schedule.weekday) > 6) {
+      return 'damaged-routine-config';
+    }
+  } else if (schedule.type === 'monthly') {
+    if (!validRoutineTime(schedule.hour, schedule.minute)
+      || !Number.isInteger(schedule.day) || Number(schedule.day) < 1 || Number(schedule.day) > 31) {
+      return 'damaged-routine-config';
+    }
+  } else return 'damaged-routine-config';
+  if (task.attachments !== undefined && (!Array.isArray(task.attachments)
+    || task.attachments.some(name => typeof name !== 'string' || !name))) return 'damaged-routine-config';
+  if (task.message_parts !== undefined) {
+    if (!Array.isArray(task.message_parts) || !task.message_parts.length) return 'damaged-routine-config';
+    for (const part of task.message_parts) {
+      if (!part || typeof part !== 'object' || Array.isArray(part)) return 'damaged-routine-config';
+      const row = part as Record<string, unknown>;
+      if (row.type === 'text') {
+        if (typeof row.text !== 'string' || !row.text) return 'damaged-routine-config';
+      } else if (row.type === 'use') {
+        if ((row.kind !== 'skill' && row.kind !== 'connector')
+          || typeof row.id !== 'string' || !row.id || typeof row.name !== 'string' || !row.name) {
+          return 'damaged-routine-config';
+        }
+      } else return 'damaged-routine-config';
+    }
+  }
+  return null;
+}
+
+function routineLedgerRowValid(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const row = raw as Record<string, unknown>;
+  if (typeof row.routineId !== 'string' || !safeId(row.routineId)) return false;
+  if (row.schemaVersion === 1) {
+    return typeof row.plannedAtUtc === 'string' && Number.isFinite(Date.parse(row.plannedAtUtc))
+      && ['normal_schedule', 'resume_catchup', 'manual_trial', 'manual_replay'].includes(String(row.source))
+      && ['reserved', 'dispatched', 'completed', 'failed', 'awaiting_reconciliation', 'skipped', 'blocked', 'cancelled'].includes(String(row.status))
+      && typeof row.recordedAt === 'string';
+  }
+  if (row.schemaVersion === 2) {
+    return typeof row.runKey === 'string' && Boolean(row.runKey)
+      && typeof row.submitRequestId === 'string' && safeId(row.submitRequestId)
+      && typeof row.intendedConversationId === 'string' && safeId(row.intendedConversationId)
+      && typeof row.configFingerprint === 'string' && /^[a-f0-9]{64}$/.test(row.configFingerprint)
+      && Number.isSafeInteger(row.generation) && Number(row.generation) > 0
+      && Number.isSafeInteger(row.revision) && Number(row.revision) > 0
+      && Boolean(row.trigger) && typeof row.trigger === 'object' && !Array.isArray(row.trigger)
+      && ['normal_schedule', 'resume_catchup', 'manual_trial', 'manual_replay'].includes(String(row.source))
+      && ['waiting_decision', 'reserved', 'creating_conversation', 'conversation_bound', 'submitting',
+        'dispatched', 'awaiting_reconciliation', 'skipped', 'blocked', 'completed', 'failed', 'cancelled'].includes(String(row.phase))
+      && typeof row.recordedAt === 'string' && Number.isFinite(Date.parse(row.recordedAt));
+  }
+  return false;
+}
+
+function cognitionStoreFailure(raw: unknown, uid: string): string | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'damaged-cognition-store';
+  const store = raw as Record<string, unknown>;
+  if (store.schemaVersion !== 1 || !store.objects || typeof store.objects !== 'object' || Array.isArray(store.objects)) {
+    return 'damaged-cognition-store';
+  }
+  for (const [id, value] of Object.entries(store.objects as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return 'damaged-cognition-store';
+    const object = value as Record<string, unknown>;
+    if (object.id !== id || !['assertion', 'rule', 'bundle'].includes(String(object.kind))) return 'cognition-object-mismatch';
+    if (!['active', 'paused', 'archived', 'deleted'].includes(String(object.status ?? 'active'))) {
+      return 'cognition-object-mismatch';
+    }
+  }
+  if (store.homes !== undefined && !Array.isArray(store.homes)) return 'damaged-cognition-store';
+  const ontology = store.ontology as Record<string, unknown> | undefined;
+  if (ontology && typeof ontology === 'object' && typeof ontology.ownerId === 'string' && ontology.ownerId !== uid) {
+    return 'cognition-owner-mismatch';
+  }
+  const compatibility = store.compatibility as Record<string, unknown> | undefined;
+  if (compatibility !== undefined) {
+    if (!compatibility || typeof compatibility !== 'object' || Array.isArray(compatibility)) return 'damaged-cognition-store';
+    if (compatibility.mode === 'mirror') return 'cognition-mirror-store-unpaired';
+    if (compatibility.mode !== 'unified') return 'damaged-cognition-store';
+    const records = compatibility.records as Record<string, unknown> | undefined;
+    for (const collection of ['ability-assets', 'candidates'] as const) {
+      const rows = records?.[collection];
+      if (rows === undefined) continue;
+      if (!rows || typeof rows !== 'object' || Array.isArray(rows)) return 'damaged-cognition-store';
+      for (const [id, value] of Object.entries(rows as Record<string, unknown>)) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return 'damaged-cognition-store';
+        const record = value as Record<string, unknown>;
+        if (typeof record.ownerId === 'string' && record.ownerId !== uid) return 'cognition-owner-mismatch';
+        if (typeof record.id === 'string' && record.id !== id) return 'cognition-object-mismatch';
+      }
+    }
+    const po = compatibility.po as Record<string, unknown> | undefined;
+    if (po !== undefined && (!po || typeof po !== 'object' || Array.isArray(po)
+      || !Array.isArray(po.groups) || !Array.isArray(po.trash))) return 'damaged-cognition-store';
+  }
+  return null;
+}
+
+function cognitionVersionFailure(text: string): string | null {
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const raw = JSON.parse(line) as Record<string, unknown>;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'damaged-cognition-version';
+      if (!Number.isInteger(raw.version) || Number(raw.version) < 1
+        || typeof raw.deltaId !== 'string' || !raw.deltaId
+        || typeof raw.at !== 'string' || !raw.at
+        || typeof raw.op !== 'string' || !raw.op) return 'damaged-cognition-version';
+    } catch { return 'damaged-cognition-version'; }
+  }
+  return null;
 }
 
 function journalPath(scope: AccountMigrationScope): string {
@@ -165,7 +529,13 @@ async function withMigrationLock<T>(roots: PreparedRoots, operation: () => Promi
 
 function assertJournalEntry(scope: AccountMigrationScope, entry: AccountMigrationEntry): void {
   if (!entry || typeof entry !== 'object') throw new AccountMigrationError('E_MIGRATION_JOURNAL_CORRUPT');
-  const pathOk = entry.objectKind === 'account_config'
+  const pathOk = entry.objectKind === 'personal_bot_rules'
+    ? PERSONAL_BOT_RULES_REL.exec(entry.sourceRelPath)?.[1] === entry.sourceIdHint
+      && entry.targetRelPath === entry.sourceRelPath && entry.scopeKey === 'personal_bot'
+    : entry.objectKind === 'legacy_ability_asset' || entry.objectKind === 'legacy_ability_version'
+    ? (entry.objectKind === 'legacy_ability_asset' ? ABILITY_ASSET_REL : ABILITY_VERSION_REL).exec(entry.sourceRelPath)?.[1] === entry.sourceIdHint
+      && entry.targetRelPath === entry.sourceRelPath && entry.scopeKey === 'recall'
+    : entry.objectKind === 'account_config'
     ? CONFIG_REL.test(entry.sourceRelPath) && entry.targetRelPath === 'cloud/config/preferences.json'
     : entry.objectKind === 'agent'
       ? AGENT_REL.test(entry.sourceRelPath) && entry.targetRelPath === entry.sourceRelPath
@@ -195,11 +565,33 @@ function assertJournalEntry(scope: AccountMigrationScope, entry: AccountMigratio
                     ? KSTAR_EPISODE_REL.test(entry.sourceRelPath) && entry.targetRelPath === entry.sourceRelPath
                   : entry.objectKind === 'kstar_review'
                     ? KSTAR_REVIEW_REL.test(entry.sourceRelPath) && entry.targetRelPath === entry.sourceRelPath
+                  : entry.objectKind === 'project_conversation_file'
+                    ? PROJECT_CHAT_FILE_REL.test(entry.sourceRelPath) && entry.targetRelPath === entry.sourceRelPath
+                  : entry.objectKind === 'routine_config'
+                    ? ROUTINE_CONFIG_REL.test(entry.sourceRelPath) && entry.targetRelPath === entry.sourceRelPath
+                  : entry.objectKind === 'routine_ledger'
+                    ? ROUTINE_LEDGER_REL.test(entry.sourceRelPath) && entry.targetRelPath === entry.sourceRelPath
+                  : entry.objectKind === 'cognition_store'
+                    ? COGNITION_STORE_REL.test(entry.sourceRelPath) && entry.targetRelPath === entry.sourceRelPath
+                  : entry.objectKind === 'cognition_version_stream'
+                    ? COGNITION_VERSION_REL.test(entry.sourceRelPath) && entry.targetRelPath === entry.sourceRelPath
+                  : entry.objectKind === 'personal_ontology'
+                    ? PERSONAL_ONTOLOGY_REL.test(entry.sourceRelPath) && entry.targetRelPath === entry.sourceRelPath
+                  : entry.objectKind === 'routing_rules'
+                    ? ROUTING_RULES_REL.test(entry.sourceRelPath) && entry.targetRelPath === entry.sourceRelPath
+                  : entry.objectKind === 'library_file' || entry.objectKind === 'space_library_file' || entry.objectKind === 'library_reference'
+                    ? libraryEntryPathIsValid(entry)
+                  : entry.objectKind === 'attachment'
+                    ? attachmentEntryPathIsValid(entry)
                   : JSONL_REL.test(entry.sourceRelPath) && entry.targetRelPath === entry.sourceRelPath;
   if (typeof entry.sourceRelPath !== 'string' || !pathOk
     || typeof entry.sourceIdHint !== 'string' || !entry.sourceIdHint
     || typeof entry.scopeKey !== 'string' || !entry.scopeKey
     || !SHA256.test(String(entry.sourceSha256)) || !ENTRY_STATUSES.has(entry.status)) {
+    throw new AccountMigrationError('E_MIGRATION_JOURNAL_CORRUPT');
+  }
+  if (entry.objectKind === 'attachment' && entry.attachmentOwner !== undefined
+    && !['global', 'space', 'project'].includes(entry.attachmentOwner)) {
     throw new AccountMigrationError('E_MIGRATION_JOURNAL_CORRUPT');
   }
   if (entry.targetSha256 !== undefined && !SHA256.test(entry.targetSha256)) throw new AccountMigrationError('E_MIGRATION_JOURNAL_CORRUPT');
@@ -218,6 +610,27 @@ function assertJournal(scope: AccountMigrationScope, journal: AccountMigrationJo
     throw new AccountMigrationError('E_MIGRATION_JOURNAL_CORRUPT');
   }
   for (const entry of journal.entries) assertJournalEntry(scope, entry);
+  for (const entry of journal.entries) {
+    if (entry.objectKind !== 'attachment') continue;
+    // Deferred records are reports, not writable children. Every actionable
+    // attachment must still name the single global conversation that owns it.
+    if (entry.status === 'pending' && entry.reason) continue;
+    if (!attachmentParentEntry(entry, journal.entries)) throw new AccountMigrationError('E_MIGRATION_JOURNAL_CORRUPT');
+  }
+  for (const entry of journal.entries) {
+    if (entry.objectKind !== 'space_library_file') continue;
+    if (entry.status === 'pending' && entry.reason) continue;
+    if (!journal.entries.some(row => row.objectKind === 'space_marker' && row.scopeKey === entry.scopeKey)) {
+      throw new AccountMigrationError('E_MIGRATION_JOURNAL_CORRUPT');
+    }
+  }
+  for (const entry of journal.entries) {
+    if (entry.objectKind !== 'cognition_version_stream') continue;
+    if (entry.status === 'pending' && entry.reason) continue;
+    if (!journal.entries.some(row => row.objectKind === 'cognition_store')) {
+      throw new AccountMigrationError('E_MIGRATION_JOURNAL_CORRUPT');
+    }
+  }
   if (journal.shelfReferences !== undefined) {
     if (!Array.isArray(journal.shelfReferences)) throw new AccountMigrationError('E_MIGRATION_JOURNAL_CORRUPT');
     for (const ref of journal.shelfReferences) {
@@ -234,6 +647,16 @@ function assertJournal(scope: AccountMigrationScope, journal: AccountMigrationJo
       if (!si || !SPACE_CHAT_INDEX_REL.test(si.relPath) || typeof si.spaceId !== 'string' || !si.spaceId
         || !['array', 'items'].includes(si.shape) || !Array.isArray(si.rows)
         || !SHA256.test(si.sourceSha256) || !['pending', 'written', 'failed'].includes(si.status)) {
+        throw new AccountMigrationError('E_MIGRATION_JOURNAL_CORRUPT');
+      }
+    }
+  }
+  if (journal.projectIndexes !== undefined) {
+    if (!Array.isArray(journal.projectIndexes)) throw new AccountMigrationError('E_MIGRATION_JOURNAL_CORRUPT');
+    for (const pi of journal.projectIndexes) {
+      if (!pi || !PROJECT_CHAT_INDEX_REL.test(pi.relPath) || typeof pi.projectId !== 'string' || !safeId(pi.projectId)
+        || !['array', 'items'].includes(pi.shape) || !Array.isArray(pi.rows)
+        || !SHA256.test(pi.sourceSha256) || !['pending', 'written', 'failed'].includes(pi.status)) {
         throw new AccountMigrationError('E_MIGRATION_JOURNAL_CORRUPT');
       }
     }
@@ -315,6 +738,53 @@ export async function readAccountMigrationJournal(
 
 function nowOf(value?: string): string { return value ?? new Date().toISOString(); }
 function hash(value: string | Buffer): string { return createHash('sha256').update(value).digest('hex'); }
+
+/** Stream a target file so an attachment above the inventory hash cap does not
+ * have to be materialised in memory just to compare it. */
+async function hashFileStream(file: string): Promise<string> {
+  const digest = createHash('sha256');
+  for await (const chunk of createReadStream(file)) digest.update(chunk as Buffer);
+  return digest.digest('hex');
+}
+
+/** Copy attachment bytes into a same-directory temp file while hashing, then
+ * publish with `link` so an existing target is never replaced. Returns
+ * `exists` when the destination appeared first; the caller compares bytes. */
+async function publishStreamedFileExclusive(
+  source: string,
+  target: string,
+  expectedSha256: string,
+): Promise<'written' | 'exists'> {
+  const temporary = `${target}.${randomUUID()}.tmp`;
+  let handle: Awaited<ReturnType<typeof fsp.open>> | null = null;
+  try {
+    handle = await fsp.open(temporary, 'wx');
+    const digest = createHash('sha256');
+    for await (const chunk of createReadStream(source)) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+      digest.update(buffer);
+      let offset = 0;
+      while (offset < buffer.length) {
+        const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset);
+        if (!bytesWritten) throw new Error('short attachment write');
+        offset += bytesWritten;
+      }
+    }
+    await handle.close();
+    handle = null;
+    if (digest.digest('hex') !== expectedSha256) throw new AccountMigrationError('E_MIGRATION_SOURCE_CHANGED');
+    try {
+      await fsp.link(temporary, target);
+      return 'written';
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return 'exists';
+      throw error;
+    }
+  } finally {
+    if (handle) await handle.close().catch(() => {});
+    await fsp.rm(temporary, { force: true }).catch(() => {});
+  }
+}
 
 async function readIndexRows(scope: AccountMigrationScope, roots: PreparedRoots): Promise<{ rows: Array<Record<string, unknown>>; malformed: boolean }> {
   const file = path.join(roots.sourceRoot, scope.userId, 'cloud/chats/_index.json');
@@ -436,9 +906,9 @@ async function readCanonicalConversationRows(root: string, userId: string, cid: 
   return { rows, unsafe };
 }
 
-async function readKstarMigrationBytes(root: string, relpath: string): Promise<Buffer> {
+async function readVerifiedMigrationBytes(root: string, relpath: string): Promise<Buffer> {
   const file = path.join(root, relpath);
-  if (!await safeRegularPath(root, file)) throw new Error('unverified KSTAR migration path');
+  if (!await safeRegularPath(root, file)) throw new Error('unverified migration file path');
   return fsp.readFile(file);
 }
 
@@ -482,10 +952,71 @@ async function outboxTargetFailure(
   return null;
 }
 
+async function assertClassicFileSource(roots: PreparedRoots): Promise<void> {
+  const stateDb = path.join(roots.sourceRoot, roots.userId, 'cloud', 'state.db');
+  try { await fsp.lstat(stateDb); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+  throw new AccountMigrationError('E_MIGRATION_STATE_DB_UNSUPPORTED', 'This account requires a Clean-Core database export.');
+}
+
+function isValidRuleTimestamp(value: unknown): boolean {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+
+function personalBotRulesFailure(raw: Record<string, unknown>, agentId: string, assets: ReadonlySet<string>): string | undefined {
+  if (raw?.version !== 1 || raw.agentId !== agentId || !Array.isArray(raw.rules)) return 'damaged-personal-bot-rules';
+  const ids = new Set<string>();
+  let active = 0;
+  for (const rule of raw.rules) {
+    if (!rule || typeof rule.ruleId !== 'string' || !safeId(rule.ruleId) || ids.has(rule.ruleId)
+      || typeof rule.assetId !== 'string' || !safeId(rule.assetId)
+      || typeof rule.assetVersion !== 'string' || !rule.assetVersion.trim() || rule.assetVersion.length > 60
+      || typeof rule.purpose !== 'string' || !rule.purpose.trim() || rule.purpose.length > 200
+      || !isValidRuleTimestamp(rule.confirmedAt) || (rule.revokedAt !== undefined && !isValidRuleTimestamp(rule.revokedAt))
+      || (rule.sourceTaskId !== undefined && (typeof rule.sourceTaskId !== 'string' || !safeId(rule.sourceTaskId)))) {
+      return 'damaged-personal-bot-rules';
+    }
+    if (rule.revokedAt === undefined) {
+      active += 1;
+      if (active > MAX_PERSONAL_BOT_RULES) return 'damaged-personal-bot-rules';
+      if (!assets.has(rule.assetId)) return 'personal-bot-rule-asset-unverified';
+    }
+    ids.add(rule.ruleId);
+  }
+}
+
+async function targetEntryMatches(root: string, uid: string, entry: AccountMigrationEntry | undefined): Promise<boolean> {
+  if (!entry || entry.reason || (entry.status !== 'written' && entry.status !== 'skipped')) return false;
+  const file = path.join(root, uid, entry.targetRelPath);
+  return await safeRegularPath(root, file) && await hashFileStream(file).catch(() => '') === entry.sourceSha256;
+}
+
+async function verifyPersonalBotRuleTargets(
+  root: string, uid: string, entry: AccountMigrationEntry, body: Buffer, entries: AccountMigrationEntry[],
+): Promise<string | undefined> {
+  const raw = JSON.parse(body.toString('utf8')) as Record<string, unknown>;
+  const ruleRows = Array.isArray(raw.rules) ? raw.rules : [];
+  const activeIds = new Set<string>(ruleRows.filter(row => row?.revokedAt === undefined && typeof row?.assetId === 'string').map(row => row.assetId));
+  const matched = new Set<string>();
+  const store = activeIds.size ? entries.find(row => row.objectKind === 'cognition_store') : undefined;
+  if (store && await targetEntryMatches(root, uid, store)) {
+    const bytes = await readVerifiedMigrationBytes(root, path.join(uid, store.targetRelPath));
+    const objects = JSON.parse(bytes.toString('utf8')).objects ?? {};
+    for (const id of activeIds) if (Object.hasOwn(objects, id)) matched.add(id);
+  }
+  for (const id of activeIds) {
+    if (matched.has(id)) continue;
+    const asset = entries.find(row => row.objectKind === 'legacy_ability_asset' && row.sourceIdHint === id);
+    if (await targetEntryMatches(root, uid, asset)) matched.add(id);
+  }
+  return personalBotRulesFailure(raw, entry.sourceIdHint, matched);
+}
+
 export async function previewAccountMigrationFiles(options: AccountMigrationPreviewOptions): Promise<AccountMigrationJournal> {
   const scope = options.scope;
   const roots = await prepareRoots(scope, options.authorizedSourceRoot, options.authorizedTargetRoot);
   return withMigrationLock(roots, async () => {
+    await assertClassicFileSource(roots);
     const existing = await readJournalUnlocked(scope, roots);
     if (existing && !options.reset) {
       if (existing.scope.sourceGeneration !== scope.sourceGeneration) throw new AccountMigrationError('E_MIGRATION_CHECKPOINT_CONFLICT');
@@ -493,6 +1024,7 @@ export async function previewAccountMigrationFiles(options: AccountMigrationPrev
     }
     const inventory = await inventoryAccountData({
       root: roots.sourceRoot, authorizedRoot: options.authorizedSourceRoot, userId: scope.userId,
+      maxHashBytesByDomain: { attachments: MAX_ATTACHMENT_HASH_BYTES, contexts: 200 * 1024 * 1024, spaces: 200 * 1024 * 1024, cognition: 64 * 1024 * 1024 },
     });
     if (!inventory.complete) throw new AccountMigrationError('E_MIGRATION_INCOMPLETE_SOURCE');
     if (inventory.entries.some(entry => entry.hashSkipped)) throw new AccountMigrationError('E_MIGRATION_HASH_SKIPPED');
@@ -567,35 +1099,112 @@ export async function previewAccountMigrationFiles(options: AccountMigrationPrev
     }
     const spaceIndexDrafts: NonNullable<AccountMigrationJournal['spaceIndexes']> = [];
     const indexedSpaceCids = new Set<string>();
+    // Any cid listed by any space index means a space association exists, even
+    // when that space itself is not verified yet. It blocks a global/project
+    // attachment from being claimed without a verified space owner.
+    const spaceClaimedCids = new Set<string>();
+    const spaceClaimDirsByCid = new Map<string, Set<string>>();
     for (const entry of inventory.entries) {
       if (!SPACE_CHAT_INDEX_REL.test(entry.relPath)) continue;
       const dir = entry.relPath.split('/')[2] ?? '';
       const spaceId = spaceDirIds.get(dir);
-      if (!spaceId) continue;
+      let shape: 'array' | 'items' = 'array';
+      let sourceRows: unknown[] | null = null;
       try {
         const raw = JSON.parse(await fsp.readFile(path.join(roots.sourceRoot, scope.userId, entry.relPath), 'utf8')) as unknown;
-        const shape: 'array' | 'items' = Array.isArray(raw) ? 'array' : 'items';
-        const sourceRows = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' && Array.isArray((raw as { items?: unknown }).items) ? (raw as { items: unknown[] }).items : null);
-        if (!sourceRows) throw new Error('shape');
-        const rows = sourceRows.filter((row): row is Record<string, unknown> => Boolean(row && typeof row === 'object'
-          && typeof (row as { conversation_id?: unknown }).conversation_id === 'string'
-          && ((row as { space_id?: unknown }).space_id === undefined || (row as { space_id?: unknown }).space_id === spaceId)));
-        const expected = shape === 'array' ? rows : { items: rows };
-        for (const row of rows) {
-          const cid = String(row.conversation_id);
-          indexedSpaceCids.add(`${dir}\u0000${cid}`);
+        shape = Array.isArray(raw) ? 'array' : 'items';
+        sourceRows = Array.isArray(raw) ? raw
+          : (raw && typeof raw === 'object' && Array.isArray((raw as { items?: unknown }).items) ? (raw as { items: unknown[] }).items : null);
+      } catch { sourceRows = null; }
+      if (!sourceRows) {
+        if (spaceId) {
+          spaceIndexDrafts.push({
+            relPath: entry.relPath, spaceId, shape: 'array', rows: [],
+            sourceSha256: hash('[]\n'), status: 'failed', reason: 'damaged-space-index',
+          });
         }
-        spaceIndexDrafts.push({
-          relPath: entry.relPath, spaceId, shape, rows,
-          sourceSha256: hash(`${JSON.stringify(expected)}\n`), status: 'pending',
-        });
-      } catch {
-        spaceIndexDrafts.push({
-          relPath: entry.relPath, spaceId, shape: 'array', rows: [],
-          sourceSha256: hash('[]\n'), status: 'failed', reason: 'damaged-space-index',
-        });
+        continue;
       }
+      for (const row of sourceRows) {
+        if (row && typeof row === 'object' && typeof (row as { conversation_id?: unknown }).conversation_id === 'string') {
+          const cid = String((row as { conversation_id: string }).conversation_id);
+          spaceClaimedCids.add(cid);
+          const dirs = spaceClaimDirsByCid.get(cid) ?? new Set<string>();
+          dirs.add(spaceId ?? dir);
+          spaceClaimDirsByCid.set(cid, dirs);
+        }
+      }
+      if (!spaceId) continue;
+      const rows = sourceRows.filter((row): row is Record<string, unknown> => Boolean(row && typeof row === 'object'
+        && typeof (row as { conversation_id?: unknown }).conversation_id === 'string'
+        && ((row as { space_id?: unknown }).space_id === undefined || (row as { space_id?: unknown }).space_id === spaceId)));
+      const expected = shape === 'array' ? rows : { items: rows };
+      for (const row of rows) {
+        const cid = String(row.conversation_id);
+        indexedSpaceCids.add(`${dir}\u0000${cid}`);
+      }
+      spaceIndexDrafts.push({
+        relPath: entry.relPath, spaceId, shape, rows,
+        sourceSha256: hash(`${JSON.stringify(expected)}\n`), status: 'pending',
+      });
     }
+    let sourceCognitionStore: Record<string, unknown> | null = null;
+    try {
+      sourceCognitionStore = JSON.parse(await fsp.readFile(
+        path.join(roots.sourceRoot, scope.userId, 'cloud/cognition/cognition-store.json'), 'utf8')) as Record<string, unknown>;
+    } catch { sourceCognitionStore = null; }
+    const sourceCognitionObjects = sourceCognitionStore
+      && sourceCognitionStore.objects && typeof sourceCognitionStore.objects === 'object'
+      && !Array.isArray(sourceCognitionStore.objects)
+      ? sourceCognitionStore.objects as Record<string, Record<string, unknown>> : null;
+    const sourceCognitionMode = sourceCognitionStore && sourceCognitionStore.compatibility
+      && typeof sourceCognitionStore.compatibility === 'object'
+      ? String((sourceCognitionStore.compatibility as { mode?: unknown }).mode ?? '') : '';
+
+    const sourceAccountRoot = path.join(roots.sourceRoot, scope.userId);
+    const recallEntries = inventory.entries.filter(entry => entry.domain === 'recall');
+    recallEntries.sort((left, right) => Number(ABILITY_ASSET_REL.test(right.relPath)) - Number(ABILITY_ASSET_REL.test(left.relPath)));
+    const purgedAssets = new Set<string>();
+    for (const entry of recallEntries) {
+      const match = ABILITY_ASSET_REL.exec(entry.relPath);
+      const version = ABILITY_VERSION_REL.exec(entry.relPath);
+      if (!match && !version) { pendingDomains.add('recall'); continue; }
+      const assetId = (match ?? version)![1];
+      let reason: string | undefined;
+      let status: AccountMigrationEntry['status'] = 'pending';
+      try {
+        if (sourceCognitionMode === 'unified') {
+          reason = 'recall-shadow-or-unified-history';
+        } else if (match) {
+          const bytes = await readVerifiedMigrationBytes(sourceAccountRoot, entry.relPath);
+          const asset = parseAbilityAssetRecord(validateRecallRecord(scope.userId, assetId, JSON.parse(bytes.toString('utf8'))));
+          if (asset.status === 'purged') {
+            purgedAssets.add(assetId);
+            if (asset.title || asset.statement) throw new Error('purged record contains content');
+          }
+        } else if (purgedAssets.has(assetId)) {
+          reason = 'purged-recall-asset-history';
+        } else {
+          const file = path.join(sourceAccountRoot, entry.relPath);
+          if (!await safeRegularPath(sourceAccountRoot, file)) throw new Error('unverified version data');
+          const rows = mergeAssetHistory(readAssetHistory(scope.userId, file));
+          for (const row of rows) {
+            if (parseAbilityAssetVersion(row).assetId !== assetId) throw new Error('asset history identity mismatch');
+          }
+        }
+      } catch {
+        status = 'failed';
+        reason = match ? 'damaged-recall-asset' : 'damaged-recall-asset-version';
+      }
+      if (reason) warnings.push({ code: 'identity-mismatch', sourceRelPath: entry.relPath, detail: reason });
+      entries.push({
+        sourceRelPath: entry.relPath, targetRelPath: entry.relPath,
+        objectKind: match ? 'legacy_ability_asset' : 'legacy_ability_version', sourceIdHint: assetId,
+        scopeKey: 'recall', sourceSha256: entry.sha256!, status,
+        ...(reason ? { reason, retryable: false } : {}),
+      });
+    }
+
     const claimTaskIds = new Map<string, string>();
     for (const entry of inventory.entries) {
       if (!RUNTIME_CLAIM_REL.test(entry.relPath)) continue;
@@ -608,13 +1217,19 @@ export async function previewAccountMigrationFiles(options: AccountMigrationPrev
       } catch { /* main pass records the failure */ }
     }
     for (const entry of inventory.entries) {
+      if (entry.domain === 'recall') continue;
       if (entry.domain === 'agents' || entry.domain === 'spaces') {
         const kind = entry.domain === 'agents' && AGENT_REL.test(entry.relPath) ? 'agent'
           : entry.domain === 'spaces' && SPACE_META_REL.test(entry.relPath) ? 'space_meta'
             : entry.domain === 'spaces' && SPACE_MARKER_REL.test(entry.relPath) ? 'space_marker'
               : entry.domain === 'spaces' && SPACE_CHAT_FILE_REL.test(entry.relPath) ? 'space_conversation_file'
                 : null;
-        if (!kind) { pendingDomains.add(entry.domain); continue; }
+        if (!kind) {
+          if (entry.domain === 'spaces' && (entry.relPath.includes('/chat_attachments/')
+            || entry.relPath.includes('/contexts/') || SPACE_CHAT_INDEX_REL.test(entry.relPath))) continue;
+          pendingDomains.add(entry.domain);
+          continue;
+        }
         if (kind === 'space_conversation_file') {
           const dir = entry.relPath.split('/')[2] ?? '';
           const cid = path.posix.basename(entry.relPath, '.jsonl');
@@ -715,7 +1330,14 @@ export async function previewAccountMigrationFiles(options: AccountMigrationPrev
         continue;
       }
       if (entry.domain === 'projects') {
-        if (!PROJECT_META_REL.test(entry.relPath)) { pendingDomains.add('projects'); continue; }
+        if (!PROJECT_META_REL.test(entry.relPath)) {
+          // Project chat indexes/files and the project attachment pool are
+          // classified after all project metadata entries exist.
+          if (PROJECT_CHAT_INDEX_REL.test(entry.relPath) || PROJECT_CHAT_FILE_REL.test(entry.relPath)
+            || entry.relPath.includes('/chat_attachments/')) continue;
+          pendingDomains.add('projects');
+          continue;
+        }
         const pid = entry.relPath.split('/')[2] ?? '';
         let failure: string | null = null;
         try {
@@ -741,6 +1363,29 @@ export async function previewAccountMigrationFiles(options: AccountMigrationPrev
         continue;
       }
       if (entry.domain === 'personal_bot') {
+        const agentId = PERSONAL_BOT_RULES_REL.exec(entry.relPath)?.[1];
+        if (agentId) {
+          const verifiedAgent = entries.some(row => row.objectKind === 'agent' && !row.reason
+            && row.sourceRelPath === `cloud/agents/${agentId}/agent.json`);
+          const assets = new Set(entries.filter(row => row.objectKind === 'legacy_ability_asset' && !row.reason).map(row => row.sourceIdHint));
+          if (entries.some(row => row.objectKind === 'cognition_store' && !row.reason)) {
+            for (const id of Object.keys(sourceCognitionObjects ?? {})) assets.add(id);
+          }
+          let reason: string | undefined;
+          try {
+            const bytes = await readVerifiedMigrationBytes(sourceAccountRoot, entry.relPath);
+            reason = personalBotRulesFailure(JSON.parse(bytes.toString('utf8')), agentId, assets);
+            if (!reason && !verifiedAgent) reason = 'personal-bot-rule-agent-unverified';
+          } catch { reason = 'damaged-personal-bot-rules'; }
+          if (reason) warnings.push({ code: 'identity-mismatch', sourceRelPath: entry.relPath, detail: reason });
+          entries.push({
+            sourceRelPath: entry.relPath, targetRelPath: entry.relPath, objectKind: 'personal_bot_rules',
+            sourceIdHint: agentId, scopeKey: 'personal_bot', sourceSha256: entry.sha256!,
+            status: reason === 'damaged-personal-bot-rules' ? 'failed' : 'pending',
+            ...(reason ? { reason, retryable: false } : {}),
+          });
+          continue;
+        }
         if (!SHELF_REL.test(entry.relPath) && !SHELF_VISIBILITY_REL.test(entry.relPath)) {
           pendingDomains.add('personal_bot');
           continue;
@@ -753,9 +1398,306 @@ export async function previewAccountMigrationFiles(options: AccountMigrationPrev
         else pendingDomains.add('config');
         continue;
       }
+      if (entry.domain === 'cognition') {
+        const versionMatch = COGNITION_VERSION_REL.exec(entry.relPath);
+        const kind = COGNITION_STORE_REL.test(entry.relPath) ? 'cognition_store'
+          : versionMatch ? 'cognition_version_stream'
+            : PERSONAL_ONTOLOGY_REL.test(entry.relPath) ? 'personal_ontology'
+              : ROUTING_RULES_REL.test(entry.relPath) ? 'routing_rules' : null;
+        if (!kind) { pendingDomains.add('cognition'); continue; }
+        let failure: string | null = null;
+        try {
+          const text = (await readVerifiedMigrationBytes(
+            path.join(roots.sourceRoot, scope.userId), entry.relPath)).toString('utf8');
+          if (kind === 'personal_ontology') {
+            if (sourceCognitionMode === 'unified') {
+              warnings.push({
+                code: 'unsupported-domain', sourceRelPath: entry.relPath,
+                detail: 'po-shadowed-by-unified-cognition-store',
+              });
+              continue;
+            }
+            const raw = JSON.parse(text) as Record<string, unknown>;
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.schemaVersion !== 2
+              || !Array.isArray(raw.groups) || (raw.trash !== undefined && !Array.isArray(raw.trash))) {
+              failure = 'damaged-personal-ontology';
+            }
+          } else if (kind === 'cognition_store') {
+            failure = cognitionStoreFailure(JSON.parse(text), scope.userId);
+          } else if (kind === 'cognition_version_stream') {
+            const objectId = versionMatch![1];
+            if (sourceCognitionMode === 'mirror') {
+              failure = 'cognition-store-unverified';
+            } else if (!sourceCognitionObjects || !Object.prototype.hasOwnProperty.call(sourceCognitionObjects, objectId)) {
+              failure = 'cognition-store-unverified';
+            } else {
+              failure = cognitionVersionFailure(text);
+            }
+          } else {
+            const raw = JSON.parse(text) as Record<string, unknown>;
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.schemaVersion !== 1
+              || !Array.isArray(raw.rules) || raw.rules.length > 200
+              || !Array.isArray(raw.corrections) || raw.corrections.length > 100
+              || raw.rules.some(rule => !rule || typeof rule !== 'object' || Array.isArray(rule)
+                || typeof (rule as { id?: unknown }).id !== 'string'
+                || typeof (rule as { home?: unknown }).home !== 'string'
+                || typeof (rule as { note?: unknown }).note !== 'string')
+              || raw.corrections.some(row => !row || typeof row !== 'object' || Array.isArray(row)
+                || typeof (row as { statement?: unknown }).statement !== 'string'
+                || typeof (row as { toHome?: unknown }).toHome !== 'string')) {
+              failure = 'damaged-routing-rules';
+            }
+          }
+        } catch {
+          failure = kind === 'cognition_store' ? 'damaged-cognition-store'
+            : kind === 'cognition_version_stream' ? 'damaged-cognition-version'
+              : kind === 'personal_ontology' ? 'damaged-personal-ontology' : 'damaged-routing-rules';
+        }
+        const deferred = failure === 'cognition-mirror-store-unpaired' || failure === 'cognition-store-unverified';
+        if (failure) warnings.push({ code: 'identity-mismatch', sourceRelPath: entry.relPath, detail: failure });
+        entries.push({
+          sourceRelPath: entry.relPath, targetRelPath: entry.relPath, objectKind: kind,
+          sourceIdHint: versionMatch ? versionMatch[1] : path.posix.basename(entry.relPath, '.json'),
+          scopeKey: 'cognition', sourceSha256: entry.sha256!,
+          status: failure && !deferred ? 'failed' : 'pending',
+          ...(failure ? { reason: failure, retryable: false } : {}),
+        });
+        continue;
+      }
+      if (entry.domain === 'routines') {
+        const match = ROUTINE_CONFIG_REL.exec(entry.relPath);
+        if (!match) { pendingDomains.add('routines'); continue; }
+        const taskId = match[1];
+        let failure: string | null = null;
+        try {
+          const text = (await readVerifiedMigrationBytes(
+            path.join(roots.sourceRoot, scope.userId), entry.relPath)).toString('utf8');
+          const raw = JSON.parse(text) as Record<string, unknown>;
+          failure = routineConfigFailure(taskId, raw);
+          if (!failure && Array.isArray(raw.attachments) && raw.attachments.length) {
+            warnings.push({ code: 'unsupported-domain', sourceRelPath: entry.relPath, detail: 'routine-attachments-pending' });
+          }
+        } catch { failure = 'damaged-routine-config'; }
+        if (failure) warnings.push({ code: 'identity-mismatch', sourceRelPath: entry.relPath, detail: failure });
+        entries.push({
+          sourceRelPath: entry.relPath, targetRelPath: entry.relPath, objectKind: 'routine_config',
+          sourceIdHint: taskId, scopeKey: 'routine', sourceSha256: entry.sha256!,
+          status: failure ? 'failed' : 'pending',
+          ...(failure ? { reason: failure, retryable: false } : {}),
+        });
+        continue;
+      }
+      if (entry.domain === 'routine_ledger') {
+        if (!ROUTINE_LEDGER_REL.test(entry.relPath)) { pendingDomains.add('routine_ledger'); continue; }
+        let failure: string | null = null;
+        try {
+          const text = (await readVerifiedMigrationBytes(
+            path.join(roots.sourceRoot, scope.userId), entry.relPath)).toString('utf8');
+          const seen = new Set<string>();
+          for (const line of text.split('\n')) {
+            if (!line.trim()) continue;
+            const row = JSON.parse(line) as Record<string, unknown>;
+            if (!routineLedgerRowValid(row)) { failure = 'damaged-routine-ledger'; break; }
+            const occupancy = `${String(row.routineId)}\u0000${String(row.plannedAtUtc ?? row.runKey)}`;
+            if (!seen.add(occupancy)) { failure = 'duplicate-routine-ledger'; break; }
+          }
+        } catch { failure = 'damaged-routine-ledger'; }
+        if (failure) warnings.push({ code: 'identity-mismatch', sourceRelPath: entry.relPath, detail: failure });
+        entries.push({
+          sourceRelPath: entry.relPath, targetRelPath: entry.relPath, objectKind: 'routine_ledger',
+          sourceIdHint: 'routine-runs', scopeKey: 'routine', sourceSha256: entry.sha256!,
+          status: failure ? 'failed' : 'pending',
+          ...(failure ? { reason: failure, retryable: false } : {}),
+        });
+        continue;
+      }
+      if (entry.domain === 'attachments') {
+        // Classified below, after the canonical conversation index proved which
+        // cid belongs to a global conversation.
+        continue;
+      }
+      if (entry.domain === 'contexts' || entry.domain === 'discover') {
+        // Classified below by the library owner's path/format rules.
+        continue;
+      }
       if (entry.domain !== 'chats') { pendingDomains.add(entry.domain); continue; }
       if (!CONVERSATION_FILE.test(entry.relPath) && /\/chats\/[^/]+\.jsonl$/.test(entry.relPath)) pendingDomains.add('project_or_space_chats');
     }
+    // Personal and space library originals. Derived indexes, hidden render
+    // copies and `_INDEX.md` are rebuilt by their owners and are never copied.
+    const personalLibraryPaths = new Set<string>();
+    for (const entry of inventory.entries) {
+      if (entry.domain !== 'contexts') continue;
+      const rel = personalLibraryRel(entry.relPath);
+      if (rel === null) continue;
+      if (isDerivedLibraryRel(rel)) {
+        warnings.push({ code: 'unsupported-domain', sourceRelPath: entry.relPath, detail: `derived-library:${rel}` });
+        continue;
+      }
+      const failure = libraryPathFailure(rel, false);
+      if (!failure) personalLibraryPaths.add(rel);
+      else warnings.push({ code: 'unsupported-domain', sourceRelPath: entry.relPath, detail: failure });
+      entries.push({
+        sourceRelPath: entry.relPath, targetRelPath: entry.relPath, objectKind: 'library_file',
+        sourceIdHint: rel, scopeKey: 'library', sourceSha256: entry.sha256!,
+        status: 'pending', ...(failure ? { reason: failure, retryable: false } : {}),
+      });
+    }
+    for (const entry of inventory.entries) {
+      if (entry.domain !== 'spaces') continue;
+      const identity = spaceLibraryIdentity(entry.relPath);
+      if (!identity) continue;
+      if (isDerivedLibraryRel(identity.rel)) {
+        warnings.push({ code: 'unsupported-domain', sourceRelPath: entry.relPath, detail: `derived-space-library:${identity.rel}` });
+        continue;
+      }
+      const spaceId = spaceDirIds.get(identity.dir);
+      let failure = spaceId ? libraryPathFailure(identity.rel, true) : 'space-marker-unverified';
+      if (!failure && !entries.some(row => row.objectKind === 'space_marker' && row.scopeKey === spaceId)) {
+        failure = 'space-marker-unverified';
+      }
+      if (failure) warnings.push({ code: 'unsupported-domain', sourceRelPath: entry.relPath, detail: failure });
+      entries.push({
+        sourceRelPath: entry.relPath, targetRelPath: entry.relPath, objectKind: 'space_library_file',
+        sourceIdHint: spaceId ? `${spaceId}/${identity.rel}` : `${identity.dir}/${identity.rel}`,
+        scopeKey: spaceId ?? 'unverified', sourceSha256: entry.sha256!,
+        status: 'pending', ...(failure ? { reason: failure, retryable: false } : {}),
+      });
+    }
+    for (const entry of inventory.entries) {
+      if (entry.domain !== 'discover') continue;
+      if (entry.relPath !== DISCOVER_SUBSCRIPTIONS_REL && entry.relPath !== DISCOVER_FEISHU_REL) {
+        pendingDomains.add('discover');
+        continue;
+      }
+      let failure: string | null = null;
+      try {
+        const raw = JSON.parse(await fsp.readFile(path.join(roots.sourceRoot, scope.userId, entry.relPath), 'utf8')) as Record<string, unknown>;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.version !== 1) throw new Error('shape');
+        if (entry.relPath === DISCOVER_SUBSCRIPTIONS_REL) {
+          if (!raw.items || typeof raw.items !== 'object' || Array.isArray(raw.items)) throw new Error('shape');
+        } else {
+          if (!Array.isArray(raw.items)) throw new Error('shape');
+          for (const item of raw.items) {
+            if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('shape');
+            const ref = (item as { path?: unknown }).path;
+            if (ref !== undefined && (typeof ref !== 'string' || !personalLibraryPaths.has(ref))) {
+              warnings.push({
+                code: 'unverified-library-reference', sourceRelPath: entry.relPath,
+                detail: typeof ref === 'string' ? ref : 'invalid-reference',
+              });
+            }
+          }
+        }
+      } catch { failure = entry.relPath === DISCOVER_SUBSCRIPTIONS_REL ? 'damaged-discover-subscriptions' : 'damaged-feishu-imports'; }
+      if (failure) warnings.push({ code: 'identity-mismatch', sourceRelPath: entry.relPath, detail: failure });
+      entries.push({
+        sourceRelPath: entry.relPath, targetRelPath: entry.relPath, objectKind: 'library_reference',
+        sourceIdHint: path.posix.basename(entry.relPath, '.json'), scopeKey: 'library', sourceSha256: entry.sha256!,
+        status: failure ? 'failed' : 'pending',
+        ...(failure ? { reason: failure, retryable: false } : {}),
+      });
+    }
+
+    const projectMetaEntryByPid = new Map<string, AccountMigrationEntry>();
+    for (const entry of entries) {
+      if (entry.objectKind === 'project_meta') projectMetaEntryByPid.set(entry.sourceIdHint, entry);
+    }
+    const projectIndexDrafts: NonNullable<AccountMigrationJournal['projectIndexes']> = [];
+    const projectIndexRows = new Map<string, Array<Record<string, unknown>>>();
+    const projectCidsByProject = new Map<string, Set<string>>();
+    for (const entry of inventory.entries) {
+      if (!PROJECT_CHAT_INDEX_REL.test(entry.relPath)) continue;
+      const pid = entry.relPath.split('/')[2] ?? '';
+      const meta = projectMetaEntryByPid.get(pid);
+      let shape: 'array' | 'items' = 'array';
+      let rows: Array<Record<string, unknown>> | null = null;
+      try {
+        const raw = JSON.parse(await fsp.readFile(path.join(roots.sourceRoot, scope.userId, entry.relPath), 'utf8')) as unknown;
+        shape = Array.isArray(raw) ? 'array' : 'items';
+        const sourceRows = Array.isArray(raw) ? raw
+          : (raw && typeof raw === 'object' && Array.isArray((raw as { items?: unknown }).items) ? (raw as { items: unknown[] }).items : null);
+        if (!sourceRows) throw new Error('shape');
+        rows = sourceRows.filter((row): row is Record<string, unknown> => Boolean(row && typeof row === 'object'
+          && typeof (row as { conversation_id?: unknown }).conversation_id === 'string'));
+      } catch { rows = null; }
+      if (!rows) {
+        projectIndexDrafts.push({
+          relPath: entry.relPath, projectId: pid, shape: 'array', rows: [],
+          sourceSha256: hash('[]\n'), status: 'failed', reason: 'damaged-project-index',
+        });
+        continue;
+      }
+      if (!meta || meta.status !== 'pending') {
+        projectIndexDrafts.push({
+          relPath: entry.relPath, projectId: pid, shape, rows: [],
+          sourceSha256: hash(`${JSON.stringify(shape === 'array' ? [] : { items: [] })}\n`),
+          status: 'failed', reason: 'project-meta-unverified',
+        });
+        continue;
+      }
+      for (const row of rows) {
+        const cid = String(row.conversation_id);
+        projectIndexRows.set(`${pid}\u0000${cid}`, [...(projectIndexRows.get(`${pid}\u0000${cid}`) ?? []), row]);
+        const cids = projectCidsByProject.get(cid) ?? new Set<string>();
+        cids.add(pid);
+        projectCidsByProject.set(cid, cids);
+      }
+      const expected = shape === 'array' ? rows : { items: rows };
+      projectIndexDrafts.push({
+        relPath: entry.relPath, projectId: pid, shape, rows: [],
+        sourceSha256: hash(`${JSON.stringify(expected)}\n`), status: 'pending',
+      });
+    }
+    const projectConversationEntryByKey = new Map<string, AccountMigrationEntry>();
+    for (const entry of inventory.entries) {
+      const identity = projectChatFileIdentity(entry.relPath);
+      if (!identity) continue;
+      const { pid, cid } = identity;
+      const key = `${pid}\u0000${cid}`;
+      const meta = projectMetaEntryByPid.get(pid);
+      const rows = projectIndexRows.get(key) ?? [];
+      let failure: string | null = null;
+      if (!meta) failure = 'project-meta-unverified';
+      else if (meta.status !== 'pending') failure = 'project-meta-invalid';
+      else if (rows.length !== 1) failure = rows.length ? 'project-index-duplicate' : 'project-index-missing';
+      else {
+        const row = rows[0];
+        if (typeof row.project_id === 'string' && row.project_id && row.project_id !== pid) failure = 'project-index-mismatch';
+        else if (typeof row.space_id === 'string' && row.space_id) failure = 'project-space-conflict';
+      }
+      if (!failure) {
+        try {
+          const text = await fsp.readFile(path.join(roots.sourceRoot, scope.userId, entry.relPath), 'utf8');
+          for (const line of text.split('\n')) if (line.trim()) JSON.parse(line);
+        } catch { failure = 'damaged-jsonl'; }
+      }
+      if (failure) warnings.push({ code: 'identity-mismatch', sourceRelPath: entry.relPath, detail: failure });
+      const conversationEntry: AccountMigrationEntry = {
+        sourceRelPath: entry.relPath, targetRelPath: entry.relPath, objectKind: 'project_conversation_file',
+        sourceIdHint: cid, scopeKey: pid, sourceSha256: entry.sha256!,
+        status: failure ? 'failed' : 'pending',
+        ...(failure ? { reason: failure, retryable: false } : {}),
+      };
+      entries.push(conversationEntry);
+      projectConversationEntryByKey.set(key, conversationEntry);
+    }
+    for (const draft of projectIndexDrafts) {
+      if (draft.status === 'failed') continue;
+      const rows: Array<Record<string, unknown>> = [];
+      for (const [key, candidates] of projectIndexRows) {
+        const [pid] = key.split('\u0000');
+        if (pid !== draft.projectId) continue;
+        if (projectConversationEntryByKey.get(key)?.status !== 'pending') continue;
+        rows.push(...candidates);
+      }
+      draft.rows = rows;
+      if (!rows.length) {
+        draft.status = 'failed';
+        draft.reason = 'no-verified-conversations';
+      }
+    }
+
     const kstarRoot = path.join(roots.sourceRoot, scope.userId);
     const verifiedEpisodes = new Map<string, KstarEpisodeRecord>();
     for (const entry of inventory.entries) {
@@ -763,7 +1705,7 @@ export async function previewAccountMigrationFiles(options: AccountMigrationPrev
       if (entry.domain !== 'kstar' || !episodeId) continue;
       let failure: string | undefined;
       try {
-        const bytes = await readKstarMigrationBytes(kstarRoot, entry.relPath);
+        const bytes = await readVerifiedMigrationBytes(kstarRoot, entry.relPath);
         if (hash(bytes) !== entry.sha256) throw new Error('source changed after inventory');
         const record = JSON.parse(bytes.toString('utf8'));
         if (record?.ownerId !== scope.userId) failure = 'owner-mismatch';
@@ -783,7 +1725,7 @@ export async function previewAccountMigrationFiles(options: AccountMigrationPrev
       let failure: string | undefined;
       let episodeId = 'unverified';
       try {
-        const bytes = await readKstarMigrationBytes(kstarRoot, entry.relPath);
+        const bytes = await readVerifiedMigrationBytes(kstarRoot, entry.relPath);
         if (hash(bytes) !== entry.sha256) throw new Error('source changed after inventory');
         const record = JSON.parse(bytes.toString('utf8'));
         if (typeof record?.episodeId === 'string' && safeId(record.episodeId)) episodeId = record.episodeId;
@@ -926,6 +1868,7 @@ export async function previewAccountMigrationFiles(options: AccountMigrationPrev
       rows.push(row);
       byConversation.set(cid, rows);
     }
+    const conversationEntryByCid = new Map<string, AccountMigrationEntry>();
     for (const entry of inventory.entries) {
       const match = CONVERSATION_FILE.exec(entry.relPath);
       if (!match) continue;
@@ -938,11 +1881,13 @@ export async function previewAccountMigrationFiles(options: AccountMigrationPrev
           sourceRelPath: entry.relPath,
           detail: rows.length ? 'conversation id has multiple index scopes' : 'conversation id has no index row',
         });
-        entries.push({
+        const conflictEntry: AccountMigrationEntry = {
           sourceRelPath: entry.relPath, targetRelPath: entry.relPath, objectKind: 'conversation_file',
           sourceIdHint: cid, scopeKey: 'unconfirmed', sourceSha256: entry.sha256!,
           status: 'conflict', reason: rows.length ? 'same-id-across-spaces' : 'unconfirmed-conversation', retryable: true,
-        });
+        };
+        entries.push(conflictEntry);
+        conversationEntryByCid.set(cid, conflictEntry);
         continue;
       }
       const row = rows[0];
@@ -954,12 +1899,172 @@ export async function previewAccountMigrationFiles(options: AccountMigrationPrev
         damaged = true;
         warnings.push({ code: 'damaged-jsonl', sourceRelPath: entry.relPath, detail: 'conversation jsonl contains an invalid record' });
       }
-      entries.push({
+      const conversationEntry: AccountMigrationEntry = {
         sourceRelPath: entry.relPath, targetRelPath: entry.relPath, objectKind: 'conversation_file',
         sourceIdHint: cid, scopeKey: JSON.stringify([row.space_id ?? null, row.project_id ?? null]),
         sourceSha256: entry.sha256!, status: damaged ? 'failed' : 'pending', ...(damaged ? { reason: 'damaged-jsonl', retryable: true } : {}),
-      });
+      };
+      entries.push(conversationEntry);
+      conversationEntryByCid.set(cid, conversationEntry);
       if (!damaged) indexRows.push(row);
+    }
+    // Attachments are published only when the canonical global index and the
+    // conversation file together prove a unique owner. Global, project and
+    // space pools have different canonical targets; ambiguous cross-space or
+    // cross-project ownership is a deferred per-file record, never a guess.
+    const spaceConversationEntryByKey = new Map<string, AccountMigrationEntry>();
+    const spaceCidsBySpace = new Map<string, Set<string>>();
+    for (const entry of entries) {
+      if (entry.objectKind !== 'space_conversation_file') continue;
+      spaceConversationEntryByKey.set(`${entry.scopeKey}\u0000${entry.sourceIdHint}`, entry);
+    }
+    for (const draft of spaceIndexDrafts) {
+      for (const row of draft.rows) {
+        const cid = typeof row.conversation_id === 'string' ? row.conversation_id : '';
+        if (!cid) continue;
+        const sids = spaceCidsBySpace.get(cid) ?? new Set<string>();
+        sids.add(draft.spaceId);
+        spaceCidsBySpace.set(cid, sids);
+      }
+    }
+    const classifyAttachment = (relPath: string): AttachmentPlan => {
+      const project = projectAttachmentIdentity(relPath);
+      if (project) {
+        const pathFailure = attachmentPathReason(project.cid, project.name);
+        if (pathFailure) return { owner: 'project', ownerId: project.pid, targetRelPath: relPath, failure: pathFailure };
+        const parent = projectConversationEntryByKey.get(`${project.pid}\u0000${project.cid}`);
+        const ownerConflict = spaceClaimedCids.has(project.cid)
+          || (byConversation.get(project.cid) ?? []).some(row => (row.space_id ?? null) !== null);
+        const failure = ownerConflict ? 'attachment-owner-ambiguous'
+          : !parent ? 'attachment-project-unverified'
+            : parent.status !== 'pending' ? 'attachment-parent-conversation-invalid' : null;
+        return {
+          owner: 'project', ownerId: project.pid,
+          targetRelPath: projectAttachmentRel(project.pid, project.cid, project.name), failure,
+        };
+      }
+      const space = spaceAttachmentIdentity(relPath);
+      if (space) {
+        const pathFailure = attachmentPathReason(space.cid, space.name);
+        const sid = spaceDirIds.get(space.dir);
+        const ownerConflict = (projectCidsByProject.get(space.cid)?.size ?? 0) > 0
+          || (byConversation.get(space.cid) ?? []).some(row => (row.project_id ?? null) !== null)
+          || (spaceClaimDirsByCid.get(space.cid)?.size ?? 0) > 1;
+        const parent = sid ? spaceConversationEntryByKey.get(`${sid}\u0000${space.cid}`) : null;
+        const failure = pathFailure || (!sid ? 'space-marker-unverified'
+          : ownerConflict ? 'same-id-across-spaces'
+            : !parent ? 'attachment-space-unverified'
+              : parent.status !== 'pending' ? 'attachment-parent-conversation-invalid' : null);
+        return {
+          owner: 'space', ownerId: sid ?? 'unverified',
+          targetRelPath: globalAttachmentRel(space.cid, space.name), failure,
+        };
+      }
+      const identity = attachmentFileIdentity(relPath);
+      if (!identity) return { owner: 'global', targetRelPath: relPath, failure: 'attachment-path-unverified' };
+      const pathFailure = attachmentPathReason(identity.cid, identity.name);
+      if (pathFailure) return { owner: 'global', targetRelPath: relPath, failure: pathFailure };
+      const rows = byConversation.get(identity.cid) ?? [];
+      const spaceSids = spaceCidsBySpace.get(identity.cid) ?? new Set<string>();
+      const projectPids = projectCidsByProject.get(identity.cid) ?? new Set<string>();
+      let failure: string | null = null;
+      let owner: 'global' | 'space' | 'project' = 'global';
+      let ownerId: string | undefined;
+      const spaceClaims = spaceClaimDirsByCid.get(identity.cid)?.size ?? 0;
+      if (spaceClaims > 1 || projectPids.size > 1 || (spaceClaims > 0 && projectPids.size > 0)) {
+        failure = 'attachment-owner-ambiguous';
+      } else if (spaceClaimedCids.has(identity.cid) && spaceSids.size === 0 && projectPids.size === 0) {
+        failure = 'attachment-space-unverified';
+      } else if (rows.length > 1) {
+        failure = 'attachment-conversation-ambiguous';
+      } else {
+        const row = rows[0];
+        const rowSpace = row ? (row.space_id ?? null) : null;
+        const rowProject = row ? (row.project_id ?? null) : null;
+        if (rowSpace !== null) {
+          owner = 'space';
+          ownerId = String(rowSpace);
+          if (spaceSids.size > 0 && !spaceSids.has(ownerId)) failure = 'attachment-owner-ambiguous';
+          else if (projectPids.size > 0) failure = 'attachment-owner-ambiguous';
+        } else if (rowProject !== null) {
+          owner = 'project';
+          ownerId = String(rowProject);
+          if (projectPids.size > 0 && !projectPids.has(ownerId)) failure = 'attachment-owner-ambiguous';
+          else if (spaceSids.size > 0) failure = 'attachment-owner-ambiguous';
+        } else if (row && spaceSids.size > 0 && projectPids.size === 0) {
+          failure = 'attachment-space-unverified';
+        } else if (row && projectPids.size > 0 && spaceSids.size === 0) {
+          failure = 'attachment-project-unverified';
+        } else if (row && (spaceSids.size > 0 || projectPids.size > 0)) {
+          failure = 'attachment-owner-ambiguous';
+        } else if (spaceSids.size === 1) {
+          owner = 'space';
+          ownerId = [...spaceSids][0];
+        } else if (projectPids.size === 1) {
+          owner = 'project';
+          ownerId = [...projectPids][0];
+        } else if (!row) {
+          failure = 'attachment-parent-conversation-unverified';
+        }
+        if (!failure) {
+          const parent = owner === 'space'
+            ? spaceConversationEntryByKey.get(`${ownerId}\u0000${identity.cid}`)
+            : owner === 'project'
+              ? projectConversationEntryByKey.get(`${ownerId}\u0000${identity.cid}`)
+              : conversationEntryByCid.get(identity.cid);
+          if (!parent) failure = owner === 'space' ? 'attachment-space-unverified'
+            : owner === 'project' ? 'attachment-project-unverified'
+              : 'attachment-parent-conversation-unverified';
+          else if (parent.status !== 'pending') failure = 'attachment-parent-conversation-invalid';
+        }
+      }
+      return {
+        owner, ...(ownerId ? { ownerId } : {}),
+        targetRelPath: owner === 'project' && ownerId
+          ? projectAttachmentRel(ownerId, identity.cid, identity.name)
+          : globalAttachmentRel(identity.cid, identity.name),
+        failure,
+      };
+    };
+    for (const entry of inventory.entries) {
+      const isGlobal = entry.domain === 'attachments';
+      const isProject = entry.domain === 'projects' && entry.relPath.includes('/chat_attachments/');
+      const isSpace = entry.domain === 'spaces' && entry.relPath.includes('/chat_attachments/');
+      if (!isGlobal && !isProject && !isSpace) continue;
+      const plan = classifyAttachment(entry.relPath);
+      const defer = plan.failure;
+      if (defer) {
+        const unconfirmed = defer === 'attachment-parent-conversation-unverified'
+          || defer === 'attachment-parent-conversation-invalid'
+          || defer === 'attachment-owner-ambiguous'
+          || defer === 'attachment-conversation-ambiguous'
+          || defer === 'same-id-across-spaces'
+          || defer === 'space-marker-unverified';
+        warnings.push({
+          code: unconfirmed ? 'unconfirmed-attachment' : 'unsupported-attachment',
+          sourceRelPath: entry.relPath,
+          detail: defer,
+        });
+      }
+      const identity = attachmentFileIdentity(entry.relPath)
+        ?? projectAttachmentIdentity(entry.relPath)
+        ?? spaceAttachmentIdentity(entry.relPath);
+      const cid = identity && 'cid' in identity ? identity.cid : '';
+      const name = identity && 'name' in identity ? identity.name : '';
+      entries.push({
+        sourceRelPath: entry.relPath,
+        targetRelPath: defer ? entry.relPath : plan.targetRelPath,
+        objectKind: 'attachment',
+        sourceIdHint: identity ? `${cid}/${name}` : entry.relPath,
+        scopeKey: cid || 'unverified',
+        ...(defer ? {} : {
+          attachmentOwner: plan.owner,
+          ...(plan.ownerId ? { attachmentOwnerId: plan.ownerId } : {}),
+        }),
+        sourceSha256: entry.sha256!,
+        status: 'pending',
+        ...(defer ? { reason: defer, retryable: false } : {}),
+      });
     }
     for (const entry of configEntries) {
       let damaged = false;
@@ -1008,6 +2113,7 @@ export async function previewAccountMigrationFiles(options: AccountMigrationPrev
         relPath: 'cloud/chats/_index.json', rows: indexRows, sourceSha256: hash(`${JSON.stringify(indexRows)}\n`), status: 'pending',
       } : null,
       spaceIndexes: spaceIndexDrafts,
+      projectIndexes: projectIndexDrafts,
       shelfReferences,
       complete: false, createdAt: now, updatedAt: now,
     };
@@ -1023,7 +2129,7 @@ async function verifyKstarEntry(scope: AccountMigrationScope, root: string, entr
       validateKstarEpisodeRecord(scope.userId, entry.sourceIdHint, record);
     } else {
       if (!safeId(entry.scopeKey) || entry.sourceIdHint !== `ksr-${entry.scopeKey}`) return 'target-kstar-episode-mismatch';
-      const episodeBytes = await readKstarMigrationBytes(root, `cloud/kstar/episodes/${entry.scopeKey}.json`);
+      const episodeBytes = await readVerifiedMigrationBytes(root, `cloud/kstar/episodes/${entry.scopeKey}.json`);
       const episode = validateKstarEpisodeRecord(scope.userId, entry.scopeKey, JSON.parse(episodeBytes.toString('utf8')));
       validateKstarReviewRecord(scope.userId, episode.id, record, episode.evidenceRefs);
     }
@@ -1033,11 +2139,61 @@ async function verifyKstarEntry(scope: AccountMigrationScope, root: string, entr
   }
 }
 
-async function verifyEntry(scope: AccountMigrationScope, root: string, entry: AccountMigrationEntry): Promise<void> {
+async function verifyEntry(
+  scope: AccountMigrationScope,
+  root: string,
+  entry: AccountMigrationEntry,
+  entries: AccountMigrationEntry[],
+): Promise<void> {
   const target = path.join(root, entry.targetRelPath);
+  if (entry.objectKind === 'library_file' || entry.objectKind === 'space_library_file') {
+    try {
+      if (!await safeRegularPath(root, target)) throw new Error('unverified target');
+      const digest = await hashFileStream(target);
+      if (digest !== entry.sourceSha256) {
+        entry.status = 'failed';
+        entry.reason = 'target-hash-mismatch';
+        entry.retryable = true;
+      } else {
+        entry.targetSha256 = digest;
+      }
+    } catch {
+      entry.status = 'failed';
+      entry.reason = 'target-unreadable';
+      entry.retryable = true;
+    }
+    return;
+  }
+  if (entry.objectKind === 'attachment') {
+    try {
+      if (!await safeRegularPath(root, target)) throw new Error('unverified target');
+      const parent = attachmentParentEntry(entry, entries);
+      const parentTarget = parent ? path.join(root, parent.targetRelPath) : '';
+      if (!parent || !await safeRegularPath(root, parentTarget)
+        || await hashFileStream(parentTarget) !== parent.sourceSha256) {
+        entry.status = 'failed';
+        entry.reason = 'target-parent-unverified';
+        entry.retryable = true;
+        return;
+      }
+      const digest = await hashFileStream(target);
+      if (digest !== entry.sourceSha256) {
+        entry.status = 'failed';
+        entry.reason = 'target-hash-mismatch';
+        entry.retryable = true;
+      } else {
+        entry.targetSha256 = digest;
+      }
+    } catch {
+      entry.status = 'failed';
+      entry.reason = 'target-unreadable';
+      entry.retryable = true;
+    }
+    return;
+  }
   try {
     const isKstar = entry.objectKind === 'kstar_episode' || entry.objectKind === 'kstar_review';
-    const bytes = isKstar ? await readKstarMigrationBytes(root, entry.targetRelPath) : await fsp.readFile(target);
+    const bytes = isKstar ? await readVerifiedMigrationBytes(root, entry.targetRelPath) : await fsp.readFile(target);
     const digest = hash(bytes);
     if (digest !== entry.sourceSha256) {
       entry.status = 'failed';
@@ -1086,7 +2242,8 @@ export async function retryAccountMigrationFiles(options: ImportAccountMigration
     if (journal.complete) return journal;
     for (const entry of journal.entries) {
       if ((entry.status === 'conflict' || entry.status === 'failed') && entry.retryable
-        && ['target-conflict', 'target-unreadable', 'target-hash-mismatch', 'parent-not-migrated',
+        && ['target-conflict', 'target-unreadable', 'target-hash-mismatch', 'target-alias', 'parent-not-migrated',
+          'target-parent-unverified', 'personal-bot-rule-asset-unverified',
           'target-conversation-unverified', 'target-conversation-deleted', 'target-space-unverified',
           'target-project-unverified', 'target-generation-unverified', 'target-generation-changed',
           'target-task-unverified', 'target-task-binding-mismatch', 'target-session-unverified',
@@ -1110,6 +2267,13 @@ export async function retryAccountMigrationFiles(options: ImportAccountMigration
         delete si.targetSha256;
       }
     }
+    for (const pi of journal.projectIndexes ?? []) {
+      if (pi.status !== 'pending') {
+        pi.status = 'pending';
+        delete pi.reason;
+        delete pi.targetSha256;
+      }
+    }
     journal.phase = 'write';
     journal.updatedAt = nowOf();
     await writeJournalUnlocked(scope, roots, journal);
@@ -1125,15 +2289,24 @@ function entryRank(entry: AccountMigrationEntry): number {
   if (entry.objectKind === 'kstar_episode') return 0;
   if (entry.objectKind === 'kstar_review') return 1;
   if (entry.objectKind === 'runtime_session' || entry.objectKind === 'space_meta'
+    || entry.objectKind === 'project_meta' || entry.objectKind === 'cognition_store'
     || entry.objectKind === 'agent' || entry.objectKind === 'account_config'
     || entry.objectKind === 'conversation_file' || entry.objectKind === 'space_conversation_file'
-    || entry.objectKind === 'personal_bot_shelf_visibility') return 0;
+    || entry.objectKind === 'personal_bot_shelf_visibility' || entry.objectKind === 'legacy_ability_asset') return 0;
   if (entry.objectKind === 'runtime_task' || entry.objectKind === 'space_marker'
+    || entry.objectKind === 'project_conversation_file' || entry.objectKind === 'cognition_version_stream'
     || entry.objectKind === 'personal_bot_shelf') return 1;
   return 2;
 }
 
 function parentRelFor(entry: AccountMigrationEntry, entries: AccountMigrationEntry[]): string | null {
+  if (entry.objectKind === 'personal_bot_rules') {
+    return entries.find(row => row.objectKind === 'agent'
+      && row.sourceRelPath === `cloud/agents/${entry.sourceIdHint}/agent.json`)?.sourceRelPath ?? null;
+  }
+  if (entry.objectKind === 'legacy_ability_version') {
+    return entries.find(row => row.objectKind === 'legacy_ability_asset' && row.sourceIdHint === entry.sourceIdHint)?.sourceRelPath ?? null;
+  }
   if (entry.objectKind === 'runtime_task') {
     return entries.find(row => row.objectKind === 'runtime_session'
       && runtimeEntryId(row) === entry.scopeKey)?.sourceRelPath ?? null;
@@ -1159,6 +2332,18 @@ function parentRelFor(entry: AccountMigrationEntry, entries: AccountMigrationEnt
   if (entry.objectKind === 'kstar_review') {
     return entries.find(row => row.objectKind === 'kstar_episode' && row.sourceIdHint === entry.scopeKey)?.sourceRelPath ?? null;
   }
+  if (entry.objectKind === 'project_conversation_file') {
+    return entries.find(row => row.objectKind === 'project_meta' && row.sourceIdHint === entry.scopeKey)?.sourceRelPath ?? null;
+  }
+  if (entry.objectKind === 'space_library_file') {
+    return entries.find(row => row.objectKind === 'space_marker' && row.scopeKey === entry.scopeKey)?.sourceRelPath ?? null;
+  }
+  if (entry.objectKind === 'cognition_version_stream') {
+    return entries.find(row => row.objectKind === 'cognition_store')?.sourceRelPath ?? null;
+  }
+  if (entry.objectKind === 'attachment') {
+    return attachmentParentEntry(entry, entries)?.sourceRelPath ?? null;
+  }
   return null;
 }
 
@@ -1166,6 +2351,7 @@ export async function importAccountMigrationFiles(options: ImportAccountMigratio
   const scope = options.scope;
   const roots = await prepareRoots(scope, options.authorizedSourceRoot, options.authorizedTargetRoot);
   return withMigrationLock(roots, async () => {
+    await assertClassicFileSource(roots);
     const journal = await readJournalUnlocked(scope, roots);
     if (!journal) throw new AccountMigrationError('E_MIGRATION_JOURNAL_MISSING');
     if (journal.phase === 'verify' && journal.complete) return journal;
@@ -1181,13 +2367,31 @@ export async function importAccountMigrationFiles(options: ImportAccountMigratio
     const ordered = [...journal.entries].sort((a, b) => entryRank(a) - entryRank(b));
     for (const entry of ordered) {
       if (entry.status !== 'pending') continue;
+      if (entry.reason) {
+        // Deferred preview record: ownership/layout was not confirmed, so the
+        // importer must never copy it by directory-name guess. It stays visible
+        // in the journal and requires a fresh preview after the source is fixed.
+        continue;
+      }
       const source = path.join(sourceRoot, entry.sourceRelPath);
       const target = path.join(targetRoot, entry.targetRelPath);
       if (!within(sourceRoot, source) || !within(targetRoot, target)) throw new AccountMigrationError('E_MIGRATION_PATH_OUTSIDE_ROOT');
+      const isAttachment = entry.objectKind === 'attachment';
+      const requiresVerifiedParent = isAttachment || entry.objectKind === 'legacy_ability_version' || entry.objectKind === 'personal_bot_rules';
+      const isStreamed = isAttachment || entry.objectKind === 'library_file' || entry.objectKind === 'space_library_file';
       const parentRel = parentRelFor(entry, journal.entries);
+      if (requiresVerifiedParent && !parentRel) {
+        entry.status = 'failed';
+        entry.reason = 'parent-not-migrated';
+        entry.retryable = false;
+        journal.updatedAt = nowOf();
+        journal.phase = 'write';
+        await writeJournalUnlocked(scope, roots, journal);
+        continue;
+      }
       if (parentRel) {
         const parent = journal.entries.find(row => row.sourceRelPath === parentRel);
-        if (!parent || (parent.status !== 'written' && parent.status !== 'skipped')) {
+        if (!parent || parent.reason || (parent.status !== 'written' && parent.status !== 'skipped')) {
           entry.status = 'failed';
           entry.reason = 'parent-not-migrated';
           entry.retryable = true;
@@ -1197,15 +2401,50 @@ export async function importAccountMigrationFiles(options: ImportAccountMigratio
           continue;
         }
       }
+      if (requiresVerifiedParent) {
+        // Re-prove the parent bytes in case the target changed after its copy step.
+        const parent = parentRel ? journal.entries.find(row => row.sourceRelPath === parentRel) : null;
+        if (!await targetEntryMatches(roots.targetRoot, scope.userId, parent ?? undefined)) {
+          entry.status = 'failed';
+          entry.reason = 'target-parent-unverified';
+          entry.retryable = true;
+          journal.updatedAt = nowOf();
+          journal.phase = 'write';
+          await writeJournalUnlocked(scope, roots, journal);
+          continue;
+        }
+      }
+      if (isStreamed && !await safeRegularPath(sourceRoot, source)) {
+        throw new AccountMigrationError('E_MIGRATION_SOURCE_CHANGED');
+      }
       const isKstar = entry.objectKind === 'kstar_episode' || entry.objectKind === 'kstar_review';
-      const bytes = isKstar ? await readKstarMigrationBytes(sourceRoot, entry.sourceRelPath) : await fsp.readFile(source);
-      const digest = hash(bytes);
-      if (digest !== entry.sourceSha256) throw new AccountMigrationError('E_MIGRATION_SOURCE_CHANGED');
+      let bytes: Buffer | null = null;
+      let digest = entry.sourceSha256;
+      if (!isStreamed) {
+        const verifySource = isKstar || entry.objectKind === 'legacy_ability_asset' || requiresVerifiedParent;
+        bytes = verifySource
+          ? await readVerifiedMigrationBytes(roots.sourceRoot, path.join(scope.userId, entry.sourceRelPath))
+          : await fsp.readFile(source);
+        digest = hash(bytes);
+        if (digest !== entry.sourceSha256) throw new AccountMigrationError('E_MIGRATION_SOURCE_CHANGED');
+      }
+      if (entry.objectKind === 'personal_bot_rules') {
+        const failure = await verifyPersonalBotRuleTargets(roots.targetRoot, scope.userId, entry, bytes!, journal.entries);
+        if (failure) {
+          entry.status = 'failed';
+          entry.reason = failure;
+          entry.retryable = failure === 'personal-bot-rule-asset-unverified';
+          journal.updatedAt = nowOf();
+          journal.phase = 'write';
+          await writeJournalUnlocked(scope, roots, journal);
+          continue;
+        }
+      }
       if (isKstar) {
-        const failure = await verifyKstarEntry(scope, targetRoot, entry, bytes);
+        const failure = await verifyKstarEntry(scope, targetRoot, entry, bytes!);
         const parent = journal.entries.find(row => row.sourceRelPath === parentRel);
         const parentBytes = entry.objectKind === 'kstar_review' && parent
-          ? await readKstarMigrationBytes(targetRoot, parent.targetRelPath).catch(() => null)
+          ? await readVerifiedMigrationBytes(targetRoot, parent.targetRelPath).catch(() => null)
           : null;
         if (failure || (entry.objectKind === 'kstar_review' && (!parentBytes || hash(parentBytes) !== parent?.sourceSha256))) {
           entry.status = 'failed';
@@ -1219,7 +2458,7 @@ export async function importAccountMigrationFiles(options: ImportAccountMigratio
       }
       if (entry.objectKind === 'pending_result_delivery') {
         const execution = PENDING_RESULT_REL.exec(entry.sourceRelPath)?.[1];
-        const freshFailure = execution ? await outboxTargetFailure(roots, scope, execution, bytes) : 'outbox-invalid';
+        const freshFailure = execution ? await outboxTargetFailure(roots, scope, execution, bytes!) : 'outbox-invalid';
         if (freshFailure) {
           entry.status = 'failed';
           entry.reason = freshFailure;
@@ -1246,19 +2485,42 @@ export async function importAccountMigrationFiles(options: ImportAccountMigratio
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
-      try {
-        // Write the exact verified bytes, not a later re-read of the source path.
-        if (entry.objectKind === 'pending_result_delivery') await publishPendingResultDelivery(target, bytes);
-        else await fsp.writeFile(target, bytes, { flag: 'wx' });
-        entry.status = 'written';
-        entry.targetSha256 = digest;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        const existing = hash(await fsp.readFile(target));
-        if (existing === digest) {
-          entry.status = 'skipped'; entry.targetSha256 = digest;
+      if (isStreamed) {
+        // Stream the exact source bytes into a temp sibling, then link it into
+        // place without replacing an existing target.
+        if (await publishStreamedFileExclusive(source, target, entry.sourceSha256) === 'written') {
+          entry.status = 'written';
+          entry.targetSha256 = entry.sourceSha256;
+        } else if (!await safeRegularPath(roots.targetRoot, target)) {
+          entry.status = 'failed';
+          entry.reason = 'target-unreadable';
+          entry.retryable = true;
         } else {
-          entry.status = 'conflict'; entry.reason = 'target-conflict'; entry.retryable = true;
+          const existing = await hashFileStream(target);
+          if (existing === entry.sourceSha256) {
+            entry.status = 'skipped';
+            entry.targetSha256 = entry.sourceSha256;
+          } else {
+            entry.status = 'conflict';
+            entry.reason = 'target-conflict';
+            entry.retryable = true;
+          }
+        }
+      } else {
+        try {
+          // Write the exact verified bytes, not a later re-read of the source path.
+          if (entry.objectKind === 'pending_result_delivery') await publishPendingResultDelivery(target, bytes!);
+          else await fsp.writeFile(target, bytes!, { flag: 'wx' });
+          entry.status = 'written';
+          entry.targetSha256 = digest;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          const existing = hash(await fsp.readFile(target));
+          if (existing === digest) {
+            entry.status = 'skipped'; entry.targetSha256 = digest;
+          } else {
+            entry.status = 'conflict'; entry.reason = 'target-conflict'; entry.retryable = true;
+          }
         }
       }
       journal.updatedAt = nowOf();
@@ -1272,13 +2534,17 @@ export async function importAccountMigrationFiles(options: ImportAccountMigratio
     // rewritten after the copy but before this pass becomes failed, and its
     // conversation row can never enter the published index.
     for (const entry of journal.entries) {
-      if (entry.status === 'written' || entry.status === 'skipped') await verifyEntry(scope, targetRoot, entry);
+      if (entry.status === 'written' || entry.status === 'skipped') await verifyEntry(scope, targetRoot, entry, journal.entries);
     }
     const verifiedCids = new Set(journal.entries
       .filter(entry => entry.objectKind === 'conversation_file' && (entry.status === 'written' || entry.status === 'skipped'))
       .map(entry => entry.sourceIdHint));
     const verifiedSpaceCids = new Set(journal.entries
       .filter(entry => entry.objectKind === 'space_conversation_file'
+        && (entry.status === 'written' || entry.status === 'skipped'))
+      .map(entry => `${entry.scopeKey}\u0000${entry.sourceIdHint}`));
+    const verifiedProjectCids = new Set(journal.entries
+      .filter(entry => entry.objectKind === 'project_conversation_file'
         && (entry.status === 'written' || entry.status === 'skipped'))
       .map(entry => `${entry.scopeKey}\u0000${entry.sourceIdHint}`));
     for (const si of journal.spaceIndexes ?? []) {
@@ -1298,6 +2564,24 @@ export async function importAccountMigrationFiles(options: ImportAccountMigratio
       await fsp.writeFile(target, bytes);
       si.status = 'written';
       si.targetSha256 = hash(bytes);
+    }
+    for (const pi of journal.projectIndexes ?? []) {
+      if (pi.status === 'failed') continue;
+      const rows = pi.rows.filter(row => verifiedProjectCids.has(`${pi.projectId}\u0000${String(row.conversation_id ?? '')}`));
+      if (!rows.length) {
+        pi.status = 'failed';
+        pi.reason = 'no-verified-targets';
+        continue;
+      }
+      const target = path.join(targetRoot, pi.relPath);
+      await assertNoSymlinkComponents(roots.targetRoot, path.dirname(target));
+      await fsp.mkdir(path.dirname(target), { recursive: true });
+      await assertNoSymlinkComponents(roots.targetRoot, path.dirname(target));
+      await assertNoSymlinkComponents(roots.targetRoot, target);
+      const bytes = Buffer.from(`${JSON.stringify(pi.shape === 'array' ? rows : { items: rows })}\n`);
+      await fsp.writeFile(target, bytes);
+      pi.status = 'written';
+      pi.targetSha256 = hash(bytes);
     }
     if (journal.index) {
       const index = journal.index;
@@ -1330,6 +2614,7 @@ export async function importAccountMigrationFiles(options: ImportAccountMigratio
     }
     journal.complete = journal.entries.every(entry => entry.status === 'written' || entry.status === 'skipped')
       && (journal.spaceIndexes ?? []).every(si => si.status === 'written')
+      && (journal.projectIndexes ?? []).every(pi => pi.status === 'written')
       && (journal.index === null ? journal.entries.length > 0 : journal.index.status === 'written');
     if (!journal.complete && journal.entries.some(entry =>
       (entry.status === 'failed' || entry.status === 'conflict') && entry.retryable)) {

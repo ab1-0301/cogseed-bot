@@ -14,7 +14,8 @@ import { loadRuntimeMemorySummary } from './memory/injector';
 import type { RuntimeModelAdapter, RuntimeModelToolCall, RuntimeModelUsage } from './model-adapter';
 import type { RuntimeToolRunner } from './tools/runner';
 import type { RuntimeToolResult } from './tools/file-tools';
-import type { RuntimeKernelEvent, RuntimeKernelRequest } from './types';
+import type { RuntimeKernelEvent, RuntimeKernelRequest, RuntimeOutputSink } from './types';
+import type { RuntimeSteerMessage } from '../protocol';
 import { isRuntimeAborted } from './cancellation';
 import { getRuntimeOpenAIToolCatalog } from './tools/catalog';
 import { PROMPT_PREFIX_DIGEST_VERSION, promptPrefixDigest } from '../../../util/prompt-prefix';
@@ -97,6 +98,8 @@ export interface RuntimeExecutionLoopOptions {
   priorRecords?: import('./session-store').NativeRuntimeTurnRecord[];
   /** Deprecated: partial raw history cannot prove a frozen prefix. Ignored. */
   priorRecordOffset?: number;
+  /** Host-injected; never serialized into a model request. */
+  drainSteer?: () => RuntimeSteerMessage[];
   onRecord?: (role: 'user' | 'assistant' | 'tool' | 'system', content: string, tool?: NativeRuntimeTurnRecord['tool'], draft?: { promptMessage?: RuntimePromptMessage; sourceRecordIds?: readonly number[]; projectionRole?: 'observation' | 'control' }, metadata?: { control?: RuntimePromptControl; projectionControl?: ProjectionControl }) => Promise<NativeRuntimeTurnRecord | void> | NativeRuntimeTurnRecord | void;
 }
 
@@ -241,6 +244,22 @@ export async function* runRuntimeExecutionLoop(
   };
   const controlRecord = (kind: RuntimePromptControl['kind'], text: string) => record('system', text, undefined,
     { projectionRole: 'control', promptMessage: { role: 'user', content: text } }, { control: { kind, version: 1 } });
+  const takeSteers = (): RuntimeSteerMessage[] => {
+    try {
+      return (options.drainSteer?.() ?? [])
+        .filter((message): message is RuntimeSteerMessage => Boolean(message)
+          && typeof message.id === 'string' && typeof message.content === 'string' && Boolean(message.content.trim()))
+        .map(message => ({ id: message.id, content: message.content.trim() }));
+    } catch {
+      return [];
+    }
+  };
+  const consumeSteers = async function* (messages: RuntimeSteerMessage[]): AsyncGenerator<RuntimeKernelEvent> {
+    for (const message of messages) {
+      await record('user', message.content);
+      yield { type: 'steer_consumed', ...eventBase(request), metadata: { steer_id: message.id } };
+    }
+  };
   const advanceEpoch = async (reason: string, losses: readonly ProjectionLoss[], replacement?: RuntimeCheckpointReplacement | null) => {
     if (!options.onRecord && !deps.toolRunner.beginModelStep && !replacement) return; // historical mock compatibility
     if (!options.onRecord) throw new Error('E_RESULT_EPOCH_PERSIST_REQUIRED');
@@ -385,6 +404,7 @@ export async function* runRuntimeExecutionLoop(
   const runToolCall = async (
     call: RuntimeModelToolCall,
     round: number,
+    onOutput?: RuntimeOutputSink,
   ): Promise<RuntimeToolResult> => {
     if (timing && !firstActionMarked) {
       timing.mark('first_action');
@@ -431,7 +451,10 @@ export async function* runRuntimeExecutionLoop(
       // Handoff is not a provider dispatch ACK. Until the runner supplies an
       // authoritative result, cancellation of a mutating attempt is unknown.
       handedOff = true;
-      const running = deps.toolRunner.run(call.name, call.arguments, { signal: controller.signal });
+      const running = deps.toolRunner.run(call.name, call.arguments, {
+        signal: controller.signal,
+        ...(onOutput ? { onOutput: (stream, text) => { if (!controller.signal.aborted) onOutput(stream, text); } } : {}),
+      });
       // A tool that ignores the abort signal must not own the turn: race the
       // real call against the deadline so the loop always moves on. The
       // abandoned call keeps its own lifecycle and its late failure is
@@ -498,6 +521,7 @@ export async function* runRuntimeExecutionLoop(
   const runWithIntentBarrier = async (
     call: RuntimeModelToolCall,
     round: number,
+    onOutput?: RuntimeOutputSink,
   ): Promise<RuntimeToolResult> => {
     if (isRuntimeAborted(signal)) {
       cancelledDuringBarrier = true;
@@ -551,9 +575,38 @@ export async function* runRuntimeExecutionLoop(
       cancelledDuringBarrier = true;
       return intentRefusal(call, 'the run was cancelled before this action started');
     }
-    return await runToolCall(call, round);
+    return await runToolCall(call, round, onOutput);
   };
 
+  async function* runShellWithOutput(call: RuntimeModelToolCall, round: number): AsyncGenerator<RuntimeKernelEvent, RuntimeToolResult> {
+    const queue: RuntimeKernelEvent[] = [];
+    let remaining = 8192;
+    let remainingChunks = 48;
+    let truncated = false;
+    let closed = false;
+    let wake: (() => void) | undefined;
+    const running = runWithIntentBarrier(call, round, (stream, text) => {
+      if (closed || signal?.aborted || truncated || !text) return;
+      const visible = remainingChunks ? text.slice(0, remaining) : '';
+      truncated = visible.length < text.length;
+      remaining -= visible.length;
+      remainingChunks -= 1;
+      queue.push({ type: 'tool_output', ...eventBase(request), text: visible,
+        metadata: { id: call.id, stream, ...(truncated ? { truncated } : {}) } });
+      wake?.();
+    }).finally(() => { closed = true; wake?.(); });
+    void running.catch(() => undefined);
+    try {
+      while (!signal?.aborted && (!closed || queue.length)) {
+        const event = queue.shift();
+        if (event) yield event;
+        else await new Promise<void>(resolve => { wake = resolve; });
+      }
+      return await running;
+    } finally {
+      closed = true;
+    }
+  }
 
   // A confirmation continuation has exact host-owned source and candidates.
   // Apply that snapshot before asking the model to plan again. The host tool
@@ -625,6 +678,8 @@ export async function* runRuntimeExecutionLoop(
       yield { type: 'cancelled', ...eventBase(request), metadata: { code: 'aborted' } };
       return;
     }
+    const roundSteers = takeSteers();
+    if (roundSteers.length) yield* consumeSteers(roundSteers);
     const modelErrorMetadata = (code: string | undefined) => wrappingUp
       ? { code: 'tool_call_limit', incomplete: true, reason: code ?? 'wrapup_error' }
       : { code };
@@ -1119,6 +1174,12 @@ export async function* runRuntimeExecutionLoop(
         yield { type: 'error', ...eventBase(request), error: 'Transcript correction is incomplete. Resolve correction errors or pending confirmation before generating minutes.', metadata: { code: 'transcript_correction_incomplete' } };
         return;
       }
+      const terminalSteers = takeSteers();
+      if (terminalSteers.length) {
+        if (finalText.trim()) await record('assistant', finalText);
+        yield* consumeSteers(terminalSteers);
+        continue;
+      }
       await record('assistant', finalText);
       // Only a non-placeholder terminal reply qualifies as answer text.
       // This metric is structural, not a factual correctness claim: business
@@ -1277,7 +1338,8 @@ export async function* runRuntimeExecutionLoop(
         cursor += 1;
         continue;
       }
-      const result = pre ?? await runWithIntentBarrier(call, round);
+      const result = pre ?? (call.name === 'bash' && !request.serviceExecution
+        ? yield* runShellWithOutput(call, round) : await runWithIntentBarrier(call, round));
       const outcome = await finalizeToolCall(call, result);
       for (const event of outcome.events) if (event.type !== 'error' || !isRuntimeAborted(signal)) yield event;
       for (const event of await flushBarrierCancellation()) { yield event; return; }

@@ -167,8 +167,9 @@ const ASSET_CONTEXT_PREAMBLE_LINES = [
 /** 纯组合：把指针块、本体规则指针与画像块合成单一 <asset-context>（空子区省略，全空得空串）。
  *  判断 7：知识正文不预注入——指针只是宿主确认或按适用条件匹配的选择，正文由模型
  *  思考后用环内工具（cognition_ontology_query；技能走原有 SKILL.md）读取。 */
-export function composeAssetContextBlock(parts: { pointers?: string; rulePointers?: string; semanticRulePointers?: string; rulePointerStatus?: string; profile?: string }): string {
+export function composeAssetContextBlock(parts: { pointers?: string; rulePointers?: string; semanticRulePointers?: string; rulePointerStatus?: string; profile?: string; standingOntology?: string }): string {
   const sections: string[] = [];
+  if (parts.standingOntology) sections.push(parts.standingOntology);
   if (parts.pointers) {
     sections.push([
       '### Task-confirmed knowledge pointers',

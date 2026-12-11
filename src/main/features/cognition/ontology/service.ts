@@ -12,6 +12,7 @@ import { emptyOntologyDocument, OntologyError, type OntologyDocument, type Ontol
 import { ontologyScopeViolations } from './cognition-scope';
 import type { RecallAbilityAssetScopePolicy } from '../../recall/scope-policy';
 import type { CognitionEditDecision } from '../edit-decision';
+import { syncCommittedOntologyToMd } from '../ontology-md/sync-bridge';
 
 /** normalizeCognitionStoreDocument 已对 ontology 做全量校验；同一 store 版本
  * 共享一个对象，调用方只读，写入方在各自边界先拷贝。 */
@@ -82,7 +83,10 @@ export async function commitOntologyCommand(userId: string, input: unknown, sour
     if (corruptRecordFor(cognitionStorePath(userId))) throw new OntologyError('store_corrupt', 'cognition store corrupt; ontology write refused');
     throw new OntologyError('commit_failed', 'ontology commit failed');
   }
-  if (!result.duplicate) notifyCognitionWrite(userId, 'ontology', 'update');
+  if (!result.duplicate) {
+    await syncCommittedOntologyToMd(userId, result.document, result.receipt.changedIds);
+    notifyCognitionWrite(userId, 'ontology', 'update');
+  }
   return { receipt: result.receipt, duplicate: result.duplicate };
 }
 

@@ -57,6 +57,7 @@ const en = require('../../../src/renderer/locales/en.json');
 const entry = pathToFileURL(candidate).href;
 let win;
 let delayedRead;
+let steeringTestService;
 function holdResponse(matches) {
   let release;
   const untilReleased = new Promise(resolve => { release = resolve; });
@@ -73,15 +74,19 @@ const authActions = [];
 const personalBotChannels = [
   'personal_bot.list_bots', 'personal_bot.thread_page',
   'personal_bot.thread_search', 'personal_bot.thread_tasks',
-  'personal_bot.thread_pin', 'personal_bot.thread_status',
+  'personal_bot.thread_pin', 'personal_bot.thread_status', 'personal_bot.shell_output.read',
   'personal_bot.thread_draft_create',
   'personal_bot.thread_continue', 'personal_bot.thread_continuation_status',
   'personal_bot.workspaces_list', 'personal_bot.workspace_create', 'personal_bot.workspace_link',
   'personal_bot.workspace_add_member', 'personal_bot.workspace_create_member', 'personal_bot.collaboration_availability',
   'personal_bot.list_rules', 'personal_bot.revoke_rule', 'personal_bot.routines', 'personal_bot.routine_runs', 'personal_bot.list_sessions',
+  'personal_bot.checkpoint.list', 'personal_bot.checkpoint.capture', 'personal_bot.checkpoint.diff',
+  'personal_bot.checkpoint.restore', 'personal_bot.checkpoint.fork',
 ];
 const sends = [];
 const statusLookups = [];
+const shellReads = [];
+const shellFixtureText = 'Send one synthetic message to the isolated space.';
 const pins = [];
 const pickedDrafts = [];
 const continuationWrites = [];
@@ -137,8 +142,20 @@ ipcMain.on('cogseed.streamStart', async (event, request) => {
     const submission = load('features/personal_bot_thread_submission.ts');
     const isCurrent = await submission.capturePersonalBotThreadDispatch(uid, payload.submit_request_id, input);
     const receipt = await load('features/group_chat/index.ts').send({ ...input, isCurrent });
+    const shellFixture = receipt.ok && payload.content === shellFixtureText;
+    if (shellFixture) {
+      const { claim } = await submission.readPersonalBotThreadSubmission(uid, payload.submit_request_id);
+      assert.equal(claim.state, 'accepted');
+      const { recordShellOutput, captureShellOutputAccount } = load('features/cogseed_backend/shell-output-replay.ts');
+      const original = { account: captureShellOutputAccount(uid), runId: claim.runId, sourceMessageId: claim.messageId, truncated: false };
+      recordShellOutput(uid, receipt.cid, original, { stream: 'stdout', text: 'preparing ' });
+      recordShellOutput(uid, receipt.cid, { ...original, sourceMessageId: 'unrelated-message' }, { stream: 'stdout', text: 'foreign output' });
+      recordShellOutput(uid, receipt.cid, original, { stream: 'stdout', text: 'report' });
+      recordShellOutput(uid, receipt.cid, { ...original, truncated: true }, { stream: 'stderr', text: 'optional field missing' });
+    }
     sends.push({ payload, receipt });
     if (!receipt.ok) sendEvent({ type: 'error', text: receipt.error });
+    else if (shellFixture) sendEvent({ type: 'error', text: 'Fixture disconnected after dispatch' });
     else if (!dropAcceptance) sendEvent({
       type: 'accepted', accepted: receipt.accepted, cid: receipt.cid, submit_request_id: receipt.submit_request_id,
     });
@@ -244,12 +261,19 @@ ipcMain.handle('cogseed.invoke', async (event, request) => {
     return { ok: true, ...result };
   }
   if (channel === 'cogseed.task.list' || channel === 'cogseed.task.read' || channel === 'cogseed.runtime.status') {
-    const service = load('features/cogseed_backend/ipc-service.ts').cogseedIpcService;
+    const service = steeringTestService ?? load('features/cogseed_backend/ipc-service.ts').cogseedIpcService;
     const result = channel === 'cogseed.task.list' ? await service.board(uid)
       : channel === 'cogseed.task.read' ? await service.read(uid, payload) : await service.runtimeStatus(uid);
     runCenterReads.push({ channel, payload, result });
     if (delayedRead?.matches(channel, payload)) await delayedRead.untilReleased;
     return { ok: true, ...result };
+  }
+  if (channel === 'cogseed.task.steer' || channel === 'cogseed.task.steer.status') {
+    const service = steeringTestService ?? load('features/cogseed_backend/ipc-service.ts').cogseedIpcService;
+    try {
+      const result = channel === 'cogseed.task.steer' ? await service.steer(uid, payload) : await service.steerStatus(uid, payload);
+      return { ok: true, ...result };
+    } catch (error) { return { ok: false, code: error.code, error: error.message }; }
   }
   if (channel === 'cogseed.task.action') {
     const service = load('features/cogseed_backend/ipc-service.ts').cogseedIpcService;
@@ -388,6 +412,7 @@ ipcMain.handle('cogseed.invoke', async (event, request) => {
     }
     if (channel === 'personal_bot.thread_pin') pins.push({ payload, response });
     if (channel === 'personal_bot.thread_status') statusLookups.push({ payload, response });
+    if (channel === 'personal_bot.shell_output.read') shellReads.push({ state: response.state, frames: response.frames.length, truncated: response.truncated });
     if (channel === 'personal_bot.thread_continue') {
       continuationWrites.push({ payload, response });
       if (response.accepted) return { ok: false, error: 'Fixture dropped the continuation acknowledgement' };
@@ -396,6 +421,7 @@ ipcMain.handle('cogseed.invoke', async (event, request) => {
     if (delayedRead?.matches(channel, payload)) await delayedRead.untilReleased;
     return { ok: true, ...response };
   } catch (error) {
+    if (channel === 'personal_bot.shell_output.read') shellReads.push({ error: error.message });
     if (channel === 'personal_bot.thread_tasks') {
       taskReads.push({ assistantId: payload.assistantId, filter: payload.filter, error: error.message });
     }
@@ -503,6 +529,25 @@ async function waitFor(label, condition) {
   throw new Error(`${label} did not settle`);
 }
 
+async function verifyShellReplay(run, query, select, spaceId) {
+  const outputPreview = query('[data-composer-tool-output]');
+  const truncationLabels = JSON.stringify([zh['composer.shell_output_truncated'], en['composer.shell_output_truncated']]);
+  const recoveredShell = () => run(`
+    ${outputPreview}?.querySelector('pre[aria-label="stdout"]')?.textContent === 'preparing report'
+      && ${outputPreview}?.querySelector('pre[aria-label="stderr"]')?.textContent === 'optional field missing'
+      && ${truncationLabels}.some(label => ${outputPreview}?.textContent.includes(label))`);
+  try {
+    await waitFor('disconnected submit recovers only its original shell output', recoveredShell);
+  } catch (error) {
+    throw new Error(`${error.message}; reads ${JSON.stringify(shellReads.slice(-4))}; preview ${await run(`${outputPreview}?.textContent`)}`);
+  }
+  await select('default');
+  await waitFor('previous shell output closes on workspace change', () => run(`!${outputPreview}`));
+  await select(spaceId);
+  await waitFor('returning to the original workspace restores shell output without another send', recoveredShell);
+  assert.equal(sends.length, 1);
+}
+
 app.whenReady().then(async () => {
   fs.mkdirSync(formDirectoryDefault, { recursive: true });
   fs.mkdirSync(formDirectoryPicked, { recursive: true });
@@ -596,6 +641,146 @@ app.whenReady().then(async () => {
     Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, ${JSON.stringify(value)});
     field.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
+  if (process.env.COGSEED_VERIFY_RUNTIME_STEER_ONLY === '1') {
+    const { createCogSeedRuntimeController } = load('features/cogseed_backend/runtime-controller.ts');
+    const { createCogSeedIpcService } = load('features/cogseed_backend/ipc-service.ts');
+    const received = [];
+    let consume;
+    let finish;
+    const consumeGate = new Promise(resolve => { consume = resolve; });
+    const finishGate = new Promise(resolve => { finish = resolve; });
+    let launched = 0;
+    const controller = createCogSeedRuntimeController({
+      runtime: {
+        async *run(_uid, input) {
+          launched += 1;
+          const envelope = { request_id: input.request_id, runtime_session_id: input.runtime_session_id };
+          yield { type: 'event', ...envelope, status: 'started' };
+          await consumeGate;
+          if (received[0]) yield { type: 'event', ...envelope, status: 'running',
+            metadata: { kernel_event: 'steer_consumed', steer_id: received[0].messageId } };
+          await finishGate;
+          yield { type: 'result', ...envelope, status: 'completed', text: 'Steered fixture complete.' };
+        },
+        steer(_uid, runId, messageId, content) { received.push({ runId, messageId, content }); return true; },
+        async shutdown() { consume(); finish(); },
+      },
+    });
+    steeringTestService = createCogSeedIpcService({ controller });
+    try {
+      const task = await controller.startCogSeedTask(uid, { requestId: 'req-steering-desktop',
+        task: 'Isolated desktop steering', conversationId: scoped.cid, spaceId });
+      await waitFor('native Runtime owns the task lease', async () => (await controller.runtimeStatus()).activeTaskIds.includes(task.taskId));
+      await openBotModule(run, 'run-center');
+      const card = query(`[data-run-center-task-id="${task.taskId}"]`);
+      await waitFor('active task on the real Run Center page', () => run(`Boolean(${card})`));
+      await run(`${card}.click()`);
+      const field = query('[data-run-center-steer-input]');
+      const submit = query('[data-run-center-steer-submit]');
+      await waitFor('shared steering input shown for the active task', () => run(`Boolean(${field})`));
+      const contents = 'Verify the totals before delivery.';
+      await setInput(field, contents);
+      await run(`${submit}.click(); ${submit}.click()`);
+      const receipt = status => query(`[data-run-center-steer-status="${status}"]`);
+      await waitFor('desktop shows accepted original instruction', () => run(`Boolean(${receipt('accepted')})`));
+      assert.equal(received.length, 1);
+      assert.equal(received[0].content, contents);
+      consume();
+      await waitFor('desktop only shows consumed after the kernel acknowledgement', () => run(`Boolean(${receipt('consumed')})`));
+      await setInput(field, 'This last note must remain unconsumed.');
+      await run(`${submit}.click()`);
+      await waitFor('second instruction is accepted', () => run(`Boolean(${receipt('accepted')})`));
+      finish();
+      await controller.waitForTaskTurn(uid, task.taskId);
+      await waitFor('desktop shows the terminal unconsumed receipt', () => run(`Boolean(${receipt('unconsumed')})`));
+      assert.equal(launched, 1);
+      assert.equal(received.length, 2);
+      assert.equal(received[0].runId, received[1].runId);
+    } finally {
+      consume(); finish();
+      await controller.shutdown();
+      steeringTestService = undefined;
+    }
+    return;
+  }
+  if (process.env.COGSEED_VERIFY_CHECKPOINT_BRANCH_ONLY === '1') {
+    await select(spaceId);
+    const directory = await fs.promises.realpath(temporary);
+    const workspace = path.join(directory, 'checkpoint-fixture-work');
+    fs.mkdirSync(workspace);
+    await load('features/group_chat/state.ts').setCodingProjectDir(uid, scoped.cid, workspace, { explicit: true });
+    const report = path.join(workspace, 'report.txt');
+    fs.writeFileSync(report, 'saved report\n');
+    const inspector = query('[data-thread-panel-toggle="tasks"]');
+    await run(`if (${inspector}.getAttribute('aria-expanded') !== 'true') ${inspector}.click()`);
+    const task = query(`[data-thread-task-id="${scopedTaskId}"] .task-details > summary`);
+    await waitFor('source task in the current assistant detail', () => run(`Boolean(${task})`));
+    await run(`${task}.click(); ${query(`[data-task-checkpoints="${scoped.cid}"]`)}.click()`);
+    const capture = query('[data-checkpoint-capture]');
+    await waitFor('checkpoint actions load', () => run(`${capture} && !${capture}.disabled`));
+    await run(`${capture}.click(); ${capture}.click()`);
+    const receipt = query('[data-checkpoint-receipt]');
+    const dialogError = query('[data-workspace-checkpoints] [role="alert"]');
+    async function settled(label, condition) {
+      await waitFor(label, async () => {
+        const error = await run(`${dialogError}?.textContent`);
+        if (error) throw new Error(`${label}: ${error}`);
+        return condition();
+      });
+    }
+    await settled('checkpoint saved once', () => run(`Boolean(${receipt}) && document.querySelectorAll('[data-checkpoint-id]').length === 1`));
+    const checkpointId = await run(`${query('[data-checkpoint-id]')}.dataset.checkpointId`);
+    const compare = query(`[data-checkpoint-compare="${checkpointId}"]`);
+    const sourceMessages = load('util/project-layout.ts').conversationLayout(uid, scoped.cid).messageFile;
+    const later = 'This source message came after the checkpoint.';
+    await load('storage.ts').appendJsonlAtomic(sourceMessages, {
+      id: 'checkpoint-after', ts: new Date().toISOString(), from: 'user', to: [scoped.assistantId], text: later,
+    });
+    fs.writeFileSync(report, 'changed report\n');
+    await run(`${compare}.click()`);
+    await settled('checkpoint preview reads changed bytes', () => run(`${query('.checkpoint-patch')}?.textContent.includes('changed report')`));
+    await run(`${query('[data-checkpoint-restore]')}.click()`);
+    await settled('restore creates a separate safety checkpoint', () => run(`Boolean(${receipt}) && document.querySelectorAll('[data-checkpoint-id]').length === 2`));
+    assert.equal(fs.readFileSync(report, 'utf8'), 'saved report\n');
+    fs.writeFileSync(report, 'source continues independently\n');
+    await run(`${compare}.click()`);
+    const fork = query('[data-checkpoint-fork]');
+    await settled('branch action is available from checkpoint preview', () => run(`Boolean(${fork})`));
+    await run(`${fork}.click(); ${fork}.click()`);
+    const historySource = query('[data-thread-history-source]');
+    await settled('branch opens in the original space', () => run(`Boolean(${historySource}?.dataset.threadHistorySource?.startsWith('branch-'))`));
+    const branchCid = await run(`${historySource}.dataset.threadHistorySource`);
+    await waitFor('branch history contains only the anchored prefix', () => run(
+      `${query('.thread-history')}?.textContent.includes(${JSON.stringify(scoped.message.text)}) && !${query('.thread-history')}.textContent.includes(${JSON.stringify(later)})`,
+    ));
+    const forkWorkspace = await load('features/group_chat/conv_workspace.ts').getConversationWorkspacePath(uid, branchCid);
+    assert.notEqual(forkWorkspace, workspace);
+    assert.equal(fs.readFileSync(path.join(forkWorkspace, 'report.txt'), 'utf8'), 'saved report\n');
+    assert.equal(fs.readFileSync(report, 'utf8'), 'source continues independently\n');
+    const input = query('[data-composer-input]');
+    const send = query('[data-composer-send]');
+    const continuation = 'Continue from the verified branch.';
+    await waitFor('branch composer is available', () => run(`Boolean(${input}?.getClientRects().length) && !${input}.disabled`));
+    await setInput(input, continuation);
+    await run(`${send}.click(); ${send}.click()`);
+    await waitFor('single continuation accepted in the same branch', () => sends.length === 1 && sends[0].receipt.accepted === true);
+    assert.equal(pins[0].payload.target.kind, 'checkpoint-branch');
+    assert.equal(sends[0].payload.cid, branchCid);
+    assert.equal((await load('features/chats.ts').getMessages(uid, branchCid)).at(-1).text, continuation);
+    assert.equal((await load('features/chats.ts').getMessages(uid, scoped.cid)).at(-1).text, later);
+    return;
+  }
+  if (process.env.COGSEED_VERIFY_SHELL_REPLAY_ONLY === '1') {
+    await select(spaceId);
+    const input = query('[data-composer-input]');
+    const send = query('[data-composer-send]');
+    await waitFor('selected composer', () => run(`${input} && !${input}.disabled`));
+    await setInput(input, shellFixtureText);
+    await run(`${send}.click()`);
+    await waitFor('single original send', () => sends.length === 1 && sends[0].receipt.accepted === true);
+    await verifyShellReplay(run, query, select, spaceId);
+    return;
+  }
   const setSearch = value => setInput(searchInput, value);
   const submit = () => run(`${searchForm}.requestSubmit()`);
   const task = id => query(`[data-thread-task-id="${id}"]`);
@@ -1008,7 +1193,7 @@ ${JSON.stringify({ fields: [
   const picked = pickedDrafts[1];
   assert.equal(picked.draft.spaceId, spaceId);
   assert.notEqual(picked.draft.draftCid, pickedDrafts[0].draft.draftCid);
-  const scopedText = 'Send one synthetic message to the isolated space.';
+  const scopedText = shellFixtureText;
   await setInput(composer, scopedText);
   await run(`${composer}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }))`);
   await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
@@ -1044,6 +1229,7 @@ ${JSON.stringify({ fields: [
   await waitFor('persisted reply appears without leaving its workspace', () => run(`${replyRow}?.textContent.includes(${JSON.stringify(replyText)})`));
   assert.equal(await run(`${targetSpace}.value`), spaceId);
 
+  await verifyShellReplay(run, query, setTargetSpace, spaceId);
   dropAcceptance = true;
   await setTargetSpace('default');
   await waitFor('returning to the default workspace restores the draft attachment', () => run(`Boolean(${attachment}) && ${filter}.value === 'default'`));

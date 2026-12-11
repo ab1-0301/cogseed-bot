@@ -57,7 +57,7 @@ const MAX_PROFILE_ID_CHARS = 300;
 const MAX_CONTEXT_ITEMS = 100;
 const MAX_ATTACHMENT_ITEMS = 100;
 
-interface CogSeedIpcController extends Pick<CogSeedRuntimeController, 'startCogSeedTask' | 'startPlannedCogSeedTask' | 'cancelCogSeedTask' | 'retryCogSeedTask' | 'resumeCogSeedTask' | 'retryCogSeedResultDelivery' | 'runtimeStatus' | 'restartRuntime' | 'recoverOrphanedTasks'> {}
+interface CogSeedIpcController extends Pick<CogSeedRuntimeController, 'startCogSeedTask' | 'startPlannedCogSeedTask' | 'cancelCogSeedTask' | 'steerCogSeedTask' | 'steerStatus' | 'retryCogSeedTask' | 'resumeCogSeedTask' | 'retryCogSeedResultDelivery' | 'runtimeStatus' | 'restartRuntime' | 'recoverOrphanedTasks'> {}
 
 async function resolveCogSeedRuntimeController(deps: CogSeedIpcServiceDeps): Promise<CogSeedIpcController> {
   return deps.controller ?? (await import('./runtime-controller')).cogseedRuntimeController;
@@ -1561,6 +1561,28 @@ export function createCogSeedIpcService(deps: CogSeedIpcServiceDeps = {}) {
       const task = await readTask(userId, taskId);
       if (!task) throw new Error('CogSeed task not found');
       return taskSummary(task, false, await conversationAgentCountsForTasks(userId, [task]));
+    },
+
+    async steer(userId: string, payload: unknown): Promise<unknown> {
+      assertCogSeedUserId(userId);
+      const raw = asObject(payload);
+      rejectHiddenBackendFields(raw);
+      const taskId = assertCogSeedTaskId(boundedString(raw.taskId, 'taskId', 120) ?? '');
+      const requestId = assertCogSeedRequestId(boundedString(raw.requestId, 'requestId', 120) ?? '');
+      const content = boundedString(raw.content, 'content', 4_000) ?? '';
+      const controller = await resolveCogSeedRuntimeController(deps);
+      return controller.steerCogSeedTask(userId, taskId, { content, requestId });
+    },
+
+    async steerStatus(userId: string, payload: unknown): Promise<unknown> {
+      assertCogSeedUserId(userId);
+      const raw = asObject(payload);
+      rejectHiddenBackendFields(raw);
+      const taskId = assertCogSeedTaskId(boundedString(raw.taskId, 'taskId', 120) ?? '');
+      const requestIds = raw.requestIds === undefined ? undefined : boundedArray(raw.requestIds, 'requestIds', 50);
+      const normalized = requestIds?.map(value => assertCogSeedRequestId(boundedString(value, 'requestId', 120) ?? ''));
+      const controller = await resolveCogSeedRuntimeController(deps);
+      return controller.steerStatus(userId, taskId, normalized);
     },
 
     async cancel(userId: string, payload: unknown): Promise<CogSeedRendererTaskSummary> {

@@ -126,7 +126,18 @@ export const accountSettings = {
   }) }) })).then(result => result.me.account),
   login: () => desktopSetting('hub-account.start_login', z.object({ started: z.literal(true) })),
   logout: () => desktopSetting('hub-account.logout', z.object({ signed_out: z.literal(true) })),
+  desktopAccess: () => desktopSetting('hub-account.desktopAccess', z.object({
+    state: z.enum(['ready', 'signed_out', 'unavailable']),
+  })).then(result => result.state),
+  openLegal: (document: 'terms' | 'privacy') => desktopSetting('hub-account.openLegal',
+    z.object({ opened: z.literal(true) }), { document }),
 };
+
+export async function requiresDesktopLogin(): Promise<boolean> {
+  const report = await window.cogseed?.env?.();
+  return z.object({ ok: z.literal(true), requiresHubAccount: z.boolean().optional() })
+    .parse(report).requiresHubAccount === true;
+}
 
 const guardrailStatus = z.object({
   scanner: z.enum(['present', 'absent_by_build', 'broken']),

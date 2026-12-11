@@ -110,6 +110,21 @@ export interface RuntimeHostToolCancel {
   reason: 'user_cancel' | 'tool_timeout' | 'run_end';
 }
 
+export interface RuntimeSteerRequest {
+  protocol_version: number;
+  type: 'steer';
+  request_id: string;
+  runtime_session_id: string;
+  /** Host-generated steering identity; never model input. */
+  message_id: string;
+  content: string;
+}
+
+export interface RuntimeSteerMessage {
+  id: string;
+  content: string;
+}
+
 export interface RuntimeCancelRequest {
   protocol_version: number;
   type: 'cancel';
@@ -191,7 +206,7 @@ export interface RuntimeHostToolResult {
   correction?: TranscriptCorrectionEvidence;
 }
 
-export type RuntimeWorkerRequest = RuntimeHelloRequest | RuntimeRunRequest | RuntimeCancelRequest | { type: 'health'; request_id?: string } | { type: 'shutdown' } | RuntimeHostToolResult;
+export type RuntimeWorkerRequest = RuntimeHelloRequest | RuntimeRunRequest | RuntimeCancelRequest | RuntimeSteerRequest | { type: 'health'; request_id?: string } | { type: 'shutdown' } | RuntimeHostToolResult;
 
 export interface RuntimeEventEnvelope {
   type: 'event' | 'result' | 'error';

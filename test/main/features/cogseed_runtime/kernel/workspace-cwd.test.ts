@@ -58,6 +58,19 @@ function context(): RuntimeToolCallContext {
 }
 
 describe('runtime shell workspace cwd', () => {
+  it('reports stdout and stderr through the live preview hook as well as the final result', async () => {
+    const output = { stdout: '', stderr: '' };
+    const result = await runRuntimeBashTool({
+      command: hostShell('echo first; echo second >&2', 'echo first & echo second >&2'),
+    }, context(), {
+      userId: 'u1', runtimeSessionId: 'mruntime-cwd',
+      onOutput: (stream, chunk) => { output[stream] += chunk; },
+    });
+    expect(result.isError).toBeFalsy();
+    expect(output.stdout.trim()).toBe('first');
+    expect(output.stderr.trim()).toBe('second');
+  });
+
   it('defaults to the workspace, not the first read-only attachment root', async () => {
     const result = await runRuntimeBashTool({ command: hostShell('pwd', 'cd') }, context(), {
       userId: 'u1',

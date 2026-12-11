@@ -56,7 +56,7 @@ function assertPlainObject(value: unknown): asserts value is Record<string, unkn
   }
 }
 
-function validateRecallRecord(
+export function validateRecallRecord(
   userId: string,
   recordId: string,
   value: unknown,

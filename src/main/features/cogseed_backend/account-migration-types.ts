@@ -15,11 +15,17 @@ export type AccountMigrationPhase = 'preview' | 'validate' | 'transform' | 'writ
 export interface AccountMigrationEntry {
   sourceRelPath: string;
   targetRelPath: string;
-  objectKind: 'conversation_file' | 'account_config' | 'agent' | 'space_meta' | 'space_marker' | 'space_conversation_file' | 'project_meta' | 'personal_bot_shelf' | 'personal_bot_shelf_visibility' | 'runtime_task' | 'runtime_session' | 'runtime_task_events' | 'runtime_request_claim' | 'pending_result_delivery' | 'kstar_episode' | 'kstar_review';
+  objectKind: 'conversation_file' | 'account_config' | 'agent' | 'space_meta' | 'space_marker' | 'space_conversation_file' | 'project_meta' | 'project_conversation_file' | 'personal_bot_shelf' | 'personal_bot_shelf_visibility' | 'personal_bot_rules' | 'runtime_task' | 'runtime_session' | 'runtime_task_events' | 'runtime_request_claim' | 'pending_result_delivery' | 'kstar_episode' | 'kstar_review' | 'routine_config' | 'routine_ledger' | 'cognition_store' | 'cognition_version_stream' | 'personal_ontology' | 'routing_rules' | 'legacy_ability_asset' | 'legacy_ability_version' | 'library_file' | 'space_library_file' | 'library_reference' | 'attachment';
   sourceIdHint: string;
   scopeKey: string;
+  /** Attachment target owner. Undefined is the legacy global owner. */
+  attachmentOwner?: 'global' | 'space' | 'project';
+  attachmentOwnerId?: string;
   sourceSha256: string;
   targetSha256?: string;
+  /** `pending` without `reason` is actionable. `pending` with `reason` is a
+   * deferred preview record whose ownership/layout was not confirmed; import
+   * must leave it untouched and a fresh preview is required after a fix. */
   status: 'pending' | 'written' | 'skipped' | 'conflict' | 'failed';
   reason?: string;
   retryable?: boolean;
@@ -28,7 +34,8 @@ export interface AccountMigrationEntry {
 export interface AccountMigrationWarning {
   code: 'incomplete-inventory' | 'hash-skipped' | 'unconfirmed-conversation' | 'same-id-across-spaces'
     | 'damaged-jsonl' | 'target-conflict' | 'unsupported-domain' | 'identity-mismatch' | 'space-marker-conflict'
-    | 'unverified-shelf-reference';
+    | 'unverified-shelf-reference' | 'unconfirmed-attachment' | 'unsupported-attachment'
+    | 'unverified-library-reference';
   sourceRelPath?: string;
   detail: string;
 }
@@ -53,6 +60,17 @@ export interface AccountMigrationJournal {
   spaceIndexes?: Array<{
     relPath: string;
     spaceId: string;
+    shape: 'array' | 'items';
+    rows: Array<Record<string, unknown>>;
+    sourceSha256: string;
+    targetSha256?: string;
+    status: 'pending' | 'written' | 'failed';
+    reason?: string;
+  }>;
+  /** Per-project chat indexes, published only from verified project JSONL. */
+  projectIndexes?: Array<{
+    relPath: string;
+    projectId: string;
     shape: 'array' | 'items';
     rows: Array<Record<string, unknown>>;
     sourceSha256: string;

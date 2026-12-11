@@ -188,7 +188,7 @@ export const TOOL_CATALOG = Object.freeze<readonly RuntimeToolCatalogEntry[]>([
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', maxLength: 200, description: 'Primary search query (mention or topic).' },
+        query: { type: 'string', maxLength: 300, description: 'Mention or topic up to 200 characters, or an exact Markdown rule reference from a stored rule pointer.' },
         queries: { type: 'array', items: { type: 'string', maxLength: 200 }, maxItems: 5, description: 'Additional queries merged into the same result.' },
         module_id: { type: 'string', maxLength: 160, description: 'Restrict to a specific module.' },
         entity_id: { type: 'string', maxLength: 160, description: 'Restrict rules to a specific entity.' },

@@ -13,6 +13,9 @@ describe('ontology evolution proposal contract', () => {
     expect(prompt).not.toContain('"explanation"');
     expect(prompt).not.toContain('ontologyChanges');
     expect(prompt).not.toContain('"proposals"');
+    expect(prompt).toContain('"requirement":"complete scope and requirement"');
+    expect(prompt).not.toContain('"sharedBody":true');
+    expect(prompt).not.toContain('"requirementSource":"cognition_body"');
   });
 
   it('rejects the envelope shape and accepts the flat shape', () => {

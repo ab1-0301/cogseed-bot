@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 
 import { userMarketplaceSkillDir, userSkillsDir, userSystemSkillDir } from '../../../paths';
@@ -14,7 +15,10 @@ import { listAssetUsageReceipts } from '../../recall/asset-usage-receipt';
 import { readTwoHomesInspectionReport } from '../two-homes-inspection';
 import { listOntologyUsageReceipts } from '../ontology/usage-receipt';
 import { readOntologyDocument } from '../ontology/service';
-import type { CognitionAssetRef } from './types';
+import { listOntologiesMd, readOntologyMd } from '../ontology-md/store';
+import { learningExcludedMessageIds } from '../../recall/task-learning-boundary';
+import { isCognitionSourceEnabled } from '../../recall/source-control';
+import type { CognitionAssetRef, CognitionScanMessageWitness } from './types';
 
 export interface CognitionAssetSnapshotEntry {
   ref: CognitionAssetRef;
@@ -51,7 +55,7 @@ export interface CognitionAssetSnapshot {
 }
 
 export interface CognitionConversationSnapshot {
-  conversations: Array<{ id: string; title: string; updatedAt: string; messages: string[] }>;
+  conversations: Array<{ id: string; title: string; updatedAt: string; messages: string[]; sourceMessages: CognitionScanMessageWitness[] }>;
   skipped: number;
   errors: string[];
 }
@@ -74,8 +78,71 @@ function ontologyMatchText(record: Record<string, unknown>): string {
     .join(' ');
 }
 
-function readOntologyEntries(userId: string): CognitionAssetSnapshotEntry[] {
+function readOntologyMdEntries(userId: string): CognitionAssetSnapshotEntry[] {
   const entries: CognitionAssetSnapshotEntry[] = [];
+  for (const summary of listOntologiesMd(userId, { includeArchived: false })) {
+    if (summary.access !== 'owner_only' || summary.scope !== 'personal') continue;
+    const doc = readOntologyMd(userId, summary.id);
+    if (!doc) continue;
+    const { meta, rules, entities, concepts } = doc.parsed;
+    for (const rule of rules) {
+      const normBody = normalized(rule.body).toLowerCase();
+      entries.push({
+        ref: {
+          kind: 'ontology',
+          id: `md-rule:${doc.id}:${rule.title}`,
+          title: rule.title,
+          moduleId: doc.id,
+          version: meta.version,
+        },
+        matchText: `${rule.title} ${rule.condition || ''} ${rule.body} ${rule.exception || ''}`.trim(),
+        usageReceiptIds: [],
+        reviewIds: [],
+        structuralIssueKeys: [],
+        ontologyKind: 'rule',
+        ...(normBody ? { duplicateKey: `${doc.id}\u0000rule\u0000${normBody}`, duplicateMode: 'archive_delete' as const } : {}),
+      });
+    }
+    for (const entity of entities) {
+      const rels = entity.relations.map((r) => `${r.predicate} ${r.target}`).join(' ');
+      const facts = entity.facts.map((f) => `${f.key} ${f.value}`).join(' ');
+      entries.push({
+        ref: {
+          kind: 'ontology',
+          id: `md-entity:${doc.id}:${entity.name}`,
+          title: entity.name,
+          moduleId: doc.id,
+          version: meta.version,
+        },
+        matchText: `${entity.name} ${entity.entityType || ''} ${entity.summary || ''} ${rels} ${facts}`.trim(),
+        usageReceiptIds: [],
+        reviewIds: [],
+        structuralIssueKeys: [],
+        ontologyKind: 'entity',
+      });
+    }
+    for (const concept of concepts) {
+      entries.push({
+        ref: {
+          kind: 'ontology',
+          id: `md-concept:${doc.id}:${concept.name}`,
+          title: concept.name,
+          moduleId: doc.id,
+          version: meta.version,
+        },
+        matchText: `${concept.name} ${concept.description} ${concept.boundary}`.trim(),
+        usageReceiptIds: [],
+        reviewIds: [],
+        structuralIssueKeys: [],
+        ontologyKind: 'definition',
+      });
+    }
+  }
+  return entries;
+}
+
+function readOntologyEntries(userId: string): CognitionAssetSnapshotEntry[] {
+  const entries = readOntologyMdEntries(userId);
   for (const record of Object.values(readOntologyDocument(userId).records)) {
     // Modules and skill pointers are structure, not knowledge bodies. The skill
     // home is enumerated separately below.
@@ -262,6 +329,10 @@ function messageText(row: Record<string, unknown>): string {
   return typeof row.model_text === 'string' ? row.model_text : '';
 }
 
+export function cognitionScanMessageHash(row: Record<string, unknown>): string {
+  return createHash('sha256').update(JSON.stringify([row.from, row.run_id, messageText(row)])).digest('hex');
+}
+
 /** Freeze the conversations touched since the last successful scan. Reading a
  * conversation never changes it; unreadable sources are reported, not guessed. */
 export async function readCognitionConversationSnapshot(
@@ -288,16 +359,20 @@ export async function readCognitionConversationSnapshot(
     const cid = String(conversation.conversation_id || '');
     if (!safeId(cid)) continue;
     let messages: string[] = [];
+    let sourceMessages: CognitionScanMessageWitness[] = [];
     try {
       const layout = conversationLayout(userId, cid, conversation.project_id || null);
+      if (!(await isCognitionSourceEnabled(userId, { kind: 'conversation', id: cid }))) continue;
       const raw = await readJsonl<Record<string, unknown>>(layout.messageFile, 500);
-      messages = raw
-        .filter((row) => {
-          const ts = typeof row.ts === 'string' ? row.ts : '';
-          return !sinceMs || (Number.isFinite(Date.parse(ts)) && Date.parse(ts) > sinceMs);
-        })
-        .map(messageText)
-        .filter((text) => text.trim().length > 0);
+      const candidates = raw.filter((row): row is Record<string, unknown> & { id: string } => {
+        const ts = typeof row.ts === 'string' ? row.ts : '';
+        return safeId(row.id) && messageText(row).trim().length > 0
+          && (!sinceMs || (Number.isFinite(Date.parse(ts)) && Date.parse(ts) > sinceMs));
+      });
+      const excluded = await learningExcludedMessageIds(userId, cid, candidates);
+      const readable = candidates.filter(row => !excluded.has(row.id));
+      messages = readable.map(messageText);
+      sourceMessages = readable.map(row => ({ conversationId: cid, messageId: row.id, contentHash: cognitionScanMessageHash(row) }));
     } catch (error) {
       errors.push(`conversation_unavailable:${cid}:${(error as Error).message}`);
     }
@@ -310,6 +385,7 @@ export async function readCognitionConversationSnapshot(
       title: normalized(conversation.title) || cid,
       updatedAt,
       messages,
+      sourceMessages,
     });
   }
   return { conversations, skipped, errors };

@@ -3030,7 +3030,7 @@ export async function listPersonalBotConversationSources(
   const metadata = await _readConversationMetas(userId,
     new Set(indexed.map(row => row.conversation_id)), undefined, proof);
   const { items } = _mergeNormalizedConversationRows([...indexed, ...metadata]);
-  const conversations = items.filter(row => !isDeletedConversation(row) && safeId(agentId)
+  const conversations = items.filter(row => !isDeletedConversation(row) && row.kind !== 'checkpoint-branch-preparing' && safeId(agentId)
     && row.personal_bot_agent_id === agentId);
   const assertCurrent = () => { account(); proof.assertCurrent(); };
   assertCurrent();
@@ -3072,7 +3072,7 @@ export async function listPersonalBotConversations(
 ): Promise<Conversation[]> {
   if (!safeId(agentId)) return [];
   const rows = (await listConversations(userId, { persistBackfill: false }))
-    .filter((c) => !isDeletedConversation(c) && c.personal_bot_agent_id === agentId
+    .filter((c) => !isDeletedConversation(c) && c.kind !== 'checkpoint-branch-preparing' && c.personal_bot_agent_id === agentId
       && (spaceId === undefined || (c.space_id || null) === spaceId));
   rows.sort((a, b) => {
     const delta = _lastActionMs(b) - _lastActionMs(a);
@@ -3256,7 +3256,7 @@ export async function withPersonalBotConversationResolution<T>(
         // Fresh original compact indexes only: no UI participant enrichment,
         // repair, scope migration or default-marker backfill on legacy rows.
         const source = await listPersonalBotConversationSources(userId, agentId);
-        const candidates = source.conversations.filter(c => (c.space_id || null) === spaceId
+        const candidates = source.conversations.filter(c => c.kind !== 'checkpoint-branch' && (c.space_id || null) === spaceId
           && (!requireExplicitDefault || (c.personal_bot_default_scope === true && !c.project_id && !c.space_id)));
         candidates.sort((a, b) => _lastActionMs(b) - _lastActionMs(a)
           || (a.conversation_id < b.conversation_id ? -1 : a.conversation_id > b.conversation_id ? 1 : 0));
@@ -3265,7 +3265,7 @@ export async function withPersonalBotConversationResolution<T>(
         current();
       } else {
         // Existing three-argument callers retain their original selection.
-        [latest] = await listPersonalBotConversations(userId, agentId, 1, spaceId);
+        latest = (await listPersonalBotConversations(userId, agentId, 0, spaceId)).find(row => row.kind !== 'checkpoint-branch');
       }
       current();
       if (latest) return { conversation: latest, created: false };

@@ -2,10 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { confirmKstarReview, listKstarEpisodes, readKstarEpisode, readKstarReviewState, readKstarTrace, type KstarEpisodeDetail, type KstarEpisodeReview, type KstarEpisodeRow, type KstarReviewState, type KstarTrace, type KstarVerdict } from '../api/kstar';
 import { ContactsDialog } from './ContactsDialog';
 import type { useI18n } from '../i18n';
-import { KnowledgeAssets } from './KnowledgeAssets';
 import { LegacyIcon } from './LegacyIcon';
 import { NavigationTabs } from './NavigationTabs';
 import { CognitionApproval, CognitionNightly, CognitionSkills } from './CognitionWorkspaceViews';
+import { CognitionOntology } from './CognitionOntology';
 import './cognition-workspace.css';
 
 type T = ReturnType<typeof useI18n>['t'];
@@ -49,13 +49,21 @@ type CognitionTab = typeof cognitionTabs[number]['id'];
 export function RecallKstar({ t, accountGeneration }: ViewProps) {
   const [tab, setTab] = useState<CognitionTab>('settings');
   const [ontologyRecord, setOntologyRecord] = useState<string>();
+  const [skillRecord, setSkillRecord] = useState<string>();
   const openTab = useCallback((next: CognitionTab) => {
     setOntologyRecord(undefined);
+    setSkillRecord(undefined);
     setTab(next);
   }, []);
   const openOntology = (recordId: string) => {
+    setSkillRecord(undefined);
     setOntologyRecord(recordId);
     setTab('ontology');
+  };
+  const openSkill = (skillId: string) => {
+    setOntologyRecord(undefined);
+    setSkillRecord(skillId);
+    setTab('skill');
   };
   const items = useMemo(() => cognitionTabs.map(({ id, key, fallback }) => ({
     value: id, label: t(key, fallback),
@@ -68,8 +76,10 @@ export function RecallKstar({ t, accountGeneration }: ViewProps) {
       {tab === id && <>
         {id === 'settings' && <CognitionNightly t={t} accountGeneration={accountGeneration} />}
         {id === 'activity' && <CognitionApproval t={t} accountGeneration={accountGeneration} />}
-        {id === 'ontology' && <KnowledgeAssets t={t} accountGeneration={accountGeneration} initialRecordId={ontologyRecord} onBack={() => openTab('episodes')} />}
-        {id === 'skill' && <CognitionSkills t={t} accountGeneration={accountGeneration} openOntology={openOntology} />}
+        {id === 'ontology' && <CognitionOntology t={t} accountGeneration={accountGeneration} initialRecordId={ontologyRecord}
+          onBack={() => openTab('episodes')} onOpenSkill={openSkill} />}
+        {id === 'skill' && <CognitionSkills t={t} accountGeneration={accountGeneration} openOntology={openOntology}
+          initialSkillId={skillRecord} />}
         {id === 'episodes' && <KstarEpisodes t={t} accountGeneration={accountGeneration} onOpenAssets={() => openTab('ontology')} />}
       </>}
     </div>)}

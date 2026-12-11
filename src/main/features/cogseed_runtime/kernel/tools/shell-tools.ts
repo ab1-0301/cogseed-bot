@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 
 import { classifyBashCommand } from '../../../../util/bash-risk';
 import { capToolResult, DEFAULT_INLINE_RESULT_TOKENS, type WrapOpts } from '../../../../util/tool-result-cap';
@@ -70,6 +71,7 @@ async function runProcess(
   argv: { file: string; args: string[] } | undefined,
   signal: AbortSignal | null | undefined,
   ctx: RuntimeToolCallContext,
+  onOutput?: RuntimeToolResultOptions['onOutput'],
 ): Promise<ProcessSettlement> {
   const id = randomUUID();
   const lease = beginExecutionCleanup(ctx.userId, {
@@ -105,10 +107,16 @@ async function runProcess(
     throw error;
   }
   const treeUtility = new AbortController();
+  const stdout = new StringDecoder();
+  const stderr = new StringDecoder();
   let settlement: ProcessSettlement;
   try {
     settlement = await observeProcess({
       child: child as never, signal, timeoutMs,
+      ...(onOutput ? {
+        onStdout: (chunk: Buffer) => onOutput('stdout', stdout.write(chunk)),
+        onStderr: (chunk: Buffer) => onOutput('stderr', stderr.write(chunk)),
+      } : {}),
       terminate: (sig) => killProcessTree(child, sig, { signal: treeUtility.signal }),
       verifyStopped: async () => verifyProcessTreeStopped(child),
       normalExitProof: normalProcessExitProof(),
@@ -117,6 +125,8 @@ async function runProcess(
         allowedRoot: cogseedRuntimeRoot(ctx.userId), toolName: 'bash' },
     });
   } finally { treeUtility.abort(); }
+  onOutput?.('stdout', stdout.end());
+  onOutput?.('stderr', stderr.end());
   await lease.finish(settlement.cleanup, settlement.reason);
   return settlement;
 }
@@ -199,7 +209,7 @@ export async function runRuntimeBashTool(
     const run = async (): Promise<RuntimeToolResult> => {
       if (opts.signal?.aborted) return formatError('E_RUNTIME_ABORTED', 'action cancelled');
       try {
-        const result = await runProcess(command, cwd, env, input.timeoutMs, wrapped ?? undefined, opts.signal, ctx);
+        const result = await runProcess(command, cwd, env, input.timeoutMs, wrapped ?? undefined, opts.signal, ctx, opts.onOutput);
         const unresolved = result.cleanup === 'pending' || result.cleanup === 'failed';
         let status = '';
         if (unresolved) status = `[E_RUNTIME_CLEANUP_PENDING] runtime bash ${result.reason}; cleanup is ${result.cleanup}; conflicting writes are blocked`;

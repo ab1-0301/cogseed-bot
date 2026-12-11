@@ -3,6 +3,8 @@
  * one conclusion per work order, one receipt. Proposals are pending review;
  * this module never writes ontology or skill content.
  */
+import type { OntologyMdMutation } from '../ontology-md/store';
+
 export type CognitionScanTrigger = 'nightly' | 'manual' | 'catchup';
 export type CognitionScanRunStatus = 'queued' | 'running' | 'completed' | 'partial' | 'failed' | 'cancelled' | 'held';
 export type CognitionAssetKind = 'ontology' | 'skill';
@@ -18,11 +20,28 @@ export interface CognitionAssetRef {
   version?: number;
 }
 
+export interface CognitionScanMessageWitness {
+  conversationId: string;
+  messageId: string;
+  contentHash: string;
+}
+
 export interface CognitionScanEvidence {
   conversationIds: string[];
   reviewIds: string[];
   usageReceiptIds: string[];
   structuralIssueKeys: string[];
+}
+
+export interface CognitionEvidenceDetail {
+  kind: 'review' | 'conversation' | 'usage' | 'structural';
+  id: string;
+  title?: string;
+  outcome?: string;
+  attribution?: string;
+  confidence?: number;
+  turns?: number;
+  text: string;
 }
 
 export interface CognitionWorkOrder {
@@ -47,6 +66,10 @@ export interface CognitionProposal {
   mergeIntoVersion?: number;
   /** Bounded ontology patch; validated again inside the approval writer. */
   patch?: Record<string, unknown>;
+  /** Direct Markdown-first ONTOLOGY.md patch applied via mutateOntologyMd upon human approval. */
+  ontologyMdPatch?: { ontologyId: string; expectedVersion?: number; mutation: OntologyMdMutation };
+  /** Owned source messages supplied to the semantic model, excluding review-only proposals. */
+  ontologyMdSourceMessages?: CognitionScanMessageWitness[];
   /** Bounded SKILL patch; the approval writer runs the existing three gates. */
   skillPatch?: { file: string; find?: string; replace?: string; content?: string };
   /** Upstream integration provenance: the official original this cognition copy forks from.
@@ -57,6 +80,7 @@ export interface CognitionProposal {
   summary: string;
   evidence: CognitionScanEvidence;
   /** Exact evidence labels the model relied on; audit only. */
+  evidenceDetails?: CognitionEvidenceDetail[];
   evidenceLabels?: string[];
   status: 'pending_review' | 'applied' | 'rejected' | 'superseded';
   createdAt: string;

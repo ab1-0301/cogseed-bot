@@ -32,7 +32,7 @@ describe('event-driven approval split', () => {
   });
 
   it('commits a task-time ontology change without a pending confirmation card', async () => {
-    const f = await seedKstarFormation();
+    const f = await seedKstarFormation({ formalGroupSource: true });
     const evaluator = await import('../../../../src/main/features/kstar/evolution-evaluate');
     const service = await import('../../../../src/main/features/recall/candidate-service');
     const ontology = await import('../../../../src/main/features/cognition/ontology/service');
@@ -47,7 +47,7 @@ describe('event-driven approval split', () => {
   });
 
   it('commits a pending review draft even when the nightly draft toggle is off', async () => {
-    const f = await seedKstarFormation();
+    const f = await seedKstarFormation({ formalGroupSource: true });
     const reviews = await import('../../../../src/main/features/kstar/review-service');
     await reviews.saveKstarReviewRecord(UID, {
       ...f.review, reviewState: 'inferred', reviewStatus: 'pending', confirmedAt: undefined,
@@ -67,7 +67,7 @@ describe('event-driven approval split', () => {
   });
 
   it('auto-applies a structural ontology change and records its observation window', async () => {
-    const f = await seedKstarFormation();
+    const f = await seedKstarFormation({ formalGroupSource: true });
     const evaluator = await import('../../../../src/main/features/kstar/evolution-evaluate');
     const model = vi.fn(async () => JSON.stringify({
       reason: 'The review justifies one reusable verification type.',
@@ -93,7 +93,7 @@ describe('event-driven approval split', () => {
   });
 
   it('applies a nightly ontology outcome automatically', async () => {
-    const f = await seedKstarFormation();
+    const f = await seedKstarFormation({ formalGroupSource: true });
     const evaluator = await import('../../../../src/main/features/kstar/evolution-evaluate');
     const ontology = await import('../../../../src/main/features/cognition/ontology/service');
     const model = vi.fn(async () => JSON.stringify(ruleProposal(f.review.id, f.episode.id)));

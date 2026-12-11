@@ -387,6 +387,9 @@ export const userSharedMemoryMigrationMarkerFile = (uid: string) =>
 /** 元认知文件中已由本体承载的重复用户知识清理标记。 */
 export const userMetacognitionMigrationMarkerFile = (uid: string) =>
   path.join(userLocalRoot(uid), 'migrations', 'metacognition-user-knowledge-v1.json');
+/** 旧版 JSON 本体（cognition-store.json）迁移到 Markdown-first ONTOLOGY.md 后的标记。 */
+export const userOntologyMdMigrationMarkerFile = (uid: string) =>
+  path.join(userLocalRoot(uid), 'migrations', 'ontology-md-v1.json');
 
 // Evidence-backed reusable working patterns. This is separate from the terse
 // USER.md/MEMORY.md stores and from personal-ontology groups: cognition owns
@@ -419,6 +422,8 @@ export const agentMemoryFile = (uid: string, agentId: string) => path.join(agent
 // self-evolution store.
 export const userAgentsDir = (uid: string) => path.join(userCloudRoot(uid), 'agents');
 export const userSkillsDir = (uid: string) => path.join(userCloudRoot(uid), 'skills');
+/** Markdown-first ontologies: `<uid>/cloud/ontology/<id>/ONTOLOGY.md` + `history/`. */
+export const userOntologyDir = (uid: string) => path.join(userCloudRoot(uid), 'ontology');
 export const commanderDir = (uid: string) => path.join(userCloudRoot(uid), 'commander');
 export const commanderRuntimeStatsFile = (uid: string) => path.join(commanderDir(uid), 'runtime_stats.json');
 
@@ -463,6 +468,10 @@ function assertSpaceSegment(sid: string): string {
 // 无需搬移即可读写，迁移（util/migrate-space-dir.ts）把旧目录改名为空间名。
 export const SPACE_DIR_MARKER = '.space-id';
 
+export function isWindowsDeviceName(name: string): boolean {
+  return /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i.test(name);
+}
+
 /** 目录名净化：非法字符（\/:*?"<>| 与控制字符）→ _、去首尾空白/结尾点号、
  *  Windows 保留名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）前缀 _、按 60 字符截断
  *  （留足 ` (N)` 去重后缀空间）。结果为空回退 space_id。 */
@@ -472,7 +481,7 @@ export function sanitizeSpaceDirName(name: string, fallbackSid: string): string 
     .replace(/[. ]+$/g, '')
     .trim();
   if (!n) n = String(fallbackSid || '');
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(n)) n = `_${n}`;
+  if (isWindowsDeviceName(n)) n = `_${n}`;
   if (n.length > 60) n = n.slice(0, 60).replace(/[. ]+$/g, '');
   if (!n) n = String(fallbackSid || '');
   return n;
@@ -1193,6 +1202,7 @@ export function ensureUserLayout(uid: string): void {
     userCreatorLocalDir(uid),
     userAgentsDir(uid),
     userSkillsDir(uid),
+    userOntologyDir(uid),
     userProjectsDir(uid),
     userMarketplaceAgentsDir(uid),
     userMarketplaceSkillsDir(uid),

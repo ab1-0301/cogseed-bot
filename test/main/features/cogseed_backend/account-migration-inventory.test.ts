@@ -63,9 +63,19 @@ it('skips symlinks and keeps the second account isolated', async () => {
 
 it('uses an explicit hash cap and rejects a path-shaped uid', async () => {
   write(A, 'cloud/agents/agent-alpha/agent.json', 'x'.repeat(1024));
+  write(A, 'cloud/chat_attachments/cid-alpha/note.txt', 'y'.repeat(1024));
   const capped = await inventoryAccountData({ root, userId: A, maxHashBytes: 0 });
   expect(capped.entries[0]).toMatchObject({ sha256: null, hashSkipped: 'too-large' });
   expect(capped.complete).toBe(true);
+  // Attachments carry their own cap: a large upload is hashed while ordinary
+  // JSON domains keep the generic limit.
+  const perDomain = await inventoryAccountData({
+    root, userId: A, maxHashBytes: 0, maxHashBytesByDomain: { attachments: 2048 },
+  });
+  expect(perDomain.entries.find(row => row.domain === 'agents')).toMatchObject({ sha256: null, hashSkipped: 'too-large' });
+  expect(perDomain.entries.find(row => row.domain === 'attachments')).toMatchObject({
+    sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+  });
   await expect(inventoryAccountData({ root, userId: '../escape' })).rejects.toThrow('invalid inventory user id');
   await expect(inventoryAccountData({ root, userId: 'a/b' })).rejects.toThrow('invalid inventory user id');
 });

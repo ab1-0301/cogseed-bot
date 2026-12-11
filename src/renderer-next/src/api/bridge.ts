@@ -3,6 +3,7 @@ import type { z } from 'zod';
 declare global {
   interface Window {
     cogseed?: {
+      env?: () => Promise<unknown>;
       invoke<T = unknown>(channel: string, payload?: unknown): Promise<T>;
       onPushEvent?: (channel: string, onEvent: (event: Record<string, unknown>) => void) => () => void;
       stream?<T = unknown>(channel: string, payload: unknown, onEvent: (event: T) => void): { promise: Promise<void>; cancel(): void };
@@ -22,6 +23,7 @@ export async function invokeContract<T extends z.ZodTypeAny>(
   }
   const raw = await bridge.invoke<Record<string, unknown>>(contract.channel, payload);
   if (raw && raw.ok === false && !contract.acceptFailure) {
+    if (raw.code === 'E_BOT_LOGIN_REQUIRED') window.dispatchEvent(new Event('bot-login-required'));
     const error = new IpcBridgeError(typeof raw.error === 'string' ? raw.error : `${contract.channel} rejected`);
     if (typeof raw.code === 'string' && raw.code) {
       (error as IpcBridgeError & { code?: string }).code = raw.code;

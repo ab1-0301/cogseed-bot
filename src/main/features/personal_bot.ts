@@ -95,6 +95,7 @@ export interface PersonalBotSessionSummary {
   created_at: string;
   updated_at: string;
   space_id: string | null;
+  checkpoint_branch?: true;
 }
 
 export interface PersonalBotSessionGroup {
@@ -252,6 +253,7 @@ function sessionSummary(conversation: Conversation): PersonalBotSessionSummary {
     created_at: conversation.created_at,
     updated_at: conversation.updated_at,
     space_id: conversation.space_id || null,
+    ...(conversation.kind === 'checkpoint-branch' ? { checkpoint_branch: true as const } : {}),
   };
 }
 

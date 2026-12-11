@@ -54,6 +54,66 @@ it('serves the existing Runtime handshake and correlated execution over a Messag
 }, 3000);
 
 
+it('delivers a host steer frame to the running executor drain', async () => {
+  const { port1: host, port2: worker } = new MessageChannel();
+  const replies = readPort(host);
+  const seen: string[] = [];
+  const executor = async function* (request: RuntimeRunRequest, opts?: { signal?: AbortSignal | null; drainSteer?: () => Array<{ id: string; content: string }> }) {
+    const base = { request_id: request.request_id, runtime_session_id: request.runtime_session_id };
+    yield { type: 'event' as const, ...base, status: 'started' as const };
+    for (let tick = 0; tick < 200; tick += 1) {
+      for (const message of opts?.drainSteer?.() ?? []) {
+        seen.push(message.content);
+        yield {
+          type: 'event' as const, ...base, status: 'running' as const,
+          metadata: { kernel_event: 'steer_consumed', steer_id: message.id },
+        };
+      }
+      if (seen.length) {
+        yield { type: 'result' as const, ...base, status: 'completed' as const, text: 'completed' };
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    yield { type: 'error' as const, ...base, status: 'failed' as const, error: 'steer not drained' };
+  };
+  const running = runRuntimeWorker(executor as never, {
+    messages: readPort(worker),
+    postMessage: value => worker.postMessage(value),
+    close: () => worker.close(),
+  });
+  const request: RuntimeRunRequest = {
+    type: 'run', protocol_version: COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION,
+    request_id: 'req-steer-port', runtime_session_id: 'mruntime-steer-port', user_id: 'fixture-user',
+    task: 'fixture task', context: [], attachments: [],
+  };
+  try {
+    const hello = replies.next();
+    host.postMessage({ type: 'hello', protocol_version: COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION });
+    expect((await hello).value).toMatchObject({ type: 'hello' });
+    host.postMessage(request);
+    expect((await replies.next()).value).toMatchObject({ type: 'event', status: 'started', request_id: request.request_id });
+    host.postMessage({
+      type: 'steer', protocol_version: COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION,
+      request_id: request.request_id, runtime_session_id: request.runtime_session_id,
+      message_id: 'steer_port_1', content: 'Check the source before finishing.',
+    });
+    expect((await replies.next()).value).toMatchObject({
+      type: 'event', status: 'running', request_id: request.request_id,
+      metadata: { kernel_event: 'steer_consumed', steer_id: 'steer_port_1' },
+    });
+    expect(seen).toEqual(['Check the source before finishing.']);
+    expect((await replies.next()).value).toMatchObject({ type: 'result', status: 'completed' });
+    host.postMessage({ type: 'shutdown' });
+    await running;
+    expect((await replies.next()).done).toBe(true);
+  } finally {
+    worker.close();
+    host.close();
+    await replies.return(undefined);
+  }
+}, 3000);
+
 it.each(['echo', 'host-tools'] as const)('runs %s through the real Electron Utility Process port', scenario => {
   const requireFromTest = createRequire(import.meta.url);
   const stock = join(dirname(requireFromTest.resolve('electron/package.json')), 'dist/Electron.app/Contents/MacOS/Electron');

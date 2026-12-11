@@ -6,6 +6,8 @@ import { backgroundRunAvailable, describeBackgroundCapability } from '../feature
 import type { PersonalDraftHandle } from '../features/chat_attachments';
 import { captureSessionAccountGuard } from '../model/core-agent/session-store';
 import { workspaceCreationSchema } from '../../shared/workspace-creation-contract';
+import { personalBotShellOutputContract } from '../../shared/personal-bot-shell-output-contract';
+import { workspaceCheckpointHandlers } from './workspace-checkpoints';
 import {
   personalBotDraftCreateContract,
   personalBotDraftUploadContract,
@@ -47,6 +49,7 @@ export function readPersonalDraftHandle(input: unknown): PersonalDraftHandle {
 }
 
 export const invokeHandlers: Record<string, Handler> = {
+  ...workspaceCheckpointHandlers,
   [personalBotThreadPageContract.channel]: async (payload, ctx) => {
     const request = personalBotThreadPageContract.request.safeParse(payload);
     if (!request.success) throw new Error('invalid personal thread request');
@@ -112,6 +115,16 @@ export const invokeHandlers: Record<string, Handler> = {
     const result = await searchPersonalBotThreadMessages(ctx.userId, assistantId, query, spaceId);
     account();
     return personalBotThreadSearchContract.result.parse(result);
+  },
+
+  [personalBotShellOutputContract.channel]: async (payload, ctx) => {
+    const account = captureSessionAccountGuard(ctx.userId);
+    const request = personalBotShellOutputContract.request.parse(payload);
+    const { readPersonalBotShellOutput } = await import('../features/cogseed_backend/shell-output-replay');
+    account();
+    const result = await readPersonalBotShellOutput(ctx.userId, request);
+    account();
+    return personalBotShellOutputContract.result.parse(result);
   },
 
   [personalBotThreadTasksContract.channel]: async (payload, ctx) => {

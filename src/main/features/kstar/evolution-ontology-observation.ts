@@ -5,13 +5,16 @@
  * until a rollback is justified; rollback failures are recorded, not retried.
  */
 import { createLogger } from '../../logger';
+import { captureSessionAccountGuard } from '../../model/core-agent/session-store';
+import { readOntologyMd, readOntologyMdVersion, rollbackOntologyMd } from '../cognition/ontology-md/store';
 import { listOntologyUsageReceipts } from '../cognition/ontology/usage-receipt';
 import { revertOntologyCommand } from '../cognition/ontology/service';
-import { listEvolutionCards, replaceEvolutionCard } from './evolution-card';
+import { listEvolutionCards, replaceEvolutionCard, type KstarEvolutionCardRecord, type KstarEvolutionOntologyObservation } from './evolution-card';
 import { listKstarEpisodes } from './episode-store';
 import { episodeReceiptRunIds } from './reuse-turn-ids';
 import { isKstarReviewEvolutionReady, readKstarReview } from './review-service';
 import type { KstarEpisodeRecord, KstarReviewRecord } from './types';
+import { parseMdEvolutionCommandId } from './evolution-ontology-md';
 
 const log = createLogger('kstar.ontology-observation');
 
@@ -25,6 +28,33 @@ export function shouldRollbackObservation(counts: { worse: number; better: numbe
 /** 用够次数且没有变差时提前结束观察，不必等满 7 天。 */
 export function shouldCloseObservationHealthy(counts: { worse: number; uses: number }): boolean {
   return counts.worse === 0 && counts.uses >= OBSERVATION_MIN_CONFIRMED_USES;
+}
+
+async function revertObservation(userId: string, card: KstarEvolutionCardRecord, observation: KstarEvolutionOntologyObservation) {
+  const md = parseMdEvolutionCommandId(observation.commandId);
+  if (!md) return revertOntologyCommand(userId, { commandId: observation.commandId, recordIds: observation.recordIds });
+  const blocked = (code: string) => ({ rolledBack: [], blocked: [{ recordId: observation.recordIds[0] || md.ontologyId, code }] });
+  try {
+    const assertAccount = captureSessionAccountGuard(userId);
+    const doc = readOntologyMd(userId, md.ontologyId);
+    const version = md.prevVersion + 1;
+    const commit = doc?.versions.find(item => item.version === version);
+    // Only the original task-time automatic version is a rollback target. A
+    // later save or external same-version edit can never be overwritten.
+    if (md.cardId !== card.id || observation.baselineRevision !== md.prevVersion || observation.appliedRevision !== version
+      || !doc || doc.parsed.meta.version !== version || doc.raw !== readOntologyMdVersion(userId, md.ontologyId, version)
+      || (commit?.commandId !== undefined && commit.commandId !== observation.commandId)
+      || commit?.actor !== 'system' || !commit.sourceRef || !card.reviewIds.includes(commit.sourceRef)) {
+      return blocked('baseline_changed');
+    }
+    await rollbackOntologyMd(userId, md.ontologyId, md.prevVersion, {
+      expectedRaw: doc.raw, expectedVersion: version, preserveAuthority: true, assertCurrent: assertAccount,
+      actor: 'system', summary: '回退 KSTAR 演进版本', sourceRef: observation.commandId,
+    });
+    return { rolledBack: observation.recordIds, blocked: [] };
+  } catch (error) {
+    return blocked((error as { code?: string })?.code === 'version_conflict' ? 'baseline_changed' : 'ontology_md_rollback_failed');
+  }
 }
 
 export async function sweepOntologyObservations(
@@ -79,10 +109,7 @@ export async function sweepOntologyObservations(
       }
 
       if (shouldRollbackObservation(counts)) {
-        const reverted = await revertOntologyCommand(userId, {
-          commandId: observation.commandId,
-          recordIds: observation.recordIds,
-        });
+        const reverted = await revertObservation(userId, card, observation);
         if (reverted.blocked.length) {
           blocked += 1;
           target.status = 'failed';

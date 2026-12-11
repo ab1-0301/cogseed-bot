@@ -130,9 +130,17 @@ const chainSchema = z.object({
   sourceRefs: z.array(sourceRef), usedInSessions: z.number(),
   withheld: z.array(z.object({ reason: z.string(), at: z.string() })),
 });
+const assetEvidence = z.object({
+  ref: sourceRef,
+  state: z.enum(['available', 'unavailable', 'missing', 'unrecorded', 'read_failed', 'changed', 'ambiguous', 'unmatched']),
+  title: z.string().optional(),
+  excerpt: z.string().optional(),
+  location: z.object({ startLine: z.number().int().positive(), endLine: z.number().int().positive() }).optional(),
+});
 
 export type KnowledgeAsset = z.output<typeof knowledgeAsset>;
 export type KnowledgeDetail = Awaited<ReturnType<typeof readKnowledgeDetail>>;
+export type KnowledgeAssetEvidence = z.output<typeof assetEvidence>;
 export type ArchiveKnowledgeCommand = {
   commandId: string;
   expectedRevision: number;
@@ -154,6 +162,13 @@ export async function readKnowledgeDetail(assetId: string) {
   ]);
   if (asset.id !== assetId) throw new Error('Knowledge service returned another asset');
   return { asset, versions, items, chain };
+}
+
+export async function readKnowledgeAssetEvidence(assetId: string): Promise<KnowledgeAssetEvidence[]> {
+  const { items } = await invokeContract({
+    channel: 'recall.reviewEvidence.read', result: z.object({ ok: z.literal(true), items: z.array(assetEvidence) }),
+  }, { assetId });
+  return items;
 }
 
 const ontologyRecord = z.object({

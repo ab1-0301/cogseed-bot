@@ -550,7 +550,7 @@ export interface RecallOntologyKstarBinding {
  * Missing original per-key payload/proof stays held; hashes cannot restore it.
  * The returned current-input/account guard is not an approval capability. */
 export async function assertOntologyCandidateSourceContracts(userId: string,
-  candidate: RecallCandidateRecord): Promise<false | (() => void)> {
+  candidate: RecallCandidateRecord, options: { pendingDraftReview?: true } = {}): Promise<false | (() => void)> {
   const store = loadCognitionStoreSync(userId);
   const aliases = Object.values(store.compatibility?.assetAliases ?? {}).filter(alias => alias.candidateId === candidate.id);
   const pendingAutomatic = !['confirmed', 'integrated'].includes(candidate.status)
@@ -735,10 +735,11 @@ export async function assertOntologyCandidateSourceContracts(userId: string,
     watchControls(refs);
     // This original owner rederives real task/Run/formal/actor/scope/review/grant.
     // Each key uses ITS original payload refs, never the merged ref union.
+    const pendingDraftReview = options.pendingDraftReview === true && proof.draftPendingReviewConfirmation === true;
     await verifyCandidateFormationForPromotion(userId, { ...candidate, ...sourceInput,
       sourceRefs: normalizeCognitionSourceRefsForWrite(payload.sourceRefs),
-      evidenceRefs: normalizeCognitionSourceRefsForWrite(payload.evidenceRefs || payload.sourceRefs) });
-    await verifyKstarFormationCandidate(userId, sourceInput, { publication: true });
+      evidenceRefs: normalizeCognitionSourceRefsForWrite(payload.evidenceRefs || payload.sourceRefs) }, { pendingDraftReview });
+    await verifyKstarFormationCandidate(userId, sourceInput, { publication: true, pendingDraftReview });
   }
   const current = () => {
     account(); inputs.assertCurrent();
@@ -765,8 +766,11 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
   return withRecallCandidatePromotionLock(userId, async () => {
     let saved: RecallCandidateRecord | undefined;
     const preliminary = await readRecallCandidate(userId, candidateId);
+    const draftProvenance = preliminary.kstarProvenance?.draftPendingReviewConfirmation === true
+      ? preliminary.kstarProvenance : null;
     // Before review confirmation, card stamping, decisions or ontology writes.
-    const requiredSourceContract = await assertOntologyCandidateSourceContracts(userId, preliminary);
+    let requiredSourceContract = await assertOntologyCandidateSourceContracts(userId, preliminary,
+      draftProvenance && preliminary.status !== 'integrated' ? { pendingDraftReview: true } : {});
     let finalSourceContract = requiredSourceContract;
     const assertSourceCurrent = () => {
       if (requiredSourceContract) requiredSourceContract();
@@ -787,8 +791,6 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
         throw new Error('KSTAR draft requires user confirmation; automatic approval is limited to task-time evolution');
       }
     }
-    const draftProvenance = preliminary.kstarProvenance?.draftPendingReviewConfirmation === true
-      ? preliminary.kstarProvenance : null;
     const reviewActor = options.actor === 'system' ? 'system' : 'user';
     const stampDraftCard = async (status: 'applied' | 'no_change', failureCode?: string) => {
       if (!draftProvenance) return;
@@ -823,10 +825,15 @@ async function confirmRecallOntologyCandidateWithGrant(userId: string, candidate
       // Validate everything that does not depend on the review verdict first;
       // a failed approval must not confirm the review without applying the change.
       await verifyCandidateFormationForPromotion(userId, preliminary, { pendingDraftReview: true });
+      assertSourceCurrent();
       const { confirmKstarReviewForDraftApproval } = await import('../kstar/task-closure');
       for (const episodeId of draftProvenance.episodeIds) {
         await confirmKstarReviewForDraftApproval(userId, episodeId, candidateId, reviewActor);
       }
+      // Refresh the read fence after our own review state transition. Exact
+      // evidence, scope and payload proof are checked again in the strict lane.
+      requiredSourceContract = await assertOntologyCandidateSourceContracts(userId, preliminary);
+      finalSourceContract = requiredSourceContract;
     }
     await verifyCandidateFormationForPromotion(userId, preliminary);
     const commit = () => withOntologyOnlyFormation(userId, preliminary.ontologyFormation!, () => updateRecallJsonRecord(userId, 'candidates', candidateId, async raw => {

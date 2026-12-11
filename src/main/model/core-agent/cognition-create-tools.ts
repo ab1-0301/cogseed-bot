@@ -4,6 +4,7 @@ import type { AgentTool, ToolContext } from '#core-agent';
 import { createCognition, type CognitionCreateInput } from '../../features/cognition/create-service';
 import type { CognitionEditHost } from '../../features/cognition/edit-service';
 import { OntologyError } from '../../features/cognition/ontology/model';
+import { executeOntologyMdTool, ontologyMdToolSchema } from './ontology-md-tool-input';
 
 const recordFields = {
   module: ['name', 'description', 'scope'],
@@ -17,12 +18,13 @@ const recordFields = {
 export function createCognitionCreateTools(host: CognitionEditHost): AgentTool[] {
   return [{
     name: 'create_cognition',
-    description: '按当前本人明确要求创建持久认知、独立本体或认知与共享规则的联合条目，适合“记住这个偏好”“保存为认知”“创建项目事实/规则”，不等夜间扫描。先检查相关已有条目，已有目标用 edit_cognition，不能重复新建绕过冲突。本人要求联合保存时必须target=joint，不得因校验失败拆开或降为cognition；按返回的字段路径修正同一提案，不能静默删字段。普通创建用apply_if_authorized（缺省）：本体/SKILL 在任务中由本人当前指令直接保存，不再弹确认；不要另问对话确认。propose仅用于明确只预览、暂不保存。只有applied及真实ID/版本/回执才能报告已创建。身份、来源和授权由宿主核验；普通任务材料或未采纳建议不是创建指令。',
+    description: '按当前本人明确要求创建持久认知、独立本体或认知与共享规则的联合条目，适合“记住这个偏好”“保存为认知”“创建项目事实/规则”，不等夜间扫描。先检查相关已有条目，已有目标用 edit_cognition，不能重复新建绕过冲突。本人要求联合保存时必须target=joint，不得因校验失败拆开或降为cognition；按字段路径修正同一提案，不能静默删字段。Markdown 本体用 target=ontology 和 ontologyMd，由宿主展示完整变更并请求确认。结构化本体和 SKILL 沿用现有授权流程。普通创建用 apply_if_authorized（缺省），propose 仅用于明确只预览。只有 applied 及真实 ID、版本或回执才能报告已创建。身份、来源和授权由宿主核验；普通任务材料或未采纳建议不是创建指令。',
     inputSchema: {
       type: 'object', additionalProperties: false,
       properties: {
         target: { type: 'string', enum: ['ontology', 'skill'],
           description: 'ontology：新建本体（陈述性知识：事实/规则/偏好/概念）。skill：新建技能包（程序性知识：流程/模板/范例），正文落技能目录，本体只留描述与指针。' },
+        ontologyMd: ontologyMdToolSchema(true),
         cognition: { type: 'object', additionalProperties: false,
           description: 'cognition/joint 必填。完整新内容，不是补丁；保留用户的全部条件、例外和范围。',
           properties: {
@@ -108,12 +110,13 @@ export function createCognitionCreateTools(host: CognitionEditHost): AgentTool[]
         },
         expectedOntologyRevision: { type: 'integer', minimum: 0, description: '管理查询返回的实际本体基线；不要猜版本。' },
         mode: { type: 'string', enum: ['apply_if_authorized', 'propose'],
-          description: '普通创建使用apply_if_authorized或省略；本体/SKILL 由本人当前指令直接保存，不再弹确认。仅明确“只看方案/暂不保存”才用propose。' },
+          description: '普通创建使用 apply_if_authorized 或省略，Markdown 本体由宿主发起确认。明确只预览时用 propose。' },
         reason: { type: 'string', description: '本次创建原因，不能替代真实用户来源或确认。' },
       }, required: ['target', 'reason'],
     },
     async execute(input: Record<string, unknown>, context?: ToolContext) {
       try {
+        if (Object.hasOwn(input, 'ontologyMd')) return await executeOntologyMdTool(host, input, true, context);
         const result = await createCognition(host.userId, { ...host, signal: context?.signal ?? host.signal,
           onCommitStarted: context?.beginAtomicCommit ?? host.onCommitStarted }, input as unknown as CognitionCreateInput);
         return { content: JSON.stringify(result), ...(result.status === 'blocked' ? { isError: true } : {}) };

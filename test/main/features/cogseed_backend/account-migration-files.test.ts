@@ -50,6 +50,67 @@ function seedConversation(cid: string, spaceId: string | null = null): string {
   return file;
 }
 
+it('refuses a Clean-Core database rather than importing its shadow JSON as authoritative', async () => {
+  seedConversation('cid-shadow');
+  write('cloud/state.db', 'SQLite format 3\0');
+  await expect(previewAccountMigrationFiles(options())).rejects.toMatchObject({ code: 'E_MIGRATION_STATE_DB_UNSUPPORTED' });
+  expect(fs.existsSync(targetRoot)).toBe(false);
+});
+
+it('preserves classic ability records and versions and makes them readable in the current knowledge service', async () => {
+  const at = '2026-11-21T10:00:00.000Z';
+  const id = 'asset-classic-migration';
+  const base = { schemaVersion: 1, ownerId: UID, id, candidateId: 'candidate-one', title: 'Classic asset',
+    scope: 'personal', evidenceRefs: [], origin: 'manual', updatedAt: at };
+  const current = { ...base, version: '2', statement: 'Revoked rule', status: 'revoked' };
+  const version = { schemaVersion: 1, ownerId: UID, id: 'revision-one', assetId: id, version: '1', at,
+    snapshot: { ...base, version: '1', statement: 'Original rule', status: 'active' } };
+  const file = `cloud/recall/records/ability-assets/${id}.json`;
+  const history = `cloud/recall/jsonl/ability-asset-versions/${id}.jsonl`;
+  write(file, JSON.stringify(current));
+  write(history, `${JSON.stringify(version)}\n`);
+  write('cloud/recall/records/ability-assets/foreign-id.json', JSON.stringify({ ...base, id: 'foreign-id', ownerId: 'another-account' }));
+  const agentId = 'migration-rule-agent';
+  write(`cloud/agents/${agentId}/agent.json`, JSON.stringify({ agent_id: agentId, name: 'Migration assistant',
+    owner_id: UID, execution_kind: 'cogseed-native', prompt: 'Use the verified rule.' }));
+  const rule = { ruleId: 'pbrule-test-one', assetId: id, assetVersion: '1', purpose: 'Check reports', confirmedAt: at, revokedAt: at };
+  const rulesFile = `cloud/personal_bot/rules/${agentId}.json`;
+  const historical = Array.from({ length: 21 }, (_, index) => ({ ...rule, ruleId: `pbrule-test-${index}` }));
+  const active = { ruleId: 'pbrule-active', assetId: id, assetVersion: '1', purpose: 'Check reports', confirmedAt: at };
+  write(rulesFile, JSON.stringify({ version: 1, agentId, rules: [...historical, active] }));
+
+  const preview = await previewAccountMigrationFiles(options());
+  expect(preview.entries.find(entry => entry.sourceRelPath === file)?.status).toBe('pending');
+  expect(preview.entries.find(entry => entry.sourceRelPath === history)?.status).toBe('pending');
+  expect(preview.entries.find(entry => entry.sourceIdHint === 'foreign-id')?.status).toBe('failed');
+  const conflictingAsset = path.join(targetRoot, UID, file);
+  fs.mkdirSync(path.dirname(conflictingAsset), { recursive: true });
+  fs.writeFileSync(conflictingAsset, JSON.stringify({ ...current, statement: 'Different target asset' }));
+  const blocked = await importAccountMigrationFiles(options());
+  expect(blocked.entries.find(entry => entry.sourceRelPath === rulesFile)).toMatchObject({
+    status: 'failed', reason: 'personal-bot-rule-asset-unverified', retryable: true,
+  });
+  expect(fs.existsSync(path.join(targetRoot, UID, rulesFile))).toBe(false);
+  fs.unlinkSync(conflictingAsset);
+  await retryAccountMigrationFiles(options());
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.entries.find(entry => entry.sourceRelPath === file)?.status).toBe('written');
+  expect(imported.entries.find(entry => entry.sourceRelPath === history)?.status).toBe('written');
+  expect(imported.entries.find(entry => entry.sourceRelPath === rulesFile)?.status).toBe('written');
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/recall/records/ability-assets/foreign-id.json'))).toBe(false);
+
+  process.env.COGSEED_WORKSPACE_ROOT = targetRoot;
+  vi.resetModules();
+  (await import('../../../../src/main/features/users')).activateUser(UID);
+  const { readKnowledgeRecord, listKnowledgeVersions } = await import('../../../../src/main/features/cognition/knowledge-service');
+  expect(await readKnowledgeRecord(UID, id)).toMatchObject(current);
+  expect(await listKnowledgeVersions(UID, id)).toMatchObject([{ version: '1', snapshot: { statement: 'Original rule' } }]);
+  const { listPersonalBotRules } = await import('../../../../src/main/features/personal_bot_rules');
+  const readRules = await listPersonalBotRules(UID, agentId);
+  expect(readRules).toHaveLength(22);
+  expect(readRules).toEqual(expect.arrayContaining([...historical, active]));
+});
+
 it('previews/imports index-confirmed conversation files and repeats as a no-op', async () => {
   seedConversation('cid-a');
   seedConversation('cid-b');
@@ -1016,4 +1077,663 @@ it('does not accept a symlinked target account directory as conversation proof',
   expect(preview.entries.find(entry => entry.objectKind === 'pending_result_delivery')).toMatchObject({
     status: 'failed', reason: 'target-conversation-unverified',
   });
+});
+
+async function originalAttachmentServiceAtTarget() {
+  process.env.COGSEED_WORKSPACE_ROOT = targetRoot;
+  vi.resetModules();
+  (await import('../../../../src/main/features/users')).activateUser(UID);
+  return import('../../../../src/main/features/chat_attachments');
+}
+
+it('migrates a global conversation attachment and reads it back with the original attachment service', async () => {
+  const cid = 'cid-attachment-read';
+  seedConversation(cid);
+  const sourceFile = write(`cloud/chat_attachments/${cid}/migration-note.txt`, 'Fixture attachment');
+  const sourceBytes = fs.readFileSync(sourceFile);
+
+  const preview = await previewAccountMigrationFiles(options());
+  expect(preview.entries.find(entry => entry.objectKind === 'attachment')).toMatchObject({
+    sourceRelPath: `cloud/chat_attachments/${cid}/migration-note.txt`,
+    targetRelPath: `cloud/chat_attachments/${cid}/migration-note.txt`,
+    sourceIdHint: `${cid}/migration-note.txt`,
+    scopeKey: cid,
+    status: 'pending',
+  });
+  expect(preview.pendingDomains).not.toContain('attachments');
+
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.complete).toBe(true);
+  expect(fs.readFileSync(sourceFile)).toEqual(sourceBytes);
+  const targetFile = path.join(targetRoot, UID, `cloud/chat_attachments/${cid}/migration-note.txt`);
+  expect(fs.readFileSync(targetFile)).toEqual(sourceBytes);
+  // Atomic publication leaves no temp sibling behind.
+  expect(fs.readdirSync(path.dirname(targetFile))).toEqual(['migration-note.txt']);
+
+  const attachments = await originalAttachmentServiceAtTarget();
+  expect(attachments.listAttachments(UID, cid)).toMatchObject([
+    { name: 'migration-note.txt', kind: 'text', bytes: sourceBytes.length },
+  ]);
+  const resolved = attachments.resolveAttachmentAbsPath(UID, cid, 'migration-note.txt');
+  expect(resolved).toMatchObject({ ok: true, kind: 'text' });
+  if (resolved.ok) expect(fs.readFileSync(resolved.absPath)).toEqual(sourceBytes);
+
+  const repeated = await importAccountMigrationFiles(options());
+  expect(repeated.complete).toBe(true);
+  expect(fs.readFileSync(targetFile)).toEqual(sourceBytes);
+});
+
+it('hashes and streams an attachment above the generic inventory hash cap', async () => {
+  const cid = 'cid-attachment-large';
+  seedConversation(cid);
+  const body = Buffer.alloc(8 * 1024 * 1024 + 1, 0x61);
+  const sourceFile = path.join(sourceRoot, UID, `cloud/chat_attachments/${cid}/large.txt`);
+  fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
+  fs.writeFileSync(sourceFile, body);
+
+  const preview = await previewAccountMigrationFiles(options());
+  expect(preview.entries.find(entry => entry.objectKind === 'attachment')).toMatchObject({
+    status: 'pending', sourceIdHint: `${cid}/large.txt`,
+  });
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.complete).toBe(true);
+  const targetFile = path.join(targetRoot, UID, `cloud/chat_attachments/${cid}/large.txt`);
+  expect(fs.statSync(targetFile).size).toBe(body.length);
+  expect(fs.readFileSync(targetFile).equals(body)).toBe(true);
+});
+
+it('reports orphan, space/project-bound and illegal attachment layouts as pending per file', async () => {
+  const cid = 'cid-attachment-owned';
+  write(`cloud/chats/${cid}.jsonl`, '{"id":"m"}\n');
+  write('cloud/chats/cid-space-attachment.jsonl', '{"id":"m"}\n');
+  write('cloud/chats/cid-project-attachment.jsonl', '{"id":"m"}\n');
+  write('cloud/chats/cid-space-shadow.jsonl', '{"id":"m"}\n');
+  write('cloud/chats/cid-project-shadow.jsonl', '{"id":"m"}\n');
+  // A stale global row that says "no space" is not uniqueness proof: the cid
+  // is also listed by an unverified space index.
+  write('cloud/spaces/UnverifiedSpace/chats/_index.json', JSON.stringify([
+    { conversation_id: 'cid-space-shadow', space_id: 'sp-shadow' },
+  ]));
+  write('cloud/projects/proj-shadow/project.json', JSON.stringify({ project_id: 'proj-shadow', name: 'Shadow' }));
+  write('cloud/projects/proj-shadow/chats/_index.json', JSON.stringify([
+    { conversation_id: 'cid-project-shadow' },
+  ]));
+  write('cloud/chats/_index.json', JSON.stringify([
+    { conversation_id: cid, space_id: null, project_id: null },
+    { conversation_id: 'cid-space-attachment', space_id: 'sp-a', project_id: null },
+    { conversation_id: 'cid-project-attachment', space_id: null, project_id: 'proj-a' },
+    { conversation_id: 'cid-space-shadow', space_id: null, project_id: null },
+    { conversation_id: 'cid-project-shadow', space_id: null, project_id: null },
+    // The file for this row is deliberately missing.
+    { conversation_id: 'cid-missing-attachment', space_id: null, project_id: null },
+  ]));
+  write(`cloud/chat_attachments/${cid}/good.txt`, 'good attachment');
+  write('cloud/chat_attachments/cid-space-attachment/space.txt', 'space attachment');
+  write('cloud/chat_attachments/cid-project-attachment/project.txt', 'project attachment');
+  write('cloud/chat_attachments/cid-missing-attachment/missing.txt', 'missing parent');
+  write('cloud/chat_attachments/cid-orphan-attachment/orphan.txt', 'orphan attachment');
+  write('cloud/chat_attachments/cid-space-shadow/shadow.txt', 'space shadow');
+  write('cloud/chat_attachments/cid-project-shadow/shadow.txt', 'project shadow');
+  write(`cloud/chat_attachments/${cid}/.hidden.txt`, 'hidden');
+  write(`cloud/chat_attachments/${cid}/not-allowed.exe`, 'exe');
+  write(`cloud/chat_attachments/${cid}/folders/index.json`, '[]');
+
+  const preview = await previewAccountMigrationFiles(options());
+  const entry = (relPath: string) => preview.entries.find(row => row.sourceRelPath === relPath);
+  expect(entry(`cloud/chat_attachments/${cid}/good.txt`)).toMatchObject({ status: 'pending' });
+  expect(entry(`cloud/chat_attachments/${cid}/good.txt`)?.reason).toBeUndefined();
+  expect(entry('cloud/chat_attachments/cid-space-attachment/space.txt')).toMatchObject({
+    status: 'pending', reason: 'attachment-space-unverified', retryable: false,
+  });
+  expect(entry('cloud/chat_attachments/cid-project-attachment/project.txt')).toMatchObject({
+    status: 'pending', reason: 'attachment-project-unverified', retryable: false,
+  });
+  expect(entry('cloud/chat_attachments/cid-missing-attachment/missing.txt')).toMatchObject({
+    status: 'pending', reason: 'attachment-parent-conversation-unverified',
+  });
+  expect(entry('cloud/chat_attachments/cid-orphan-attachment/orphan.txt')).toMatchObject({
+    status: 'pending', reason: 'attachment-parent-conversation-unverified',
+  });
+  expect(entry('cloud/chat_attachments/cid-space-shadow/shadow.txt')).toMatchObject({
+    status: 'pending', reason: 'attachment-space-unverified',
+  });
+  expect(entry('cloud/chat_attachments/cid-project-shadow/shadow.txt')).toMatchObject({
+    status: 'pending', reason: 'attachment-project-unverified',
+  });
+  expect(entry(`cloud/chat_attachments/${cid}/.hidden.txt`)).toMatchObject({
+    status: 'pending', reason: 'attachment-name-unverified',
+  });
+  expect(entry(`cloud/chat_attachments/${cid}/not-allowed.exe`)).toMatchObject({
+    status: 'pending', reason: 'attachment-name-unverified',
+  });
+  expect(entry(`cloud/chat_attachments/${cid}/folders/index.json`)).toMatchObject({
+    status: 'pending', reason: 'attachment-path-unverified',
+  });
+  expect(preview.warnings.filter(warning => warning.code === 'unconfirmed-attachment')).not.toHaveLength(0);
+  expect(preview.warnings.filter(warning => warning.code === 'unsupported-attachment')).not.toHaveLength(0);
+  expect(preview.pendingDomains).not.toContain('attachments');
+
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.complete).toBe(false);
+  const targetAttachmentRoot = path.join(targetRoot, UID, 'cloud/chat_attachments');
+  expect(fs.readFileSync(path.join(targetAttachmentRoot, cid, 'good.txt'), 'utf8')).toBe('good attachment');
+  for (const deferred of [
+    'cid-space-attachment/space.txt', 'cid-project-attachment/project.txt',
+    'cid-missing-attachment/missing.txt', 'cid-orphan-attachment/orphan.txt',
+    'cid-space-shadow/shadow.txt', 'cid-project-shadow/shadow.txt',
+    `${cid}/.hidden.txt`, `${cid}/not-allowed.exe`, `${cid}/folders/index.json`,
+  ]) {
+    expect(fs.existsSync(path.join(targetAttachmentRoot, deferred))).toBe(false);
+  }
+  expect(fs.readFileSync(path.join(sourceRoot, UID, `cloud/chat_attachments/${cid}/.hidden.txt`), 'utf8')).toBe('hidden');
+
+  const attachments = await originalAttachmentServiceAtTarget();
+  expect(attachments.listAttachments(UID, cid).map(info => info.name)).toEqual(['good.txt']);
+});
+
+it('preserves conflicting target bytes and retries after the target obstacle is removed', async () => {
+  const conflictCid = 'cid-attachment-conflict';
+  const aliasCid = 'cid-attachment-alias';
+  seedConversation(conflictCid);
+  seedConversation(aliasCid);
+  const conflictSource = write(`cloud/chat_attachments/${conflictCid}/conflict.txt`, 'source conflict bytes');
+  const aliasSource = write(`cloud/chat_attachments/${aliasCid}/alias.txt`, 'source alias bytes');
+  await previewAccountMigrationFiles(options());
+
+  const conflictTarget = path.join(targetRoot, UID, `cloud/chat_attachments/${conflictCid}/conflict.txt`);
+  const aliasTarget = path.join(targetRoot, UID, `cloud/chat_attachments/${aliasCid}/alias.txt`);
+  fs.mkdirSync(path.dirname(conflictTarget), { recursive: true });
+  fs.writeFileSync(conflictTarget, 'different target bytes');
+  fs.mkdirSync(path.dirname(aliasTarget), { recursive: true });
+  fs.symlinkSync(aliasSource, aliasTarget, 'file');
+
+  const conflicted = await importAccountMigrationFiles(options());
+  expect(conflicted.complete).toBe(false);
+  expect(conflicted.entries.find(entry => entry.sourceRelPath.endsWith('conflict.txt'))).toMatchObject({
+    status: 'conflict', reason: 'target-conflict', retryable: true,
+  });
+  expect(conflicted.entries.find(entry => entry.sourceRelPath.endsWith('alias.txt'))).toMatchObject({
+    status: 'conflict', reason: 'target-alias', retryable: true,
+  });
+  expect(fs.readFileSync(conflictTarget, 'utf8')).toBe('different target bytes');
+  expect(fs.lstatSync(aliasTarget).isSymbolicLink()).toBe(true);
+
+  fs.rmSync(conflictTarget);
+  fs.rmSync(aliasTarget);
+  await retryAccountMigrationFiles(options());
+  const completed = await importAccountMigrationFiles(options());
+  expect(completed.complete).toBe(true);
+  expect(fs.readFileSync(conflictTarget, 'utf8')).toBe('source conflict bytes');
+  expect(fs.readFileSync(aliasTarget, 'utf8')).toBe('source alias bytes');
+  expect(fs.readFileSync(conflictSource, 'utf8')).toBe('source conflict bytes');
+  expect(fs.readFileSync(aliasSource, 'utf8')).toBe('source alias bytes');
+});
+
+it('keeps an attachment unpublished while its parent conversation conflicts, then retries', async () => {
+  const cid = 'cid-attachment-parent-conflict';
+  seedConversation(cid);
+  write(`cloud/chat_attachments/${cid}/parent.txt`, 'parent-gated attachment');
+  await previewAccountMigrationFiles(options());
+  const targetConversation = path.join(targetRoot, UID, 'cloud/chats', `${cid}.jsonl`);
+  fs.mkdirSync(path.dirname(targetConversation), { recursive: true });
+  fs.writeFileSync(targetConversation, 'different conversation bytes');
+
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.complete).toBe(false);
+  expect(imported.entries.find(entry => entry.objectKind === 'conversation_file')).toMatchObject({
+    status: 'conflict', reason: 'target-conflict', retryable: true,
+  });
+  expect(imported.entries.find(entry => entry.objectKind === 'attachment')).toMatchObject({
+    status: 'failed', reason: 'parent-not-migrated', retryable: true,
+  });
+  expect(fs.existsSync(path.join(targetRoot, UID, `cloud/chat_attachments/${cid}/parent.txt`))).toBe(false);
+
+  fs.rmSync(targetConversation);
+  await retryAccountMigrationFiles(options());
+  const completed = await importAccountMigrationFiles(options());
+  expect(completed.complete).toBe(true);
+  expect(fs.readFileSync(path.join(targetRoot, UID, `cloud/chat_attachments/${cid}/parent.txt`), 'utf8'))
+    .toBe('parent-gated attachment');
+});
+
+it('rejects a changed attachment source and an arbitrary journal target path', async () => {
+  const cid = 'cid-attachment-digest';
+  seedConversation(cid);
+  const sourceFile = write(`cloud/chat_attachments/${cid}/digest.txt`, 'original attachment bytes');
+  await previewAccountMigrationFiles(options());
+  fs.writeFileSync(sourceFile, 'changed after preview');
+  await expect(importAccountMigrationFiles(options())).rejects.toMatchObject({ code: 'E_MIGRATION_SOURCE_CHANGED' });
+  const targetDir = path.join(targetRoot, UID, `cloud/chat_attachments/${cid}`);
+  expect(fs.existsSync(path.join(targetDir, 'digest.txt'))).toBe(false);
+  expect(fs.readdirSync(targetDir).filter(name => name.endsWith('.tmp'))).toEqual([]);
+
+  const journalFile = path.join(targetRoot, '.cogseed-migration', `${scope.migrationId}.json`);
+  const tampered = JSON.parse(fs.readFileSync(journalFile, 'utf8'));
+  const attachment = tampered.entries.find((entry: { objectKind: string }) => entry.objectKind === 'attachment');
+  attachment.targetRelPath = '../escape.txt';
+  fs.writeFileSync(journalFile, JSON.stringify(tampered));
+  await expect(importAccountMigrationFiles(options())).rejects.toMatchObject({ code: 'E_MIGRATION_JOURNAL_CORRUPT' });
+});
+
+function seedProjectConversation(pid: string, cid: string, title: string, body: string, shape: 'array' | 'items' = 'array'): void {
+  write(`cloud/projects/${pid}/project.json`, JSON.stringify({ project_id: pid, name: title }));
+  const row = { conversation_id: cid, title, project_id: pid };
+  write(`cloud/projects/${pid}/chats/_index.json`, JSON.stringify(shape === 'array' ? [row] : { items: [row] }));
+  write(`cloud/projects/${pid}/chats/${cid}.jsonl`, `${JSON.stringify({ id: `${cid}-m1`, text: body })}\n`);
+}
+
+it('migrates a project conversation and maps project/global attachments to the project owner', async () => {
+  const pid = 'proj-attachment';
+  const cid = 'cid-project-attachment';
+  seedProjectConversation(pid, cid, 'Project attachment', 'project body', 'items');
+  const projectNote = write(`cloud/projects/${pid}/chat_attachments/${cid}/project-note.txt`, 'project note');
+  const legacyNote = write(`cloud/chat_attachments/${cid}/legacy-note.txt`, 'legacy global note');
+
+  const preview = await previewAccountMigrationFiles(options());
+  expect(preview.projectIndexes).toHaveLength(1);
+  expect(preview.projectIndexes?.[0]).toMatchObject({ projectId: pid, shape: 'items', status: 'pending' });
+  expect(preview.entries.find(entry => entry.objectKind === 'project_conversation_file')).toMatchObject({
+    sourceIdHint: cid, scopeKey: pid, status: 'pending',
+  });
+  const attachments = preview.entries.filter(entry => entry.objectKind === 'attachment');
+  expect(attachments).toHaveLength(2);
+  expect(attachments.every(entry => entry.attachmentOwner === 'project' && entry.attachmentOwnerId === pid)).toBe(true);
+  expect(attachments.find(entry => entry.sourceRelPath.endsWith('project-note.txt'))).toMatchObject({
+    targetRelPath: `cloud/projects/${pid}/chat_attachments/${cid}/project-note.txt`,
+  });
+  expect(attachments.find(entry => entry.sourceRelPath.endsWith('legacy-note.txt'))).toMatchObject({
+    targetRelPath: `cloud/projects/${pid}/chat_attachments/${cid}/legacy-note.txt`,
+  });
+
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.complete).toBe(true);
+  expect(imported.projectIndexes?.[0].status).toBe('written');
+  expect(fs.readFileSync(projectNote, 'utf8')).toBe('project note');
+  expect(fs.readFileSync(legacyNote, 'utf8')).toBe('legacy global note');
+  const targetProjectAttachmentDir = path.join(targetRoot, UID, `cloud/projects/${pid}/chat_attachments/${cid}`);
+  expect(fs.readFileSync(path.join(targetProjectAttachmentDir, 'project-note.txt'), 'utf8')).toBe('project note');
+  expect(fs.readFileSync(path.join(targetProjectAttachmentDir, 'legacy-note.txt'), 'utf8')).toBe('legacy global note');
+  const targetProjectIndex = JSON.parse(fs.readFileSync(path.join(targetRoot, UID, `cloud/projects/${pid}/chats/_index.json`), 'utf8'));
+  expect(targetProjectIndex.items).toMatchObject([{ conversation_id: cid }]);
+
+  process.env.COGSEED_WORKSPACE_ROOT = targetRoot;
+  vi.resetModules();
+  (await import('../../../../src/main/features/users')).activateUser(UID);
+  const chats = await import('../../../../src/main/features/chats');
+  expect(await chats.getConversation(UID, cid, pid)).toMatchObject({ conversation_id: cid, project_id: pid });
+  const page = await chats.getMessagesPage(UID, cid, 10, null, pid);
+  expect(page.history).toMatchObject([{ id: `${cid}-m1`, text: 'project body' }]);
+  const layout = await import('../../../../src/main/util/project-layout');
+  expect(layout.chatAttachmentDirForConversation(UID, cid, pid)).toBe(targetProjectAttachmentDir);
+});
+
+it('maps current global and historical space attachment pools to the global owner and reads them back', async () => {
+  const sid = 'sp-attachment';
+  const cid = 'cid-space-attachment';
+  seedSpaceConversation(sid, 'SpaceAttachment', cid, 'Space attachment', 'space body');
+  const current = write(`cloud/chat_attachments/${cid}/current.txt`, 'current global');
+  const historic = write(`cloud/spaces/SpaceAttachment/chat_attachments/${cid}/historic.txt`, 'historic space');
+
+  const preview = await previewAccountMigrationFiles(options());
+  const attachments = preview.entries.filter(entry => entry.objectKind === 'attachment');
+  expect(attachments).toHaveLength(2);
+  expect(attachments.every(entry => entry.attachmentOwner === 'space' && entry.attachmentOwnerId === sid)).toBe(true);
+  expect(attachments.every(entry => entry.targetRelPath === `cloud/chat_attachments/${cid}/${path.basename(entry.sourceRelPath)}`)).toBe(true);
+
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.complete).toBe(true);
+  expect(fs.readFileSync(current, 'utf8')).toBe('current global');
+  expect(fs.readFileSync(historic, 'utf8')).toBe('historic space');
+  expect(fs.readFileSync(path.join(targetRoot, UID, `cloud/chat_attachments/${cid}/current.txt`), 'utf8')).toBe('current global');
+  expect(fs.readFileSync(path.join(targetRoot, UID, `cloud/chat_attachments/${cid}/historic.txt`), 'utf8')).toBe('historic space');
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/spaces/SpaceAttachment/chat_attachments', cid))).toBe(false);
+
+  process.env.COGSEED_WORKSPACE_ROOT = targetRoot;
+  vi.resetModules();
+  (await import('../../../../src/main/features/users')).activateUser(UID);
+  const chats = await import('../../../../src/main/features/chats');
+  expect((await chats.getSpaceMessagesPage(UID, sid, cid)).history).toMatchObject([{ text: 'space body' }]);
+  const artifacts = await import('../../../../src/main/features/spaces_artifacts');
+  expect((await artifacts.listSpaceArtifacts(UID, sid)).map(entry => entry.name))
+    .toEqual(expect.arrayContaining(['current.txt', 'historic.txt']));
+});
+
+it('keeps same-cid space attachments pending instead of merging their global pool', async () => {
+  const cid = 'cid-shared-attachment';
+  seedSpaceConversation('sp-shared-a', 'SpaceSharedA', cid, 'Shared A', 'body a');
+  seedSpaceConversation('sp-shared-b', 'SpaceSharedB', cid, 'Shared B', 'body b');
+  const a = write(`cloud/spaces/SpaceSharedA/chat_attachments/${cid}/a.txt`, 'space a');
+  const b = write(`cloud/spaces/SpaceSharedB/chat_attachments/${cid}/b.txt`, 'space b');
+  const shared = write(`cloud/chat_attachments/${cid}/shared.txt`, 'shared global');
+
+  const preview = await previewAccountMigrationFiles(options());
+  expect(preview.entries.find(entry => entry.sourceRelPath.endsWith('/a.txt'))).toMatchObject({
+    status: 'pending', reason: 'same-id-across-spaces', retryable: false,
+  });
+  expect(preview.entries.find(entry => entry.sourceRelPath.endsWith('/b.txt'))).toMatchObject({
+    status: 'pending', reason: 'same-id-across-spaces', retryable: false,
+  });
+  expect(preview.entries.find(entry => entry.sourceRelPath.endsWith('/shared.txt'))).toMatchObject({
+    status: 'pending', reason: 'attachment-owner-ambiguous', retryable: false,
+  });
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.complete).toBe(false);
+  expect(fs.existsSync(path.join(targetRoot, UID, `cloud/chat_attachments/${cid}`))).toBe(false);
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/spaces/SpaceSharedA/chat_attachments', cid))).toBe(false);
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/spaces/SpaceSharedB/chat_attachments', cid))).toBe(false);
+  expect(fs.readFileSync(a, 'utf8')).toBe('space a');
+  expect(fs.readFileSync(b, 'utf8')).toBe('space b');
+  expect(fs.readFileSync(shared, 'utf8')).toBe('shared global');
+});
+
+it('keeps a project attachment unpublished when its project conversation conflicts, then retries', async () => {
+  const pid = 'proj-attachment-conflict';
+  const cid = 'cid-project-attachment-conflict';
+  seedProjectConversation(pid, cid, 'Project conflict', 'project conflict body');
+  write(`cloud/projects/${pid}/chat_attachments/${cid}/conflict.txt`, 'project attachment bytes');
+  await previewAccountMigrationFiles(options());
+  const targetConversation = path.join(targetRoot, UID, `cloud/projects/${pid}/chats/${cid}.jsonl`);
+  fs.mkdirSync(path.dirname(targetConversation), { recursive: true });
+  fs.writeFileSync(targetConversation, 'different project conversation bytes');
+
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.complete).toBe(false);
+  expect(imported.entries.find(entry => entry.objectKind === 'project_conversation_file')).toMatchObject({
+    status: 'conflict', reason: 'target-conflict',
+  });
+  expect(imported.entries.find(entry => entry.objectKind === 'attachment')).toMatchObject({
+    status: 'failed', reason: 'parent-not-migrated',
+  });
+  expect(imported.projectIndexes?.[0].status).toBe('failed');
+  expect(fs.existsSync(path.join(targetRoot, UID, `cloud/projects/${pid}/chat_attachments/${cid}/conflict.txt`))).toBe(false);
+  expect(fs.existsSync(path.join(targetRoot, UID, `cloud/projects/${pid}/chats/_index.json`))).toBe(false);
+
+  fs.rmSync(targetConversation);
+  await retryAccountMigrationFiles(options());
+  const completed = await importAccountMigrationFiles(options());
+  expect(completed.complete).toBe(true);
+  expect(fs.readFileSync(path.join(targetRoot, UID, `cloud/projects/${pid}/chat_attachments/${cid}/conflict.txt`), 'utf8'))
+    .toBe('project attachment bytes');
+});
+
+it('migrates an inert routine config and machine-local run ledger and reads them through the owners', async () => {
+  const taskId = 'at_1234abcd';
+  const config = {
+    id: taskId, enabled: true, content: 'Routine fixture', schedule: { type: 'daily', hour: 9, minute: 0 },
+    created_at: '2026-12-01T00:00:00.000Z', updated_at: '2026-12-01T00:00:00.000Z',
+    personal_bot: {
+      agentId: 'agent-routine', timezone: 'Asia/Shanghai', missed_run_policy: 'skip',
+      control: { generation: 1, configFingerprint: 'a'.repeat(64), enabledBoundaryUtc: '2026-12-01T00:00:00.000Z' },
+    },
+  };
+  const configFile = write(`cloud/auto_tasks/${taskId}/config.json`, JSON.stringify(config));
+  const ledgerRow = {
+    schemaVersion: 1, routineId: taskId, plannedAtUtc: '2026-12-01T00:00:00.000Z',
+    source: 'normal_schedule', status: 'completed', recordedAt: '2026-12-01T00:00:01.000Z',
+  };
+  const ledgerFile = write('local/personal_bot/routine-runs.jsonl', `${JSON.stringify(ledgerRow)}\n`);
+
+  const preview = await previewAccountMigrationFiles(options());
+  expect(preview.entries.find(entry => entry.objectKind === 'routine_config')).toMatchObject({
+    sourceIdHint: taskId, status: 'pending',
+  });
+  expect(preview.entries.find(entry => entry.objectKind === 'routine_ledger')).toMatchObject({
+    sourceIdHint: 'routine-runs', status: 'pending',
+  });
+  expect(preview.pendingDomains).not.toContain('routines');
+  expect(preview.pendingDomains).not.toContain('routine_ledger');
+
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.complete).toBe(true);
+  expect(fs.readFileSync(configFile)).toEqual(fs.readFileSync(path.join(targetRoot, UID, `cloud/auto_tasks/${taskId}/config.json`)));
+  expect(fs.readFileSync(ledgerFile)).toEqual(fs.readFileSync(path.join(targetRoot, UID, 'local/personal_bot/routine-runs.jsonl')));
+
+  process.env.COGSEED_WORKSPACE_ROOT = targetRoot;
+  vi.resetModules();
+  (await import('../../../../src/main/features/users')).activateUser(UID);
+  const autoTasks = await import('../../../../src/main/features/auto_tasks');
+  // Migration copies inert bytes; it never starts the scheduler.
+  expect(autoTasks.capturePersonalBotRoutineSchedulerFence()()).toBe(false);
+  expect(await autoTasks.getTask(UID, taskId)).toMatchObject({ id: taskId, enabled: true, content: 'Routine fixture' });
+  expect(autoTasks.readPersonalBotRoutineTaskCurrent(UID, taskId)).toMatchObject({
+    task: { id: taskId, personal_bot: { agentId: 'agent-routine' } },
+  });
+  const runs = await import('../../../../src/main/features/personal_bot_routine_runs');
+  const ledger = await runs.readRoutineLedger(UID);
+  expect(ledger.issues).toEqual([]);
+  expect(ledger.runs).toMatchObject([{ schemaVersion: 1, routineId: taskId, status: 'completed' }]);
+});
+
+it('migrates the canonical cognition store, personal ontology and routing rules and reads them back', async () => {
+  const now = '2026-12-01T00:00:00.000Z';
+  const store = {
+    schemaVersion: 1,
+    objects: {
+      'co-routine-rule': {
+        id: 'co-routine-rule', kind: 'rule', home: 'ontology', title: 'Routine rule',
+        statement: 'Prefer the canonical owner.', origin: 'user', status: 'active', version: 1,
+        createdAt: now, updatedAt: now,
+      },
+    },
+    homes: [], appliedDeltas: {}, appliedOrder: [], updatedAt: now,
+  };
+  const po = {
+    schemaVersion: 2,
+    groups: [{
+      id: 'pg-migration', title: 'Migration group', kind: 'user', fields: [], values: [], entries: [],
+      createdAt: now, updatedAt: now,
+    }],
+    trash: [],
+  };
+  const routing = {
+    schemaVersion: 1,
+    rules: [{ id: 'rr-migration', home: 'ontology', note: 'Put facts in the ontology home', origin: 'user', createdAt: now }],
+    corrections: [],
+  };
+  const storeFile = write('cloud/cognition/cognition-store.json', JSON.stringify(store));
+  const poFile = write('cloud/cognition/personal-ontology.json', JSON.stringify(po));
+  const routingFile = write('cloud/cognition/routing-rules.json', JSON.stringify(routing));
+  const versionFile = write('cloud/cognition/cognition-versions/co-routine-rule.jsonl', `${JSON.stringify({
+    at: now, deltaId: 'delta-routine-rule-1', op: 'add', version: 1, origin: 'user',
+  })}\n`);
+
+  const preview = await previewAccountMigrationFiles(options());
+  expect(preview.entries.filter(entry => entry.scopeKey === 'cognition').map(entry => entry.objectKind).sort())
+    .toEqual(['cognition_store', 'cognition_version_stream', 'personal_ontology', 'routing_rules']);
+  expect(preview.pendingDomains).not.toContain('cognition');
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.complete).toBe(true);
+  expect(fs.readFileSync(storeFile)).toEqual(fs.readFileSync(path.join(targetRoot, UID, 'cloud/cognition/cognition-store.json')));
+  expect(fs.readFileSync(poFile)).toEqual(fs.readFileSync(path.join(targetRoot, UID, 'cloud/cognition/personal-ontology.json')));
+  expect(fs.readFileSync(routingFile)).toEqual(fs.readFileSync(path.join(targetRoot, UID, 'cloud/cognition/routing-rules.json')));
+  expect(fs.readFileSync(versionFile)).toEqual(fs.readFileSync(path.join(
+    targetRoot, UID, 'cloud/cognition/cognition-versions/co-routine-rule.jsonl')));
+
+  process.env.COGSEED_WORKSPACE_ROOT = targetRoot;
+  vi.resetModules();
+  (await import('../../../../src/main/features/users')).activateUser(UID);
+  const cognitionStore = await import('../../../../src/main/features/cognition_kernel/store');
+  const readStore = cognitionStore.loadCognitionStoreSync(UID);
+  expect(readStore.objects['co-routine-rule']).toMatchObject({
+    id: 'co-routine-rule', kind: 'rule', statement: 'Prefer the canonical owner.',
+  });
+  expect(cognitionStore.listCognitionVersions(UID, 'co-routine-rule')).toMatchObject([
+    { deltaId: 'delta-routine-rule-1', op: 'add', version: 1 },
+  ]);
+  const poStore = await import('../../../../src/main/features/po/store');
+  expect(poStore.loadPoDocSync(UID).groups).toMatchObject([{ id: 'pg-migration', title: 'Migration group' }]);
+  const routingRules = await import('../../../../src/main/features/cognition_kernel/routing_rules');
+  expect(routingRules.readRoutingRules(UID).rules).toMatchObject([
+    { id: 'rr-migration', home: 'ontology', note: 'Put facts in the ontology home' },
+  ]);
+});
+
+it('migrates personal library originals and discover references and reads them through the owners', async () => {
+  write('cloud/contexts/notes/a.md', '# A\nhello library');
+  write('cloud/contexts/notes/deep/b.txt', 'deep text');
+  write('cloud/contexts/_INDEX.md', '# generated');
+  write('cloud/contexts/.kb/vector.db', 'derived');
+  write('cloud/contexts/.personal_ontology_groups/group.md', 'derived');
+  const image = path.join(sourceRoot, UID, 'cloud/contexts/media/pixel.png');
+  fs.mkdirSync(path.dirname(image), { recursive: true });
+  fs.writeFileSync(image, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const large = path.join(sourceRoot, UID, 'cloud/contexts/large/big.md');
+  fs.mkdirSync(path.dirname(large), { recursive: true });
+  fs.writeFileSync(large, Buffer.alloc(9 * 1024 * 1024, 0x61));
+  const subscriptions = write('cloud/discover/subscriptions.json', JSON.stringify({
+    version: 1, items: { 'official/package-a': { importedVersion: '1.2.0', importedAt: '2026-12-01T00:00:00.000Z' } },
+  }));
+  const feishu = write('cloud/discover/feishu-wiki-imports.json', JSON.stringify({
+    version: 1,
+    items: [
+      { id: 'doc-1', title: 'Doc', path: 'notes/a.md', importedAt: '2026-12-01T00:00:00.000Z' },
+      { id: 'doc-2', title: 'Missing', path: 'notes/missing.md', importedAt: '2026-12-01T00:00:00.000Z' },
+    ],
+  }));
+
+  const preview = await previewAccountMigrationFiles(options());
+  expect(preview.entries.filter(entry => entry.objectKind === 'library_file')).toHaveLength(4);
+  expect(preview.entries.filter(entry => entry.objectKind === 'library_reference')).toHaveLength(2);
+  expect(preview.pendingDomains).not.toContain('contexts');
+  expect(preview.pendingDomains).not.toContain('discover');
+  expect(preview.warnings).toEqual(expect.arrayContaining([
+    expect.objectContaining({ code: 'unverified-library-reference', detail: 'notes/missing.md' }),
+    expect.objectContaining({ code: 'unsupported-domain', detail: 'derived-library:_INDEX.md' }),
+  ]));
+
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.complete).toBe(true);
+  expect(fs.readFileSync(subscriptions)).toEqual(fs.readFileSync(path.join(targetRoot, UID, 'cloud/discover/subscriptions.json')));
+  expect(fs.readFileSync(feishu)).toEqual(fs.readFileSync(path.join(targetRoot, UID, 'cloud/discover/feishu-wiki-imports.json')));
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/contexts/_INDEX.md'))).toBe(false);
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/contexts/.kb'))).toBe(false);
+
+  process.env.COGSEED_WORKSPACE_ROOT = targetRoot;
+  vi.resetModules();
+  (await import('../../../../src/main/features/users')).activateUser(UID);
+  const contexts = await import('../../../../src/main/features/contexts');
+  const tree = await contexts.listContextsTreeForUser(UID);
+  const flat: string[] = [];
+  const walk = (nodes: Array<{ path: string; type: string; children?: unknown[] }>) => {
+    for (const node of nodes) {
+      if (node.type === 'file') flat.push(node.path);
+      else walk((node.children ?? []) as Array<{ path: string; type: string; children?: unknown[] }>);
+    }
+  };
+  walk(tree as never);
+  expect(flat).toEqual(expect.arrayContaining(['notes/a.md', 'notes/deep/b.txt', 'media/pixel.png', 'large/big.md']));
+  expect(await contexts.readContextFile('notes/a.md')).toMatchObject({ ok: true, content: '# A\nhello library' });
+  const targetLarge = path.join(targetRoot, UID, 'cloud/contexts/large/big.md');
+  expect(fs.statSync(targetLarge).size).toBe(9 * 1024 * 1024);
+  expect(fs.readFileSync(image)).toEqual(fs.readFileSync(path.join(targetRoot, UID, 'cloud/contexts/media/pixel.png')));
+});
+
+it('keeps derived and unsupported personal library files out of the copy', async () => {
+  const bad = write('cloud/contexts/archive/bad.zip', 'zip');
+  write('cloud/contexts/_INDEX.md', '# generated');
+  write('cloud/contexts/.kb/vector.db', 'derived');
+  write('cloud/contexts/.personal_ontology_groups/group.md', 'derived');
+  const preview = await previewAccountMigrationFiles(options());
+  expect(preview.entries.filter(entry => entry.objectKind === 'library_file')).toMatchObject([
+    { sourceRelPath: 'cloud/contexts/archive/bad.zip', status: 'pending', reason: 'unsupported-library-format' },
+  ]);
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.complete).toBe(false);
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/contexts/archive/bad.zip'))).toBe(false);
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/contexts/_INDEX.md'))).toBe(false);
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/contexts/.kb'))).toBe(false);
+  expect(fs.readFileSync(bad, 'utf8')).toBe('zip');
+});
+
+it('migrates space library originals in place and keeps same-rel paths isolated per space', async () => {
+  seedSpaceConversation('sp-kb-a', 'SpaceKbA', 'cid-kb-a', 'Space KB A', 'body a');
+  seedSpaceConversation('sp-kb-b', 'SpaceKbB', 'cid-kb-b', 'Space KB B', 'body b');
+  write('cloud/spaces/SpaceKbA/contexts/docs/a.md', 'space A file');
+  write('cloud/spaces/SpaceKbB/contexts/docs/a.md', 'space B file');
+  const video = path.join(sourceRoot, UID, 'cloud/spaces/SpaceKbA/contexts/media/clip.mp4');
+  fs.mkdirSync(path.dirname(video), { recursive: true });
+  fs.writeFileSync(video, Buffer.from('video bytes'));
+  write('cloud/spaces/SpaceKbA/contexts/_INDEX.md', '# derived');
+  write('cloud/spaces/SpaceKbA/contexts/.kb/vector.db', 'derived');
+
+  const preview = await previewAccountMigrationFiles(options());
+  const entries = preview.entries.filter(entry => entry.objectKind === 'space_library_file');
+  expect(entries).toHaveLength(3);
+  expect(entries.every(entry => entry.status === 'pending')).toBe(true);
+  expect(preview.pendingDomains).not.toContain('spaces');
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.complete).toBe(true);
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/spaces/SpaceKbA/contexts/_INDEX.md'))).toBe(false);
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/spaces/SpaceKbA/contexts/.kb'))).toBe(false);
+  expect(fs.readFileSync(path.join(targetRoot, UID, 'cloud/spaces/SpaceKbA/contexts/media/clip.mp4')))
+    .toEqual(fs.readFileSync(video));
+
+  process.env.COGSEED_WORKSPACE_ROOT = targetRoot;
+  vi.resetModules();
+  (await import('../../../../src/main/features/users')).activateUser(UID);
+  const spaces = await import('../../../../src/main/features/spaces');
+  expect(await spaces.spaceExists(UID, 'sp-kb-a')).toBe(true);
+  const files = await import('../../../../src/main/features/project_files');
+  const a = await files.listSpaceFiles(UID, 'sp-kb-a');
+  const b = await files.listSpaceFiles(UID, 'sp-kb-b');
+  expect(a.map(file => file.relPath)).toEqual(expect.arrayContaining(['docs/a.md', 'media/clip.mp4']));
+  expect(b.map(file => file.relPath)).toEqual(['docs/a.md']);
+  expect(await files.readSpaceTextFile(UID, 'sp-kb-a', 'docs/a.md')).toMatchObject({ ok: true, content: 'space A file' });
+  expect(await files.readSpaceTextFile(UID, 'sp-kb-b', 'docs/a.md')).toMatchObject({ ok: true, content: 'space B file' });
+});
+
+it('defers a mirror cognition store and keeps its external personal ontology', async () => {
+  const now = '2026-12-01T00:00:00.000Z';
+  write('cloud/cognition/cognition-store.json', JSON.stringify({
+    schemaVersion: 1,
+    objects: {
+      'co-mirror': {
+        id: 'co-mirror', kind: 'rule', home: 'ontology', title: 'Mirror rule', statement: 'mirror body',
+        origin: 'user', status: 'active', version: 1, createdAt: now, updatedAt: now,
+      },
+    },
+    homes: [], appliedDeltas: {}, appliedOrder: [], updatedAt: now,
+    compatibility: { mode: 'mirror', revision: 1, records: {}, po: { groups: [], trash: [] }, pendingProjection: false, migratedAt: now },
+  }));
+  write('cloud/cognition/cognition-versions/co-mirror.jsonl', `${JSON.stringify({
+    at: now, deltaId: 'delta-mirror', op: 'add', version: 1, origin: 'user',
+  })}\n`);
+  write('cloud/cognition/personal-ontology.json', JSON.stringify({
+    schemaVersion: 2,
+    groups: [{ id: 'pg-mirror', title: 'Mirror group', kind: 'user', fields: [], values: [], entries: [], createdAt: now, updatedAt: now }],
+    trash: [],
+  }));
+  const preview = await previewAccountMigrationFiles(options());
+  expect(preview.entries.find(entry => entry.objectKind === 'cognition_store')).toMatchObject({
+    status: 'pending', reason: 'cognition-mirror-store-unpaired', retryable: false,
+  });
+  expect(preview.entries.find(entry => entry.objectKind === 'cognition_version_stream')).toMatchObject({
+    status: 'pending', reason: 'cognition-store-unverified', retryable: false,
+  });
+  expect(preview.entries.find(entry => entry.objectKind === 'personal_ontology')).toMatchObject({ status: 'pending' });
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.complete).toBe(false);
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/cognition/cognition-store.json'))).toBe(false);
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/cognition/cognition-versions/co-mirror.jsonl'))).toBe(false);
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/cognition/personal-ontology.json'))).toBe(true);
+
+  process.env.COGSEED_WORKSPACE_ROOT = targetRoot;
+  vi.resetModules();
+  (await import('../../../../src/main/features/users')).activateUser(UID);
+  const poStore = await import('../../../../src/main/features/po/store');
+  expect(poStore.loadPoDocSync(UID).groups).toMatchObject([{ id: 'pg-mirror', title: 'Mirror group' }]);
+});
+
+it('rejects a cognition store whose nested ontology owner is another account', async () => {
+  write('cloud/cognition/cognition-store.json', JSON.stringify({
+    schemaVersion: 1, objects: {}, homes: [], appliedDeltas: {}, appliedOrder: [],
+    ontology: { ownerId: 'other-account' },
+  }));
+  const preview = await previewAccountMigrationFiles(options());
+  expect(preview.entries.find(entry => entry.objectKind === 'cognition_store')).toMatchObject({
+    status: 'failed', reason: 'cognition-owner-mismatch',
+  });
+  const imported = await importAccountMigrationFiles(options());
+  expect(imported.complete).toBe(false);
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/cognition/cognition-store.json'))).toBe(false);
 });

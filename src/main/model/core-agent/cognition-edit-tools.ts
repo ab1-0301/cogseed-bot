@@ -1,6 +1,7 @@
 /** One model adapter; authorization and atomic writes belong to the feature. */
 import type { AgentTool, ToolContext } from '#core-agent';
 import { editCognition, type CognitionEditHost, type CognitionEditInput } from '../../features/cognition/edit-service';
+import { executeOntologyMdTool, ontologyMdToolSchema } from './ontology-md-tool-input';
 
 /** The tool advertises `organizeActions`; the service contract calls it
  *  `actions`. Keep the adapter here so the model-facing schema can stay
@@ -16,8 +17,9 @@ export function normalizeCognitionEditToolInput(input: Record<string, unknown>):
 export function createCognitionEditTools(host: CognitionEditHost): AgentTool[] {
   return [{
     name: 'edit_cognition',
-    description: '按当前用户明确指令修改已有本体记录或整批整理本体。先查正文和版本（cognition_ontology_query），再提交一次完整修改。operation=organize 整批整理：用户点名模块或明确要求整理时，先按 moduleId+kind 盘点，再提交同模块内 update/archive/restore/merge（合并单独一条）；宿主先给逐条差异，一次确认后作为一条命令落盘，返回 revision 收据和 undo 入口。operation=undo 用回执撤销整批。mode=propose 只预览不保存。旧资产编辑已下线，target 只能填本体记录 ID。',
+    description: '按当前用户明确指令修改已有本体记录。先用 cognition_ontology_query 查正文和版本。Markdown 文档用 ontologyMd 提交，宿主展示变更供当前用户确认。结构化模块整理用 operation=organize：先按 moduleId+kind 盘点，再提交同模块内 update/archive/restore/merge（合并单独一条）；一次确认后落盘并返回 revision 及 undo 入口。operation=undo 用回执撤销整批。mode=propose 只预览。结构化记录用 target 指定。',
     inputSchema: { type: 'object', properties: {
+      ontologyMd: ontologyMdToolSchema(false),
       operation: { type: 'string', enum: ['organize', 'undo'], description: 'organize：整批整理本体，使用 moduleId/organizeActions/expectedOntologyRevision。undo：按整理回执撤销，使用 commandId/expectedOntologyRevision。' },
       moduleId: { type: 'string', description: 'organize 的整理范围：此前盘点得到的正式本体模块 ID。省略时要求用户原话明确整理本体（全局范围）。' },
       commandId: { type: 'string', description: 'undo 要撤销的整理命令回执 id（organize 返回的 commandId）。' },
@@ -35,10 +37,11 @@ export function createCognitionEditTools(host: CognitionEditHost): AgentTool[] {
       expectedVersion: { type: 'string', description: '管理读取返回的最新版；本体记录以字符串传数字。' }, expectedOntologyRevision: { type: 'number' },
       factIntent: { type: 'string', enum: ['correct', 'change'], description: 'correct 更正原记录（缺省）；change 表示现实从某日改变，保留历史有效期。' },
       effectiveFrom: { type: 'string', description: 'change 时必填，按原事实日/月精度。' },
-      mode: { type: 'string', enum: ['apply_if_authorized', 'propose'], description: '普通用户编辑（包括需要你起草或润色的 AI 改写）使用 apply_if_authorized（缺省）：本体编辑直接保存。只有用户明确要求“先看方案/只预览/暂不保存”时才用 propose；它只返回预览文字，不发起审批也不保存。' }, reason: { type: 'string' },
+      mode: { type: 'string', enum: ['apply_if_authorized', 'propose'], description: '普通编辑用 apply_if_authorized（缺省）。Markdown 编辑由宿主发起确认。用户明确要求只看方案时用 propose，只返回预览。' }, reason: { type: 'string' },
     }, required: ['reason'], additionalProperties: false },
     async execute(input: Record<string, unknown>, context?: ToolContext) {
       try {
+        if (Object.hasOwn(input, 'ontologyMd')) return await executeOntologyMdTool(host, input, false, context);
         const result = await editCognition(host.userId, { ...host, signal: context?.signal ?? host.signal,
           onCommitStarted: context?.beginAtomicCommit ?? host.onCommitStarted }, normalizeCognitionEditToolInput(input) as unknown as CognitionEditInput);
         return { content: JSON.stringify(result), ...(result.status === 'blocked' ? { isError: true } : {}) };

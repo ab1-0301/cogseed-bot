@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
 
 import { readOntologyDocument } from '../ontology/service';
+import { listOntologiesMd, readOntologyMd, type OntologyMdMutation } from '../ontology-md/store';
 import { normalizeOntologyPatch, validateOntologyPatch } from './patch-guard';
 import type { CognitionAssetSnapshotEntry, CognitionReviewEvidence } from './snapshot';
 import type {
   CognitionAssetRef,
+  CognitionEvidenceDetail,
   CognitionProposal,
+  CognitionScanMessageWitness,
   CognitionWorkOrder,
 } from './types';
 
@@ -13,6 +16,7 @@ export interface SemanticConversationEvidence {
   id: string;
   title: string;
   messages: string[];
+  sourceMessages?: CognitionScanMessageWitness[];
 }
 
 export interface SemanticJudgeInput {
@@ -46,6 +50,136 @@ interface SemanticDecision {
 
 const RULE_PATCH_KEYS = new Set(['name', 'requirement', 'conversationGuidance', 'applicableWhen', 'forbiddenWhen', 'exception']);
 const ENTITY_PATCH_KEYS = new Set(['description', 'aliases']);
+
+function parseMdAssetId(id: string): { kind: 'rule' | 'entity' | 'concept'; ontologyId: string; title: string } | null {
+  const m = /^md-(rule|entity|concept):([^:]+):(.+)$/.exec(String(id || ''));
+  if (!m) return null;
+  return { kind: m[1] as 'rule' | 'entity' | 'concept', ontologyId: m[2], title: m[3] };
+}
+
+const REASON_LANGUAGE_RULE = 'Write "reason" in Simplified Chinese for the end user: two or three plain sentences that name the evidence it relies on, with no internal ids, field keys or system jargon.';
+
+function describeEvidenceDetails(labels: readonly string[], input: SemanticJudgeInput): CognitionEvidenceDetail[] {
+  const details: CognitionEvidenceDetail[] = [];
+  for (const label of labels) {
+    const separator = label.indexOf(':');
+    if (separator <= 0) continue;
+    const kind = label.slice(0, separator);
+    const id = label.slice(separator + 1);
+    if (!id) continue;
+    if (kind === 'review') {
+      const review = input.reviewEvidence[id];
+      if (!review) continue;
+      details.push({
+        kind,
+        id,
+        outcome: review.outcome,
+        attribution: review.attribution,
+        confidence: review.confidence,
+        text: String(review.lesson || review.reason || '').replace(/\s+/g, ' ').trim().slice(0, 400),
+      });
+    } else if (kind === 'conversation') {
+      const conversation = input.conversations.find((entry) => entry.id === id);
+      if (!conversation) continue;
+      const first = conversation.messages.map((message) => String(message || '').trim()).find(Boolean) || conversation.title;
+      details.push({
+        kind,
+        id,
+        title: conversation.title,
+        turns: conversation.messages.length,
+        text: first.replace(/\s+/g, ' ').slice(0, 240),
+      });
+    } else if (kind === 'usage' || kind === 'structural') {
+      details.push({ kind, id, text: '' });
+    }
+  }
+  return details.slice(0, 20);
+}
+
+export function buildOntologyMdModifyPatch(
+  userId: string,
+  parsedRef: { kind: 'rule' | 'entity' | 'concept'; ontologyId: string; title: string },
+  decision: 'archive_delete' | 'modify',
+  rawPatch: Record<string, unknown> | undefined,
+): { ontologyId: string; expectedVersion: number; mutation: OntologyMdMutation } | null {
+  const doc = readOntologyMd(userId, parsedRef.ontologyId);
+  if (!doc || doc.parsed.meta.status !== 'active') return null;
+  const expectedVersion = doc.parsed.meta.version;
+
+  if (decision === 'archive_delete') {
+    if (parsedRef.kind !== 'rule') return null;
+    return {
+      ontologyId: doc.id,
+      expectedVersion,
+      mutation: { kind: 'deleteRule', ruleTitle: parsedRef.title },
+    };
+  }
+  if (!rawPatch) return null;
+
+  if (parsedRef.kind === 'rule') {
+    const existing = doc.parsed.rules.find((r) => r.title === parsedRef.title);
+    if (!existing) return null;
+    const nextTitle = typeof rawPatch.name === 'string' && rawPatch.name.trim() ? rawPatch.name.trim().slice(0, 120) : existing.title;
+    const nextBody = typeof rawPatch.requirement === 'string' && rawPatch.requirement.trim()
+      ? rawPatch.requirement.trim().slice(0, 4_000)
+      : typeof rawPatch.body === 'string' && rawPatch.body.trim()
+        ? rawPatch.body.trim().slice(0, 4_000)
+        : existing.body;
+    const nextCond = typeof rawPatch.condition === 'string' ? rawPatch.condition.trim().slice(0, 300) : existing.condition;
+    const nextExc = typeof rawPatch.exception === 'string' ? rawPatch.exception.trim().slice(0, 400) : existing.exception;
+    return {
+      ontologyId: doc.id,
+      expectedVersion,
+      mutation: {
+        kind: 'upsertRule',
+        title: nextTitle,
+        ...(nextTitle !== existing.title ? { previousTitle: existing.title } : {}),
+        body: nextBody,
+        ...(nextCond ? { condition: nextCond } : {}),
+        ...(nextExc ? { exception: nextExc } : {}),
+        ...(existing.sources.length ? { sources: existing.sources } : {}),
+      },
+    };
+  }
+
+  if (parsedRef.kind === 'entity') {
+    const existing = doc.parsed.entities.find((e) => e.name === parsedRef.title);
+    if (!existing) return null;
+    const nextSummary = typeof rawPatch.description === 'string' ? rawPatch.description.trim().slice(0, 800)
+      : typeof rawPatch.summary === 'string' ? rawPatch.summary.trim().slice(0, 800) : existing.summary;
+    return {
+      ontologyId: doc.id,
+      expectedVersion,
+      mutation: {
+        kind: 'upsertEntity',
+        name: existing.name,
+        ...(existing.entityType ? { entityType: existing.entityType } : {}),
+        ...(nextSummary ? { summary: nextSummary } : {}),
+        relations: existing.relations,
+        facts: existing.facts,
+      },
+    };
+  }
+
+  if (parsedRef.kind === 'concept') {
+    const existing = doc.parsed.concepts.find((c) => c.name === parsedRef.title);
+    if (!existing) return null;
+    const nextDesc = typeof rawPatch.description === 'string' && rawPatch.description.trim()
+      ? rawPatch.description.trim().slice(0, 500) : existing.description;
+    const nextBoundary = typeof rawPatch.boundary === 'string' ? rawPatch.boundary.trim().slice(0, 300) : existing.boundary;
+    return {
+      ontologyId: doc.id,
+      expectedVersion,
+      mutation: {
+        kind: 'upsertConcept',
+        name: existing.name,
+        description: nextDesc,
+        boundary: nextBoundary,
+      },
+    };
+  }
+  return null;
+}
 
 function boundedPatch(input: SemanticJudgeInput, value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -126,6 +260,18 @@ function decisionFrom(raw: unknown): SemanticDecision | null {
     ...(row.skillPatch && typeof row.skillPatch === 'object' && !Array.isArray(row.skillPatch)
       ? { skillPatch: row.skillPatch as SemanticDecision['skillPatch'] } : {}),
   };
+}
+
+function sourceMessagesForExcerpt(conversation: SemanticConversationEvidence, maxChars: number): CognitionScanMessageWitness[] {
+  if (conversation.sourceMessages?.length !== conversation.messages.length) return [];
+  const witnessed: CognitionScanMessageWitness[] = [];
+  let remaining = maxChars;
+  for (const [index, message] of conversation.messages.entries()) {
+    if (remaining <= 0) break;
+    witnessed.push(conversation.sourceMessages[index]);
+    remaining -= message.replace(/\s+/g, ' ').length + 3;
+  }
+  return witnessed;
 }
 
 function evidenceLines(input: SemanticJudgeInput): { lines: string[]; labels: Set<string> } {
@@ -363,6 +509,45 @@ export async function judgeCognitionAsset(
     }
   }
 
+  const mdRef = !isSkill ? parseMdAssetId(asset.id) : null;
+  if (mdRef && (parsed.decision === 'modify' || parsed.decision === 'archive_delete')) {
+    const ontologyMdPatch = buildOntologyMdModifyPatch(input.userId, mdRef, parsed.decision, parsed.patch);
+    if (!ontologyMdPatch) {
+      return { order: { ...input.order, reason: 'semantic_patch_invalid' } };
+    }
+    const action = parsed.decision;
+    const id = proposalId(input.userId, asset, action, digest([JSON.stringify(ontologyMdPatch.mutation)]).slice(0, 12));
+    const existing = input.existing.get(id);
+    if (existing) {
+      return {
+        order: {
+          ...input.order,
+          conclusion: existing.status === 'pending_review' ? action : 'no_change',
+          reason: existing.status === 'pending_review' ? existing.summary : `proposal_${existing.status}`,
+          proposalId: existing.status === 'pending_review' ? id : input.order.proposalId,
+        },
+      };
+    }
+    return {
+      order: { ...input.order, conclusion: action, reason: parsed.reason, proposalId: id },
+      proposal: {
+        id,
+        workOrderId: input.order.id,
+        action,
+        target: asset,
+        targetVersion: ontologyMdPatch.expectedVersion,
+        ontologyMdPatch,
+        ontologyMdSourceMessages: input.conversations.flatMap(conversation => sourceMessagesForExcerpt(conversation, 800)),
+        summary: parsed.reason,
+        evidence: input.order.evidence,
+        evidenceLabels: parsed.evidence,
+        evidenceDetails: describeEvidenceDetails(parsed.evidence, input),
+        status: 'pending_review',
+        createdAt: input.at,
+      },
+    };
+  }
+
   const mergeTarget = parsed.decision === 'merge'
     ? input.mergeTargets.find((target) => target.id === parsed!.mergeTargetId && target.id !== asset.id)
     : undefined;
@@ -442,6 +627,7 @@ export interface SemanticCreateInput {
   conversation: SemanticConversationEvidence;
   existing: ReadonlyMap<string, CognitionProposal>;
   at: string;
+  runTraceHint?: string;
 }
 
 export function buildSemanticCreateSystemPrompt(): string {
@@ -536,6 +722,9 @@ export async function extractKnowledgeFromConversation(
   const conversationId = input.conversation.id;
   const label = `conversation:${conversationId}`;
   if (!input.order.evidence.conversationIds.includes(conversationId)) return { order: input.order };
+  if (listOntologiesMd(input.userId).some(ontology => ontology.access === 'owner_only' && ontology.scope === 'personal')) {
+    return extractOntologyMdKnowledgeFromConversation(input, runModel, conversationId, label);
+  }
   const document = readOntologyDocument(input.userId);
   const modules = Object.values(document.records)
     .flatMap((record) => record.kind === 'module' && record.status === 'active'
@@ -662,6 +851,188 @@ export async function extractKnowledgeFromConversation(
       evidence: input.order.evidence,
       evidenceLabels: [label],
       createRecord,
+      status: 'pending_review',
+      createdAt: input.at,
+    },
+  };
+}
+
+function buildOntologyMdCreateSystemPrompt(): string {
+  return [
+    'Review one user conversation and decide whether it states a durable rule, entity/fact, concept boundary, or reusable multi-step skill worth proposing for user approval.',
+    'Return ONLY strict JSON:',
+    '- If nothing durable should be saved: {"decision":"no_change","reason":"...","evidence":[]}',
+    '- For an ontology rule/entity/concept: {"decision":"create","reason":"...","evidence":["conversation:..."],"ontologyId":"personal","mutation":{...}}',
+    '  Supported mutations: {"kind":"upsertRule","title":"...","condition":"可选适用场景，通用规则留空","body":"...","exception":""} | {"kind":"upsertEntity","name":"...","entityType":"...","summary":"...","relations":[...],"facts":[...]} | {"kind":"upsertConcept","name":"...","description":"...","boundary":"..."}',
+    '- For a multi-step skill: {"decision":"create","reason":"...","evidence":["conversation:..."],"item":{"kind":"skill","skillId":"kebab-slug","name":"...","description":"...","body":"..."}}',
+    'Use ONLY the supplied evidence label and active ontologyId values. Never invent unstated facts.',
+    REASON_LANGUAGE_RULE,
+  ].join('\n');
+}
+
+async function extractOntologyMdKnowledgeFromConversation(
+  input: SemanticCreateInput,
+  runModel: (input: { systemPrompt: string; message: string }) => Promise<string>,
+  conversationId: string,
+  label: string,
+): Promise<SemanticJudgeOutcome> {
+  const activeOntologies = listOntologiesMd(input.userId, { includeArchived: false })
+    .filter((o) => o.access === 'owner_only' && o.scope === 'personal')
+    .map((o) => ({ id: o.id, title: o.title, description: o.description, scope: o.scope, version: o.version }));
+  const ontologyMap = new Map(activeOntologies.map((o) => [o.id, o]));
+  const text = await runModel({
+    systemPrompt: buildOntologyMdCreateSystemPrompt(),
+    message: JSON.stringify({
+      conversation: {
+        id: conversationId,
+        title: input.conversation.title,
+        messages: input.conversation.messages.join(' / ').replace(/\s+/g, ' ').slice(0, 4_000),
+      },
+      evidence: [label],
+      ontologies: activeOntologies,
+      ...(input.runTraceHint ? { executionTraceSignal: input.runTraceHint } : {}),
+    }),
+  });
+  let raw: unknown;
+  try {
+    raw = parseJson(text);
+  } catch {
+    return { order: { ...input.order, reason: 'semantic_unparsable' } };
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { order: { ...input.order, reason: 'semantic_unparsable' } };
+  }
+  const row = raw as Record<string, unknown>;
+  if (row.decision === 'no_change') return { order: { ...input.order, reason: 'semantic_no_change' } };
+  if (row.decision !== 'create') return { order: { ...input.order, reason: 'semantic_invalid_create' } };
+  const evidence = Array.isArray(row.evidence) ? row.evidence.filter((v): v is string => typeof v === 'string') : [];
+  const reason = normalizedReason(row.reason);
+  if (!reason || !evidence.includes(label) || evidence.some((v) => v !== label)) {
+    return { order: { ...input.order, reason: 'semantic_invalid_create' } };
+  }
+
+  const evidenceDetails: CognitionEvidenceDetail[] = [{
+    kind: 'conversation',
+    id: conversationId,
+    title: input.conversation.title,
+    turns: input.conversation.messages.length,
+    text: (input.conversation.messages.map((m) => String(m || '').trim()).find(Boolean)
+      || input.conversation.title).replace(/\s+/g, ' ').slice(0, 240),
+  }];
+
+  // Skill creation path remains identical.
+  if (row.item && typeof row.item === 'object' && (row.item as Record<string, unknown>).kind === 'skill') {
+    const sk = itemFrom(row.item, new Set(), new Set(), new Set(), new Map());
+    if (!sk || sk.kind !== 'skill') return { order: { ...input.order, reason: 'semantic_invalid_create' } };
+    const id = `csp-${digest([input.userId, 'create', conversationId, 'skill', sk.skillId || '', sk.name, sk.body || '']).slice(0, 20)}`;
+    const existing = input.existing.get(id);
+    if (existing) {
+      return {
+        order: {
+          ...input.order,
+          conclusion: existing.status === 'pending_review' ? 'create' : 'no_change',
+          reason: existing.status === 'pending_review' ? existing.summary : `proposal_${existing.status}`,
+          proposalId: existing.status === 'pending_review' ? id : input.order.proposalId,
+        },
+      };
+    }
+    return {
+      order: { ...input.order, conclusion: 'create', reason, proposalId: id },
+      proposal: {
+        id,
+        workOrderId: input.order.id,
+        action: 'create',
+        target: null,
+        summary: reason,
+        evidence: input.order.evidence,
+        evidenceLabels: [label],
+        evidenceDetails,
+        createRecord: { kind: 'skill', skillId: sk.skillId, name: sk.name, description: sk.description, body: sk.body },
+        status: 'pending_review',
+        createdAt: input.at,
+      },
+    };
+  }
+
+  // Native ONTOLOGY.md creation proposal.
+  const ontologyId = String(row.ontologyId || 'personal').trim();
+  const ont = ontologyMap.get(ontologyId);
+  const mutRaw = row.mutation && typeof row.mutation === 'object' ? (row.mutation as Record<string, unknown>) : null;
+  if (!ont || !mutRaw) return { order: { ...input.order, reason: 'semantic_invalid_create' } };
+
+  let mutation: OntologyMdMutation | null = null;
+  let targetTitle = '';
+  let targetId = '';
+  if (mutRaw.kind === 'upsertRule') {
+    const title = String(mutRaw.title || '').trim().slice(0, 120);
+    const body = String(mutRaw.body || '').trim().slice(0, 4_000);
+    const condition = typeof mutRaw.condition === 'string' ? mutRaw.condition.trim().slice(0, 300) : '';
+    const exception = typeof mutRaw.exception === 'string' ? mutRaw.exception.trim().slice(0, 400) : '';
+    if (title && body) {
+      mutation = {
+        kind: 'upsertRule',
+        title,
+        body,
+        ...(condition ? { condition } : {}),
+        ...(exception ? { exception } : {}),
+      };
+      targetTitle = title;
+      targetId = `md-rule:${ontologyId}:${title}`;
+    }
+  } else if (mutRaw.kind === 'upsertEntity') {
+    const name = String(mutRaw.name || '').trim().slice(0, 120);
+    if (name) {
+      mutation = {
+        kind: 'upsertEntity',
+        name,
+        ...(typeof mutRaw.entityType === 'string' && mutRaw.entityType.trim() ? { entityType: mutRaw.entityType.trim().slice(0, 60) } : {}),
+        ...(typeof mutRaw.summary === 'string' && mutRaw.summary.trim() ? { summary: mutRaw.summary.trim().slice(0, 800) } : {}),
+      };
+      targetTitle = name;
+      targetId = `md-entity:${ontologyId}:${name}`;
+    }
+  } else if (mutRaw.kind === 'upsertConcept') {
+    const name = String(mutRaw.name || '').trim().slice(0, 80);
+    const description = String(mutRaw.description || '').trim().slice(0, 500);
+    if (name && description) {
+      mutation = {
+        kind: 'upsertConcept',
+        name,
+        description,
+        ...(typeof mutRaw.boundary === 'string' && mutRaw.boundary.trim() ? { boundary: mutRaw.boundary.trim().slice(0, 300) } : {}),
+      };
+      targetTitle = name;
+      targetId = `md-concept:${ontologyId}:${name}`;
+    }
+  }
+  if (!mutation) return { order: { ...input.order, reason: 'semantic_invalid_create' } };
+
+  const id = `csp-${digest([input.userId, 'create-md', conversationId, ontologyId, JSON.stringify(mutation)]).slice(0, 20)}`;
+  const existing = input.existing.get(id);
+  if (existing) {
+    return {
+      order: {
+        ...input.order,
+        conclusion: existing.status === 'pending_review' ? 'create' : 'no_change',
+        reason: existing.status === 'pending_review' ? existing.summary : `proposal_${existing.status}`,
+        proposalId: existing.status === 'pending_review' ? id : input.order.proposalId,
+      },
+    };
+  }
+  return {
+    order: { ...input.order, conclusion: 'create', reason, proposalId: id },
+    proposal: {
+      id,
+      workOrderId: input.order.id,
+      action: 'create',
+      target: { kind: 'ontology', id: targetId, title: targetTitle, moduleId: ontologyId, version: ont.version },
+      targetVersion: ont.version,
+      ontologyMdPatch: { ontologyId, expectedVersion: ont.version, mutation },
+      ontologyMdSourceMessages: sourceMessagesForExcerpt(input.conversation, 4_000),
+      summary: reason,
+      evidence: input.order.evidence,
+      evidenceLabels: [label],
+      evidenceDetails,
       status: 'pending_review',
       createdAt: input.at,
     },

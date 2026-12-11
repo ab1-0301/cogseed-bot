@@ -212,6 +212,48 @@ describe('T03 original strict submission receipt (green base)', () => {
 });
 
 describe('T03 request pin, lifecycle admission and full-payload conflict', () => {
+  it('replays only the pinned Shell task across a disconnect and expires its account generation', async () => {
+    const assistantId = await createAssistant('Shell 恢复助手');
+    const spaceId = await createSpaceWithAgent(assistantId);
+    const requestId = 'req-shell-replay';
+    const content = 'Read a synthetic report';
+    const { cid } = await adapter.pinPersonalBotThreadSubmission(UID, {
+      requestId, target: { kind: 'new-work', assistantId, spaceId }, content,
+    });
+    const args = { requestId, cid, assistantId, spaceId };
+    const { invokeHandlers } = await import('../../../src/main/ipc/personal-bot');
+    const read = invokeHandlers['personal_bot.shell_output.read'];
+    expect(read).toBeTypeOf('function');
+    await expect(read(args, { userId: UID })).resolves.toMatchObject({ state: 'pending', frames: [] });
+    const claim = submissionClaim(requestId, 'accepted', await originalSubmitHash(cid, content));
+    await (await import('../../../src/main/features/group_chat'))._writeSubmitClaim(UID, cid, requestId, claim);
+    const runs = await import('../../../src/main/features/group_chat/run_store');
+    await expect(runs.createRun({ uid: UID, cid, runId: claim.run_id, submittedText: content,
+      memberAgentIds: [assistantId], mentionAgentIds: [assistantId], personalBotOwnerId: assistantId, personalBotRoot: true }))
+      .resolves.toMatchObject({ status: 'running' });
+    const bus = await import('../../../src/main/features/group_chat/bus');
+    const { captureShellOutputAccount } = await import('../../../src/main/features/cogseed_backend/shell-output-replay');
+    const account = captureShellOutputAccount(UID);
+    await bus.appendProjectedProcessEvent({ uid: UID, cid, agentId: assistantId, turnId: 'shell-turn', kind: 'task.started', data: {} });
+    const emit = (value: string, sourceMessageId = claim.message_id, truncated = false) => bus.emitBackendToolOutput(UID, {
+      cid, type: 'tool.output', actor: assistantId, turn_id: 'shell-turn', id: 'shell-call', stream: 'stdout', text: value,
+    }, { account, runId: claim.run_id, sourceMessageId, truncated });
+    emit('unrelated same-conversation output', 'msg-unrelated');
+    emit('first');
+    const first = await read(args, { userId: UID }) as { cursor: { bufferId: string; sequence: number }; frames: unknown[] };
+    expect(first.frames).toMatchObject([{ text: 'first', sequence: 1 }]);
+    emit('second', claim.message_id, true);
+    await expect(read({ ...args, cursor: first.cursor }, { userId: UID })).resolves.toMatchObject({
+      state: 'running', frames: [{ text: 'second', sequence: 2 }], truncated: true, gap: false,
+    });
+    await expect(read({ ...args, spaceId: null }, { userId: UID })).rejects.toThrow(/scope/i);
+    for (let i = 0; i < 6; i++) emit('x'.repeat(8192));
+    await expect(read({ ...args, cursor: first.cursor }, { userId: UID })).resolves.toMatchObject({ gap: true, truncated: true });
+    (await import('../../../src/main/features/hub_account/tokens')).invalidateHubSessionGeneration(UID);
+    emit('old generation output');
+    await expect(read({ ...args, cursor: first.cursor }, { userId: UID })).resolves.toMatchObject({ frames: [], gap: true });
+  });
+
   it('pins and copies only selected draft bytes, and preserves the actual file mapping on retry', async () => {
     const { createPersonalDraft, uploadAttachment } = await import('../../../src/main/features/chat_attachments');
     const { chatAttachmentDirForConversation } = await import('../../../src/main/util/project-layout');

@@ -10,6 +10,7 @@ import {
 import type { useI18n } from '../i18n';
 import { LegacyIcon } from './LegacyIcon';
 import { BotModelPicker, useBotVoice, type BotExecutionConfig } from './BotComposerTools';
+import { clearComposerShellOutput, rememberComposerShellOutput, useComposerShellOutput } from './useComposerShellOutput';
 import composerPerch from '../../../resources/icons/cogseed-squirrel-perch.png';
 
 type T = ReturnType<typeof useI18n>['t'];
@@ -53,10 +54,11 @@ function errorText(error: unknown): string {
 export function clearComposerPending(): void {
   pendingByScope.clear();
   draftsByScope.clear();
+  clearComposerShellOutput();
 }
 
 export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpaceChange, onManageCollaborators,
-  available, visible, collaborators, agents, t, onAccepted, accountGeneration }: {
+  available, visible, collaborators, agents, t, onAccepted, accountGeneration, branchCid }: {
   assistant: Bot;
   spaces: SpaceItem[];
   spaceId: string | null;
@@ -70,8 +72,9 @@ export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpa
   t: T;
   onAccepted: (cid?: string) => void;
   accountGeneration: { current: number };
+  branchCid?: string;
 }) {
-  const scopeKey = JSON.stringify([assistant.agent_id, spaceId]);
+  const scopeKey = branchCid ? JSON.stringify([assistant.agent_id, spaceId, branchCid]) : JSON.stringify([assistant.agent_id, spaceId]);
   const savedDraft = draftsByScope.get(scopeKey);
   const [content, setContent] = useState(savedDraft?.content ?? '');
   const [collaboratorId, setCollaboratorId] = useState(savedDraft?.collaboratorId ?? '');
@@ -84,6 +87,7 @@ export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpa
   const [selected, setSelected] = useState<DraftEntry[]>(savedDraft?.selected ?? []);
   const [attachState, setAttachState] = useState<'idle' | 'picking'>('idle');
   const [attachError, setAttachError] = useState('');
+  const toolOutput = useComposerShellOutput(scopeKey, visible, accountGeneration);
   const busy = state === 'pinning' || state === 'sending' || attachState === 'picking';
   const generation = accountGeneration;
   const mountAccount = generation.current;
@@ -244,6 +248,7 @@ export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpa
       : undefined;
     submitLock.current = true;
     acceptedRef.current = false;
+    rememberComposerShellOutput(scopeKey);
     setState('pinning');
     setError('');
     setNotice('');
@@ -257,12 +262,16 @@ export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpa
       const receipt = await pinComposerSubmission(submitted.requestId, text, {
         assistantId: submitted.assistantId,
         spaceId: submitted.spaceId,
+        branchCid,
       }, draftAttachments, intent);
       if (account !== generation.current) return;
       if (!receipt || receipt.requestId !== submitted.requestId || !receipt.cid || !Array.isArray(receipt.attachments)) {
         throw new Error(String((receipt as { error?: unknown } | null)?.error || t('composer.unconfirmed', '尚未收到接受回执；不会重复派发。')));
       }
       submitted.cid = receipt.cid;
+      rememberComposerShellOutput(scopeKey, {
+        requestId: submitted.requestId, assistantId: submitted.assistantId, spaceId: submitted.spaceId, cid: receipt.cid,
+      });
       pendingByScope.set(scopeKey, submitted);
       if (mounted.current) setPending(submitted);
       if (receipt.claim?.state === 'accepted') {
@@ -448,7 +457,7 @@ export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpa
               <span className="composer-space-name" aria-hidden="true">{workspaceName}</span>
               <LegacyIcon name="chevron-down" />
               <select id="react-composer-target-space" data-composer-target-space value={workspaceSelection}
-                aria-label={workspaceLabel} disabled={busy || voice.active || voice.busy || Boolean(pending)}
+                aria-label={workspaceLabel} disabled={Boolean(branchCid) || busy || voice.active || voice.busy || Boolean(pending)}
                 title={workspaceSelection === 'all'
                   ? t('rendererNext.workspaces.defaultWithAllHistory', '默认空间 · 全部历史') : workspaceName}
                 onChange={event => onSpaceChange(event.target.value)}>
@@ -513,6 +522,15 @@ export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpa
             }}><LegacyIcon name="users" />{t('rendererNext.workspaces.manageCollaborators', '管理空间成员')}</button>}
         </div>
       </div>
+      {visible && (toolOutput.stdout || toolOutput.stderr || toolOutput.gap || toolOutput.truncated) && (
+        <figure className="composer-tool-output" data-composer-tool-output>
+          <figcaption>{t('composer.shell_output', 'Shell 输出预览')}</figcaption>
+          {toolOutput.gap && <p>{t('composer.shell_output_gap', '部分 Shell 输出已过期或被覆盖。')}</p>}
+          {toolOutput.truncated && <p>{t('composer.shell_output_truncated', 'Shell 输出超过预览上限。')}</p>}
+          {toolOutput.stdout && <pre aria-label="stdout">{toolOutput.stdout}</pre>}
+          {toolOutput.stderr && <pre aria-label="stderr">{toolOutput.stderr}</pre>}
+        </figure>
+      )}
       <div className="composer-status" aria-live="polite">
         {attachState === 'picking' && <span role="status" data-composer-attachment-status>{t('composer.attaching', '正在选择附件…')}</span>}
         {voice.active && <span role="status">{voice.partial || t('chat.stt.listening', '正在聆听…')}</span>}

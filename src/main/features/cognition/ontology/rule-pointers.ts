@@ -8,6 +8,8 @@ import { normalizeOntologySearchText, ontologySearchScore } from './search-text'
 import { readOntologyDocument } from './service';
 import { assessOntologySources, ontologyWithAdmittedSources, type OntologySourceContext } from './source-admission';
 import type { OntologySemanticRankDeps } from './semantic-candidates';
+import { shouldPreferOntologyMdForStanding } from '../ontology-md/standing';
+import { selectOntologyMdRulePointers } from '../ontology-md/rule-pointers';
 
 const log = createLogger('cognition.rule-pointers');
 
@@ -270,10 +272,11 @@ export async function selectSourceAdmittedRulePointers(
 
 export function renderRulePointerLines(
   selection: Pick<RulePointerSelection, 'pointers'>,
-  options: { maxPointers?: number; maxChars?: number } = {},
+  options: { maxPointers?: number; maxChars?: number; maxLineChars?: number } = {},
 ): string {
   const maxPointers = Math.max(1, Math.min(options.maxPointers ?? DEFAULT_MAX_POINTERS, MAX_POINTERS_LIMIT));
   const maxChars = options.maxChars ?? MAX_BLOCK_CHARS;
+  const maxLineChars = options.maxLineChars ?? MAX_LINE_CHARS;
   const lines: string[] = [];
   const annotatedModules = new Set<string>();
   let used = 0;
@@ -288,7 +291,7 @@ export function renderRulePointerLines(
     if (moreHint) annotatedModules.add(pointer.moduleId);
     let line = `- ${pointer.title} (recordId: ${pointer.recordId}; module: ${pointer.moduleId}${moreHint}`
       + `${conditions ? `; applies_when: ${conditions}` : ''})`;
-    if (line.length > MAX_LINE_CHARS) line = `${line.slice(0, MAX_LINE_CHARS - 1)}…`;
+    if (line.length > maxLineChars) line = `${line.slice(0, maxLineChars - 1)}…`;
     const nextLength = used + (lines.length ? 1 : 0) + line.length;
     if (nextLength > maxChars) break;
     lines.push(line);

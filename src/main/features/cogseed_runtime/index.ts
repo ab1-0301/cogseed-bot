@@ -99,6 +99,9 @@ export interface CogSeedAgentRuntimeOptions {
 
 export interface CogSeedAgentRuntimeFacade {
   run(uid: string, raw: CogSeedAgentRuntimeInput, opts?: { signal?: AbortSignal | null; allowedRoots?: readonly string[]; beforeDispatch?: () => void }): AsyncGenerator<RuntimeEventEnvelope, void, unknown>;
+  /** Deliver one host-validated steering frame to the live run. Optional only
+   * for legacy test facades; production always implements it. */
+  steer?(uid: string, requestId: string, messageId: string, content: string): boolean;
   shutdown(): Promise<void>;
 }
 
@@ -230,7 +233,11 @@ export function createCogSeedAgentRuntime(options: CogSeedAgentRuntimeOptions = 
     }
   }
 
-  return { run, shutdown: () => worker.shutdown() };
+  return {
+    run,
+    steer: (uid, requestId, messageId, content) => worker.steer(uid, requestId, messageId, content),
+    shutdown: () => worker.shutdown(),
+  };
 }
 
 export const cogseedAgentRuntime = createCogSeedAgentRuntime();

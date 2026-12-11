@@ -1,0 +1,339 @@
+/* Cognition growth ("需要关注") detail surface. The queue/detail grid reuses
+ * the existing recall-kstar layout classes; this file only adds the growth
+ * rows, evidence block and the narrow-window overlay behavior. */
+.cognition-growth-tabs {
+  margin-block: var(--space-3) 0;
+}
+
+.cognition-growth-layout {
+  align-items: start;
+}
+
+.cognition-growth-queue {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.cognition-growth-section {
+  display: grid;
+  gap: var(--space-2);
+  padding-block: var(--space-3);
+  border-bottom: 1px solid var(--candidate-line);
+}
+
+.cognition-growth-section:last-child {
+  border-bottom: 0;
+}
+
+.cognition-growth-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.cognition-growth-section-head h3 {
+  margin: 0;
+}
+
+.cognition-growth-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.cognition-growth-item {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-1);
+  border: 1px solid var(--candidate-line);
+  border-radius: var(--radius-control, 8px);
+  background: var(--candidate-surface);
+  overflow: hidden;
+}
+
+.cognition-growth-item.is-selected {
+  border-color: var(--color-accent);
+  box-shadow: inset 0 0 0 1px var(--color-accent);
+}
+
+.cognition-growth-item-main {
+  display: grid;
+  flex: 1 1 auto;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cognition-growth-item-main:hover {
+  background: var(--candidate-subtle);
+}
+
+.cognition-growth-item-main:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.cognition-growth-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-2);
+}
+
+.cognition-growth-item-head strong {
+  min-width: 0;
+  font-size: var(--font-size-md, 14px);
+  overflow-wrap: anywhere;
+}
+
+.cognition-growth-item-status {
+  color: var(--candidate-muted);
+  font-size: var(--font-size-xs, 10.5px);
+}
+
+.cognition-growth-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  color: var(--candidate-muted);
+  font-size: var(--font-size-xs, 10.5px);
+}
+
+.cognition-growth-item-copy {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--candidate-muted);
+  font-size: var(--font-size-sm, 12px);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.cognition-growth-item-chevron {
+  display: flex;
+  align-items: center;
+  padding-inline: var(--space-2);
+  color: var(--candidate-muted);
+}
+
+.cognition-growth-detail {
+  display: grid;
+  gap: var(--space-3);
+  min-height: 220px;
+  min-width: 0;
+}
+
+.cognition-growth-detail h4 {
+  margin: 0;
+  font-size: var(--font-size-sm, 12px);
+}
+
+.cognition-growth-content {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.cognition-growth-content p,
+.cognition-growth-evidence p,
+.cognition-growth-dialog-copy {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cognition-growth-dialog-copy {
+  color: var(--candidate-muted);
+  font-size: var(--font-size-sm, 12px);
+  max-height: 180px;
+  overflow: auto;
+}
+
+.cognition-growth-evidence {
+  display: grid;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--candidate-line);
+}
+
+.cognition-growth-evidence-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.cognition-growth-evidence-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.cognition-growth-evidence-list > li {
+  display: grid;
+  gap: var(--space-1);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--candidate-line);
+}
+
+.cognition-growth-evidence-list > li:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.cognition-growth-excerpt {
+  margin: 0;
+  padding: var(--space-2);
+  border-left: 2px solid var(--candidate-line);
+  background: var(--candidate-subtle);
+  font-size: var(--font-size-sm, 12px);
+  overflow-wrap: anywhere;
+}
+
+.cognition-growth-excerpt summary {
+  cursor: pointer;
+  color: var(--candidate-muted);
+}
+
+.cognition-growth-excerpt-label {
+  display: block;
+  margin-bottom: var(--space-1);
+  color: var(--candidate-muted);
+  font-size: var(--font-size-xs, 10.5px);
+}
+
+.cognition-growth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.cognition-growth-actions .primary-button,
+.cognition-growth-actions .secondary-button {
+  margin: 0;
+}
+
+.cognition-growth-warning {
+  margin: 0;
+  color: var(--candidate-danger);
+  font-size: var(--font-size-sm, 12px);
+}
+
+.cognition-growth-back {
+  display: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* Narrow panels show one side at a time; the list is the entry surface and a
+ * selection replaces it. The 850px breakpoint matches the detail panel's
+ * readable width; the existing recall-kstar rule still handles 650px. */
+@container (max-width: 850px) {
+  .cognition-growth-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cognition-growth-layout[data-cognition-growth-has-selection="true"] .cognition-growth-queue,
+  .cognition-growth-layout[data-cognition-growth-has-selection="false"] .cognition-growth-detail {
+    display: none;
+  }
+
+  .cognition-growth-back {
+    display: inline-flex;
+  }
+}
+
+.cognition-growth-editor {
+  display: grid;
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+  border-top: 1px solid var(--candidate-line);
+}
+
+.cognition-growth-field {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.cognition-growth-field > span {
+  color: var(--candidate-muted);
+  font-size: var(--font-size-xs, 10.5px);
+}
+
+.cognition-growth-field input,
+.cognition-growth-field textarea,
+.cognition-growth-field select {
+  min-height: 34px;
+  padding: 4px 8px;
+  border: 1px solid var(--candidate-line);
+  border-radius: var(--radius-control, 8px);
+  background: var(--candidate-surface);
+  color: var(--candidate-ink);
+  font: inherit;
+}
+
+.cognition-growth-field textarea {
+  resize: vertical;
+}
+
+.cognition-growth-editor .cognition-growth-actions {
+  margin-top: var(--space-1);
+}
+
+.cognition-growth-scan-section {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--candidate-line);
+}
+
+.cognition-growth-scan-section h5 {
+  margin: var(--space-1) 0 0;
+  font-size: var(--font-size-sm, 12px);
+}
+
+.cognition-growth-scan-fields {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.cognition-growth-scan-fields > li {
+  display: grid;
+  gap: var(--space-1);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--candidate-line);
+}
+
+.cognition-growth-scan-fields > li:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.cognition-growth-scan-fields > li strong {
+  font-size: var(--font-size-sm, 12px);
+}
+
+.cognition-growth-scan-fields > li p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

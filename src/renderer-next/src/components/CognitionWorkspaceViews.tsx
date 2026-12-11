@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { directInboxActions, readCognitionInbox, readCognitionSkills, readNightlyRun, readNightlyStatus,
-  resolveInboxItem, startNightlyRun, stopNightlyRun, writeNightlySettings, type InboxAction, type InboxItem,
-  type NightlySettings, type NightlyStatus } from '../api/cognitionWorkspace';
+import { readCognitionSkills, readCognitionSkillVersions, readNightlyRun, readNightlyStatus,
+  startNightlyRun, stopNightlyRun, writeNightlySettings,
+  type CognitionSkill, type NightlySettings, type NightlyStatus } from '../api/cognitionWorkspace';
 import type { useI18n } from '../i18n';
+import { CognitionGrowth } from './CognitionGrowth';
 import { ContactsDialog } from './ContactsDialog';
 import { LegacyIcon } from './LegacyIcon';
 
@@ -88,78 +89,27 @@ function dateLabel(at: string) {
   return Number.isFinite(timestamp) ? new Date(timestamp).toLocaleString() : at;
 }
 
-function InboxActionLabel(t: T, action: InboxAction, item: InboxItem) {
-  if (action === 'approve') return t('cognition.scan_adjustment_approve', '批准并写入');
-  if (action === 'reject' && item.kind === 'scan_adjustment') return t('cognition.scan_adjustment_reject', '拒绝');
-  if (action === 'reject') return t('cognition.inbox_action_reject', '拒绝');
-  return t('cognition.inbox_action_ignore', '忽略');
-}
-
+/** The approval seam. The real "需要关注" flow lives in `CognitionGrowth`
+ * (candidate queue, source evidence, confirm/defer/reject and readback); this
+ * wrapper keeps the existing RecallKstar entry and tab contract unchanged. */
 export function CognitionApproval({ t, accountGeneration }: ViewProps) {
-  const { state, reload, mounted } = useCognitionRead(accountGeneration, readCognitionInbox);
-  const { busy, error, clearError, write } = useCognitionWrite(accountGeneration, mounted);
-  const [query, setQuery] = useState('');
-  const [decision, setDecision] = useState<{ item: InboxItem; action: InboxAction }>();
-  const [receipt, setReceipt] = useState('');
-  const items = state.phase === 'ready' ? state.value : [];
-  const filter = query.trim().toLocaleLowerCase();
-  const visible = items.filter(item => `${item.title} ${item.detail ?? ''}`.toLocaleLowerCase().includes(filter));
-  const searchLabel = t('cognition.activity_search', '搜索变化内容或适用范围');
-  const close = () => { if (!busy) { setDecision(undefined); clearError(); } };
-
-  return <section className="recall-kstar cognition-workspace-view">
-    <ViewHeader t={t} title={t('cognition.tab_approval', '审批')} disabled={busy || state.phase === 'loading'}
-      refresh={() => void reload()} />
-    <ReadNotice state={state} loading={t('common.loading', '加载中…')} />
-    {receipt && <p role="status">{receipt}</p>}
-    {state.phase === 'ready' && <>
-      {items.length > 0 && <input type="search" className="cognition-workspace-search" value={query}
-        aria-label={searchLabel} placeholder={searchLabel} onChange={event => setQuery(event.currentTarget.value)} />}
-      {items.length === 0 && <p className="section-empty" data-cognition-inbox-empty>
-        {t('cognition.activity_empty', '当前没有需要关注的建议')}
-      </p>}
-      {items.length > 0 && !visible.length && <p className="section-empty">
-        {t('cognition.activity_search_empty', '没有匹配的变化，请调整搜索条件。')}
-      </p>}
-      <ul className="cognition-workspace-list">
-        {visible.map(item => <li key={item.id} data-cognition-inbox-id={item.id}>
-          <div className="cognition-workspace-row-copy">
-            <h3>{item.title}</h3>
-            {item.detail && <p>{item.detail}</p>}
-            {item.at && <time dateTime={item.at}>{dateLabel(item.at)}</time>}
-          </div>
-          <div className="plugin-header-actions">
-            {directInboxActions(item).map(action => <button key={action} type="button" className="secondary-button"
-              disabled={busy} data-cognition-inbox-action={action} onClick={() => { setReceipt(''); setDecision({ item, action }); }}>
-              {InboxActionLabel(t, action, item)}
-            </button>)}
-          </div>
-        </li>)}
-      </ul>
-    </>}
-    {decision && <ContactsDialog title={InboxActionLabel(t, decision.action, decision.item)} onClose={close}
-      initialFocus="[data-cognition-inbox-cancel]" footer={<>
-        <button type="button" className="secondary-button" onClick={close} disabled={busy} data-cognition-inbox-cancel>
-          {t('common.cancel', '取消')}
-        </button>
-        <button type="button" className="primary-button" disabled={busy} data-cognition-inbox-confirm
-          onClick={() => void write(async current => {
-            await resolveInboxItem(decision.item.id, decision.action);
-            if (!current()) return;
-            setDecision(undefined);
-            setReceipt(t('cognition.inbox_resolved', '已处理'));
-            await reload(true);
-          })}>{t('common.confirm', '确认')}</button>
-      </>}>
-      <p>{decision.item.title}</p>
-      {decision.item.detail && <p>{decision.item.detail}</p>}
-      {error && <p className="plugin-install-error" role="alert">{error}</p>}
-    </ContactsDialog>}
-  </section>;
+  return <CognitionGrowth t={t} accountGeneration={accountGeneration} />;
 }
 
-export function CognitionSkills({ t, accountGeneration, openOntology }: ViewProps & { openOntology: (id: string) => void }) {
+export function CognitionSkills({ t, accountGeneration, openOntology, initialSkillId }: ViewProps & {
+  openOntology: (id: string) => void;
+  initialSkillId?: string;
+}) {
   const { state, reload } = useCognitionRead(accountGeneration, readCognitionSkills);
+  const [selectedSkill, setSelectedSkill] = useState<CognitionSkill>();
+  const openedSkill = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (state.phase !== 'ready' || !initialSkillId || openedSkill.current === initialSkillId) return;
+    const hit = state.value.find(skill => skill.id === initialSkillId);
+    if (!hit) return;
+    openedSkill.current = initialSkillId;
+    setSelectedSkill(hit);
+  }, [initialSkillId, state]);
   return <section className="recall-kstar cognition-workspace-view">
     <ViewHeader t={t} title={t('cognition.tab_skill', '认知技能')} disabled={state.phase === 'loading'} refresh={() => void reload()} />
     <ReadNotice state={state} loading={t('common.loading', '加载中…')} />
@@ -178,14 +128,49 @@ export function CognitionSkills({ t, accountGeneration, openOntology }: ViewProp
               <dt>{t('cognition.skill_home_status', '状态')}</dt>
               <dd>{t(`cognition.asset_status.${skill.status}`, skill.status)}</dd>
               {reference && <><dt>{t('cognition.skill_home_pointer', '本体登记')}</dt>
-                <dd><button type="button" className="text-button" onClick={() => openOntology(reference.id)}>{reference.id}</button></dd>
+                <dd><button type="button" className="text-button" data-cognition-skill-ontology={reference.id}
+                  onClick={() => openOntology(reference.id)}>{reference.id}</button></dd>
               </>}
             </dl>
           </div>
+          <button type="button" className="secondary-button" data-cognition-skill-detail={skill.id}
+            onClick={() => setSelectedSkill(skill)}>{t('cognition.skill_evolution_title', '演进记录')}</button>
         </li>; })}
       </ul>
     </>}
+    {selectedSkill && <SkillVersions t={t} accountGeneration={accountGeneration} skill={selectedSkill}
+      onClose={() => setSelectedSkill(undefined)} />}
   </section>;
+}
+
+function SkillVersions({ t, accountGeneration, skill, onClose }: ViewProps & { skill: CognitionSkill; onClose: () => void }) {
+  const reader = useCallback(() => readCognitionSkillVersions(skill.id), [skill.id]);
+  const { state, reload } = useCognitionRead(accountGeneration, reader);
+  return <ContactsDialog title={skill.displayTitle || skill.title} onClose={onClose} initialFocus="[data-cognition-skill-close]"
+    footer={<button type="button" className="secondary-button" data-cognition-skill-close onClick={onClose}>
+      {t('common.close', '关闭')}
+    </button>}>
+    {skill.description && <p>{skill.description}</p>}
+    <h3>{t('cognition.skill_evolution_title', '演进记录')}</h3>
+    <ReadNotice state={state} loading={t('common.loading', '加载中…')} />
+    {state.phase === 'failed' && <button type="button" className="text-button" onClick={() => void reload()}>
+      {t('rendererNext.retry', '重试')}
+    </button>}
+    {state.phase === 'ready' && <>
+      <p>{t('cognition.skill_home_version', '当前版本')} · {state.value.version
+        ? `v${state.value.version}` : t('cognition.skill_version_unrecorded', '未记录')}</p>
+      {!state.value.versions.length && <p>{t('cognition.skill_evolution_empty', '还没有演进记录')}</p>}
+      <ul className="cognition-workspace-list">{state.value.versions.map(version =>
+        <li key={version.revisionId || version.version} data-cognition-skill-version={version.version}>
+          <div className="cognition-workspace-row-copy">
+            <strong>v{version.version}</strong>
+            <time dateTime={version.at}>{dateLabel(version.at)}</time>
+            {version.note && <p>{version.note}</p>}
+          </div>
+        </li>)}</ul>
+    </>}
+    <p className="cognition-workspace-note">{t('cognition.skill_home_edit_hint', '正文与安装在技能库管理。')}</p>
+  </ContactsDialog>;
 }
 
 const localizedHistoryState = (row: NightlyStatus['recentRuns'][number]) => {

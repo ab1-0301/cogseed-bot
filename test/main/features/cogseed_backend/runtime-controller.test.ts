@@ -353,6 +353,36 @@ describe('CogSeed Runtime controller', () => {
     });
   });
 
+  it('relays shell previews only on the active Runtime conversation and keeps them out of durable task events', async () => {
+    const cid = 'cid-live-shell';
+    await createConversation(cid);
+    const bus = await import('../../../../src/main/features/group_chat/bus');
+    const events = await import('../../../../src/main/features/cogseed_backend/event-store');
+    const tasks = await import('../../../../src/main/features/cogseed_backend/task-store');
+    const { createCogSeedRuntimeController } = await import('../../../../src/main/features/cogseed_backend/runtime-controller');
+    const received: unknown[] = [];
+    const unrelated: unknown[] = [];
+    const stop = bus.subscribe(USER, cid, event => { if (event.type === 'tool.output') received.push(event); });
+    const stopUnrelated = bus.subscribe(USER, 'cid-other-shell', event => { if (event.type === 'tool.output') unrelated.push(event); });
+    const frame = { type: 'event' as const, request_id: 'req-live-shell', runtime_session_id: 'mruntime-live-shell', status: 'running' as const,
+      event: { stream: 'tool-output', data: { id: 'call-bash', stream: 'stdout', text: 'isolated shell output' } } };
+    const controller = trackController(createCogSeedRuntimeController({ runtime: runtimeFrom([
+      { ...frame, request_id: 'other-run' }, frame,
+      { type: 'result', request_id: frame.request_id, runtime_session_id: frame.runtime_session_id, status: 'completed', text: 'done' },
+    ]) }));
+    try {
+      const task = await controller.startCogSeedTask(USER, {
+        requestId: frame.request_id, task: 'Show command progress.', conversationId: cid, agentId: 'agent-live-shell',
+      });
+      await eventually(async () => {
+        await expect(tasks.readCogSeedTask(USER, task.taskId)).resolves.toMatchObject({ status: 'completed' });
+      });
+      expect(received).toMatchObject([{ cid, actor: 'agent-live-shell', id: 'call-bash', stream: 'stdout', text: 'isolated shell output' }]);
+      expect(unrelated).toEqual([]);
+      expect(JSON.stringify(await events.readCogSeedTaskEvents(USER, task.taskId))).not.toContain('isolated shell output');
+    } finally { stop(); stopUnrelated(); }
+  });
+
   it('accepts only the first of two completion envelopes for one execution', async () => {
     await createConversation('cid-duplicate-completion');
     const runtime = runtimeFrom([

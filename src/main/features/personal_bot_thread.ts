@@ -134,8 +134,10 @@ export async function readPersonalBotThreadPage(
   if (filter.kind === 'current-space') await validatePersonalBotSpace(userId, filter.spaceId, assistantId, proof, 'read');
   account(); proof.assertCurrent();
   const directory = cursor ? null : await listPersonalBotConversationSources(userId, assistantId);
+  const readableKind = (row: { kind: string; conversation_id: string }) => row.kind === 'normal'
+    || (row.kind === 'checkpoint-branch' && row.conversation_id === conversationId);
   const sources: Source[] = cursor ? cursor.sources : directory!.conversations
-    .filter(row => row.kind === 'normal' && (filter.kind === 'all-readable-spaces' || (row.space_id || null) === filter.spaceId))
+    .filter(row => readableKind(row) && (filter.kind === 'all-readable-spaces' || (row.space_id || null) === filter.spaceId))
     .filter(row => conversationId === undefined || row.conversation_id === conversationId)
     .map(row => ({ cid: row.conversation_id, projectId: row.project_id || null, spaceId: row.space_id || null, frontier: null }));
   const admitted: Source[] = [];
@@ -155,7 +157,7 @@ export async function readPersonalBotThreadPage(
     const row = snapshot?.conversation;
     // A cursor is a reference, never proof: removed/reassigned/moved sources
     // disappear without reading their message files or leaking a cached title.
-    if (!row || row.kind !== 'normal' || row.personal_bot_agent_id !== assistantId
+    if (!row || !readableKind(row) || row.personal_bot_agent_id !== assistantId
       || (row.project_id || null) !== source.projectId || (row.space_id || null) !== source.spaceId
       || filter.kind === 'current-space' && source.spaceId !== filter.spaceId) continue;
     const spaceProof = createReadInputProof();

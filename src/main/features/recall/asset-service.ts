@@ -287,6 +287,7 @@ function hasFutureDeletedAt(
   return Number.isFinite(deletedAt) && deletedAt > now.getTime();
 }
 
+export { asAsset as parseAbilityAssetRecord };
 function asAsset(value: RecallJsonRecord): RecallAbilityAssetRecord {
   if (
     typeof value.candidateId !== 'string' || typeof value.title !== 'string' ||

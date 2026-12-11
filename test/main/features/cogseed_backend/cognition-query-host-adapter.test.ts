@@ -198,6 +198,51 @@ describe('cognition query host adapter — input whitelist', () => {
 });
 
 describe('cognition query host adapter — host-side scope re-derivation', () => {
+  it('records the actual Markdown version and drops old results after visibility changes', async () => {
+    const spaceId = 'cognition-review-space';
+    const task = { ...baseTask, taskId: 'cogseed-task-markdown-review', conversationId: 'conv-query1', spaceId, agentId: 'personal-bot' };
+    readTask.mockResolvedValue(task);
+    readSession.mockResolvedValue({ ...baseSession, activeTaskId: task.taskId });
+    getConversation.mockResolvedValue({ ...baseConversation, space_id: spaceId });
+    const { createOntologyMd, mutateOntologyMd } = await import('../../../../src/main/features/cognition/ontology-md/store');
+    const { listOntologyQueryReadReceipts } = await import('../../../../src/main/features/cognition/ontology/query-receipt');
+    await createOntologyMd(userId, { id: 'runtime-read', title: 'Runtime ownership', scope: 'workspace', scopeId: spaceId });
+    await mutateOntologyMd(userId, 'runtime-read', { kind: 'upsertRule', title: 'Runtime ownership', body: 'Check original owner scope.' });
+    const input = { query: 'Runtime ownership', module_id: 'md:runtime-read' };
+    const result = await runCognitionQueryHostTool('ontology_task_query', input, scope);
+    expect(JSON.parse(result.content)).toMatchObject({
+      source: 'ontology-md',
+      rules: [expect.objectContaining({ body: 'Check original owner scope.', version: 2 })],
+      readReceipt: 'recorded',
+    });
+    expect(await listOntologyQueryReadReceipts(userId, task.taskId)).toEqual([
+      expect.objectContaining({
+        executionId: task.executionId,
+        recordRefs: [expect.objectContaining({ recordId: 'md-rule:runtime-read:Runtime ownership', recordVersion: 2 })],
+      }),
+    ]);
+    const request = runtimeKernelRequestFromProtocol({
+      type: 'run', protocol_version: COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION, execution_kind: 'cogseed-native',
+      user_id: userId, request_id: scope.requestId, runtime_session_id: scope.runtimeSessionId, capabilities: [],
+      agent_id: task.agentId, task: task.task, attachments: [], context: [],
+    });
+    const row: NativeRuntimeTurnRecord = {
+      type: 'turn', role: 'tool', request_id: request.requestId, created_at: '2026-11-02T00:00:00Z',
+      content: result.content, prompt_scope_hash: promptScopeHash(request), tool: { name: 'ontology_task_query', input, result },
+    };
+    const authorizeHistory = () => authorizeRuntimeResultRecord(userId, request, row, [row], undefined, true);
+    expect(await authorizeHistory()).not.toBeNull();
+
+    getConversation.mockResolvedValue({ ...baseConversation, space_id: 'other-review-space' });
+    expect(await authorizeHistory()).toBeNull();
+    const denied = await runCognitionQueryHostTool('ontology_task_query', input, scope);
+    expect(JSON.parse(denied.content)).toMatchObject({ emptyResult: true, rules: [], readReceipt: 'no_refs' });
+
+    getConversation.mockResolvedValue({ ...baseConversation, space_id: spaceId });
+    await mutateOntologyMd(userId, 'runtime-read', { kind: 'updateMeta', access: 'owner_only' });
+    expect(await authorizeHistory()).toBeNull();
+  });
+
   it('rejects when the persisted task is missing', async () => {
     readTask.mockResolvedValue(undefined);
     const result = await runCognitionQueryHostTool('ontology_task_query', { query: 'CogSeed' }, scope);

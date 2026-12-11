@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { nowIso, safeId } from '../../../storage';
 import { fileEditLock } from '../../../util/locks';
-import { listOntologyQueryReadReceipts, type OntologyQueryReadRef } from './query-receipt';
+import { listOntologyQueryReadReceipts, validOntologyRecordRefId, type OntologyQueryReadRef } from './query-receipt';
 import { recallJsonlPath } from '../../recall/paths';
 import { appendRecallJsonlRecord, listRecallJsonlRecords } from '../../recall/store';
 import type { RecallJsonRecord } from '../../recall/types';
@@ -43,8 +43,20 @@ function parseCitations(finalText: string): OntologyCitation[] {
   return [...found.values()];
 }
 
+/** Markdown rule IDs contain human titles. Encode them for the existing
+ * marker syntax and resolve them only against this turn's exact read receipt. */
+function citationRecordId(recordId: string): string {
+  return recordId.startsWith('md-rule:')
+    ? `mdcite-${createHash('sha256').update(recordId).digest('hex').slice(0, 32)}`
+    : recordId;
+}
+
+export function ontologyUsageCitation(moduleId: string, recordId: string, version: number): string {
+  return `[[ontology:${moduleId}/${citationRecordId(recordId)}@${version}]]`;
+}
+
 function matches(ref: OntologyQueryReadRef, citation: OntologyCitation): boolean {
-  return ref.moduleId === citation.moduleId && ref.recordId === citation.recordId && ref.recordVersion === citation.recordVersion;
+  return ref.moduleId === citation.moduleId && citationRecordId(ref.recordId) === citation.recordId && ref.recordVersion === citation.recordVersion;
 }
 
 function receiptId(input: OntologyCitation & { taskRunId: string }): string {
@@ -55,7 +67,7 @@ function receiptId(input: OntologyCitation & { taskRunId: string }): string {
 function asReceipt(userId: string, value: RecallJsonRecord): OntologyUsageReceipt {
   if (value.schemaVersion !== 1 || value.ownerId !== userId || typeof value.id !== 'string'
     || !/^ontuse-[a-f0-9]{24}$/.test(value.id) || !safeId(String(value.taskRunId || ''))
-    || !safeId(String(value.moduleId || '')) || !safeId(String(value.recordId || ''))
+    || !safeId(String(value.moduleId || '')) || typeof value.recordId !== 'string' || !validOntologyRecordRefId(value.recordId)
     || typeof value.recordVersion !== 'number' || !Number.isSafeInteger(value.recordVersion) || value.recordVersion < 1
     || !safeId(String(value.readReceiptId || '')) || !safeId(String(value.messageId || ''))
     || !['assertion', 'rule'].includes(String(value.recordKind))
@@ -99,8 +111,9 @@ export async function finalizeOntologyUsageCitations(userId: string, input: {
   for (const citation of citations) {
     const readReceipt = [...readReceipts].reverse().find(receipt => receipt.recordRefs.some(ref => matches(ref, citation)));
     const source = readReceipt?.recordRefs.find(ref => matches(ref, citation));
-    if (!readReceipt || !source) continue;
-    finalized.push(await writeOntologyUsageReceipt(userId, input.taskRunId, input.messageId, citation, readReceipt.id, source));
+    if (!readReceipt || !source || (source.kind !== 'rule' && source.kind !== 'assertion')) continue;
+    finalized.push(await writeOntologyUsageReceipt(userId, input.taskRunId, input.messageId,
+      { ...citation, recordId: source.recordId }, readReceipt.id, source));
   }
   return finalized;
 }

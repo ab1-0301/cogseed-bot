@@ -232,9 +232,13 @@ it('reopens an isolated cross-domain import and preserves a new message during a
   const originalMessages = fs.readFileSync(sourceMessageFile);
 
   const preview = await previewAccountMigrationFiles(options());
-  expect(preview.pendingDomains).toContain('attachments');
+  expect(preview.pendingDomains).not.toContain('attachments');
+  expect(preview.entries.find(entry => entry.objectKind === 'attachment')).toMatchObject({
+    sourceRelPath: `cloud/chat_attachments/${cid}/migration-note.txt`,
+    scopeKey: cid, status: 'pending',
+  });
   expect(preview.entries.map(entry => entry.objectKind)).toEqual(expect.arrayContaining([
-    'agent', 'personal_bot_shelf', 'conversation_file', 'runtime_task', 'runtime_session', 'kstar_episode', 'kstar_review',
+    'agent', 'personal_bot_shelf', 'conversation_file', 'runtime_task', 'runtime_session', 'kstar_episode', 'kstar_review', 'attachment',
   ]));
   const forwarded = await importAccountMigrationFiles(options());
   expect(forwarded.complete).toBe(true);
@@ -255,7 +259,44 @@ it('reopens an isolated cross-domain import and preserves a new message during a
   const targetReviews = await import('../../../../src/main/features/kstar/review-service');
   expect(await targetReviews.readKstarReview(UID, episodeId)).toMatchObject({ id: seeded.reviewId, episodeId });
   const targetAttachments = await import('../../../../src/main/features/chat_attachments');
-  expect(targetAttachments.listAttachments(UID, cid)).toEqual([]);
+  expect(targetAttachments.listAttachments(UID, cid)).toMatchObject([
+    { name: 'migration-note.txt', kind: 'text', bytes: Buffer.byteLength('Fixture attachment') },
+  ]);
+  const resolvedAttachment = targetAttachments.resolveAttachmentAbsPath(UID, cid, 'migration-note.txt');
+  expect(resolvedAttachment).toMatchObject({ ok: true, kind: 'text' });
+  if (resolvedAttachment.ok) expect(fs.readFileSync(resolvedAttachment.absPath, 'utf8')).toBe('Fixture attachment');
+
+  // A missing parent path (index row without a conversation file) must stay a
+  // per-file pending record and must not be published by directory-name guess.
+  const orphanAttachmentDir = path.join(sourceRoot, UID, 'cloud/chat_attachments/cid-orphan-attachment');
+  fs.mkdirSync(orphanAttachmentDir, { recursive: true });
+  fs.writeFileSync(path.join(orphanAttachmentDir, 'orphan-note.txt'), 'unowned attachment');
+  const missingParentPreview = await previewAccountMigrationFiles({ ...options(), reset: true });
+  expect(missingParentPreview.entries.find(entry => entry.sourceRelPath.includes('cid-orphan-attachment'))).toMatchObject({
+    status: 'pending', reason: 'attachment-parent-conversation-unverified', retryable: false,
+  });
+  const missingParentImport = await importAccountMigrationFiles(options());
+  expect(missingParentImport.complete).toBe(false);
+  expect(fs.existsSync(path.join(targetRoot, UID, 'cloud/chat_attachments/cid-orphan-attachment/orphan-note.txt'))).toBe(false);
+  fs.rmSync(orphanAttachmentDir, { recursive: true, force: true });
+
+  // A different target byte set stays untouched, then succeeds through the
+  // explicit retry checkpoint.
+  const targetAttachment = path.join(targetRoot, UID, `cloud/chat_attachments/${cid}/migration-note.txt`);
+  const targetAttachmentBytes = fs.readFileSync(targetAttachment);
+  fs.writeFileSync(targetAttachment, 'different target attachment');
+  await previewAccountMigrationFiles({ ...options(), reset: true });
+  const conflictedAttachment = await importAccountMigrationFiles(options());
+  expect(conflictedAttachment.complete).toBe(false);
+  expect(conflictedAttachment.entries.find(entry => entry.objectKind === 'attachment')).toMatchObject({
+    status: 'conflict', reason: 'target-conflict', retryable: true,
+  });
+  expect(fs.readFileSync(targetAttachment, 'utf8')).toBe('different target attachment');
+  fs.rmSync(targetAttachment);
+  await retryAccountMigrationFiles(options());
+  const retriedAttachment = await importAccountMigrationFiles(options());
+  expect(retriedAttachment.complete).toBe(true);
+  expect(fs.readFileSync(targetAttachment)).toEqual(targetAttachmentBytes);
 
   const targetLayout = await import('../../../../src/main/util/project-layout');
   const targetStorage = await import('../../../../src/main/storage');

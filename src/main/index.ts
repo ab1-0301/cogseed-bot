@@ -46,6 +46,7 @@ import { formatBuildIdentityLabel, resolveBuildIdentity } from './util/build-ide
 import { buildStaleMainReport } from './util/source-stamp';
 import { resolveContainedProtocolFile } from './util/protocol-path';
 import { bindMainRendererIpc, isTrustedIpcSender } from './ipc/security';
+import { withBotDesktopProtocol } from './features/hub_account/bot-desktop-access';
 
 const WINDOWS_TASK_BADGE_DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAPklEQVR4nGNgoAX4jwNQpJkoQ2CK3ru4YMV4DSGkGa8hxGrGacioAVQwgOJopEpCQjcEF8CrmZAhRGkmFQAAcdLnkJb3ml4AAAAASUVORK5CYII=';
 const PACKAGED_LAUNCH_SMOKE_FILE = app.isPackaged
@@ -572,7 +573,7 @@ function openConversationFromTaskNotification(
 }
 
 function registerIpc(): void {
-  ipc.register();
+  ipc.register({ requireBotLogin: true });
 
   ipcMain.handle('cogseed.ping', () => {
     return { ok: true, pong: 'pong', ts: storage.nowIso() };
@@ -702,6 +703,7 @@ function registerIpc(): void {
       ok: true,
       isDev: !app.isPackaged,
       isPackaged: app.isPackaged,
+      requiresHubAccount: true,
       version,
       versionLabel: formatBuildIdentityLabel(version, buildIdentity),
       buildChannel: buildIdentity.channel,
@@ -1329,7 +1331,7 @@ function serveFileRange(
 }
 
 function registerKbFileProtocol(): void {
-  protocol.handle('kb-file', async (request) => {
+  protocol.handle('kb-file', withBotDesktopProtocol(async (request, uid) => {
     const reqUrl = request.url;
     try {
       // Two route shapes, dispatched by URL host:
@@ -1340,7 +1342,6 @@ function registerKbFileProtocol(): void {
       // (`kb-file://<seg>/...`, `kb-file:///…`) by extracting the pathname
       // via `new URL`; standard-scheme URLs parse cleanly once a host is
       // present.
-      const uid = users.getActiveUserId();
       let root: string;
       let resolveUrl = reqUrl;
       let u: URL;
@@ -1384,7 +1385,7 @@ function registerKbFileProtocol(): void {
       log.warn('kb-file serve failed', { reqUrl, error: (err as Error).message });
       return new Response('error', { status: 500 });
     }
-  });
+  }));
 }
 
 // `chat-media://cid/<encCid>/<encName>` — streams a single attachment file for
@@ -1419,7 +1420,7 @@ function _statusFor(code: string | undefined): number {
 }
 
 function registerChatMediaProtocol(): void {
-  protocol.handle('chat-media', async (request) => {
+  protocol.handle('chat-media', withBotDesktopProtocol(async (request, uid) => {
     const reqUrl = request.url;
     try {
       // Two route shapes, dispatched by URL host:
@@ -1443,7 +1444,6 @@ function registerChatMediaProtocol(): void {
           log.warn('chat-media/cid: bad URL', { reqUrl });
           return new Response('bad request', { status: 400 });
         }
-        const uid = users.getActiveUserId();
         const resolved = chatAttachments.resolveAttachmentAbsPath(uid, cid, name);
         if (!resolved.ok) {
           const code = (resolved as { code?: string }).code;
@@ -1465,7 +1465,6 @@ function registerChatMediaProtocol(): void {
         const abs = _pathnameToAbsPath(u.pathname || '');
         const { isPublishedOutputStoragePath, isPublishedOutputSnapshot } = await import('./features/cogseed_backend/published-output-snapshots');
         if (isPublishedOutputStoragePath(abs)) {
-          const uid = users.getActiveUserId();
           const cid = u.searchParams.get('snapshotCid') || '';
           const chats = await import('./features/chats');
           if (!isPublishedOutputSnapshot(uid, cid, abs) || !await chats.getConversation(uid, cid)) {
@@ -1500,7 +1499,7 @@ function registerChatMediaProtocol(): void {
       log.warn('chat-media serve failed', { reqUrl, error: (err as Error).message });
       return new Response('error', { status: 500 });
     }
-  });
+  }));
 }
 
 // `chat-app://cid/<encCid>/<encArtifactId>/<relpath...>` streams LLM-generated
@@ -1522,7 +1521,7 @@ function _withArtifactCors(resp: Response): Response {
 }
 
 function registerChatAppProtocol(): void {
-  protocol.handle('chat-app', async (request) => {
+  protocol.handle('chat-app', withBotDesktopProtocol(async (request, uid) => {
     const reqUrl = request.url;
     try {
       let u: URL;
@@ -1559,7 +1558,6 @@ function registerChatAppProtocol(): void {
         }));
       }
 
-      const uid = users.getActiveUserId();
       const resolved = chatArtifacts.resolveArtifactFilePath(uid, cid, artifactId, relPath);
       if (!resolved.ok) {
         // Cast in the error branch — `strictNullChecks: false` keeps the
@@ -1576,7 +1574,7 @@ function registerChatAppProtocol(): void {
       log.warn('chat-app serve failed', { reqUrl, error: (err as Error).message });
       return new Response('error', { status: 500 });
     }
-  });
+  }));
 }
 
 // `cogseed-plugin://<pkgName>/<relpath>` serves a plugin-provided UI out of
@@ -1594,7 +1592,7 @@ function registerChatAppProtocol(): void {
 // plugin's UI assets cross-origin. Least privilege: cross-origin reads stay
 // blocked by default.
 function registerPluginProtocol(): void {
-  protocol.handle('cogseed-plugin', async (request) => {
+  protocol.handle('cogseed-plugin', withBotDesktopProtocol(async (request, uid) => {
     const reqUrl = request.url;
     try {
       let u: URL;
@@ -1614,7 +1612,6 @@ function registerPluginProtocol(): void {
         log.warn('cogseed-plugin: bad URL (empty path)', { reqUrl });
         return new Response('bad request', { status: 400 });
       }
-      const uid = users.getActiveUserId();
       const ui = await import('./features/plugin_ui');
       // Reserved virtual path: the runtime bridge script (not on disk).
       if (relPath === ui.PLUGIN_BRIDGE_RELPATH) {
@@ -1636,7 +1633,7 @@ function registerPluginProtocol(): void {
       log.warn('cogseed-plugin serve failed', { reqUrl, error: (err as Error).message });
       return new Response('error', { status: 500 });
     }
-  });
+  }));
 }
 
 // Single-instance lock prevents double-launch from duplicating the backend.

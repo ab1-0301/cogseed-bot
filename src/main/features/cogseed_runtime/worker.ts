@@ -6,6 +6,8 @@ import {
   type RuntimeHostToolCancel,
   type RuntimeHostToolResult,
   type RuntimeRunRequest,
+  type RuntimeSteerMessage,
+  type RuntimeSteerRequest,
 } from './protocol';
 import {
   createDefaultNativeRuntimeExecutor,
@@ -90,6 +92,8 @@ export async function runRuntimeWorker(
     ? createHostSmokeExecutor(hostToolClient)
     : selectRuntimeExecutor({ nativeExecutor: createDefaultNativeRuntimeExecutor({ hostToolClient }) }));
   const controllers = new Map<string, AbortController>();
+  const steerQueues = new Map<string, RuntimeSteerMessage[]>();
+  const steerSessions = new Map<string, string>();
   try {
     for await (const frame of transport.messages) {
       if (!frame || typeof frame !== 'object' || !('type' in frame)) continue;
@@ -105,7 +109,18 @@ export async function runRuntimeWorker(
       }
       if (msg.type === 'hello') {
         hostCanCancel = Array.isArray(msg.capabilities) && msg.capabilities.includes('host-call-cancel-v1');
-        write({ type: 'hello', protocol_version: COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION, capabilities: ['run', 'cancel', 'health', 'shutdown', 'cogseed-host-tools-v1', 'host-call-cancel-v1'] });
+        write({ type: 'hello', protocol_version: COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION, capabilities: ['run', 'cancel', 'steer-v1', 'health', 'shutdown', 'cogseed-host-tools-v1', 'host-call-cancel-v1'] });
+        continue;
+      }
+      if (msg.type === 'steer') {
+        const steer = msg as unknown as RuntimeSteerRequest;
+        const queue = typeof steer.request_id === 'string' ? steerQueues.get(steer.request_id) : undefined;
+        if (steer.protocol_version === COGSEED_AGENT_RUNTIME_PROTOCOL_VERSION && queue
+          && steer.runtime_session_id === steerSessions.get(steer.request_id)
+          && typeof steer.message_id === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(steer.message_id)
+          && typeof steer.content === 'string' && steer.content.trim() && steer.content.length <= 4_000) {
+          queue.push({ id: steer.message_id, content: steer.content });
+        }
         continue;
       }
       if (msg.type === 'health') {
@@ -125,13 +140,21 @@ export async function runRuntimeWorker(
       }
       const controller = new AbortController();
       controllers.set(req.request_id, controller);
+      const steering: RuntimeSteerMessage[] = [];
+      steerQueues.set(req.request_id, steering);
+      steerSessions.set(req.request_id, req.runtime_session_id);
       void (async () => {
         try {
-          for await (const event of selectedExecutor(req, { signal: controller.signal })) write(event);
+          for await (const event of selectedExecutor(req, {
+            signal: controller.signal,
+            drainSteer: () => steering.splice(0),
+          })) write(event);
         } catch (err) {
           write({ type: 'error', request_id: req.request_id, runtime_session_id: req.runtime_session_id, status: controller.signal.aborted ? 'cancelled' : 'failed', error: (err as Error).message || String(err) });
         } finally {
           controllers.delete(req.request_id);
+          steerQueues.delete(req.request_id);
+          steerSessions.delete(req.request_id);
         }
       })();
     }

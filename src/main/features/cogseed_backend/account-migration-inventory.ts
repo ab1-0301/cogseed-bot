@@ -72,6 +72,10 @@ export interface AccountInventoryOptions {
   authorizedRoot?: string;
   /** Maximum returned entries; domain counts still scan the whole account. */
   maxEntries?: number;
+  /** Maximum hashed bytes per file, per domain; domains not listed use
+   * `maxHashBytes`. Attachments need their own cap because a valid uploaded
+   * video/archive may be far larger than a JSON record. */
+  maxHashBytesByDomain?: Readonly<Record<string, number>>;
   maxHashBytes?: number;
 }
 
@@ -81,6 +85,7 @@ const DOMAINS: ReadonlyArray<{ domain: string; storage: AccountInventoryStorage;
   { domain: 'projects', storage: 'cloud', rel: 'cloud/projects' },
   { domain: 'config', storage: 'cloud', rel: 'cloud/config' },
   { domain: 'chats', storage: 'cloud', rel: 'cloud/chats' },
+  { domain: 'discover', storage: 'cloud', rel: 'cloud/discover' },
   { domain: 'attachments', storage: 'cloud', rel: 'cloud/chat_attachments' },
   { domain: 'artifacts', storage: 'cloud', rel: 'cloud/chat_artifacts' },
   { domain: 'saved_apps', storage: 'cloud', rel: 'cloud/saved_apps' },
@@ -88,6 +93,8 @@ const DOMAINS: ReadonlyArray<{ domain: string; storage: AccountInventoryStorage;
   { domain: 'cogseed_tasks', storage: 'cloud', rel: 'cloud/cogseed' },
   { domain: 'kstar', storage: 'cloud', rel: 'cloud/kstar' },
   { domain: 'cognition', storage: 'cloud', rel: 'cloud/cognition' },
+  { domain: 'recall', storage: 'cloud', rel: 'cloud/recall' },
+  { domain: 'clean_core_state', storage: 'cloud', rel: 'cloud/state.db' },
   { domain: 'routines', storage: 'cloud', rel: 'cloud/auto_tasks' },
   { domain: 'sessions', storage: 'cloud', rel: 'cloud/sessions' },
   { domain: 'skills', storage: 'cloud', rel: 'cloud/skills' },
@@ -209,7 +216,9 @@ export async function inventoryAccountData(options: AccountInventoryOptions): Pr
     if (entries.length >= maxEntries) { truncated = true; continue; }
     let sha256: string | null = null;
     let hashSkipped: AccountInventoryEntry['hashSkipped'];
-    if (size <= maxHashBytes) {
+    const domainCap = options.maxHashBytesByDomain?.[hit.domain];
+    const cap = domainCap === undefined ? maxHashBytes : Math.max(0, domainCap);
+    if (size <= cap) {
       try {
         const hash = createHash('sha256');
         const handle = await fsp.open(abs, 'r');

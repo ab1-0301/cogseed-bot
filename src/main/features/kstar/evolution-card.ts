@@ -379,7 +379,7 @@ export async function notifyRequirementSettled(
 export async function stampDraftResolution(
   userId: string,
   requirementId: string,
-  input: { status: 'applied' | 'no_change'; candidateId?: string; failureCode?: string },
+  input: { status: 'applied' | 'no_change'; candidateId?: string; failureCode?: string; appliedRevision?: number },
 ): Promise<KstarEvolutionCardRecord | null> {
   const cardId = evolutionCardId(requirementId);
   const lock = fileEditLock(`${cardPath(userId, cardId)}.evolution`);
@@ -392,7 +392,8 @@ export async function stampDraftResolution(
       if (target.kind !== 'ontology') return target;
       if (input.candidateId && target.candidateId && target.candidateId !== input.candidateId) return target;
       return input.status === 'applied'
-        ? { ...target, status: 'applied' as const }
+        ? { ...target, status: 'applied' as const,
+          ...(input.appliedRevision !== undefined ? { appliedRevision: input.appliedRevision } : {}) }
         : { ...target, status: 'rejected' as const, failureCode: input.failureCode || 'candidate_rejected' };
     });
     return replaceEvolutionCard(userId, {
