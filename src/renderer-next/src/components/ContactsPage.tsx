@@ -11,50 +11,13 @@ import { ContactStartDialog } from './ContactStartDialog';
 import { ContactConversationWorkspace } from './ContactConversationWorkspace';
 import type { useI18n } from '../i18n';
 import { LegacyIcon } from './LegacyIcon';
-import '../../../renderer/modules/ui-tabs.js';
+import { SharedButton, SharedField } from './SharedFormControls';
+import { SharedEmptyState, SharedPageTitle, SharedSegments, SharedTabs } from './SharedPageParts';
+import './contacts-page.css';
 
 type T = ReturnType<typeof useI18n>['t'];
 type LoadState = 'loading' | 'ready' | 'error';
 type ContactsTab = 'contacts' | 'requests';
-
-const { uiTabs, hydrateUiTabs } = window as typeof window & {
-  uiTabs(options: {
-    className: string; ariaLabel: string; value: ContactsTab;
-    items: { value: ContactsTab; label: string; count: number; attrs: Record<string, string> }[];
-  }): string;
-  hydrateUiTabs(container: HTMLElement): void;
-};
-
-function ContactsTabs({ t, contactCount, pendingCount, onChange }: {
-  t: T; contactCount: number; pendingCount: number; onChange: (next: ContactsTab) => void;
-}) {
-  const host = useRef<HTMLDivElement>(null);
-  const current = useRef<ContactsTab>('contacts');
-  useLayoutEffect(() => {
-    const container = host.current;
-    if (!container) return;
-    const focused = container.contains(document.activeElement);
-    container.innerHTML = uiTabs({
-      className: 'contacts-tabs', ariaLabel: t('contacts.title', '通讯录'), value: current.current,
-      items: [
-        { value: 'contacts', label: t('contacts.tab.contacts', '联系人'), count: contactCount,
-          attrs: { id: 'candidate-contacts-tab-contacts', 'aria-controls': 'candidate-contacts-panel', 'data-contacts-tab': 'contacts' } },
-        { value: 'requests', label: t('contacts.tab.requests', '新的联系人'), count: pendingCount,
-          attrs: { id: 'candidate-contacts-tab-requests', 'aria-controls': 'candidate-contacts-panel', 'data-contacts-tab': 'requests' } },
-      ],
-    });
-    hydrateUiTabs(container);
-    const select = (event: Event) => {
-      const value = (event as CustomEvent<{ value: ContactsTab }>).detail.value;
-      current.current = value;
-      onChange(value);
-    };
-    container.addEventListener('ui-tabs-change', select);
-    if (focused) container.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
-    return () => container.removeEventListener('ui-tabs-change', select);
-  }, [contactCount, onChange, pendingCount, t]);
-  return <div ref={host} />;
-}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -134,7 +97,6 @@ export function ContactsPage({ t, accountGeneration }: {
   const selectedRef = useRef<string | null>(null);
   const focusAfterBack = useRef<string | null>(null);
   const listPane = useRef<HTMLElement>(null);
-  const backButton = useRef<HTMLButtonElement>(null);
   const detailTitle = useRef<HTMLHeadingElement>(null);
   const mounted = useRef(true);
   selectedRef.current = selectedId;
@@ -191,7 +153,6 @@ export function ContactsPage({ t, accountGeneration }: {
   useLayoutEffect(() => {
     if (selectedId && tab === 'contacts') {
       // Focus the detail heading as soon as the selected detail is painted.
-      // The narrow back control is CSS-only; do not gate focus on its layout.
       detailTitle.current?.focus();
     }
     if (selectedId || !focusAfterBack.current) return;
@@ -454,20 +415,27 @@ export function ContactsPage({ t, accountGeneration }: {
   const incoming = requests.filter(request => request.direction === 'in');
   const outgoing = requests.filter(request => request.direction === 'out');
 
+  const title = t('contacts.title', '通讯录');
+  const searchLabel = t('contacts.search_placeholder', '搜索联系人');
+  const clearDetail = (restoreFocus = false) => {
+    if (restoreFocus) focusAfterBack.current = selectedId;
+    historyRequest.current += 1;
+    selectedRef.current = null;
+    setSelectedId(null);
+    setHistory([]);
+  };
+
   return (
     <section className={`contacts-page${selected ? ' has-detail' : ''}`} data-contacts-page>
-      <header className="plugin-header contacts-header">
-        <h2>{t('contacts.title', '通讯录')}</h2>
-        <div className="plugin-header-actions">
-          <button type="button" className="primary-button" data-contacts-add onClick={() => setAddOpen(true)}>
-            <LegacyIcon name="plus" />{t('contacts.add', '添加联系人')}
-          </button>
-          <button type="button" className="icon-button" data-contacts-refresh
-            aria-label={t('rendererNext.refresh', '刷新')} title={t('rendererNext.refresh', '刷新')} onClick={refresh}>
-            <LegacyIcon name="refresh" />
-          </button>
+      <div className="contacts-heading">
+        <SharedPageTitle title={title} className="contacts-title" />
+        <div className="contacts-heading-actions">
+          <SharedButton role="secondary" label={t('contacts.add', '添加联系人')} icon="plus"
+            attrs={{ 'data-contacts-add': true }} onClick={() => setAddOpen(true)} />
+          <SharedButton iconOnly icon="refresh" label={t('rendererNext.refresh', '刷新')}
+            attrs={{ 'data-contacts-refresh': true }} onClick={refresh} />
         </div>
-      </header>
+      </div>
 
       {workspace ? (
         <ContactConversationWorkspace key={`${workspace.contact.userId}:${workspace.conversationId ?? 'new'}`} contact={workspace.contact}
@@ -479,21 +447,27 @@ export function ContactsPage({ t, accountGeneration }: {
           }} />
       ) : (
         <>
-      <ContactsTabs t={t} contactCount={contacts.length} pendingCount={pendingCount} onChange={setTab} />
+      <SharedTabs className="contacts-tabs" label={title} value={tab} onChange={setTab} items={[
+        { value: 'contacts', label: t('contacts.tab.contacts', '联系人'), count: contacts.length,
+          attrs: { id: 'candidate-contacts-tab-contacts', 'aria-controls': 'candidate-contacts-panel', 'data-contacts-tab': 'contacts' } },
+        { value: 'requests', label: t('contacts.tab.requests', '新的联系人'), count: pendingCount,
+          attrs: { id: 'candidate-contacts-tab-requests', 'aria-controls': 'candidate-contacts-panel', 'data-contacts-tab': 'requests' } },
+      ]} />
 
       <div id="candidate-contacts-panel" role="tabpanel" aria-labelledby={`candidate-contacts-tab-${tab}`} className="contacts-layout">
         <section className="contacts-list-pane" ref={listPane} aria-label={tab === 'contacts' ? t('contacts.tab.contacts', '联系人') : t('contacts.tab.requests', '新的联系人')}>
             {tab === 'contacts' ? (
               <>
-                <div className="contacts-toolbar" data-contacts-toolbar>
-                  <input type="search" data-contacts-search value={keyword} placeholder={t('contacts.search_placeholder', '搜索联系人')}
-                    aria-label={t('contacts.search_placeholder', '搜索联系人')} onChange={(event) => setKeyword(event.target.value)} />
-                  <div className="contacts-filter" role="group" aria-label={t('contacts.filter', '筛选联系人')}>
-                    <button type="button" data-contacts-filter="all" className={!onlineOnly ? 'is-active' : ''}
-                      aria-pressed={!onlineOnly} onClick={() => setOnlineOnly(false)}>{t('contacts.filter_all', '全部')} <span>{contacts.length}</span></button>
-                    <button type="button" data-contacts-filter="online" className={onlineOnly ? 'is-active' : ''}
-                      aria-pressed={onlineOnly} onClick={() => setOnlineOnly(true)}>{t('contacts.filter_online', '在线')} <span>{onlineCount}</span></button>
-                  </div>
+                <div className="contacts-search-line" data-contacts-toolbar>
+                  <SharedField id="contacts-search" type="search" ariaLabel={searchLabel} placeholder={searchLabel}
+                    attrs={{ 'data-contacts-search': true }} value={keyword}
+                    onChange={value => { setKeyword(value); if (selectedId) clearDetail(); }} />
+                  <SharedSegments label={t('contacts.filter', '筛选联系人')} value={onlineOnly ? 'online' : 'all'}
+                    onChange={value => { setOnlineOnly(value === 'online'); if (selectedId) clearDetail(); }}
+                    items={[
+                      { value: 'all', label: t('contacts.filter_all', '全部'), count: contacts.length, attrs: { 'data-contacts-filter': 'all' } },
+                      { value: 'online', label: t('contacts.filter_online', '在线'), count: onlineCount, attrs: { 'data-contacts-filter': 'online' } },
+                    ]} />
                 </div>
                 {contactState === 'loading' && <div className="state-row" role="status" data-contacts-status="loading"><LegacyIcon name="loader" />{t('rendererNext.contacts.loading', '正在读取联系人…')}</div>}
                 {contactState === 'error' && (
@@ -503,10 +477,8 @@ export function ContactsPage({ t, accountGeneration }: {
                   </div>
                 )}
                 {contactState === 'ready' && !visible.length && (
-                  <div className="empty-thread" data-contacts-status="empty">
-                    <LegacyIcon name="users" />
-                    <h3>{keyword.trim() ? t('contacts.no_match', '没有匹配的联系人') : onlineOnly ? t('contacts.empty_online', '没有在线的联系人') : t('rendererNext.contacts.empty', '还没有联系人')}</h3>
-                  </div>
+                  <SharedEmptyState icon="users" status={{ 'data-contacts-status': 'empty' }}
+                    title={keyword.trim() ? t('contacts.no_match', '没有匹配的联系人') : onlineOnly ? t('contacts.empty_online', '没有在线的联系人') : t('rendererNext.contacts.empty', '还没有联系人')} />
                 )}
                 {contactState === 'ready' && visible.length > 0 && (
                   <ul className="contacts-list">
@@ -537,10 +509,8 @@ export function ContactsPage({ t, accountGeneration }: {
                   </div>
                 )}
                 {requestState === 'ready' && !requests.length && (
-                  <div className="empty-thread" data-contacts-requests-status="empty">
-                    <LegacyIcon name="users" />
-                    <h3>{t('contacts.requests_empty', '没有新的联系人申请。')}</h3>
-                  </div>
+                  <SharedEmptyState icon="users" status={{ 'data-contacts-requests-status': 'empty' }}
+                    title={t('contacts.requests_empty', '没有新的联系人申请。')} />
                 )}
                 {requestState === 'ready' && requests.length > 0 && (
                   <div className="contacts-requests">
@@ -554,14 +524,12 @@ export function ContactsPage({ t, accountGeneration }: {
                         <p className="contacts-request-meta">{timeLabel(request.createdAt)}</p>
                         {request.direction === 'in' && request.state === 'pending' && (
                           <div className="contacts-request-actions">
-                            <button type="button" className="secondary-button danger-button" data-contact-reject={request.id}
-                              disabled={requestBusy.has(request.id)} onClick={() => void decideRequest(request, 'reject')}>
-                              {t('contacts.reject', '拒绝')}
-                            </button>
-                            <button type="button" className="primary-button" data-contact-accept={request.id}
-                              disabled={requestBusy.has(request.id)} onClick={() => void decideRequest(request, 'accept')}>
-                              {t('contacts.accept', '通过')}
-                            </button>
+                            <SharedButton role="secondary" className="danger-button" label={t('contacts.reject', '拒绝')}
+                              attrs={{ 'data-contact-reject': request.id }} disabled={requestBusy.has(request.id)}
+                              onClick={() => void decideRequest(request, 'reject')} />
+                            <SharedButton role="primary" label={t('contacts.accept', '通过')}
+                              attrs={{ 'data-contact-accept': request.id }} disabled={requestBusy.has(request.id)}
+                              onClick={() => void decideRequest(request, 'accept')} />
                           </div>
                         )}
                       </article>
@@ -583,13 +551,8 @@ export function ContactsPage({ t, accountGeneration }: {
         {selected && (
           <aside className="plugin-detail contacts-detail" data-contact-detail data-contact-detail-id={selected.userId}>
             <div className="contacts-detail-top">
-              <button type="button" className="text-button contacts-back" data-contacts-back ref={backButton} onClick={() => {
-                focusAfterBack.current = selected.userId;
-                historyRequest.current += 1;
-                selectedRef.current = null;
-                setSelectedId(null);
-                setHistory([]);
-              }}><LegacyIcon name="chevron-left" />{t('contacts.back', '返回')}</button>
+              <SharedButton role="ghost" icon="chevron-left" label={t('contacts.back', '返回')}
+                attrs={{ 'data-contacts-back': true }} onClick={() => clearDetail(true)} />
               <span className={`contacts-online is-${selected.online === true ? 'online' : selected.online === false ? 'offline' : 'unknown'}`}>{contactStateLabel(selected, t)}</span>
               <button type="button" className="primary-button" data-contact-start={selected.userId}
                 onClick={() => setStartContact(selected)}>{t('contacts.start_chat', '发起对话')}</button>

@@ -1,4 +1,5 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
+import { readBotWorkspaceSkills } from '../api/botWorkspaces';
 import type { Bot } from '../api/directory';
 import type { SpaceItem } from '../api/spaces';
 import type { AgentSummary } from '../api/agents';
@@ -9,6 +10,7 @@ import {
 } from '../api/composer';
 import type { useI18n } from '../i18n';
 import { LegacyIcon } from './LegacyIcon';
+import { SharedField } from './SharedFormControls';
 import { BotModelPicker, useBotVoice, type BotExecutionConfig } from './BotComposerTools';
 import { clearComposerShellOutput, rememberComposerShellOutput, useComposerShellOutput } from './useComposerShellOutput';
 import composerPerch from '../../../resources/icons/cogseed-squirrel-perch.png';
@@ -36,6 +38,7 @@ interface ComposerDraft {
   handle: DraftHandle | null;
   selected: DraftEntry[];
   collaboratorId: string;
+  skillId: string;
   models: Record<string, BotExecutionConfig | null>;
 }
 
@@ -58,11 +61,12 @@ export function clearComposerPending(): void {
 }
 
 export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpaceChange, onManageCollaborators,
-  available, visible, collaborators, agents, t, onAccepted, accountGeneration, branchCid }: {
+  available, visible, collaborators, agents, t, onAccepted, accountGeneration, branchCid, workspaceRevision }: {
   assistant: Bot;
   spaces: SpaceItem[];
   spaceId: string | null;
   workspaceSelection: string;
+  workspaceRevision: number;
   onSpaceChange: (value: string) => void;
   onManageCollaborators?: () => void;
   available: boolean;
@@ -78,6 +82,10 @@ export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpa
   const savedDraft = draftsByScope.get(scopeKey);
   const [content, setContent] = useState(savedDraft?.content ?? '');
   const [collaboratorId, setCollaboratorId] = useState(savedDraft?.collaboratorId ?? '');
+  const [skillId, setSkillId] = useState(savedDraft?.skillId ?? '');
+  const [workspaceSkills, setWorkspaceSkills] = useState<{
+    revision: number; rows: Awaited<ReturnType<typeof readBotWorkspaceSkills>>;
+  }>();
   const [models, setModels] = useState(savedDraft?.models ?? {});
   const [state, setState] = useState<State>('idle');
   const [error, setError] = useState('');
@@ -104,9 +112,13 @@ export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpa
   const recipientMenu = useRef<HTMLDivElement>(null);
   const recipientTrigger = useRef<HTMLButtonElement>(null);
   const recipientMenuId = useId();
+  const workspaceSkillId = useId();
   const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
   const [recipientOpen, setRecipientOpen] = useState(false);
   const selectedCollaborator = collaborators.find(candidate => candidate.agentId === collaboratorId);
+  const activeSkills = workspaceSkills?.revision === workspaceRevision ? workspaceSkills.rows : [];
+  const selectedSkill = !collaboratorId ? activeSkills.find(skill => skill.id === skillId) : undefined;
+  const unavailableSkill = Boolean(!collaboratorId && skillId && !selectedSkill);
   const selectedAgentId = selectedCollaborator?.selectable ? selectedCollaborator.agentId : assistant.agent_id;
   const modelRecipient = agents.get(selectedAgentId) ?? { agent_id: selectedAgentId };
   const locked = busy || Boolean(pending) || !available || assistant.enabled === false;
@@ -120,9 +132,21 @@ export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpa
     draftRef.current = draftHandle;
     selectedRef.current = selected;
     if (mountAccount === generation.current) {
-      draftsByScope.set(scopeKey, { content, handle: draftHandle, selected, collaboratorId, models });
+      draftsByScope.set(scopeKey, { content, handle: draftHandle, selected, collaboratorId, skillId, models });
     }
-  }, [scopeKey, mountAccount, generation, onAccepted, content, draftHandle, selected, collaboratorId, models]);
+  }, [scopeKey, mountAccount, generation, onAccepted, content, draftHandle, selected, collaboratorId, skillId, models]);
+
+  useLayoutEffect(() => {
+    if (!spaceId || !available || !visible || branchCid) return;
+    let current = true;
+    void readBotWorkspaceSkills(assistant.agent_id, spaceId).then(rows => {
+      if (!current || mountAccount !== accountGeneration.current) return;
+      setWorkspaceSkills({ revision: workspaceRevision, rows });
+    }, () => {
+      if (current && mountAccount === accountGeneration.current) setWorkspaceSkills(undefined);
+    });
+    return () => { current = false; };
+  }, [accountGeneration, assistant.agent_id, available, branchCid, mountAccount, spaceId, visible, workspaceRevision]);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -146,13 +170,14 @@ export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpa
     pendingByScope.delete(scopeKey);
     const draft = draftsByScope.get(scopeKey);
     if (draft?.content.trim() === submitted.content) {
-      draftsByScope.set(scopeKey, { ...draft, content: '', handle: null, selected: [] });
+      draftsByScope.set(scopeKey, { ...draft, content: '', handle: null, selected: [], skillId: '' });
     }
     if (!mounted.current) return;
     setPending(null);
     setContent((current) => current.trim() === submitted.content ? '' : current);
     setDraftHandle(null);
     setSelected([]);
+    setSkillId('');
     setState('accepted');
     setError('');
     setNotice(t('composer.accepted', '已接受，时间线和任务正在刷新。'));
@@ -232,7 +257,7 @@ export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpa
   const submit = useCallback(async (event?: React.FormEvent) => {
     event?.preventDefault();
     if (!visible || composing.current || submitLock.current || locked || voice.active || voice.busy || activePicker.current
-      || pendingByScope.has(scopeKey) || (collaboratorId && !selectedCollaborator?.selectable)) return;
+      || pendingByScope.has(scopeKey) || unavailableSkill || (collaboratorId && !selectedCollaborator?.selectable)) return;
     const text = content.trim();
     if (!text) return;
     const account = generation.current;
@@ -256,6 +281,7 @@ export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpa
     pendingByScope.set(scopeKey, submitted);
     const intent: ComposerIntent = {
       ...(selectedCollaborator?.selectable ? { collaboratorId: selectedCollaborator.agentId } : {}),
+      ...(selectedSkill ? { skill: selectedSkill } : {}),
       executionConfig: models[selectedAgentId] ?? undefined,
     };
     try {
@@ -316,7 +342,7 @@ export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpa
       submitLock.current = false;
     }
   }, [accept, assistant.agent_id, collaboratorId, content, generation, locked, models, scopeKey, selectedAgentId,
-    selectedCollaborator, spaceId, t, visible, voice.active, voice.busy]);
+    selectedCollaborator, selectedSkill, spaceId, t, unavailableSkill, visible, voice.active, voice.busy]);
 
   const missingTarget = spaceId !== null && !spaces.some(space => space.space_id === spaceId);
   const visibleCollaborators = collaborators.filter(candidate => candidate.agentId !== assistant.agent_id
@@ -418,6 +444,16 @@ export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpa
           onKeyDown={onKeyDown}
           placeholder={t('rendererNext.workspaces.inputPlaceholder', '输入消息…')}
           rows={2} disabled={locked} />
+        {!collaboratorId && (activeSkills.length > 0 || skillId) && <div className="composer-workspace-skill">
+          <label htmlFor={workspaceSkillId}>{t('rendererNext.workspaces.skill')}</label>
+          <SharedField kind="select" id={workspaceSkillId} value={skillId} disabled={locked}
+            ariaLabel={t('rendererNext.workspaces.skill')} attrs={{ 'data-composer-workspace-skill': true }} onChange={setSkillId}
+            options={[
+              { value: '', label: t('rendererNext.workspaces.noSkillSelected') },
+              ...(unavailableSkill ? [{ value: skillId, label: t('rendererNext.workspaces.skillUnavailable') }] : []),
+              ...activeSkills.map(skill => ({ value: skill.id, label: skill.name })),
+            ]} />
+        </div>}
         <div className="composer-tool-row">
           <div className="composer-tool-group">
             <details ref={attachmentMenu} className="composer-file-menu" onBlur={event => {
@@ -477,7 +513,7 @@ export function Composer({ assistant, spaces, spaceId, workspaceSelection, onSpa
               <LegacyIcon name={voice.active ? 'stop' : 'mic'} />
             </button>
             <button type="submit" className="composer-tool-button composer-send" aria-label={sendLabel} title={sendLabel}
-              data-composer-send disabled={disabled || !content.trim() || Boolean(collaboratorId && !selectedCollaborator?.selectable)}>
+              data-composer-send disabled={disabled || !content.trim() || unavailableSkill || Boolean(collaboratorId && !selectedCollaborator?.selectable)}>
               <LegacyIcon name="send" />
             </button>
           </div>

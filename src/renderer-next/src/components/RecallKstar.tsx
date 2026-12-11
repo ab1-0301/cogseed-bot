@@ -4,6 +4,7 @@ import { ContactsDialog } from './ContactsDialog';
 import type { useI18n } from '../i18n';
 import { LegacyIcon } from './LegacyIcon';
 import { NavigationTabs } from './NavigationTabs';
+import { SharedButton } from './SharedFormControls';
 import { CognitionApproval, CognitionNightly, CognitionSkills } from './CognitionWorkspaceViews';
 import { CognitionOntology } from './CognitionOntology';
 import './cognition-workspace.css';
@@ -28,6 +29,17 @@ function verdictLabel(t: T, verdict: KstarVerdict): string {
   return t('rendererNext.kstar.verdictSkip', '跳过确认');
 }
 
+function outcomeLabel(t: T, outcome: string) {
+  const labels: Record<string, string> = {
+    better_than_expected: 'better',
+    met_expected: 'met',
+    worse_than_expected: 'worse',
+    unclear: 'unclear',
+  };
+  const label = Object.hasOwn(labels, outcome) ? labels[outcome] : undefined;
+  return label ? t(`cognition.review_outcome_${label}`) : outcome;
+}
+
 function reviewLabel(t: T, review: KstarReviewState | undefined, error: string): string {
   if (error) return t('rendererNext.kstar.reviewUnavailable', '审阅状态不可用');
   if (review === undefined) return t('rendererNext.kstar.reviewLoading', '正在读取审阅状态…');
@@ -50,9 +62,11 @@ export function RecallKstar({ t, accountGeneration }: ViewProps) {
   const [tab, setTab] = useState<CognitionTab>('settings');
   const [ontologyRecord, setOntologyRecord] = useState<string>();
   const [skillRecord, setSkillRecord] = useState<string>();
+  const [approvalRecord, setApprovalRecord] = useState<string>();
   const openTab = useCallback((next: CognitionTab) => {
     setOntologyRecord(undefined);
     setSkillRecord(undefined);
+    setApprovalRecord(undefined);
     setTab(next);
   }, []);
   const openOntology = (recordId: string) => {
@@ -65,6 +79,10 @@ export function RecallKstar({ t, accountGeneration }: ViewProps) {
     setSkillRecord(skillId);
     setTab('skill');
   };
+  const openApproval = (candidateId?: string) => {
+    setApprovalRecord(candidateId);
+    setTab('activity');
+  };
   const items = useMemo(() => cognitionTabs.map(({ id, key, fallback }) => ({
     value: id, label: t(key, fallback),
     attrs: { id: `cognition-tab-${id}`, 'aria-controls': `cognition-panel-${id}`, 'data-cognition-tab': id },
@@ -74,8 +92,9 @@ export function RecallKstar({ t, accountGeneration }: ViewProps) {
     {cognitionTabs.map(({ id }) => <div key={id} className="module-content cognition-workspace-panel" id={`cognition-panel-${id}`}
       role="tabpanel" aria-labelledby={`cognition-tab-${id}`} hidden={tab !== id}>
       {tab === id && <>
-        {id === 'settings' && <CognitionNightly t={t} accountGeneration={accountGeneration} />}
-        {id === 'activity' && <CognitionApproval t={t} accountGeneration={accountGeneration} />}
+        {id === 'settings' && <CognitionNightly t={t} accountGeneration={accountGeneration}
+          openApproval={openApproval} openSkill={openSkill} />}
+        {id === 'activity' && <CognitionApproval t={t} accountGeneration={accountGeneration} initialCandidateId={approvalRecord} />}
         {id === 'ontology' && <CognitionOntology t={t} accountGeneration={accountGeneration} initialRecordId={ontologyRecord}
           onBack={() => openTab('episodes')} onOpenSkill={openSkill} />}
         {id === 'skill' && <CognitionSkills t={t} accountGeneration={accountGeneration} openOntology={openOntology}
@@ -139,6 +158,17 @@ function KstarEpisodes({ t, accountGeneration, onOpenAssets }: ViewProps & { onO
     return () => { mounted.current = false; listRequest.current += 1; detailRequest.current += 1; };
   }, [loadList]);
 
+  const loadTrace = useCallback(async (ref: NonNullable<KstarEpisodeDetail['traceRef']>, request: number, account: number) => {
+    const current = () => mounted.current && request === detailRequest.current && account === accountGeneration.current;
+    setTraceError('');
+    try {
+      const result = await readKstarTrace(ref);
+      if (current()) setTrace(result);
+    } catch (cause) {
+      if (current()) setTraceError(errorText(cause));
+    }
+  }, [accountGeneration]);
+
   const selectEpisode = useCallback(async (episodeId: string) => {
     const request = ++detailRequest.current;
     const account = accountGeneration.current;
@@ -163,6 +193,7 @@ function KstarEpisodes({ t, accountGeneration, onOpenAssets }: ViewProps & { onO
       setEpisode(result.episode);
       setReview(result.review);
       setDetailState('ready');
+      if (result.episode.traceRef) void loadTrace(result.episode.traceRef, request, account);
       try {
         const reviewResult = await readKstarReviewState(episodeId);
         if (!mounted.current || request !== detailRequest.current || account !== accountGeneration.current) return;
@@ -171,23 +202,13 @@ function KstarEpisodes({ t, accountGeneration, onOpenAssets }: ViewProps & { onO
         if (!mounted.current || request !== detailRequest.current || account !== accountGeneration.current) return;
         setReviewError(errorText(cause));
       }
-      if (result.episode.traceRef) {
-        try {
-          const traceResult = await readKstarTrace(result.episode.traceRef);
-          if (!mounted.current || request !== detailRequest.current || account !== accountGeneration.current) return;
-          setTrace(traceResult);
-        } catch (cause) {
-          if (!mounted.current || request !== detailRequest.current || account !== accountGeneration.current) return;
-          setTraceError(errorText(cause));
-        }
-      }
     } catch (cause) {
       if (!mounted.current || request !== detailRequest.current || account !== accountGeneration.current) return;
       setEpisode(null);
       setDetailError(errorText(cause));
       setDetailState('error');
     }
-  }, [accountGeneration]);
+  }, [accountGeneration, loadTrace]);
 
   useEffect(() => {
     if (selectedId && state === 'ready' && !episodes.some((row) => row.id === selectedId)) {
@@ -327,8 +348,8 @@ function KstarEpisodes({ t, accountGeneration, onOpenAssets }: ViewProps & { onO
                   <dt>{t('rendererNext.kstar.time', '时间')}</dt><dd>{timeLabel(episode.at)}</dd>
                   <dt>{t('rendererNext.kstar.session', '会话')}</dt><dd>{episode.sessionId || '—'}</dd>
                   <dt>{t('rendererNext.kstar.review', '审阅状态')}</dt><dd data-kstar-review-state aria-live="polite">{reviewLabel(t, reviewState, reviewError)}</dd>
-                  {displayReview?.outcome && <><dt>{t('rendererNext.kstar.outcome', '复盘结论')}</dt><dd>{displayReview.outcome}</dd></>}
-                  {displayReview?.attribution && <><dt>{t('rendererNext.kstar.attribution', '归因')}</dt><dd className="recall-kstar-text">{displayReview.attribution}</dd></>}
+                  {displayReview?.outcome && <><dt>{t('rendererNext.kstar.outcome', '复盘结论')}</dt><dd>{outcomeLabel(t, displayReview.outcome)}</dd></>}
+                  {displayReview?.attribution && <><dt>{t('rendererNext.kstar.attribution', '归因')}</dt><dd className="recall-kstar-text">{t(`cognition.attribution_${displayReview.attribution}`, displayReview.attribution)}</dd></>}
                   {expectedResult && <><dt>{t('rendererNext.kstar.expected', '预期结果')}</dt><dd className="recall-kstar-text">{expectedResult}</dd></>}
                   {actualResult && <><dt>{t('rendererNext.kstar.actual', '实际结果')}</dt><dd className="recall-kstar-text">{actualResult}</dd></>}
                   {displayReview?.lesson && <><dt>{t('rendererNext.kstar.lesson', '可复用结论')}</dt><dd className="recall-kstar-text">{displayReview.lesson}</dd></>}
@@ -368,7 +389,12 @@ function KstarEpisodes({ t, accountGeneration, onOpenAssets }: ViewProps & { onO
                 </section>
                 <section className="kstar-trace" data-kstar-trace>
                   <h4>{t('rendererNext.kstar.trace', '来源链')}</h4>
-                  {traceError && <p className="plugin-install-error" role="status" data-kstar-trace-status="error">{t('rendererNext.kstar.traceFailed', '来源链读取失败')} · {traceError}</p>}
+                  {traceError && episode.traceRef && <div className="plugin-install-error" role="alert" data-kstar-trace-status="error">
+                    <p>{t('rendererNext.kstar.traceFailed', '来源链读取失败')} · {traceError}</p>
+                    <SharedButton role="ghost" className="text-button" label={t('rendererNext.retry', '重试')}
+                      attrs={{ 'data-kstar-trace-retry': true }}
+                      onClick={() => { if (episode.traceRef) void loadTrace(episode.traceRef, detailRequest.current, accountGeneration.current); }} />
+                  </div>}
                   {!traceError && !trace && episode.traceRef && <p className="section-empty">{t('rendererNext.kstar.traceLoading', '正在读取来源链…')}</p>}
                   {!episode.traceRef && <p className="section-empty" data-kstar-trace-status="unbound">{t('rendererNext.kstar.traceUnbound', '原记录没有可定位的任务或会话。')}</p>}
                   {trace && trace.nodes.length === 0 && <p className="section-empty" data-kstar-trace-status="empty">{t('rendererNext.kstar.traceEmpty', '原记录没有可读轨迹。')}</p>}

@@ -18,6 +18,7 @@ export interface ComposerTarget {
 
 export interface ComposerIntent {
   collaboratorId?: string;
+  skill?: { id: string; name: string };
   executionConfig?: BotExecutionConfig;
 }
 
@@ -55,6 +56,7 @@ export async function pinComposerSubmission(requestId: string, content: string, 
     content,
     ...(draftAttachments?.selected.length ? { draftAttachments } : {}),
     ...(intent?.collaboratorId ? { mentionAgentIds: [intent.collaboratorId] } : {}),
+    ...(intent?.skill ? { useSelections: [{ kind: 'skill', ...intent.skill }] } : {}),
     ...(intent?.executionConfig ? { executionConfig: intent.executionConfig } : {}),
   }) as Promise<PersonalBotThreadPinResult>;
 }
@@ -82,6 +84,7 @@ export function sendComposerStream(
     personal_bot_thread_request_id: requestId,
     ...(attachments.length ? { attachments } : {}),
     ...(intent?.collaboratorId ? { mention_agent_ids: [intent.collaboratorId] } : {}),
+    ...(intent?.skill ? { use_selections: [{ kind: 'skill', ...intent.skill }] } : {}),
     ...(intent?.executionConfig ? { execution_config: intent.executionConfig } : {}),
   }, onEvent);
 }

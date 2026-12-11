@@ -67,7 +67,7 @@
 .run-center-module .run-center-back { margin: 0 0 13px; }
 
 .run-center-module .run-center-columns {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-3);
 }
 
@@ -80,7 +80,7 @@
 
 .run-center-module .run-center-column-head {
   padding: 5px 0 8px;
-  margin-bottom: 4px;
+  margin: 0 0 4px;
   border-bottom: 1px solid var(--candidate-line);
   overflow-wrap: anywhere;
   text-transform: none;
@@ -94,6 +94,12 @@
 }
 
 .run-center-module .run-center-task:is(:hover, [aria-current="true"]) { border-color: var(--color-accent); }
+
+.run-center-module .run-center-recent { margin-top: var(--space-4); }
+.run-center-module .run-center-recent .run-center-task { gap: var(--space-2); }
+.run-center-module .run-center-task .run-center-task-meta { overflow-wrap: anywhere; }
+.run-center-module .run-center-task-action { color: var(--candidate-ink); font-weight: 600; }
+
 
 .run-center-module .run-center-queue .run-center-task,
 .run-center-module .run-center-collaboration-layout .run-center-list > .run-center-task {
@@ -142,10 +148,12 @@
 
 @container run-center (min-width: 620px) {
   .run-center-module .run-center-layout[data-selection="true"] { grid-template-columns: minmax(0, 1fr) minmax(250px, .78fr); }
+  .run-center-module .run-center-layout[data-selection="true"] .run-center-columns { grid-template-columns: minmax(0, 1fr); }
   .run-center-module .run-center-collaboration-layout[data-selection="true"] { grid-template-columns: minmax(0, .68fr) minmax(290px, 1fr); }
 }
 
 @container run-center (max-width: 619px) {
+  .run-center-module .run-center-columns { grid-template-columns: minmax(0, 1fr); }
   .run-center-module .run-center-layout[data-selection="true"] .run-center-list { display: none; }
   .run-center-module .run-center-detail { background: var(--candidate-surface); }
 }

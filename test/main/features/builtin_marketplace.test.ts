@@ -921,6 +921,31 @@ describe('builtin marketplace seed', () => {
     expect(manifest.skills).toEqual([]);
   });
 
+  it('reinstalls only explicitly selected template dependencies after uninstall', async () => {
+    const agentId = '78900d8758bc';
+    const skillId = 'ee99fbb42964';
+    const otherId = 'ee99fbb42965';
+    const removedAt = Date.now() - 60_000;
+    writeBuiltinAgent(agentId, { name: 'TemplateAgent', workflow: 'Handle the isolated template task.' });
+    writeBuiltinSkill(skillId, 'template-skill');
+    writeBuiltinSkill(otherId, 'unselected-skill');
+    const paths = await import('../../../src/main/paths');
+    const installs = await import('../../../src/main/features/marketplace_installs');
+    const { installPackagedTemplateRefs, resolveTemplateRefs } = await import('../../../src/main/features/template_refs');
+    await installs.writeInstalls('u1', {
+      version: installs.CURRENT_VERSION, agents: [], skills: [],
+      _deleted_at: { agents: { [agentId]: removedAt }, skills: { [skillId]: removedAt, [otherId]: removedAt } },
+    });
+    const refs = [{ kind: 'agent', id: agentId, source: 'builtin' }, { kind: 'skill', id: skillId, source: 'builtin' }] as const;
+    expect(resolveTemplateRefs('u1', refs, '1.5.0').map(item => item.state)).toEqual(['missing', 'missing']);
+    await installPackagedTemplateRefs('u1', refs, '1.5.0', () => {});
+    expect(resolveTemplateRefs('u1', refs, '1.5.0').map(item => item.state)).toEqual(['ready', 'ready']);
+    expect(fs.existsSync(path.join(paths.userMarketplaceSkillDir('u1', otherId), 'SKILL.md'))).toBe(false);
+    const manifest = await installs.readInstalls('u1');
+    expect(manifest._deleted_at?.agents?.[agentId]).toBeUndefined();
+    expect(manifest._deleted_at?.skills).toEqual({ [otherId]: removedAt });
+  });
+
   it('overlays newer builtin skill content onto a lower-version marketplace install', async () => {
     const skillId = 'ee99fbb42964';
     writeBuiltinSkill(skillId, 'deep-research');

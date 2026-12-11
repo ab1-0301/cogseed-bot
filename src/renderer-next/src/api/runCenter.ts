@@ -79,6 +79,11 @@ export type BoardGroup = z.output<typeof boardGroup>;
 export type RunCenterTask = z.output<typeof taskSummary>;
 export type RuntimeStatus = z.output<typeof runtimeContract.result>;
 
+export function runCenterTaskTitle(task: RunCenterTask, translate: (key: string, fallback: string) => string) {
+  return task.titleKey ? translate(task.titleKey, task.title) : task.title;
+}
+
+
 export async function readRunCenterBoard() {
   return invokeContract(boardContract, {});
 }

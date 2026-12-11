@@ -47,3 +47,10 @@ export async function createBotWorkspaceMember(assistantId: string, spaceId: str
     result: z.union([partialMemberReceipt, memberReceipt]),
   }, { assistantId, spaceId, ...(agentId ? { agentId } : { name }) });
 }
+
+export async function readBotWorkspaceSkills(assistantId: string, spaceId: string) {
+  return (await invokeContract({
+    channel: 'personal_bot.workspace_skills',
+    result: z.object({ skills: z.array(z.object({ id: z.string(), name: z.string() })) }),
+  }, { assistantId, spaceId })).skills;
+}

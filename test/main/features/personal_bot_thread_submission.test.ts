@@ -918,3 +918,45 @@ describe('T03 request pin, lifecycle admission and full-payload conflict', () =>
     }
   });
 });
+
+it('refuses to pin a skill outside the selected workspace before creating a conversation', async () => {
+  const assistantId = await createAssistant('Scoped-skill-assistant');
+  const { createSpace } = await import('../../../src/main/features/spaces');
+  const created = await createSpace(UID, { name: 'Scoped skill fixture', extra_agents: [assistantId] });
+  if (!created.ok) throw new Error('Could not create fixture space');
+  await expect(adapter.pinPersonalBotThreadSubmission(UID, {
+    requestId: 'req-workspace-skill-unbound',
+    target: { kind: 'new-work', assistantId, spaceId: created.space.space_id },
+    content: 'Use the selected skill.',
+    useSelections: [{ kind: 'skill', id: 'out-of-scope-skill' }],
+  })).rejects.toMatchObject({ code: 'E_PERSONAL_BOT_THREAD_SKILL_OUTSIDE_SPACE' });
+  const { listSpaceConversations } = await import('../../../src/main/features/chats');
+  expect(await listSpaceConversations(UID, created.space.space_id)).toEqual([]);
+});
+
+it('rejects dispatch if a selected workspace skill was removed after pinning', async () => {
+  const assistantId = await createAssistant('Changed-skill-assistant');
+  const skills = await import('../../../src/main/features/skills');
+  const spaces = await import('../../../src/main/features/spaces');
+  const skill = await skills.createCustomSkillForUser(UID, 'bound-fixture-skill', 'A synthetic bound skill.');
+  expect(skill).not.toBeNull();
+  const created = await spaces.createSpace(UID, {
+    name: 'Changed skill fixture', extra_agents: [assistantId], extra_skills: [skill!.id],
+  });
+  if (!created.ok) throw new Error('Could not create fixture space');
+  const spaceId = created.space.space_id;
+  const requestId = 'req-workspace-skill-removed';
+  const useSelections = [{ kind: 'skill' as const, id: skill!.id }];
+  const content = 'Use the selected workspace skill.';
+  const pinned = await adapter.pinPersonalBotThreadSubmission(UID, {
+    requestId, target: { kind: 'new-work', assistantId, spaceId }, content, useSelections,
+  });
+  const payload = { cid: pinned.cid, text: content, use_selections: useSelections };
+  const assertCurrent = await adapter.capturePersonalBotThreadDispatch(UID, requestId, payload);
+  expect(assertCurrent()).toBe(true);
+  const removal = await spaces.removeSpaceResource(UID, spaceId, 'skill', skill!.id);
+  expect(removal.ok).toBe(true);
+  expect(() => assertCurrent()).toThrow();
+  await expect(adapter.capturePersonalBotThreadDispatch(UID, requestId, payload))
+    .rejects.toMatchObject({ code: 'E_PERSONAL_BOT_THREAD_SKILL_OUTSIDE_SPACE' });
+});

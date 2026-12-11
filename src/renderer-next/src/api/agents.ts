@@ -25,3 +25,10 @@ const createPersonalAssistantContract = {
 export async function createPersonalAssistant(profile: { name: string; description: string; instructions: string }) {
   return (await invokeContract(createPersonalAssistantContract, profile)).agent;
 }
+
+export async function recycleAssistant(agentId: string): Promise<boolean> {
+  const result = await invokeContract({
+    channel: 'agents.delete', result: z.object({ deleted: z.boolean() }),
+  }, { agent_id: agentId, recycle_native: true });
+  return result.deleted;
+}

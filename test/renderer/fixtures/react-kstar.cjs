@@ -26,6 +26,10 @@ let window;
 let holdReviewPath = null;
 let releaseReviewRead = null;
 let failNextConfirm = false;
+let failNextTrace = true;
+let failNextOlderRunRead = true;
+const nightlyRunId = 'run-fixture-current';
+const olderNightlyRunId = 'run-fixture-older';
 let taskId;
 let inboxPending = true;
 let growthCandidateId;
@@ -35,6 +39,7 @@ let skillGrowthCandidateId;
 let evolutionProposalId;
 let evolutionSkillFile;
 const evolutionSkillId = 'fixture-evolution-skill';
+const legacyCustomSkillId = 'fixture-unowned-custom-skill';
 const evolutionOriginal = 'Check the report before sending.';
 const evolutionUpdated = 'Verify the total against the source before sending.';
 const fixtureScan = async () => ({ blocked: false, detail: 'isolated fixture' });
@@ -80,7 +85,7 @@ async function seed() {
   const task = tasks.createKstarTaskRecord(uid, { conversationId: 'cid-kstar-fixture', title: 'Original KSTAR task' });
   await tasks.replaceKstarTask(uid, task);
   taskId = task.id;
-  await seedReview(ids.met, 'Met episode', 'needs_confirmation');
+  await seedReview(ids.met, 'Met episode', 'needs_confirmation', { outcome: 'met_expected', attribution: 'execution_gap' });
   await seedReview(ids.notMet, 'Not met episode', 'needs_confirmation');
   await seedReview(ids.skip, 'Skip episode', 'needs_confirmation');
   await seedReview(ids.stale, 'Stale episode', 'needs_confirmation');
@@ -120,6 +125,12 @@ async function seed() {
   }, { scan: fixtureScan });
   if (staged.status !== 'staged') throw new Error(`expected staged skill evolution, got ${staged.status}`);
   evolutionProposalId = staged.proposalId;
+  const customSkillDir = path.join(load('paths.ts').userSkillsDir(uid), legacyCustomSkillId);
+  fs.mkdirSync(customSkillDir, { recursive: true });
+  fs.writeFileSync(path.join(customSkillDir, 'SKILL.md'),
+    '---\nname: Legacy Custom Skill\ndescription: A fixture skill that has no cognition marker.\n---\n\n# Legacy Custom Skill\n');
+  load('features/skills.ts').setSkillCognitionMetaForUser(uid, legacyCustomSkillId, { cognitionOwned: false });
+
   const proposedRule = { kind: 'rule', moduleId: 'fixture-asset-module', name: 'Review original evidence',
     requirement: 'Keep original evidence for any recurring review.', strength: 'suggestion', condition: null,
     effect: { kind: 'note' }, exception: '' };
@@ -183,6 +194,24 @@ async function seed() {
   const candidates = await load('features/recall/candidate-service.ts').listRecallCandidates(uid);
   formalCandidateId = candidates.find(row => row.kstarProvenance?.draftPendingReviewConfirmation)?.id;
   if (!formalCandidateId) throw new Error('expected a real draft from the formal review source');
+  const runAt = '2026-12-01T00:00:00.000Z';
+  const writeNightlyRecord = (id, fields) => load('features/kstar/episode-store.ts').replaceKstarJsonRecord(uid, 'evolution-nightly', {
+    id, schemaVersion: 1, ownerId: uid, updatedAt: runAt, ...fields,
+  });
+  const current = {
+    runId: nightlyRunId, trigger: 'manual', startedAt: runAt, scanned: 2, evaluated: 2, skipped: 0, failed: 1,
+    counts: { scanned: 2, evaluated: 2, awaiting: 1, skipped: 0, blocked: 0, failed: 1, declined: 0 },
+  };
+  const older = { ...current, runId: olderNightlyRunId, startedAt: '2026-11-30T00:00:00.000Z' };
+  await writeNightlyRecord(olderNightlyRunId, { ...older, items: [] });
+  await writeNightlyRecord(nightlyRunId, { ...current, items: [
+    { at: runAt, title: 'Fixture awaiting suggestion', stage: 'conversation', outcome: 'awaiting_confirmation',
+      reasons: [], targets: [], candidateIds: [growthCandidateId] },
+    { at: runAt, title: 'Fixture failed result', stage: 'evolution', outcome: 'failed',
+      reasons: ['model_timeout'], targets: [] },
+  ] });
+  await writeNightlyRecord('last-run', { ...current, recent: [current, older] });
+
 }
 ipcMain.handle('cogseed.env', () => ({ ok: true, platform: process.platform, isDev: true }));
 ipcMain.handle('cogseed.ping', () => ({ ok: true }));
@@ -193,6 +222,14 @@ ipcMain.handle('cogseed.invoke', async (event, { channel, payload }) => {
   if (channel === 'spaces.list') return { ok: true, spaces: [] };
   if (channel === 'kstar.nightly.status') {
     return { ok: true, ...await load('features/kstar/nightly-evolution.ts').readNightlyStatus(uid) };
+  }
+  if (channel === 'kstar.nightly.run.read') {
+    if (payload.runId === olderNightlyRunId && failNextOlderRunRead) {
+      failNextOlderRunRead = false;
+      return { ok: false, error: 'synthetic nightly history read failure' };
+    }
+    const run = await load('features/kstar/nightly-evolution.ts').readNightlyRun(uid, payload.runId);
+    return run ? { ok: true, run } : { ok: false, error: 'nightly run not found' };
   }
   if (channel === 'kstar.nightly.settings.update') {
     calls.nightlySettings = (calls.nightlySettings || 0) + 1;
@@ -266,10 +303,24 @@ ipcMain.handle('cogseed.invoke', async (event, { channel, payload }) => {
     const candidate = await owners.rejectRecallCandidate(uid, payload.candidateId);
     return { ok: true, candidate: load('features/recall/candidate-capabilities.ts').withRecallCandidateCapabilities(candidate) };
   }
+  if (channel === 'skills.list') {
+    return { skills: await load('features/skills.ts').listSkillsForLibrary(uid) };
+  }
+  if (channel === 'cognition.skills.mark' && payload.skillId === legacyCustomSkillId && payload.source === 'manual') {
+    calls.markSkill = (calls.markSkill || 0) + 1;
+    if (calls.markSkill === 1) return { ok: true };
+    const ok = await load('features/cognition/skill-home.ts').markSkillCognitionForUser(uid, payload.skillId, payload.source);
+    return { ok };
+  }
   if (channel === 'cognition.twoHomes.read' && payload.home === 'skill') {
+    const home = await load('features/cognition/two-homes.ts').readTwoHomes(uid, { home: 'skill' });
+    const marked = home.items.filter(item => item.id === legacyCustomSkillId);
     return { ok: true, result: { items: [
+      ...marked,
       { id: 'fixture-skill', title: 'Delivery skill', description: 'Fixture skill body remains in the skill library.',
-        version: '1', status: 'active', reference: { id: 'fixture-asset-rule' } },
+        version: '1', status: 'active', source: 'manual',
+        reference: { id: 'fixture-asset-rule', versionPolicy: 'pinned', targetVersion: 1 } },
+      { id: evolutionSkillId, title: 'Verify reports', description: '', version: '', status: 'active', source: 'formed' },
     ] } };
   }
   if (channel === 'conversations.history') {
@@ -281,7 +332,7 @@ ipcMain.handle('cogseed.invoke', async (event, { channel, payload }) => {
     return { conversation, history: page.history, next_cursor: page.nextCursor };
   }
   if (channel === 'skills.evolution.list') {
-    return { ok: true, proposals: load('features/skill_evolution/service.ts').listSkillEvolutionProposals(uid, { limit: payload.limit }) };
+    return { ok: true, proposals: load('features/skill_evolution/service.ts').listSkillEvolutionProposals(uid, { limit: payload.limit, skillId: payload.skillId }) };
   }
   if (channel === 'skills.evolution.confirm') {
     const result = await load('features/skill_evolution/service.ts').confirmSkillEvolution(uid, payload.skillId, payload.proposalId,
@@ -313,7 +364,13 @@ ipcMain.handle('cogseed.invoke', async (event, { channel, payload }) => {
         return { ok: false, error: 'synthetic review write failure' };
       }
     }
-    if (channel === 'kstar.trace.read') calls.traces.push(payload);
+    if (channel === 'kstar.trace.read') {
+      calls.traces.push(payload);
+      if (failNextTrace && payload.taskId === taskId) {
+        failNextTrace = false;
+        return { ok: false, error: 'synthetic trace read failure' };
+      }
+    }
     const result = await handlers[channel](payload, ctx);
     if (channel === 'kstar.review.read') {
       calls.reads += 1;
@@ -384,6 +441,24 @@ app.whenReady().then(async () => {
     await click('[data-cognition-window-save]');
     await waitFor('persisted nightly window', () => calls.nightlySettings === 1 && run(`${query('[data-cognition-nightly-window]')}?.dataset.cognitionNightlyWindow === '04:47' && ${query('[data-cognition-window-save]')}?.disabled`));
     pass('nightly schedule is persisted by its owner', (await load('features/kstar/nightly-evolution.ts').readNightlyStatus(uid)).settings.nightlyStart === '04:47');
+    await waitFor('latest nightly run is open', () => run(`Boolean(${query('[data-cognition-nightly-item="awaiting_confirmation"]')}) &&
+      ${query('[data-cognition-nightly-item="failed"]')}?.textContent.includes('模型超时')`));
+    const nightlyFilter = '[data-cognition-nightly-run-filter]';
+    await run(`${query(nightlyFilter)}.value = 'failed'; ${query(nightlyFilter)}.dispatchEvent(new Event('change', { bubbles: true }));`);
+    await waitFor('nightly filter shows only failed outcomes', () => run(
+      `${query(nightlyFilter)}.value === 'failed' && !${query('[data-cognition-nightly-item="awaiting_confirmation"]')}`));
+    await click(`[data-cognition-nightly-run="${olderNightlyRunId}"]`);
+    await waitFor('history failure exposes retry', () => run(`Boolean(${query('[data-cognition-nightly-run-retry]')})`));
+    await click('[data-cognition-nightly-run-retry]');
+    await waitFor('legacy summary distinguishes absent item details', () => run(`Boolean(${query('[data-cognition-nightly-run-empty]')})`));
+    await click(`[data-cognition-nightly-run="${nightlyRunId}"]`);
+    await waitFor('latest success restores item links', () => run(`Boolean(${query(`[data-cognition-nightly-candidate="${growthCandidateId}"]`)})`));
+    await click(`[data-cognition-nightly-candidate="${growthCandidateId}"]`);
+    await waitFor('nightly result opens the real candidate detail', () => run(
+      `Boolean(${query(`[data-cognition-growth-detail-id="${growthCandidateId}"]`)})`));
+    pass('nightly result filters and retries read the selected real run and open its approval', true);
+    await click('[data-cognition-tab="settings"]');
+
     await click('[data-cognition-tab="activity"]');
     const formalCandidate = `[data-cognition-growth-candidate-id="${formalCandidateId}"] button`;
     await waitFor('formal KSTAR candidate in attention', () => run(`Boolean(${query(formalCandidate)})`));
@@ -472,7 +547,23 @@ app.whenReady().then(async () => {
       calls.growthReject === 1 && (await load('features/recall/candidate-service.ts').readRecallCandidate(uid, growthCandidateId)).status === 'rejected');
     await click('[data-cognition-tab="skill"]');
     await waitFor('skill home list', () => run(`${query('[data-cognition-skill-id="fixture-skill"]')}?.textContent.includes('Delivery skill')`));
-    pass('skill home displays its ontology reference', await run(`${query('[data-cognition-skill-id="fixture-skill"]')}.textContent.includes('fixture-asset-rule')`));
+    const markSkillButton = `[data-cognition-skill-mark="${legacyCustomSkillId}"]`;
+    const markedSkill = `[data-cognition-skill-id="${legacyCustomSkillId}"]`;
+    const markReceipt = `[data-cognition-skill-mark-receipt="${legacyCustomSkillId}"]`;
+    await waitFor('only the eligible unowned fixture offers the inclusion action', () => run(`Boolean(${query(markSkillButton)})`));
+    await click(markSkillButton);
+    await waitFor('write acknowledgement alone does not report inclusion', () => run(`Boolean(${query('[data-cognition-skill-mark-error]')})
+      && !${query(markReceipt)} && !${query(markedSkill)} && !${query(markSkillButton)}?.disabled`));
+    await click(markSkillButton);
+    await waitFor('host readback moves the skill into the home', () => run(`Boolean(${query(markReceipt)} && ${query(markedSkill)})
+      && !${query(markSkillButton)}`));
+    const owned = await load('features/cognition/two-homes.ts').readTwoHomes(uid, { home: 'skill' });
+    pass('inclusion confirms the real custom skill and its original ontology pointer',
+      calls.markSkill === 2 && owned.items.some(item => item.id === legacyCustomSkillId
+        && item.source === 'manual' && item.reference?.versionPolicy === 'current'));
+
+    pass('skill home displays its pinned ontology reference', await run(
+      `${query('[data-cognition-skill-ontology="fixture-asset-rule"]')}.textContent.includes('固定引用 v1')`));
     await waitFor('skill detail action', () => run(`Boolean(${query('[data-cognition-skill-detail="fixture-skill"]')})`));
     await run(`${query('[data-cognition-skill-detail="fixture-skill"]')}.focus()`);
     await click('[data-cognition-skill-detail="fixture-skill"]');
@@ -481,6 +572,11 @@ app.whenReady().then(async () => {
     await waitFor('skill returns focus after close', () => run(`document.activeElement === ${query('[data-cognition-skill-detail="fixture-skill"]')}`));
     pass('skill details show the original version and return focus to the selected skill',
       await run(`document.activeElement === ${query('[data-cognition-skill-detail="fixture-skill"]')}`));
+    await click(`[data-cognition-skill-detail="${evolutionSkillId}"]`);
+    await waitFor('skill detail shows its own promoted evolution proposal', () => run(
+      `${query(`[data-cognition-skill-evolution-id="${evolutionProposalId}"]`)}?.textContent.includes('Cross-check the report total.')`));
+    await click('[data-cognition-skill-close]');
+
     await click('[data-cognition-skill-id="fixture-skill"] button');
     await waitFor('skill registration opens its referenced object', () => run(`${query('#cognition-panel-ontology .recall-kstar-detail h3')}?.textContent === 'Delivery review rule'`));
     await click('[data-cognition-ontology-id="fixture-asset-module"]');
@@ -531,8 +627,15 @@ app.whenReady().then(async () => {
     await click(`[data-kstar-episode-id="${ids.met}"]`);
     await waitFor('writable review', () => run(`${query('[data-kstar-review-state]')}?.textContent === '待确认' && Boolean(${query('[data-kstar-verdict="met"]')})`));
     pass('only a host-requested review exposes decisions', await run(`Boolean(${query('[data-kstar-verdict="met"]')}) && Boolean(${query('[data-kstar-trace]')})`));
+    await waitFor('failed trace is retryable while review remains usable', () => run(
+      `Boolean(${query('[data-kstar-trace-retry]')} && ${query('[data-kstar-verdict="met"]')})`));
+    const reviewReadsBeforeTraceRetry = calls.reads;
+    await click('[data-kstar-trace-retry]');
     await waitFor('original task in trace', () => run(`${query('[data-kstar-trace-stage="task"]')}?.textContent.includes('Original KSTAR task')`));
-    pass('runtime episode resolves its original task ID', calls.traces.some(ref => ref.taskId === taskId));
+    pass('trace retry resolves the original task and preserves the review',
+      calls.traces.filter(ref => ref.taskId === taskId).length === 2 && calls.reads === reviewReadsBeforeTraceRetry);
+    pass('review wording localizes host outcome and attribution', await run(
+      `${query('[data-kstar-detail]')}.textContent.includes('执行环节没做到位') && !${query('[data-kstar-detail]')}.textContent.includes('execution_gap')`));
     pass('original expected and actual results are visible', await run(`document.body.textContent.includes('Expected for Met episode') && document.body.textContent.includes('Actual for Met episode')`));
 
     // Held review read followed by selecting another object must not overwrite

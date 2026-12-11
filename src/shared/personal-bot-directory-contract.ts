@@ -7,6 +7,7 @@ const personalBotSummary = z.object({
   icon: z.string().optional(),
   color: z.string().optional(),
   enabled: z.boolean(),
+  source: z.enum(['custom', 'marketplace']).optional(),
 }).passthrough();
 
 const availabilityCapability = z.object({
@@ -46,6 +47,7 @@ export const personalBotListBotsContract = {
   result: z.object({
     bots: z.array(personalBotSummary),
     hidden_agent_ids: z.array(z.string()),
+    last_assistant_id: z.string().optional(),
   }).passthrough(),
 } as const;
 

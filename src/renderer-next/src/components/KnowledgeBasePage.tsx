@@ -8,6 +8,10 @@ import { listSpaces, type SpaceItem } from '../api/spaces';
 import { ContactsDialog } from './ContactsDialog';
 import type { useI18n } from '../i18n';
 import { LegacyIcon } from './LegacyIcon';
+import { KnowledgeBaseNotes } from './KnowledgeBaseNotes';
+import { SharedButton, SharedField } from './SharedFormControls';
+import { SharedPageTitle, SharedTabs } from './SharedPageParts';
+import './knowledge-base.css';
 
 type T = ReturnType<typeof useI18n>['t'];
 type LoadState = 'loading' | 'ready' | 'error';
@@ -56,13 +60,16 @@ function statusLabel(file: KbStatusFile | undefined, t: T): { label: string; ton
 
 type KnowledgeBaseProps = { t: T; accountGeneration: { current: number } };
 
-export function KnowledgeBasePage({ t, accountGeneration }: KnowledgeBaseProps) {
+export function KnowledgeBasePage({ t, accountGeneration, visible }: KnowledgeBaseProps & { visible: boolean }) {
   const [spaces, setSpaces] = useState<SpaceItem[]>([]);
   const [spaceId, setSpaceId] = useState('');
+  const [tab, setTab] = useState<'library' | 'notes'>('library');
+  const [notesVisited, setNotesVisited] = useState(false);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const space = spaces.find(item => item.space_id === spaceId);
   useEffect(() => {
+    if (!visible) return;
     let current = true;
     const generation = accountGeneration.current;
     setError('');
@@ -72,21 +79,37 @@ export function KnowledgeBasePage({ t, accountGeneration }: KnowledgeBaseProps) 
       if (current && accountGeneration.current === generation) setError(errorText(cause));
     });
     return () => { current = false; };
-  }, [accountGeneration, reload]);
+  }, [accountGeneration, reload, visible]);
 
-  return <KnowledgeBaseLibrary key={space?.space_id || 'personal'} t={t} accountGeneration={accountGeneration} space={space}
-    scopeControl={<>
-      {spaces.length > 0 && <label className="space-filter">
-        <span className="sr-only">{t('rendererNext.kb.chooseLibrary', '选择知识库')}</span>
-        <select data-kb-scope value={space?.space_id || ''} onChange={event => setSpaceId(event.target.value)}>
-          <option value="">{t('rendererNext.kb.personal', '个人库')}</option>
-          {spaces.map(item => <option key={item.space_id} value={item.space_id}>{item.name}</option>)}
-        </select>
-      </label>}
-      {error && <button type="button" className="text-button" onClick={() => setReload(value => value + 1)}>
-        {t('rendererNext.kb.retrySpaces', '重新读取空间')}
-      </button>}
-    </>} />;
+  const title = t('rendererNext.kb.title', '知识库');
+  const scopeLabel = t('rendererNext.kb.chooseLibrary', '选择知识库');
+  const personal = t('rendererNext.kb.personal', '个人库');
+
+  return <section className="kb-page" data-kb hidden={!visible}>
+    <SharedPageTitle title={title} className="kb-heading" />
+    <SharedTabs label={title} value={tab} onChange={next => {
+      setTab(next);
+      if (next === 'notes') setNotesVisited(true);
+    }} className="kb-tabs" items={[
+      { value: 'library', label: t('kb.eco.nav_kb', '知识库'),
+        attrs: { id: 'kb-tab-library', 'data-kb-tab': 'library', 'aria-controls': 'kb-panel-library' } },
+      { value: 'notes', label: t('kb.eco.nav_notes', '笔记'),
+        attrs: { id: 'kb-tab-notes', 'data-kb-tab': 'notes', 'aria-controls': 'kb-panel-notes' } },
+    ]} />
+    <div id="kb-panel-library" role="tabpanel" aria-labelledby="kb-tab-library" hidden={tab !== 'library'}>
+      {visible && tab === 'library' && <KnowledgeBaseLibrary key={space?.space_id || 'personal'} t={t} accountGeneration={accountGeneration} space={space}
+        scopeControl={<>
+          {spaces.length > 0 && <SharedField id="kb-library-scope" kind="select" ariaLabel={scopeLabel}
+            attrs={{ 'data-kb-scope': true }} value={space?.space_id || ''} onChange={setSpaceId}
+            options={[{ value: '', label: personal }, ...spaces.map(item => ({ value: item.space_id, label: item.name }))]} />}
+          {error && <SharedButton role="ghost" label={t('rendererNext.kb.retrySpaces', '重新读取空间')}
+            onClick={() => setReload(value => value + 1)} />}
+        </>} />}
+    </div>
+    <div id="kb-panel-notes" role="tabpanel" aria-labelledby="kb-tab-notes" hidden={tab !== 'notes'}>
+      {notesVisited && <KnowledgeBaseNotes t={t} accountGeneration={accountGeneration} spaces={spaces} />}
+    </div>
+  </section>;
 }
 
 function KnowledgeBaseLibrary({ t, accountGeneration, space, scopeControl }: KnowledgeBaseProps & {
@@ -453,29 +476,20 @@ function KnowledgeBaseLibrary({ t, accountGeneration, space, scopeControl }: Kno
 
 
   return (
-    <section className="kb-page" data-kb data-kb-space={spaceId}>
-      <header className="plugin-header kb-header">
-        <h2>{t('rendererNext.kb.title', '知识库')}</h2>
-        <div className="plugin-header-actions">
-          {scopeControl}
-          <button type="button" className="secondary-button" data-kb-mkdir disabled={importBusy || actionBusy}
-            onClick={() => { setActionError(''); setActionNotice(''); setAction({ kind: 'mkdir', value: '' }); }}>
-            <LegacyIcon name="folder-plus" />{t('rendererNext.kb.newFolder', '新建文件夹')}
-          </button>
-          <button type="button" className="secondary-button" data-kb-import-files disabled={importBusy || actionBusy}
-            onClick={() => void importEntries('file')}>
-            <LegacyIcon name="upload" />{importBusy ? t('rendererNext.kb.importing', '正在导入…') : t('rendererNext.kb.importFiles', '导入文件')}
-          </button>
-          <button type="button" className="secondary-button" data-kb-import-folder disabled={importBusy || actionBusy}
-            onClick={() => void importEntries('directory')}>
-            <LegacyIcon name="folder" />{t('rendererNext.kb.importFolder', '导入文件夹')}
-          </button>
-          <button type="button" className="icon-button" data-kb-refresh aria-label={t('rendererNext.refresh', '刷新')}
-            title={t('rendererNext.refresh', '刷新')} onClick={() => { void loadTree(); void loadStatus(); if (liveUnavailable) startStream(); }}>
-            <LegacyIcon name="refresh" />
-          </button>
-        </div>
-      </header>
+    <section data-kb-space={spaceId}>
+      <div className="kb-toolbar">
+        {scopeControl}
+        <SharedButton role="secondary" icon="folder-plus" label={t('rendererNext.kb.newFolder', '新建文件夹')}
+          attrs={{ 'data-kb-mkdir': true }} disabled={importBusy || actionBusy}
+          onClick={() => { setActionError(''); setActionNotice(''); setAction({ kind: 'mkdir', value: '' }); }} />
+        <SharedButton role="secondary" icon="upload" attrs={{ 'data-kb-import-files': true }} disabled={importBusy || actionBusy}
+          label={importBusy ? t('rendererNext.kb.importing', '正在导入…') : t('rendererNext.kb.importFiles', '导入文件')}
+          onClick={() => void importEntries('file')} />
+        <SharedButton role="secondary" icon="folder" label={t('rendererNext.kb.importFolder', '导入文件夹')}
+          attrs={{ 'data-kb-import-folder': true }} disabled={importBusy || actionBusy} onClick={() => void importEntries('directory')} />
+        <SharedButton iconOnly icon="refresh" label={t('rendererNext.refresh', '刷新')} attrs={{ 'data-kb-refresh': true }}
+          onClick={() => { void loadTree(); void loadStatus(); if (liveUnavailable) startStream(); }} />
+      </div>
 
       {actionNotice && <p className="kb-action-notice" role="status" data-kb-action-status="success">{actionNotice}</p>}
       {actionError && !action && <p className="plugin-install-error" role="alert" data-kb-action-status="error">{actionError}</p>}

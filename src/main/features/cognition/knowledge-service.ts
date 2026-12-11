@@ -19,6 +19,7 @@ import type { RecallAgentReadContext } from '../recall/prompt-injection';
 export interface KnowledgeListOptions {
   includeSkills?: boolean;
   includeOwnerOnly?: boolean;
+  workspaceId?: string;
   statuses?: RecallAbilityAssetRecord['status'][];
   /** Host-derived scope for runtime reads. Applies both ontology and asset admission. */
   taskScope?: RecallAgentReadContext & { allowedSkillIds: readonly string[] };
@@ -195,6 +196,7 @@ function ontologyRecordToKnowledge(
         : 'system_precipitated_unverified'),
     maturity: compatibility?.maturity ?? 'seed',
     ...(compatibility?.scopePolicy ? { scopePolicy: compatibility.scopePolicy } : {}),
+    ...(compatibility?.spaceId ? { spaceId: compatibility.spaceId } : {}),
     ...(compatibility?.sensitivity ? { sensitivity: compatibility.sensitivity } : {}),
     ...(compatibility?.crossScopeConfirmedAt ? { crossScopeConfirmedAt: compatibility.crossScopeConfirmedAt } : {}),
     ...(compatibility?.learningSignal ? { learningSignal: compatibility.learningSignal } : {}),
@@ -282,7 +284,15 @@ export async function listKnowledgeRecords(
       return !(typeof recordId === 'string' && (known.has(recordId) || knownRecordIds.has(recordId)));
     });
   const rows = [...ontology, ...legacy, ...skillRecords]
-    .filter(row => options.includeOwnerOnly === true || row.access !== 'owner_only');
+    .filter(row => options.includeOwnerOnly === true || row.access !== 'owner_only')
+    .filter(row => {
+      const spaceId = options.workspaceId;
+      if (!spaceId || row.spaceId === spaceId || row.scopePolicy?.workspaceIds?.includes(spaceId)) return true;
+      return row.ontologyRefs?.some(ref => {
+        const module = ref.moduleId && doc.records[ref.moduleId];
+        return module?.kind === 'module' && module.scope.kind === 'workspace' && module.scope.id === spaceId;
+      });
+    });
   const selected = filterStatuses(rows, options.statuses);
   if (!taskScope) return selected;
 

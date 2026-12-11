@@ -156,3 +156,10 @@
 .cognition-ontology-fact {
   display: contents;
 }
+
+.cognition-nightly-run-detail {
+  display: grid;
+  flex: 1 0 100%;
+  min-width: 0;
+  gap: var(--space-2);
+}

@@ -1615,8 +1615,9 @@ ${JSON.stringify({ fields: [
   await run(`window.confirm = () => false; ${abortTask}.click()`);
   assert.equal(runCenterActions.length, 0);
   await run(`window.confirm = () => true; ${abortTask}.click(); ${abortTask}.click()`);
-  await waitFor('original cancellation reflected on the board', () => run(`Boolean(
-    ${centerTask(globalTaskId)}?.textContent.includes(${JSON.stringify(en['run_center.status_cancelled'])}) && !${abortTask}
+  await waitFor('original cancellation reflected on its detail and leaves the overview', () => run(`Boolean(
+    ${detail}?.querySelector('.plugin-status')?.textContent === ${JSON.stringify(en['run_center.status_cancelled'])}
+      && !${abortTask} && !${centerTask(globalTaskId)}
   )`));
   assert.deepEqual(runCenterActions, [{ taskId: globalTaskId, action: 'abort' }]);
   assert.equal((await taskStore.readCogSeedTask(uid, globalTaskId)).status, 'cancelled');
@@ -1647,8 +1648,9 @@ ${JSON.stringify({ fields: [
     return text;
   })()`);
   assert.equal(confirmation, 'Stop this group chat run?');
-  await waitFor('original Group Chat run stopped on the board', () => run(`Boolean(
-    ${centerTask(selectedGroup.task.taskId)}?.textContent.includes(${JSON.stringify(en['run_center.status_cancelled'])}) && !${abortTask}
+  await waitFor('original Group Chat run stopped', () => run(`Boolean(
+    ${detail}?.querySelector('.plugin-status')?.textContent === ${JSON.stringify(en['run_center.status_cancelled'])}
+      && !${abortTask} && !${centerTask(selectedGroup.task.taskId)}
   )`));
   assert.equal(runCenterActions.length, 2);
   assert.deepEqual(runCenterActions[1], { taskId: selectedGroup.task.taskId, action: 'abort' });
@@ -1681,6 +1683,9 @@ ${JSON.stringify({ fields: [
     uid: 'other-account', cid: globalTaskSource.cid, actorId: globalTaskSource.assistantId, parentTaskId: globalTaskId,
   });
   protocolOutbox.outboxMarkCompleted(transportEnvelope.message_id);
+  await run(`${query('[data-run-center-mode="queue"]')}.click()`);
+  await waitFor('full queue retains the cancelled original task', () => run(
+    `${centerTask(globalTaskId)}?.textContent.includes(${JSON.stringify(en['run_center.status_cancelled'])})`));
   const protocolRows = query('[data-run-center-protocol-events]');
   const protocolOpen = query('[data-run-center-protocol] summary');
   const releaseProtocol = holdResponse((channel, payload) => channel === 'p3394.listProtocolEvents' && payload.cid === scoped.cid);
@@ -1732,6 +1737,7 @@ ${JSON.stringify({ fields: [
   }
   win.setContentSize(980, 680);
   await run(`window.dispatchEvent(new CustomEvent('i18n-change', { detail: { lang: 'en' } }))`);
+
   const executionRow = query(`[data-p3394-execution-id="${executionId}"]`);
   const executionPanel = query('[data-p3394-executions]');
   const executionDetail = query('[data-p3394-detail]');

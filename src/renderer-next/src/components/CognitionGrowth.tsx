@@ -897,7 +897,7 @@ function EvolutionDialog({ t, proposal, action, busy, error, onClose, onConfirm 
   </ContactsDialog>;
 }
 
-export function CognitionGrowth({ t, accountGeneration }: Props) {
+export function CognitionGrowth({ t, accountGeneration, initialCandidateId }: Props & { initialCandidateId?: string }) {
   const candidates = useLoadable(accountGeneration, readCognitionGrowthCandidates);
   const inbox = useLoadable(accountGeneration, readCognitionInbox);
   const evolution = useLoadable(accountGeneration, readSkillEvolutionProposals);
@@ -917,6 +917,9 @@ export function CognitionGrowth({ t, accountGeneration }: Props) {
   const mounted = useRef(false);
   const writeLock = useRef(false);
   const evidenceToken = useRef(0);
+  const openedCandidate = useRef<string | undefined>(undefined);
+  const candidateDetail = useRef<HTMLElement>(null);
+  const [missingCandidate, setMissingCandidate] = useState(false);
 
   useEffect(() => {
     mounted.current = true;
@@ -938,6 +941,23 @@ export function CognitionGrowth({ t, accountGeneration }: Props) {
     [evolution.state.items],
   );
   const attentionCount = queue.attention.length + queue.inboxRows.length + pendingEvolution.length;
+
+  useEffect(() => {
+    if (!initialCandidateId || openedCandidate.current === initialCandidateId || candidates.state.phase !== 'ready') return;
+    openedCandidate.current = initialCandidateId;
+    const requestedView = queue.attention.some(candidate => candidate.id === initialCandidateId) ? 'attention'
+      : queue.done.some(candidate => candidate.id === initialCandidateId) ? 'done' : undefined;
+    if (requestedView) {
+      setView(requestedView);
+      setSelectedId(initialCandidateId);
+    } else {
+      setMissingCandidate(true);
+    }
+  }, [candidates.state.phase, initialCandidateId, queue.attention, queue.done]);
+
+  useEffect(() => {
+    if (initialCandidateId && selectedId === initialCandidateId) candidateDetail.current?.focus();
+  }, [initialCandidateId, selectedId]);
 
   const loadEvidence = useCallback(async (candidateId: string) => {
     const request = ++evidenceToken.current;
@@ -988,6 +1008,7 @@ export function CognitionGrowth({ t, accountGeneration }: Props) {
 
   const changeView = useCallback((next: GrowthTab) => {
     setView(next);
+    setMissingCandidate(false);
     setSelectedId('');
     setEditingId('');
     setCandidateDecision(null);
@@ -1001,6 +1022,7 @@ export function CognitionGrowth({ t, accountGeneration }: Props) {
 
   const selectCandidate = (candidateId: string) => {
     if (selectedId !== candidateId) setEditingId('');
+    setMissingCandidate(false);
     setSelectedId(candidateId);
     setError('');
     setReceipt('');
@@ -1242,6 +1264,9 @@ export function CognitionGrowth({ t, accountGeneration }: Props) {
       </button>
     </header>
     <GrowthTabs t={t} value={view} attentionCount={attentionCount} doneCount={queue.done.length} onChange={changeView} />
+    {missingCandidate && <p className="plugin-install-error" role="alert">
+      {t('cognition.candidate_error_not_found', '这条候选已经不在了，可能已被处理或已过期。')}
+    </p>}
     {receipt && <p className="task-continuation-ok" role="status" data-cognition-growth-receipt>{receipt}</p>}
     {error && !candidateDecision && !inboxDecision && !evolutionDecision && !scanDetail && !sourceTarget && !selectedCandidate
       && <p className="plugin-install-error" role="alert">{error}</p>}
@@ -1448,7 +1473,8 @@ export function CognitionGrowth({ t, accountGeneration }: Props) {
           <p className="cognition-workspace-note">{t('cognition.activity_results_hint', '查看已经确认、更新或忽略的结果。逐次编辑记录保留在对应条目的历史中。')}</p>
         </section>}
       </div>
-      <section className="plugin-detail cognition-growth-detail" data-cognition-growth-detail>
+      <section ref={candidateDetail} tabIndex={-1} className="plugin-detail cognition-growth-detail"
+        data-cognition-growth-detail aria-label={t('cognition.detail_content_label', '建议保存的内容')}>
         {selectedCandidate
           ? <CandidateDetail t={t} candidate={selectedCandidate} evidence={selectedEvidence} busy={busy} error={error}
             editing={editingId === selectedCandidate.id}

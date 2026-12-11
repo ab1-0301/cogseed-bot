@@ -111,3 +111,12 @@ it('records an external gateway in the space while keeping personal workspace di
     expect.objectContaining({ agentId: id, kind: 'external', selectable: false }),
   ]) });
 });
+
+it('rejects an unavailable secondary role before creating an assistant workspace', async () => {
+  const { invokeHandlers } = await import('../../../src/main/ipc/personal-bot');
+  const { listSpaces } = await import('../../../src/main/features/spaces');
+  await expect(invokeHandlers['personal_bot.workspace_create']({
+    name: 'Secondary role fixture', secondary_template_ids: ['project_manager'],
+  }, { userId: UID })).rejects.toThrow('workspace_template_resources_unavailable');
+  expect(await listSpaces(UID)).toEqual([]);
+});

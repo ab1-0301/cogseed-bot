@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { invokeContract } from './bridge';
+import { listSkills } from './connections';
 
 const scanPatchRow = z.object({
   key: z.string(),
@@ -82,7 +83,12 @@ const skill = z.object({
   description: z.string(),
   version: z.string(),
   status: z.string(),
-  reference: z.object({ id: z.string() }).optional(),
+  source: z.string().optional(),
+  reference: z.object({
+    id: z.string(),
+    versionPolicy: z.string().optional(),
+    targetVersion: z.number().optional(),
+  }).optional(),
 });
 const settings = z.object({
   enabled: z.boolean(),
@@ -100,12 +106,28 @@ const run = z.object({
   evaluated: z.number(),
   skipped: z.number(),
   failed: z.number(),
+  counts: z.object({
+    conversations: z.number().optional(),
+    candidates: z.number().optional(),
+    findings: z.number().optional(),
+    pending: z.number().optional(),
+    awaiting: z.number().optional(),
+  }).optional(),
 });
 const runItem = z.object({
   title: z.string(),
   outcome: z.string(),
   reasons: z.array(z.string()),
   at: z.string(),
+  stage: z.enum(['conversation', 'inspection', 'evolution']).optional(),
+  candidateIds: z.array(z.string()).optional(),
+  findingKey: z.string().optional(),
+  targets: z.array(z.object({
+    kind: z.enum(['ontology', 'skill']),
+    status: z.string(),
+    candidateId: z.string().optional(),
+    skillId: z.string().optional(),
+  })).optional(),
 });
 const ok = z.literal(true);
 
@@ -253,6 +275,7 @@ const skillEvolutionProposal = z.object({
   evidenceRefs: z.array(z.string()).default([]),
   gates: z.array(skillEvolutionGate).default([]),
   promotedVersion: z.string().optional(),
+  eval: z.object({ status: z.string() }).optional(),
   createdAt: z.string(),
   updatedAt: z.string().optional(),
 }).passthrough();
@@ -296,6 +319,7 @@ const nightly = z.object({
     currentTitle: z.string().optional(),
   }),
   recentRuns: z.array(run),
+  lastRun: run.extend({ items: z.array(runItem).optional() }).nullable().optional(),
 });
 
 export type InboxItem = z.output<typeof inbox>;
@@ -303,6 +327,7 @@ export type ScanProposalDetail = z.output<typeof scanProposal>;
 export type InboxAction = z.output<typeof inboxAction>;
 export type CognitionSkill = z.output<typeof skill>;
 export type NightlyStatus = z.output<typeof nightly>;
+export type NightlyRunItem = z.output<typeof runItem>;
 export type NightlySettings = z.output<typeof settings>;
 export type GrowthCandidate = z.output<typeof growthCandidate>;
 export type GrowthEvidence = z.output<typeof growthEvidenceItem>;
@@ -599,11 +624,11 @@ export function isSkillEvolutionPending(proposal: SkillEvolutionProposal): boole
 
 /** Existing skill-evolution owner: the renderer only confirms/promotes a
  * prepared staged proposal; it never authors or overwrites skill content. */
-export async function readSkillEvolutionProposals(): Promise<SkillEvolutionProposal[]> {
+export async function readSkillEvolutionProposals(skillId?: string): Promise<SkillEvolutionProposal[]> {
   return (await invokeContract({
     channel: 'skills.evolution.list',
     result: z.object({ proposals: z.array(skillEvolutionProposal) }),
-  }, { limit: 200 })).proposals;
+  }, skillId ? { skillId, limit: 10 } : { limit: 200 })).proposals;
 }
 
 export async function confirmSkillEvolutionProposal(skillId: string, proposalId: string) {
@@ -740,6 +765,18 @@ export async function readCognitionSkills() {
   }, { home: 'skill' })).result.items;
 }
 
+export async function readCognitionSkillCandidates() {
+  const skills = await listSkills();
+  return skills.filter(skill => skill.source === 'custom' && !skill.ownerAgent
+    && skill.category !== 'external' && !skill.cognitionOwned);
+}
+
+export function markCognitionSkill(skillId: string) {
+  return invokeContract({
+    channel: 'cognition.skills.mark', result: z.object({ ok }),
+  }, { skillId, source: 'manual' });
+}
+
 export async function readCognitionSkillVersions(skillId: string) {
   const { summary } = await invokeContract({
     channel: 'skills.versions.summary',
@@ -764,7 +801,7 @@ export function readNightlyStatus() {
 export async function readNightlyRun(runId: string) {
   return (await invokeContract({
     channel: 'kstar.nightly.run.read',
-    result: z.object({ ok, run: z.object({ runId: z.literal(runId), items: z.array(runItem) }) }),
+    result: z.object({ ok, run: z.object({ runId: z.literal(runId), items: z.array(runItem).optional() }) }),
   }, { runId })).run;
 }
 

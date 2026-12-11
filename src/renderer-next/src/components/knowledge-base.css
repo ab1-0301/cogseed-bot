@@ -1,0 +1,128 @@
+.kb-heading .ui-page-header {
+  padding-inline: 0;
+  border-bottom: 0;
+  background: transparent;
+}
+
+.kb-tabs {
+  margin-block: var(--space-2) var(--space-4);
+}
+
+.kb-toolbar,
+.kb-notes-toolbar,
+.kb-notes-format {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.kb-toolbar > *,
+.kb-notes-toolbar > *,
+.kb-notes-format > * {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.kb-toolbar .ui-button,
+.kb-notes-toolbar .ui-button,
+.kb-notes-format .ui-button {
+  height: auto;
+  min-height: var(--control-height);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.kb-toolbar select,
+.kb-notes-format select {
+  max-width: min(100%, 20rem);
+  text-overflow: ellipsis;
+}
+
+.kb-notes-grid {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(0, 2.4fr);
+  align-items: start;
+  gap: var(--space-5);
+  margin-top: var(--space-4);
+}
+
+.kb-notes-grid > * {
+  min-width: 0;
+}
+
+.kb-notes-list {
+  display: grid;
+  gap: var(--space-1);
+  max-height: min(36vh, 24rem);
+  overflow-y: auto;
+  padding: 0;
+  list-style: none;
+}
+
+.kb-notes-list .ui-button {
+  width: 100%;
+  min-height: var(--control-height);
+  height: auto;
+  justify-content: flex-start;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.kb-notes-list .react-shared-button {
+  display: block;
+}
+
+.kb-notes-list [aria-current="true"] {
+  background: var(--color-surface-subtle);
+  border-color: var(--color-accent);
+}
+
+.kb-notes-format {
+  padding-block: var(--space-3);
+  border-block: 1px solid var(--candidate-line);
+}
+
+.kb-notes-editor {
+  min-height: 16rem;
+  margin-top: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--candidate-line);
+  border-radius: var(--radius-card);
+  background: var(--candidate-surface);
+  overflow-wrap: anywhere;
+}
+
+.kb-notes-editor img {
+  max-width: 100%;
+  height: auto;
+}
+
+.kb-notes-editor pre {
+  white-space: pre-wrap;
+}
+
+.kb-notes-editor table {
+  border-collapse: collapse;
+}
+
+.kb-notes-editor :is(th, td) {
+  border: 1px solid var(--candidate-line);
+  padding: var(--space-2);
+}
+
+.kb-notes-heading {
+  overflow-wrap: anywhere;
+}
+
+.kb-notes-editor:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 800px) {
+  .kb-notes-grid { grid-template-columns: minmax(0, 1fr); }
+}
