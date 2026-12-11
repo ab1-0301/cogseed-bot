@@ -175,6 +175,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--color-accen
 .candidate-avatar--fallback { border-radius: 50%; background: var(--candidate-subtle); color: var(--candidate-ink-2); }
 .assistant-availability { color: var(--candidate-muted); font-size: 11px; }
 .assistant-copy { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.assistant-title { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.assistant-plugin-source { flex: 0 0 auto; }
+.assistant-plugin-source .ui-badge { min-height: 0; padding-block: 1px; font-size: 10px; }
 .assistant-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .assistant-description { margin-top: 1px; color: var(--candidate-muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .assistant-chevron { color: var(--candidate-muted); flex: 0 0 auto; }

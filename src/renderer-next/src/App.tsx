@@ -6,6 +6,8 @@ import {
 import { listSpaces, type SpaceItem } from './api/spaces';
 import { listBotWorkspaces, readBotCollaborators } from './api/botWorkspaces';
 import { listAgents, type AgentSummary } from './api/agents';
+import { loadEduSeedBot } from './api/eduseedBot';
+import { EDUSEED_PACKAGE } from '../../shared/eduseed-bot-contract';
 import { Avatar, brandAvatar, useAvatarCatalog } from './components/Avatar';
 import { APP_RAIL_ITEMS, type AppRailItem } from './legacy';
 import { LegacyIcon } from './components/LegacyIcon';
@@ -31,8 +33,13 @@ import { BotLogin } from './components/BotLogin';
 import { BotCreator } from './components/BotCreator';
 import { useBotTimeline } from './components/useBotTimeline';
 import { EduSeedBot } from './components/EduSeedBot';
-import { accountSettings, requiresDesktopLogin } from './api/desktopSettings';
+import { accountSettings, onboardingSettings } from './api/desktopSettings';
 import { useI18n } from './i18n';
+import '../../renderer/modules/ui-status.js';
+
+const { uiBadge } = window as typeof window & {
+  uiBadge(options: { label: string; attrs: Record<string, string> }): string;
+};
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'error';
 type TaskCard = ThreadTask & { childForms?: ThreadTask[] };
@@ -66,13 +73,15 @@ function messageId(item: ThreadItem): string {
     || item.key;
 }
 
-function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & {
+function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducationSignIn }: ReturnType<typeof useI18n> & {
   accountGeneration: { current: number };
+  resumeEducationPlugin: boolean;
+  onEducationSignIn: () => Promise<void>;
 }) {
-  const [view, setView] = useState('task');
-  const [detailDestination, setDetailDestination] = useState<string>();
+  const [view, setView] = useState(resumeEducationPlugin ? 'connections' : 'task');
+  const [detailDestination, setDetailDestination] = useState<string | undefined>(resumeEducationPlugin ? EDUSEED_PACKAGE : undefined);
   const settingsReturnView = useRef('task');
-  const [narrowDirectory, setNarrowDirectory] = useState(true);
+  const [narrowDirectory, setNarrowDirectory] = useState(!resumeEducationPlugin);
   const [actors, setActors] = useState<AgentSummary[]>([]);
   const [actorsState, setActorsState] = useState<LoadState>('loading');
   const [threadPanel, setThreadPanel] = useState<ThreadPanel | null>(null);
@@ -86,6 +95,8 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
   const [bots, setBots] = useState<Bot[]>([]);
   const [botsState, setBotsState] = useState<LoadState>('idle');
   const [botsError, setBotsError] = useState('');
+  const [educationId, setEducationId] = useState<string>();
+  const [educationAssistantIds, setEducationAssistantIds] = useState<string[]>([]);
   const directoryRequest = useRef(0);
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -187,6 +198,27 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
 
   useEffect(() => { void loadDirectory(); }, [loadDirectory]);
   useEffect(() => { void loadSpaces(); }, [loadSpaces]);
+  useEffect(() => {
+    const account = accountGeneration.current;
+    let generation = 0;
+    const load = async () => {
+      const request = ++generation;
+      try {
+        const { bot, assistantIds } = await loadEduSeedBot();
+        if (account !== accountGeneration.current || request !== generation) return;
+        setEducationId(bot && bot.state !== 'recycled' && bot.state !== 'creating' ? bot.id : undefined);
+        setEducationAssistantIds(assistantIds ?? []);
+      } catch {
+        // An unavailable education integration must not hide ordinary assistants.
+      }
+    };
+    void load();
+    const off = window.cogseed?.onPushEvent?.('packages:eduseed-bot-changed', () => {
+      void load();
+      void loadDirectory(true);
+    });
+    return () => { generation++; off?.(); };
+  }, [accountGeneration, loadDirectory]);
 
   const loadActors = useCallback(async () => {
     const currentAccount = accountGeneration.current;
@@ -367,6 +399,10 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
   const actorsById = useMemo(() => new Map([...actors, ...bots].map(actor => [actor.agent_id, actor])), [actors, bots]);
 
   function openAssistant(id: string) {
+    if (id === educationId) {
+      openEducation(id);
+      return;
+    }
     setHistoryRecord(undefined);
     if (id !== selectedId) {
       setDetailDestination(undefined);
@@ -381,6 +417,26 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
     setSelectedId(id);
     setNarrowDirectory(false);
     if (window.matchMedia('(max-width: 700px)').matches) requestAnimationFrame(() => threadHeading.current?.focus());
+  }
+
+  function openEducation(id: string) {
+    setEducationId(id);
+    setEducationAssistantIds(ids => ids.includes(id) ? ids : [...ids, id]);
+    setSelectedId(id);
+    setHistoryRecord(undefined);
+    setQuery('');
+    openModule('eduseed', id);
+    void loadDirectory(true);
+  }
+
+  function onEducationRemoved(id: string) {
+    if (selectedId === id) setSelectedId(null);
+    if (educationId === id) setEducationId(undefined);
+    setEducationAssistantIds(ids => ids.filter(item => item !== id));
+    setView('task');
+    setDetailDestination(undefined);
+    setNarrowDirectory(true);
+    void loadDirectory(true);
   }
 
   function showCreatedBot(bot: Bot, open: boolean) {
@@ -574,7 +630,14 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
               >
                 <Avatar identity={bot} size={34} catalogLoaded={catalogLoaded} />
                 <span className="assistant-copy">
-                  <span className="assistant-name">{bot.name}</span>
+                  <span className="assistant-title">
+                    <span className="assistant-name">{bot.name}</span>
+                    {educationAssistantIds.includes(bot.agent_id) && <span className="assistant-plugin-source"
+                      dangerouslySetInnerHTML={{ __html: uiBadge({
+                        label: t('eduseed.lifecycle.pluginBadge', '教育插件'),
+                        attrs: { 'data-eduseed-assistant-badge': '', title: 'EduSeed' },
+                      }) }} />}
+                  </span>
                   {!bot.enabled && <span className="assistant-availability">{t('rendererNext.connections.disabled', '已停用')}</span>}
                   {bot.description && <span className="assistant-description">{bot.description}</span>}
                 </span>
@@ -613,9 +676,12 @@ function Workbench({ lang, t, accountGeneration }: ReturnType<typeof useI18n> & 
         {view === 'connections' ? (
           <ConnectionsCatalog t={t} lang={lang} accountGeneration={accountGeneration} agents={actors} agentsState={actorsState}
             catalogLoaded={catalogLoaded} onRefreshAgents={loadActors}
-            availableAgentIds={new Set(bots.map(bot => bot.agent_id))} onOpenAssistant={openAssistant} />
+            availableAgentIds={new Set(bots.map(bot => bot.agent_id))} onOpenAssistant={openAssistant}
+            key={detailDestination ?? 'connections'} initialPackage={detailDestination}
+            onOpenEducation={openEducation} onEducationSignIn={onEducationSignIn} />
         ) : view === 'eduseed' ? (
-          <EduSeedBot t={t} accountGeneration={accountGeneration} />
+          <EduSeedBot t={t} accountGeneration={accountGeneration} targetId={detailDestination}
+            onManagePlugin={() => openModule('connections', EDUSEED_PACKAGE)} onRemoved={onEducationRemoved} />
         ) : view === 'contacts' ? (
           <ContactsPage t={t} accountGeneration={accountGeneration} />
         ) : view === 'kb' ? (
@@ -962,59 +1028,79 @@ function App() {
   const i18n = useI18n();
   const accountGeneration = useRef(0);
   const [accountKey, setAccountKey] = useState(0);
-  const [access, setAccess] = useState<'checking' | 'signed_out' | 'unavailable' | 'ready' | 'failed'>('checking');
+  const educationLoginPending = useRef(false);
+  const [resumeEducationPlugin, setResumeEducationPlugin] = useState(false);
+  const [onboarding, setOnboarding] = useState<'checking' | 'welcome' | 'ready' | 'failed'>('checking');
+  const [loginAvailable, setLoginAvailable] = useState(false);
   const [loginFailed, setLoginFailed] = useState(false);
-  const accessRequest = useRef(0);
-
-  const refreshAccess = useCallback(async () => {
-    const request = ++accessRequest.current;
-    try {
-      const state = await requiresDesktopLogin() ? await accountSettings.desktopAccess() : 'ready';
-      if (request === accessRequest.current) setAccess(state);
-    } catch {
-      if (request === accessRequest.current) setAccess('failed');
-    }
+  const readOnboarding = useCallback(() => {
+    setOnboarding('checking');
+    void onboardingSettings.status().then(
+      completed => setOnboarding(completed ? 'ready' : 'welcome'),
+      () => setOnboarding('failed'),
+    );
   }, []);
 
+  useEffect(readOnboarding, [readOnboarding]);
+  const signInForEducation = useCallback(async () => {
+    educationLoginPending.current = true;
+    try { await accountSettings.login(); }
+    catch (error) {
+      educationLoginPending.current = false;
+      throw error;
+    }
+  }, []);
   useLayoutEffect(() => {
     const subscribe = window.cogseed?.onPushEvent;
-    const resetAccount = () => {
+    let accountRequest = 0;
+    const refreshAccount = () => {
+      const request = ++accountRequest;
+      void accountSettings.desktopAccess().then(
+        state => { if (request === accountRequest) setLoginAvailable(state === 'signed_out'); },
+        () => { if (request === accountRequest) setLoginAvailable(false); },
+      );
+    };
+    const resetAccount = (resumePlugin = false) => {
       accountGeneration.current += 1;
       clearComposerPending();
       clearTaskContinuations();
       clearTaskFormPending();
       clearPendingContactQuestions();
+      setResumeEducationPlugin(resumePlugin);
       setAccountKey(accountGeneration.current);
       setLoginFailed(false);
-      setAccess('checking');
-      void refreshAccess();
+      refreshAccount();
     };
     const stopLogin = subscribe?.('hub-account:login-result', event => {
-      if (event.result === 'success') resetAccount();
-      else if (event.result === 'failure') setLoginFailed(true);
+      if (event.result === 'success') {
+        resetAccount(educationLoginPending.current);
+        educationLoginPending.current = false;
+      } else if (event.result === 'failure') {
+        educationLoginPending.current = false;
+        setLoginFailed(true);
+      }
     });
     const stopAccount = subscribe?.('hub-account:state-changed', event => {
-      if (event.reason === 'signed_out' || event.reason === 'account_deleted' || event.reason === 'session_expired') resetAccount();
+      if (event.reason === 'signed_out' || event.reason === 'account_deleted' || event.reason === 'session_expired') {
+        educationLoginPending.current = false;
+        resetAccount();
+      }
     });
-    const onFocus = () => void refreshAccess();
-    window.addEventListener('focus', onFocus);
-    window.addEventListener('bot-login-required', resetAccount);
-    void refreshAccess();
+    refreshAccount();
     return () => {
-      accessRequest.current += 1;
-      window.removeEventListener('focus', onFocus);
-      window.removeEventListener('bot-login-required', resetAccount);
+      accountRequest += 1;
       stopLogin?.();
       stopAccount?.();
     };
-  }, [refreshAccess]);
+  }, []);
 
-  if (access !== 'ready') return <BotLogin t={i18n.t} screen={access} loginFailed={loginFailed} onRetry={() => {
-    setAccess('checking');
-    setLoginFailed(false);
-    void refreshAccess();
-  }} />;
-  return <Workbench key={accountKey} {...i18n} accountGeneration={accountGeneration} />;
+  if (onboarding !== 'ready') return <BotLogin t={i18n.t} screen={onboarding} loginAvailable={loginAvailable}
+    loginFailed={loginFailed} onRetry={readOnboarding} onContinue={async () => {
+      await onboardingSettings.complete();
+      setOnboarding('ready');
+    }} />;
+  return <Workbench key={accountKey} {...i18n} accountGeneration={accountGeneration}
+    resumeEducationPlugin={resumeEducationPlugin} onEducationSignIn={signInForEducation} />;
 }
 
 export { App };

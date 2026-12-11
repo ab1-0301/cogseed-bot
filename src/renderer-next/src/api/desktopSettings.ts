@@ -133,11 +133,11 @@ export const accountSettings = {
     z.object({ opened: z.literal(true) }), { document }),
 };
 
-export async function requiresDesktopLogin(): Promise<boolean> {
-  const report = await window.cogseed?.env?.();
-  return z.object({ ok: z.literal(true), requiresHubAccount: z.boolean().optional() })
-    .parse(report).requiresHubAccount === true;
-}
+const onboardingStatus = z.object({ completed: z.boolean() });
+export const onboardingSettings = {
+  status: () => desktopSetting('prefs.getOnboarding', onboardingStatus).then(result => result.completed),
+  complete: () => desktopSetting('prefs.setOnboarding', z.object({ completed: z.literal(true) }), { completed: true }),
+};
 
 const guardrailStatus = z.object({
   scanner: z.enum(['present', 'absent_by_build', 'broken']),

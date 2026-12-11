@@ -33,8 +33,8 @@ describe('packaged launch smoke', () => {
       rendererLoaded: true, ipcPing: 'pong', rendererEntry: 'classic' };
     expect(verifier.verifySmokeMarker(classic)).toHaveLength(2);
     expect(verifier.verifySmokeMarker({ ...classic, rendererEntry: 'react', assistantDirectoryReady: true })).toEqual([]);
-    expect(verifier.verifySmokeMarker({ ...classic, rendererEntry: 'react', loginGateVerified: true })).toEqual([]);
-    expect(verifier.verifySmokeMarker({ ...classic, rendererEntry: 'react', loginGateVerified: false })).toHaveLength(1);
+    expect(verifier.verifySmokeMarker({ ...classic, rendererEntry: 'react', localOnboardingVerified: true })).toEqual([]);
+    expect(verifier.verifySmokeMarker({ ...classic, rendererEntry: 'react', localOnboardingVerified: false })).toHaveLength(1);
   });
 
   it('cleans up timers after a child launch failure', async () => {

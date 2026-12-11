@@ -24,37 +24,39 @@ function currentAccount(userId: string): { id: string; expiresAt: number } | und
   if (expiresAt > Date.now()) return { id: state.account_id, expiresAt };
 }
 
-function loginRequired(): Error {
-  return Object.assign(new Error('Sign in to use CogSeed BOT'), { code: 'E_BOT_LOGIN_REQUIRED' });
+function identityChanged(): Error {
+  return Object.assign(new Error('Desktop identity changed'), { code: 'E_BOT_IDENTITY_CHANGED' });
 }
 
-/** Fence pending renderer responses to the signed-in Hub session that admitted them. */
-export function authorizeBotDesktop(userId: string): () => void {
-  const account = currentAccount(userId);
-  if (!account) throw loginRequired();
+/** Keep in-flight desktop responses scoped to the identity that started them. */
+export function captureBotDesktopScope(userId: string): () => void {
+  if (userId !== getActiveUserId()) throw identityChanged();
   const generation = hubSessionGeneration(userId);
   const localGeneration = getActiveUserGeneration();
+  const terminal = hubSessionRefreshIsTerminal(userId);
   return () => {
     if (localGeneration !== getActiveUserGeneration() || generation !== hubSessionGeneration(userId)
-      || Date.now() >= account.expiresAt || hubSessionRefreshIsTerminal(userId)) throw loginRequired();
+      || terminal !== hubSessionRefreshIsTerminal(userId)) {
+      throw identityChanged();
+    }
   };
 }
 
-/** Keep account-scoped previews behind the same session as their IPC owners. */
+/** Serve previews under the current local identity, including during local-only use. */
 export function withBotDesktopProtocol(handler: (request: Request, userId: string) => Promise<Response>) {
   return async (request: Request): Promise<Response> => {
     const userId = getActiveUserId();
     let response: Response | undefined;
     try {
-      const assertCurrent = authorizeBotDesktop(userId);
+      const assertCurrent = captureBotDesktopScope(userId);
       response = await handler(request, userId);
       assertCurrent();
       response.headers.set('Cache-Control', 'no-store');
       return response;
     } catch (error) {
-      if ((error as { code?: string })?.code !== 'E_BOT_LOGIN_REQUIRED') throw error;
+      if ((error as { code?: string })?.code !== 'E_BOT_IDENTITY_CHANGED') throw error;
       void response?.body?.cancel().catch(() => undefined);
-      return new Response('sign in required', { status: 401, headers: { 'Cache-Control': 'no-store' } });
+      return new Response('desktop identity changed', { status: 409, headers: { 'Cache-Control': 'no-store' } });
     }
   };
 }
@@ -98,5 +100,5 @@ export async function botDesktopAccess(userId: string): Promise<Access> {
 
 export function botDesktopLegalUrl(document: unknown): string {
   if (document !== 'terms' && document !== 'privacy') throw new Error('invalid legal document');
-  return new URL(`/#view=${document}`, PRODUCTION_HUB_BASE).href;
+  return new URL(`/${document}/`, PRODUCTION_HUB_BASE).href;
 }

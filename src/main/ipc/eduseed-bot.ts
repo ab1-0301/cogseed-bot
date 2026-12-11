@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { eduSeedBotTarget, eduSeedRead, eduSeedWrite } from '../../shared/eduseed-bot-contract';
 import { confirmEduSeedWrite, prepareEduSeedWrite, readEduSeedBot, runEduSeedBot } from '../features/eduseed_bot';
+import { createEduSeedBot, deleteManagedEduSeedBot } from '../features/eduseed_bot_lifecycle';
 import { seedBuiltinPackagesForActiveUser } from '../features/builtin_packages_startup';
 import { captureSessionAccountGuard } from '../model/core-agent/session-store';
 
@@ -17,10 +19,21 @@ export const eduSeedBotHandlers = {
     current();
     return { status: readEduSeedBot(userId) };
   },
-  'eduseed.bot.read': async (payload: unknown, { userId }: Context) => ({ result: await runEduSeedBot(userId, payload) }),
-  'eduseed.bot.preview': async (payload: unknown, { userId }: Context) => ({ preview: prepareEduSeedWrite(userId, payload) }),
+  'eduseed.bot.create': async (payload: unknown, { userId }: Context) => ({ status: await createEduSeedBot(userId, payload) }),
+  'eduseed.bot.delete': async (payload: unknown, { userId }: Context) => {
+    const { botId } = eduSeedBotTarget.parse(payload);
+    return deleteManagedEduSeedBot(userId, botId, true);
+  },
+  'eduseed.bot.read': async (payload: unknown, { userId }: Context) => {
+    const { botId, action } = eduSeedBotTarget.extend({ action: eduSeedRead }).parse(payload);
+    return { result: await runEduSeedBot(userId, action, botId) };
+  },
+  'eduseed.bot.preview': async (payload: unknown, { userId }: Context) => {
+    const { botId, action } = eduSeedBotTarget.extend({ action: eduSeedWrite }).parse(payload);
+    return { preview: prepareEduSeedWrite(userId, action, botId) };
+  },
   'eduseed.bot.confirm': async (payload: unknown, { userId }: Context) => {
-    const { token } = z.object({ token: z.string().uuid() }).strict().parse(payload);
-    return { result: await confirmEduSeedWrite(userId, token) };
+    const { botId, token } = eduSeedBotTarget.extend({ token: z.string().uuid() }).parse(payload);
+    return { result: await confirmEduSeedWrite(userId, token, botId) };
   },
 };

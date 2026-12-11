@@ -29,11 +29,13 @@ vi.mock('../../../src/main/features/hub_account/auth-flow', () => ({
     if (!mocks.hubSession) throw new Error('test setup: hubSession/hubError not set');
     return mocks.hubSession;
   },
+  hubSessionRefreshIsTerminal: () => false,
 }));
 
 // 状态查询会读本地 Hub 会话（判断"是否还说已登录"）——测试里用同一个开关控制
 vi.mock('../../../src/main/features/hub_account/tokens', () => ({
   loadHubSession: () => mocks.hubSession,
+  hubSessionGeneration: () => 0,
   saveHubSession: () => undefined,
   clearHubSession: () => undefined,
 }));
@@ -81,6 +83,7 @@ function json(status: number, body: unknown): Response {
 }
 
 beforeEach(() => {
+  vi.stubEnv('EDUSEED_PLATFORM_BASE_URL', BASE);
   fetchCalls = [];
   mocks.hubSession = { access_token: 'hub-token-1' };
   mocks.hubError = null;
@@ -97,6 +100,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   clearPluginOAuth(UID, NAME);
   clearPluginOAuth(UID, 'other-pkg');
 });
@@ -193,6 +197,13 @@ describe('parsePluginCallback', () => {
 // ---------------------------------------------------------------------------
 
 describe('startPluginAuthorization', () => {
+  it('rejects a platform outside the Main-owned configuration before creating a grant', async () => {
+    const result = await startPluginAuthorization(UID, NAME, { serverUrl: 'https://unconfigured.example.test/edu', now });
+    expect(result).toMatchObject({ ok: false, error: 'UNTRUSTED_PLATFORM' });
+    expect(result.authorizeUrl).toBeUndefined();
+    expect(readPluginOAuth(UID, NAME).record.pending).toBeUndefined();
+  });
+
   it('🔴 授权 URL 带齐契约要求的参数（少一个平台就 400）', async () => {
     const r = await startPluginAuthorization(UID, NAME, { serverUrl: BASE, now });
     expect(r.ok).toBe(true);
@@ -263,6 +274,30 @@ describe('startPluginAuthorization', () => {
     expect(r.authorizeUrl).toContain('/edu/api/oauth/authorize');
     expect(r.authorizeUrl).not.toContain('not a url');
   });
+});
+
+it('does not restore a grant when a refresh completes after disconnect', async () => {
+  writePluginOAuth(UID, NAME, {
+    server_url: BASE,
+    tokens: {
+      access_token: 'fixture-old-access', refresh_token: 'fixture-old-refresh',
+      access_expires_at: new Date(NOW).toISOString(),
+      refresh_expires_at: new Date(NOW + 60_000).toISOString(),
+    },
+  });
+  let started!: () => void;
+  let finish!: (value: { ok: true; access_token: string; refresh_token: string; expires_in: number; refresh_expires_in: number }) => void;
+  const refreshing = new Promise<void>(resolve => { started = resolve; });
+  const pending = resolvePluginCredential(UID, NAME, {}, {
+    now,
+    refresh: () => new Promise(resolve => { finish = resolve; started(); }),
+  });
+  await refreshing;
+  fetchStub = async () => json(200, { ok: true, data: { revoked_sessions: 1 } });
+  await expect(disconnectPluginAuthorization(UID, NAME)).resolves.toMatchObject({ ok: true });
+  finish({ ok: true, access_token: 'fixture-new-access', refresh_token: 'fixture-new-refresh', expires_in: 60, refresh_expires_in: 120 });
+  await expect(pending).resolves.toMatchObject({ ok: false, reason: 'NOT_AUTHORIZED' });
+  expect(readPluginOAuth(UID, NAME).record.tokens).toBeUndefined();
 });
 
 // ---------------------------------------------------------------------------

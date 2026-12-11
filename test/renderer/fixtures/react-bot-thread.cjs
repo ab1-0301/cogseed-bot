@@ -170,6 +170,7 @@ ipcMain.on('cogseed.streamStart', async (event, request) => {
 ipcMain.handle('cogseed.invoke', async (event, request) => {
   assertCandidateSender(event);
   const { channel, payload } = request;
+  if (channel === 'prefs.getOnboarding') return { ok: true, completed: true };
   if (channel === 'personal_bot.artifacts_list' || channel === 'personal_bot.artifact_action') {
     const handlers = load('ipc/index.ts')._personalBotArtifactHandlersForTest;
     try {

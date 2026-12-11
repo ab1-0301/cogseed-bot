@@ -3,12 +3,9 @@ import {
   EDUSEED_PACKAGE, eduSeedWrite, type EduSeedPreview, type EduSeedRead, type EduSeedReadResult,
   type EduSeedStatus, type EduSeedWrite, type EduSeedWriteResult,
 } from '../../../shared/eduseed-bot-contract';
-import { confirmEduSeedAction, loadEduSeedBot, prepareEduSeedClient, previewEduSeedAction, readEduSeedCourse } from '../api/eduseedBot';
-import { listPackages, packageAction, type PackageUiRow } from '../api/packages';
-import { startPluginAuth } from '../api/pluginUi';
+import { confirmEduSeedAction, deleteEducationBot, loadEduSeedBot, previewEduSeedAction, readEduSeedCourse } from '../api/eduseedBot';
 import type { useI18n } from '../i18n';
 import { ContactsDialog } from './ContactsDialog';
-import { PluginConfigPanel } from './PluginConfigPanel';
 import { SharedButton, SharedField } from './SharedFormControls';
 import './eduseed-bot.css';
 
@@ -82,16 +79,19 @@ function EduSeedResults({ result, t, onRead, onSubmit }: {
   </article> : <p className="state-row">{t('eduseed.bot.empty', '平台暂未返回记录。')}</p>;
 }
 
-export function EduSeedBot({ t, accountGeneration }: { t: T; accountGeneration: { current: number } }) {
+export function EduSeedBot({ t, accountGeneration, targetId, onManagePlugin, onRemoved }: {
+  t: T; accountGeneration: { current: number }; targetId?: string;
+  onManagePlugin: () => void; onRemoved: (id: string) => void;
+}) {
   const [status, setStatus] = useState<EduSeedStatus>();
   const [result, setResult] = useState<EduSeedReadResult>();
   const [receipt, setReceipt] = useState<EduSeedWriteResult>();
   const [preview, setPreview] = useState<EduSeedPreview>();
-  const [details, setDetails] = useState<PackageUiRow>();
   const [draft, setDraft] = useState<FormAction>();
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string }>();
   const revision = useRef(0);
   const inFlight = useRef(false);
 
@@ -108,8 +108,7 @@ export function EduSeedBot({ t, accountGeneration }: { t: T; accountGeneration: 
 
   useEffect(() => {
     void refresh();
-    const off = window.cogseed?.onPushEvent?.('packages:auth-changed', (event) => {
-      if (event && typeof event === 'object' && 'name' in event && event.name !== EDUSEED_PACKAGE) return;
+    const reset = () => {
       setStatus(undefined);
       setResult(undefined);
       setReceipt(undefined);
@@ -118,8 +117,13 @@ export function EduSeedBot({ t, accountGeneration }: { t: T; accountGeneration: 
       setPreview(undefined);
       setError('');
       void refresh();
+    };
+    const off = window.cogseed?.onPushEvent?.('packages:auth-changed', (event) => {
+      if (event.name && event.name !== EDUSEED_PACKAGE) return;
+      reset();
     });
-    return () => { revision.current++; off?.(); };
+    const offLifecycle = window.cogseed?.onPushEvent?.('packages:eduseed-bot-changed', reset);
+    return () => { revision.current++; off?.(); offLifecycle?.(); };
   }, [refresh]);
 
   const doWork = async <TResult,>(work: () => Promise<TResult>, accept: (value: TResult) => void) => {
@@ -147,10 +151,14 @@ export function EduSeedBot({ t, accountGeneration }: { t: T; accountGeneration: 
     setDraft(action);
     setFields(values);
   };
-  const run = (input: EduSeedRead) => void doWork(() => readEduSeedCourse(input), setResult);
+  const bot = status?.bot;
+  const ready = bot?.state === 'ready' && (!targetId || targetId === bot.id);
+  const run = (input: EduSeedRead) => {
+    if (ready) void doWork(() => readEduSeedCourse(bot.id, input), setResult);
+  };
   const requestConfirmation = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!draft) return;
+    if (!draft || !ready) return;
     const values: Record<string, unknown> = { action: draft };
     for (const key of forms[draft]) {
       if (key === 'score') values[key] = fields[key]?.trim() ? Number(fields[key]) : undefined;
@@ -162,22 +170,42 @@ export function EduSeedBot({ t, accountGeneration }: { t: T; accountGeneration: 
       setError(t('eduseed.bot.invalidForm', '请检查必填信息、GitHub 仓库地址、日期和评分。'));
       return;
     }
-    void doWork(() => previewEduSeedAction(parsed.data), setPreview);
+    void doWork(() => previewEduSeedAction(bot.id, parsed.data), setPreview);
   };
   const submit = () => {
-    if (!preview || inFlight.current) return;
+    if (!preview || inFlight.current || !ready) return;
     const { token } = preview;
     setPreview(undefined);
-    void doWork(() => confirmEduSeedAction(token), outcome => {
+    void doWork(() => confirmEduSeedAction(bot.id, token), outcome => {
       setDraft(undefined);
       setFields({});
       setReceipt(outcome);
     });
   };
 
-  const ready = Boolean(status?.enabled && status.hubSignedIn && status.role);
+  async function removeBot() {
+    if (!deleteTarget || inFlight.current) return;
+    const account = accountGeneration.current;
+    const id = deleteTarget.id;
+    inFlight.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const next = await deleteEducationBot(id);
+      if (account !== accountGeneration.current) return;
+      setStatus(next);
+      setDeleteTarget(undefined);
+      onRemoved(id);
+    } catch (cause) {
+      if (account === accountGeneration.current) setError(message(cause));
+    } finally {
+      inFlight.current = false;
+      if (account === accountGeneration.current) setBusy(false);
+    }
+  }
+
   const formRef = useRef<HTMLFormElement>(null);
-  const title = t('eduseed.bot.title', '教育 BOT');
+  const title = bot && bot.state !== 'recycled' ? bot.name : t('eduseed.bot.title', '教育 BOT');
   const label = (field: string) => t(`eduseed.bot.field.${field}`, field);
 
   return <section className="module-layout eduseed-bot" data-eduseed-bot aria-labelledby="eduseed-bot-title">
@@ -190,41 +218,43 @@ export function EduSeedBot({ t, accountGeneration }: { t: T; accountGeneration: 
       </div>
       <SharedButton role="ghost" label={t('common.refresh', '刷新')} icon="refresh" disabled={busy}
         onClick={() => void refresh()} />
-      {status?.installed && <SharedButton role="secondary" label={t('eduseed.bot.connection', '平台授权')}
-        onClick={() => {
-          if (details) { setDetails(undefined); void refresh(); return; }
-          void doWork(async () => (await listPackages()).find(row => row.name === EDUSEED_PACKAGE), setDetails);
-        }} />}
+      {ready && <SharedButton role="secondary" label={t('eduseed.bot.connection', '平台授权')}
+        onClick={onManagePlugin} />}
     </header>
 
     {error && <p role="alert" className="plugin-install-error" data-eduseed-error>{error}</p>}
     {busy && <p role="status" className="state-row">{t('common.loading', '加载中…')}</p>}
-    {details && <PluginConfigPanel pkg={details} t={t} generation={accountGeneration} />}
-
-    {status && !ready && !details && <section className="eduseed-bot-detail" data-eduseed-state={status.state}>
+    {status && !ready && <section className="eduseed-bot-detail" data-eduseed-state={status.state}>
       <p>{!status.installed ? t('eduseed.bot.missing', '先安装随桌面端提供的 EduSeed 课程客户端。')
         : !status.enabled ? t('eduseed.bot.disabled', 'EduSeed 课程客户端目前已停用。')
           : !status.hubSignedIn ? t('plugins.auth_need_hub_login', '请先登录 CogSeed 账号，再连接课程平台')
             : status.state === 'B' ? t('plugins.auth_state_pending', '请在浏览器完成确认，再回到教育 BOT。')
-              : status.state === 'D' ? t('plugins.auth_state_ineligible', '这门课需要合作账号才能使用')
+              : bot?.state === 'deleting' ? t('eduseed.lifecycle.deletePending', '删除还未完成，请在教育 BOT 设置中继续。')
+                : status.state === 'D' ? t('plugins.auth_state_ineligible', '这门课需要合作账号才能使用')
+                  : status.connectionId ? t('eduseed.lifecycle.finishInPlugin', '请在 EduSeed 插件详情中完成创建或重新绑定。')
                 : t('eduseed.bot.connectNote', '连接课程平台后，教育 BOT 会按你的学生或教师身份显示操作。')}</p>
-      {!status.installed ? <SharedButton role="primary" label={t('eduseed.bot.install', '安装 EduSeed')} disabled={busy}
-        attrs={{ 'data-eduseed-install': '' }} onClick={() => void doWork(prepareEduSeedClient, next => {
-          setStatus(next);
-          if (!next.installed) setError(t('eduseed.bot.installFailed', '未能安装 EduSeed 课程客户端，请重试。'));
-        })} />
-        : !status.enabled ? <SharedButton role="primary" label={t('eduseed.bot.enable', '启用 EduSeed')} disabled={busy}
-          onClick={() => void doWork(async () => {
-            await packageAction('enable', EDUSEED_PACKAGE);
-            return loadEduSeedBot();
-          }, setStatus)} />
-          : status.hubSignedIn && status.state !== 'D' && <SharedButton role="primary" label={t('eduseed.bot.connect', '连接课程平台')}
-            attrs={{ 'data-eduseed-connect': '' }} disabled={busy}
-            onClick={() => void doWork(async () => {
-              await startPluginAuth(EDUSEED_PACKAGE);
-              return loadEduSeedBot();
-            }, setStatus)} />}
+      {bot?.state !== 'deleting' && <SharedButton role="primary"
+        label={t('eduseed.lifecycle.managePlugin', '前往 EduSeed 插件')} attrs={{ 'data-eduseed-manage-plugin': '' }}
+        disabled={busy} onClick={onManagePlugin} />}
     </section>}
+
+    {bot && bot.state !== 'recycled' && bot.state !== 'creating' && (!targetId || targetId === bot.id) && (
+      <details className="eduseed-bot-detail">
+        <summary>{t('eduseed.lifecycle.settings', '教育 BOT 设置')}</summary>
+        <SharedButton role="secondary" label={t('eduseed.lifecycle.delete', '删除教育 BOT')}
+          attrs={{ 'data-eduseed-delete': '' }} disabled={busy} onClick={() => { setError(''); setDeleteTarget(bot); }} />
+      </details>
+    )}
+    {deleteTarget && <ContactsDialog title={t('eduseed.lifecycle.delete', '删除教育 BOT')}
+      description={t('eduseed.lifecycle.deleteConfirm', '将「{name}」移入回收站，并退出它的本机 EduSeed 绑定。恢复 BOT 后可以重新连接。',
+        { name: deleteTarget.name })}
+      alert initialFocus="[data-eduseed-delete-cancel]" onClose={() => { if (!inFlight.current) setDeleteTarget(undefined); }}
+      footer={<>
+        <SharedButton role="secondary" label={t('common.cancel', '取消')} disabled={busy}
+          attrs={{ 'data-eduseed-delete-cancel': '' }} onClick={() => setDeleteTarget(undefined)} />
+        <SharedButton role="primary" label={t('eduseed.lifecycle.delete', '删除教育 BOT')} disabled={busy}
+          attrs={{ 'data-eduseed-delete-confirm': '' }} onClick={() => void removeBot()} />
+      </>}>{error && <p role="alert">{error}</p>}</ContactsDialog>}
 
     {ready && <>
       <nav className="eduseed-bot-actions" aria-label={title}>

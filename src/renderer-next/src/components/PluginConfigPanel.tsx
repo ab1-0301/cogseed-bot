@@ -3,6 +3,9 @@ import { disconnectPluginAuth, readPluginInfo, runPluginHealth, savePluginConfig
 import type { PackageUiRow } from '../api/packages';
 import type { useI18n } from '../i18n';
 import { LegacyIcon } from './LegacyIcon';
+import { EDUSEED_PACKAGE } from '../../../shared/eduseed-bot-contract';
+import { EduSeedBindingActions } from './EduSeedBindingActions';
+import { SharedButton } from './SharedFormControls';
 import '../../../renderer/modules/ui-modal.js';
 
 type T = ReturnType<typeof useI18n>['t'];
@@ -25,11 +28,14 @@ const EMPTY_FORM = {
   course_id: '',
 };
 
-export function PluginConfigPanel({ pkg, t, generation }: {
+export function PluginConfigPanel({ pkg, t, generation, onOpenEducation, onEducationSignIn }: {
   pkg: PackageUiRow;
   t: T;
   generation: { current: number };
+  onOpenEducation?: (id: string) => void;
+  onEducationSignIn?: () => Promise<void>;
 }) {
+  const isEduSeed = pkg.name === EDUSEED_PACKAGE;
   const [info, setInfo] = useState<PluginInfo | null>(null);
   const [state, setState] = useState<LoadState>('loading');
   const [error, setError] = useState('');
@@ -44,6 +50,7 @@ export function PluginConfigPanel({ pkg, t, generation }: {
   const [health, setHealth] = useState<'ok' | 'error' | null>(null);
   const [healthError, setHealthError] = useState('');
   const request = useRef(0);
+  const awaitingHubLogin = useRef(false);
   const activeAction = useRef<symbol | null>(null);
   const disconnectOverlay = useRef<HTMLDivElement>(null);
   const disconnectDialog = useRef<HTMLDivElement>(null);
@@ -89,7 +96,16 @@ export function PluginConfigPanel({ pkg, t, generation }: {
       setAuthError(change.result === 'failure' ? t('plugins.auth_failed_generic', '连接未完成，请在插件页面重试') : '');
       void loadInfo(true, true);
     });
-    return () => { if (typeof off === 'function') off(); };
+    const offLogin = cogseed?.onPushEvent?.('hub-account:login-result', event => {
+      if (!awaitingHubLogin.current) return;
+      awaitingHubLogin.current = false;
+      setAuthNotice('');
+      if (event.result === 'failure') setAuthError(t('hub.account.error_start', '登录失败，请重试。'));
+    });
+    return () => {
+      if (typeof off === 'function') off();
+      if (typeof offLogin === 'function') offLogin();
+    };
   }, [generation, loadInfo, pkg.name, t]);
 
   useEffect(() => {
@@ -138,10 +154,12 @@ export function PluginConfigPanel({ pkg, t, generation }: {
     setAuthNotice('');
     setAuthError('');
     try {
-      await disconnectPluginAuth(pkg.name);
+      const receipt = await disconnectPluginAuth(pkg.name);
       if (account !== generation.current || activeAction.current !== action) return;
       setConfirmDisconnect(false);
-      setAuthNotice(t('plugins.auth_disconnected', '已断开连接'));
+      setAuthNotice(isEduSeed && receipt.serverRevoked === false
+        ? t('eduseed.lifecycle.revokeUnconfirmed', '本机已退出，平台撤销未确认。')
+        : t('plugins.auth_disconnected', '已断开连接'));
       await loadInfo(true, true);
     } catch (cause) {
       if (account === generation.current && activeAction.current === action) {
@@ -153,7 +171,7 @@ export function PluginConfigPanel({ pkg, t, generation }: {
         setBusy(null);
       }
     }
-  }, [generation, loadInfo, pkg.name, t]);
+  }, [generation, isEduSeed, loadInfo, pkg.name, t]);
 
   const setField = (key: keyof typeof EMPTY_FORM, value: string) => {
     setForm((current) => ({ ...current, [key]: value }));
@@ -285,7 +303,33 @@ export function PluginConfigPanel({ pkg, t, generation }: {
     ? t('plugins.auth_resume', '去浏览器完成确认')
     : auth.method === 'legacy'
       ? t('plugins.auth_legacy_switch', '改用授权连接（推荐）')
-      : t('plugins.auth_reconnect', '重新连接');
+      : auth.state === 'F' || auth.corrupt || auth.last_error_code === 'account_switch'
+        ? t('plugins.auth_reconnect', '重新连接')
+        : t('plugins.auth_connect', '连接课程平台');
+
+  async function signIn() {
+    if (!onEducationSignIn || activeAction.current) return;
+    const action = Symbol();
+    activeAction.current = action;
+    awaitingHubLogin.current = true;
+    setBusy('auth');
+    setAuthError('');
+    setAuthNotice('');
+    try {
+      await onEducationSignIn();
+      if (activeAction.current === action && awaitingHubLogin.current) {
+        setAuthNotice(t('rendererNext.loginWaiting', '请在浏览器中完成登录，再返回 CogSeed BOT。'));
+      }
+    } catch (cause) {
+      awaitingHubLogin.current = false;
+      if (activeAction.current === action) setAuthError(errorText(cause));
+    } finally {
+      if (activeAction.current === action) {
+        activeAction.current = null;
+        setBusy(null);
+      }
+    }
+  }
 
   return (
     <section className="plugin-config-panel" aria-label={t('plugins.config_title', '平台配置')}
@@ -315,15 +359,17 @@ export function PluginConfigPanel({ pkg, t, generation }: {
           {oauthConnected ? (
             <button type="button" className="text-button danger-text" data-plugin-auth-disconnect
               disabled={Boolean(busy)} onClick={() => setConfirmDisconnect(true)}>
-              {t('plugins.auth_disconnect', '断开连接')}
+              {isEduSeed ? t('eduseed.lifecycle.disconnect', '退出绑定') : t('plugins.auth_disconnect', '断开连接')}
             </button>
           ) : canStartAuth ? (
-            <button type="button" className="primary-button" data-plugin-auth-start
-              disabled={Boolean(busy)} onClick={() => void startAuth()}>
-              {busy === 'auth' ? t('plugins.busy', '处理中…') : startLabel}
-            </button>
+            <SharedButton role="primary" attrs={{ 'data-plugin-auth-start': '' }} disabled={Boolean(busy)}
+              label={busy === 'auth' ? t('plugins.busy', '处理中…') : startLabel} onClick={() => void startAuth()} />
+          ) : isEduSeed && pkg.enabled && authNeedsHub && onEducationSignIn ? (
+            <SharedButton role="primary" attrs={{ 'data-eduseed-hub-sign-in': '' }} disabled={Boolean(busy)}
+              label={busy === 'auth' ? t('hub.account.signing_in') : t('hub.account.sign_in')} onClick={() => void signIn()} />
           ) : null}
         </div>
+        {isEduSeed && <EduSeedBindingActions t={t} generation={generation} onOpen={onOpenEducation} />}
       </div>
 
       <details className="plugin-config-form" open={formOpen} onToggle={(event) => setFormOpen(event.currentTarget.open)}>
@@ -401,7 +447,9 @@ export function PluginConfigPanel({ pkg, t, generation }: {
           <div ref={disconnectDialog} className="plugin-confirm-panel" role="alertdialog" aria-modal="true"
             aria-labelledby="plugin-auth-disconnect-title" aria-describedby="plugin-auth-disconnect-desc" tabIndex={-1}>
             <h3 id="plugin-auth-disconnect-title">{t('plugins.auth_confirm_disconnect_title', '断开课程平台连接')}</h3>
-            <p id="plugin-auth-disconnect-desc">{t('plugins.auth_confirm_disconnect', '断开后本机将不再持有该平台的授权，插件无法再访问课程数据。确定断开？')}</p>
+            <p id="plugin-auth-disconnect-desc">{isEduSeed
+              ? t('eduseed.lifecycle.disconnectConfirm', '退出本机绑定后，教育 BOT 将暂停课程读写。BOT 和本地历史会保留。')
+              : t('plugins.auth_confirm_disconnect', '断开后本机将不再持有该平台的授权，插件无法再访问课程数据。确定断开？')}</p>
             <div className="plugin-confirm-actions">
               <button type="button" className="text-button" data-plugin-auth-disconnect-cancel
                 disabled={Boolean(busy)} onClick={() => setConfirmDisconnect(false)}>

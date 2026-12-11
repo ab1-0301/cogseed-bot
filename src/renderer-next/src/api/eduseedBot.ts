@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { eduSeedPreparedWrite, eduSeedReadResult, eduSeedStatus, eduSeedWriteResult, type EduSeedRead, type EduSeedWrite } from '../../../shared/eduseed-bot-contract';
+import { eduSeedCreateBot, eduSeedPreparedWrite, eduSeedReadResult, eduSeedStatus, eduSeedWriteResult, type EduSeedRead, type EduSeedWrite } from '../../../shared/eduseed-bot-contract';
 import { invokeContract } from './bridge';
 
 const status = z.object({ status: eduSeedStatus });
@@ -12,20 +12,28 @@ export async function prepareEduSeedClient() {
   return (await invokeContract({ channel: 'eduseed.bot.prepare-client', result: status }, {})).status;
 }
 
-export async function readEduSeedCourse(action: EduSeedRead) {
+export async function createEducationBot(input: z.output<typeof eduSeedCreateBot>) {
+  return (await invokeContract({ channel: 'eduseed.bot.create', result: status }, input)).status;
+}
+
+export async function deleteEducationBot(botId: string) {
+  return (await invokeContract({ channel: 'eduseed.bot.delete', result: status.extend({ deleted: z.literal(true) }) }, { botId })).status;
+}
+
+export async function readEduSeedCourse(botId: string, action: EduSeedRead) {
   return (await invokeContract({
     channel: 'eduseed.bot.read', result: z.object({ result: eduSeedReadResult }),
-  }, action)).result;
+  }, { botId, action })).result;
 }
 
-export async function previewEduSeedAction(action: EduSeedWrite) {
+export async function previewEduSeedAction(botId: string, action: EduSeedWrite) {
   return (await invokeContract({
     channel: 'eduseed.bot.preview', result: z.object({ preview: eduSeedPreparedWrite }),
-  }, action)).preview;
+  }, { botId, action })).preview;
 }
 
-export async function confirmEduSeedAction(token: string) {
+export async function confirmEduSeedAction(botId: string, token: string) {
   return (await invokeContract({
     channel: 'eduseed.bot.confirm', result: z.object({ result: eduSeedWriteResult }),
-  }, { token })).result;
+  }, { botId, token })).result;
 }

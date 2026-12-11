@@ -19,8 +19,10 @@ const uid = 'react-eduseed-fixture';
 const packageName = 'eduseed-course-client';
 const tables = Object.fromEntries(['zh', 'en'].map(lang => [lang,
   JSON.parse(fs.readFileSync(path.join(root, `src/renderer/locales/${lang}.json`), 'utf8'))]));
-const invoked = { confirms: 0, reads: 0 };
+const invoked = { confirms: 0, reads: 0, signIns: 0 };
 let window;
+const packageEvent = () => window.webContents.send('packages:eduseed-bot-changed', {});
+const authEvent = result => window.webContents.send('packages:auth-changed', { name: packageName, result });
 
 async function installFixture() {
   const source = path.join(temporary, packageName);
@@ -56,7 +58,23 @@ ipcMain.handle('cogseed.ping', () => ({ ok: true }));
 ipcMain.on('cogseed:bootI18n', event => { event.returnValue = { ok: true, lang: 'zh', tables }; });
 ipcMain.handle('cogseed.invoke', async (event, { channel, payload = {} }) => {
   if (event.sender !== window?.webContents) throw new Error('unexpected sender');
-  if (channel === 'personal_bot.list_bots') return { ok: true, bots: [], hidden_agent_ids: [] };
+  if (channel === 'personal_bot.list_bots') {
+    const result = await load('ipc/personal-bot.ts').invokeHandlers[channel](payload, { userId: uid });
+    return { ok: true, ...result };
+  }
+  if (channel === 'packages.list') return { ok: true, packages: load('features/packages.ts').listPackagesForUi(uid) };
+  if (channel === 'hub-account.start_login') {
+    invoked.signIns++;
+    return { ok: true, started: true };
+  }
+  if (channel === 'packages.ui.info') return load('features/plugin_ui.ts').pluginUiInfo(uid, payload.name);
+  if (channel === 'packages.auth.disconnect') {
+    if (payload.name !== packageName) throw new Error('unexpected plugin disconnect');
+    const receipt = await load('features/eduseed_bot_lifecycle.ts').disconnectEduSeedBot(uid);
+    authEvent('disconnected');
+    packageEvent();
+    return receipt;
+  }
   if (channel === 'spaces.list') return { ok: true, spaces: [] };
   if (channel === 'config.getUiLanguage') return { ok: true, uiLanguage: 'zh' };
   if (channel === 'prefs.getOnboarding') return { ok: true, completed: true };
@@ -67,6 +85,7 @@ ipcMain.handle('cogseed.invoke', async (event, { channel, payload = {} }) => {
     const result = await handler(payload, { userId: uid });
     if (channel === 'eduseed.bot.confirm') invoked.confirms++;
     if (channel === 'eduseed.bot.read') invoked.reads++;
+    if (channel === 'eduseed.bot.create' || channel === 'eduseed.bot.delete') packageEvent();
     return { ok: true, ...result };
   } catch (error) {
     return { ok: false, error: error.message, code: error.code };
@@ -77,12 +96,12 @@ app.whenReady().then(async () => {
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] },
     (_details, callback) => callback({ cancel: true }));
   load('features/users.ts').activateUser(uid);
+  const originalFetch = global.fetch;
+  global.fetch = (url, ...args) => String(url) === `${process.env.EDUSEED_PLATFORM_BASE_URL}/api/oauth/revoke`
+    ? Promise.resolve(Response.json({ ok: true, data: { revoked_sessions: 1 } }))
+    : originalFetch(url, ...args);
   const expires = new Date(Date.now() + 3_600_000).toISOString();
-  load('features/hub_account/tokens.ts').saveHubSession(uid, {
-    session_id: 'fixture-hub-session', access_token: 'fixture-hub-access', refresh_token: 'fixture-hub-refresh',
-    access_expires_at: expires, refresh_expires_at: expires,
-  });
-  await installFixture();
+  load('ipc/index.ts');
   window = new BrowserWindow({ show: false, width: 960, height: 720, webPreferences: {
     sandbox: true, contextIsolation: true, preload: path.join(root, 'src/main/preload.js'),
   } });
@@ -99,25 +118,81 @@ app.whenReady().then(async () => {
 
   await window.loadFile(candidate);
   await check('account menu visible', () => run(`Boolean(${node('#bot-account-menu-trigger')})`));
-  await openBotModule(run, 'eduseed');
-  await check('education workbench shows unconnected state', () => run(`Boolean(${node('[data-eduseed-connect]')})`));
-  const denied = await run("window.cogseed.invoke('eduseed.bot.read', { action: 'list-challenges' })");
-  if (denied.code !== 'E_EDUSEED_AUTH_REQUIRED') throw new Error('connected course data without OAuth');
-
+  await click('#bot-account-menu-trigger');
+  if (await run(`Boolean(${node('[data-chip-action=eduseed]')})`)) throw new Error('Education BOT leaked into the account menu');
+  if (await run(`Boolean(${node('[data-eduseed-assistant-badge]')})`)) throw new Error('Uncreated education assistant appeared in the directory');
+  await click('#bot-account-menu-trigger');
   const store = load('features/plugin_oauth_store.ts');
-  const linked = store.writePluginOAuth(uid, packageName, {
+  const attachAuthorization = () => store.writePluginOAuth(uid, packageName, {
     server_url: process.env.EDUSEED_PLATFORM_BASE_URL,
+    hub_account_id: 'fixture-hub-user',
     tokens: {
       access_token: 'fixture-student-access', refresh_token: 'fixture-student-refresh',
       access_expires_at: expires, refresh_expires_at: expires, binding: { role: 'student', person_id: 'fixture-student' },
     },
   });
-  if (!linked.ok) throw new Error('fixture OAuth store unavailable');
-  await click('[data-eduseed-bot] .ui-button--ghost');
+  const openPlugin = async () => {
+    await openBotModule(run, 'connections');
+    await check('connections tabs', () => run(`Boolean(${node('[data-candidate-connections-tab="plugins"]')})`));
+    await click('[data-candidate-connections-tab="plugins"]');
+    const row = '[data-plugin-name="eduseed-course-client"]';
+    await check('EduSeed installed row', () => run(`Boolean(${node(row)})`));
+    await click(row);
+    await check('EduSeed plugin details', () => run(`Boolean(${node('[data-plugin-auth]')})`));
+  };
+  await openBotModule(run, 'connections');
+  await click('[data-candidate-connections-tab="plugins"]');
+  await check('EduSeed is available to install in the plugin page', () => run(`Boolean(${node('[data-eduseed-install]')})`));
+  await installFixture();
+  await openBotModule(run, 'workspace');
+  await openPlugin();
+  const denied = await run("window.cogseed.invoke('eduseed.bot.read', { botId: 'missing', action: { action: 'list-challenges' } })");
+  if (denied.code !== 'E_EDUSEED_AUTH_REQUIRED') throw new Error('connected course data without OAuth');
+  await click('[data-eduseed-hub-sign-in]');
+  await check('the plugin can start Hub sign-in', () => invoked.signIns === 1);
+  window.webContents.send('hub-account:login-result', { result: 'failure' });
+  await check('failed sign-in stays in the plugin with feedback', () => run(`Boolean(${node('[data-plugin-auth-error]')})`));
+  await click('[data-eduseed-hub-sign-in]');
+  await check('the plugin can retry Hub sign-in', () => invoked.signIns === 2);
+  load('features/hub_account/tokens.ts').saveHubSession(uid, {
+    session_id: 'fixture-hub-session', access_token: 'fixture-hub-access', refresh_token: 'fixture-hub-refresh',
+    access_expires_at: expires, refresh_expires_at: expires,
+  });
+  const hubState = load('features/hub_account/state.ts');
+  hubState.writeHubAccountState(uid, { account_id: 'fixture-hub-user', account_status: 'active' });
+  window.webContents.send('hub-account:login-result', { result: 'success' });
+  await check('first connection offers Connect and explains subsequent creation', () => run(`
+    ${node('[data-plugin-auth-start]')}?.textContent.trim() === '连接课程平台'
+      && Boolean(${node('[data-eduseed-before-create]')})
+      && !${node('[data-eduseed-create-bot]')}
+      && !${node('[data-plugin-ui-package="eduseed-course-client"]')}
+  `));
+  if (!attachAuthorization().ok) throw new Error('fixture OAuth store unavailable');
+  authEvent('success');
+  await check('authorized plugin shows the create button', () => run(`Boolean(${node('[data-eduseed-create-bot]')})`));
+  await click('[data-eduseed-create-bot]');
+  await check('creation confirmation', () => run(`Boolean(${node('#eduseed-bot-name')})`));
+  await run(`${node('#eduseed-bot-intro')}.value = '课程项目辅导'; ${node('#eduseed-bot-instructions')}.value = '先确认课程要求。';`);
+  await click('[data-eduseed-create-confirm]');
   await check('student buttons available', () => run(`Boolean(${node('[data-eduseed-draft="submit-project"]')})`));
+  const botId = load('features/eduseed_bot.ts').readEduSeedBot(uid).bot?.id;
+  if (!botId) throw new Error('No persisted BOT created');
+  const shelf = `[data-assistant-shell-id="${botId}"]`;
+  await check('education BOT appears on the normal shelf with a plugin badge and its introduction', () => run(`
+    ${node(shelf + ' [data-eduseed-assistant-badge]')}?.textContent === '教育插件'
+      && ${node(shelf)}?.textContent.includes('课程项目辅导')
+  `));
   if (await run(`Boolean(${node('[data-eduseed-draft="publish-challenge"]')})`)) throw new Error('teacher controls visible for a student');
   await click('[data-eduseed-read="challenges"]');
   await check('read came from installed package', () => run(`${node('[data-eduseed-result]')}?.textContent.includes('合成挑战')`));
+  const bypass = await load('features/plugin_ui.ts').dispatchPluginUiInvoke(uid, packageName, 'runtime', {
+    skill: 'eduseed-student-submit', command: 'list-challenges',
+  });
+  if (bypass.ok) throw new Error('EduSeed actions must go through the education BOT');
+  hubState.writeHubAccountState(uid, { account_id: 'fixture-other-user' });
+  const movedGrant = load('features/eduseed_bot.ts').readEduSeedBot(uid);
+  if (movedGrant.connectionId || movedGrant.bot.state !== 'unbound') throw new Error('Previous Hub account grant remained active');
+  hubState.writeHubAccountState(uid, { account_id: 'fixture-hub-user' });
 
   await click('[data-eduseed-draft="submit-project"]');
   for (const [key, value] of Object.entries({
@@ -136,6 +211,38 @@ app.whenReady().then(async () => {
   await click('[data-eduseed-confirm]');
   await check('real IPC receipt visible', () => run(`${node('[data-eduseed-receipt]')}?.textContent.includes('eduseed-submission-fixture')`));
   if (invoked.confirms !== 1 || invoked.reads !== 1) throw new Error('unexpected calls');
+
+  await openPlugin();
+  await click('[data-plugin-auth-disconnect]');
+  await check('disconnect confirmation', () => run(`Boolean(${node('[data-plugin-auth-disconnect-confirm]')})`));
+  await click('[data-plugin-auth-disconnect-confirm]');
+  await check('disconnection retained the sidebar bot', () => run(`Boolean(${node(shelf)}) && !${node('[data-plugin-auth-disconnect-confirm]')}`));
+  await click(shelf);
+  await check('sidebar opens education BOT with its unbound state', () => run(`Boolean(${node('[data-eduseed-bot] [data-eduseed-state]')})`));
+  await openPlugin();
+  if (load('features/eduseed_bot.ts').readEduSeedBot(uid).bot.state !== 'unbound') throw new Error('authorization did not disconnect');
+  if (!attachAuthorization().ok) throw new Error('fixture OAuth reconnect failed');
+  authEvent('success');
+  await check('same identity opens the same bot', () => run(`Boolean(${node('[data-eduseed-open-bot]')})`));
+  await click('[data-eduseed-open-bot]');
+  await check('ready after reconnect', () => run(`Boolean(${node('[data-eduseed-read="challenges"]')})`));
+  await run(`${node('details:has([data-eduseed-delete])')}.open = true`);
+  await click('[data-eduseed-delete]');
+  await check('delete focuses the cancel button', () => run("document.activeElement?.hasAttribute('data-eduseed-delete-cancel')"));
+  await click('[data-eduseed-delete-cancel]');
+  if (!store.readPluginOAuth(uid, packageName).record.tokens) throw new Error('Cancel deleted authorization');
+  await click('[data-eduseed-delete]');
+  await click('[data-eduseed-delete-confirm]');
+  await check('deletion removed the sidebar bot', () => run(`!${node(shelf)} && !${node('[data-eduseed-delete-confirm]')}`));
+  if (store.readPluginOAuth(uid, packageName).record.tokens) throw new Error('Deletion retained active credentials');
+  const recycled = (await load('features/recycle_bin.ts').listRecycleBatches(uid)).find(batch => batch.kind === 'agent');
+  if (!recycled) throw new Error('No recycle-bin entry after deletion');
+  const restored = await load('features/recycle_bin.ts').restoreRecycleBatch(uid, recycled.id);
+  if (!restored.restored_paths.length) throw new Error('Could not restore the same BOT from the recycle bin');
+  const restoredStatus = load('features/eduseed_bot.ts').readEduSeedBot(uid);
+  if (restoredStatus.bot?.id !== botId || restoredStatus.bot.state !== 'unbound') {
+    throw new Error('Restoring the BOT should restore its identity without restoring credentials');
+  }
   console.log(JSON.stringify({ eduseed: 'passed', ...invoked }));
   app.exit(0);
 }).catch(error => {

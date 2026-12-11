@@ -573,7 +573,7 @@ function openConversationFromTaskNotification(
 }
 
 function registerIpc(): void {
-  ipc.register({ requireBotLogin: true });
+  ipc.register();
 
   ipcMain.handle('cogseed.ping', () => {
     return { ok: true, pong: 'pong', ts: storage.nowIso() };
@@ -594,8 +594,8 @@ function registerIpc(): void {
       if (readyState !== 'interactive' && readyState !== 'complete') {
         throw new Error(`launch smoke renderer is not ready: ${readyState || '(missing)'}`);
       }
-      if (payload?.assistantDirectoryReady !== true && payload?.loginGateVerified !== true) {
-        throw new Error('React renderer did not verify the login gate or read the assistant directory through IPC');
+      if (payload?.assistantDirectoryReady !== true && payload?.localOnboardingVerified !== true) {
+        throw new Error('React renderer did not verify local onboarding or read the assistant directory through IPC');
       }
       const appAsar = path.join(process.resourcesPath, 'app.asar');
       // Electron's patched `fs` exposes an ASAR as a virtual directory, so
@@ -616,7 +616,7 @@ function registerIpc(): void {
         rendererReadyState: readyState,
         rendererEntry: 'react',
         assistantDirectoryReady: payload?.assistantDirectoryReady === true,
-        loginGateVerified: payload?.loginGateVerified === true,
+        localOnboardingVerified: payload?.localOnboardingVerified === true,
         version: app.getVersion(),
         platform: process.platform,
         arch: process.arch,
@@ -704,7 +704,6 @@ function registerIpc(): void {
       ok: true,
       isDev: !app.isPackaged,
       isPackaged: app.isPackaged,
-      requiresHubAccount: true,
       version,
       versionLabel: formatBuildIdentityLabel(version, buildIdentity),
       buildChannel: buildIdentity.channel,

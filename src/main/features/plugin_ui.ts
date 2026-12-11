@@ -50,6 +50,7 @@ import {
   type PackageEntry,
 } from './packages';
 import { platformApiBase, validatePlatformServerUrl } from './plugin_platform_url';
+import { EDUSEED_PACKAGE } from '../../shared/eduseed-bot-contract';
 import { selectedServices } from './service_origins';
 import { readPluginOAuth } from './plugin_oauth_store';
 import { resolvePluginCredential, getPluginAuthStatus } from './plugin_oauth_flow';
@@ -693,6 +694,9 @@ export async function invokePluginRuntime(
 ): Promise<PluginRuntimeInvoke> {
   if (method !== 'runtime') {
     return { ok: false, error: `unsupported method: ${method}` };
+  }
+  if (name === EDUSEED_PACKAGE && !options.assertAuthority) {
+    return { ok: false, error: 'Use the authorized education BOT for EduSeed actions.' };
   }
   if (!isSafePackageName(name)) return { ok: false, error: 'invalid package name' };
   const pkg = readPackagesRegistry(uid).packages.find((p) => p.name === name);

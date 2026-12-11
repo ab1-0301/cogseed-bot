@@ -23,7 +23,6 @@ export async function invokeContract<T extends z.ZodTypeAny>(
   }
   const raw = await bridge.invoke<Record<string, unknown>>(contract.channel, payload);
   if (raw && raw.ok === false && !contract.acceptFailure) {
-    if (raw.code === 'E_BOT_LOGIN_REQUIRED') window.dispatchEvent(new Event('bot-login-required'));
     const error = new IpcBridgeError(typeof raw.error === 'string' ? raw.error : `${contract.channel} rejected`);
     if (typeof raw.code === 'string' && raw.code) {
       (error as IpcBridgeError & { code?: string }).code = raw.code;

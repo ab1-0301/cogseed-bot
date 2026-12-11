@@ -34,9 +34,21 @@ export const eduSeedWrite = z.discriminatedUnion('action', [
 ]);
 
 export const eduSeedRole = z.enum(['student', 'teacher']);
+export const eduSeedBotTarget = z.object({ botId: recordId }).strict();
+export const eduSeedCreateBot = z.object({
+  name: text(80), connectionId: z.string().regex(/^[a-f0-9]{64}$/), replace: z.boolean().default(false),
+  description: z.string().trim().max(200).optional(),
+  instructions: z.string().trim().max(8000).optional(),
+}).strict();
+export const eduSeedBotLink = z.object({
+  id: recordId, name: z.string(),
+  state: z.enum(['ready', 'unbound', 'identity_changed', 'creating', 'disconnecting', 'deleting', 'recycled']),
+});
 export const eduSeedStatus = z.object({
   installed: z.boolean(), enabled: z.boolean(), hubSignedIn: z.boolean(),
   state: z.string(), role: eduSeedRole.nullable(), identity: z.string().optional(), courseId: z.string().optional(), platformUrl: z.string(),
+  connectionId: z.string().optional(), bot: eduSeedBotLink.optional(), serverRevoked: z.boolean().optional(),
+  assistantIds: z.array(recordId).optional(),
 });
 
 const challenge = z.object({

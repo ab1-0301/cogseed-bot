@@ -8,7 +8,7 @@ import { SharedButton } from './SharedFormControls';
 type T = ReturnType<typeof useI18n>['t'];
 type Field = {
   id: string; label: string; hint?: string; required?: boolean; showRequirement: false;
-  control: { kind: 'input' | 'textarea'; placeholder?: string; attrs?: Record<string, string | number> };
+  control: { kind: 'input' | 'textarea'; value?: string; placeholder?: string; attrs?: Record<string, string | number> };
 };
 type Modal = PromiseLike<unknown> & {
   close(value: unknown, reason: string): void;
@@ -21,7 +21,7 @@ const shared = window as typeof window & {
   uiField(options: Field): string;
   uiForm(options: { ariaLabel: string; fields: string[] }): string;
   uiFormModal(options: {
-    title: string; closeLabel: string; cancelLabel: string; submitLabel: string; busyLabel: string;
+    title: string; description?: string; closeLabel: string; cancelLabel: string; submitLabel: string; busyLabel: string;
     initialFocus: string; bodyHtml: string; submitAttrs: Record<string, string>; feedbackAttrs: Record<string, string>;
     onSubmit(event: SubmitEvent): void;
   }): Modal;
@@ -34,6 +34,38 @@ const fieldErrors: Record<string, string> = {
   E_AGENT_NAME_TOO_LONG: 'agents.name_too_long',
   E_ASSISTANT_INSTRUCTIONS_INVALID: 'personal_bot.create_instructions_invalid',
 };
+
+export function botCreationError(t: T, error: unknown) {
+  const code = (error as { code?: string })?.code;
+  return t((code && fieldErrors[code]) || 'personal_bot.create_failed');
+}
+
+export function openBotCreationForm(t: T, options: {
+  title: string; prefix: string; description?: string; initialName?: string; submitMarker: string;
+  feedbackMarker?: string; onSubmit: (event: SubmitEvent) => void;
+}) {
+  const { title, prefix, initialName, submitMarker, feedbackMarker, description, onSubmit } = options;
+  return shared.uiFormModal({
+    title, description, onSubmit,
+    closeLabel: t('common.close', '关闭'),
+    cancelLabel: t('common.cancel', '取消'),
+    submitLabel: title,
+    busyLabel: t('personal_bot.create_busy'),
+    initialFocus: `#${prefix}-name`,
+    bodyHtml: shared.uiForm({ ariaLabel: title, fields: [
+      shared.uiField({ id: `${prefix}-name`, label: t('personal_bot.create_name'), required: true, showRequirement: false,
+        control: { kind: 'input', value: initialName, placeholder: t('personal_bot.template_materials_name'),
+          attrs: { autocomplete: 'off', name: 'name' } } }),
+      shared.uiField({ id: `${prefix}-intro`, label: t('personal_bot.create_introduction'), showRequirement: false,
+        control: { kind: 'input', placeholder: t('personal_bot.create_intro_placeholder'), attrs: { maxlength: 200, name: 'description' } } }),
+      shared.uiField({ id: `${prefix}-instructions`, label: t('personal_bot.create_instructions'), showRequirement: false,
+        hint: t('personal_bot.create_instructions_hint'), control: { kind: 'textarea',
+          placeholder: t('personal_bot.create_instructions_placeholder'), attrs: { rows: 4, maxlength: 8000, name: 'instructions' } } }),
+    ] }),
+    submitAttrs: { [submitMarker]: '' },
+    feedbackAttrs: feedbackMarker ? { [feedbackMarker]: '' } : {},
+  });
+}
 
 export function BotCreator({ t, accountGeneration, onCreated }: {
   t: T; accountGeneration: { current: number }; onCreated: (bot: Bot, open: boolean) => void;
@@ -48,24 +80,8 @@ export function BotCreator({ t, accountGeneration, onCreated }: {
     const sameAccount = () => accountGeneration.current === account;
     const title = t('rendererNext.createBot', '新建 BOT');
     let savedId: string | undefined;
-    const modal = shared.uiFormModal({
-      title,
-      closeLabel: t('common.close', '关闭'),
-      cancelLabel: t('common.cancel', '取消'),
-      submitLabel: t('rendererNext.createBot', '新建 BOT'),
-      busyLabel: t('personal_bot.create_busy'),
-      initialFocus: '#new-bot-name',
-      bodyHtml: shared.uiForm({ ariaLabel: title, fields: [
-        shared.uiField({ id: 'new-bot-name', label: t('personal_bot.create_name'), required: true, showRequirement: false,
-          control: { kind: 'input', placeholder: t('personal_bot.template_materials_name'), attrs: { autocomplete: 'off' } } }),
-        shared.uiField({ id: 'new-bot-intro', label: t('personal_bot.create_introduction'), showRequirement: false,
-          control: { kind: 'input', placeholder: t('personal_bot.create_intro_placeholder'), attrs: { maxlength: 200 } } }),
-        shared.uiField({ id: 'new-bot-instructions', label: t('personal_bot.create_instructions'), showRequirement: false,
-          hint: t('personal_bot.create_instructions_hint'), control: { kind: 'textarea',
-            placeholder: t('personal_bot.create_instructions_placeholder'), attrs: { rows: 4, maxlength: 8000 } } }),
-      ] }),
-      submitAttrs: { 'data-bot-create-submit': '' },
-      feedbackAttrs: { 'data-bot-create-feedback': '' },
+    const modal = openBotCreationForm(t, {
+      title, prefix: 'new-bot', submitMarker: 'data-bot-create-submit', feedbackMarker: 'data-bot-create-feedback',
       onSubmit: async (event) => {
         if (writing.current || !sameAccount()) return;
         const form = event.currentTarget as HTMLFormElement;
@@ -102,8 +118,7 @@ export function BotCreator({ t, accountGeneration, onCreated }: {
             modal.update({ submitLabel: t('personal_bot.create_continue') });
             modal.setFeedback(t('personal_bot.create_open_failed'));
           } else {
-            const code = (error as { code?: string })?.code;
-            modal.setFeedback(t((code && fieldErrors[code]) || 'personal_bot.create_failed'));
+            modal.setFeedback(botCreationError(t, error));
           }
         } finally {
           writing.current = false;

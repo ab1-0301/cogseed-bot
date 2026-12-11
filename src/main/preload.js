@@ -659,7 +659,8 @@ if (process.argv.includes('--cogseed-packaged-launch-smoke')) {
       const state = document.querySelector('[data-assistant-directory-state]')?.getAttribute('data-assistant-directory-state');
       if (state === 'ready') finish('assistant-directory');
       if (state === 'error') finish(null);
-      if (document.querySelector('[data-bot-login="signed_out"] [data-bot-login-action="login"]')) finish('login');
+      if (document.querySelector('[data-bot-login="welcome"] #bot-legal-consent')
+        && document.querySelector('[data-bot-login-action="continue"]:disabled')) finish('local-onboarding');
     };
     const observer = new MutationObserver(check);
     const timer = setTimeout(() => finish(null), 20_000);
@@ -672,13 +673,13 @@ if (process.argv.includes('--cogseed-packaged-launch-smoke')) {
     try {
       const ping = await ipcRenderer.invoke('cogseed.ping');
       const screen = await waitForReactScreen();
-      const gate = screen === 'login' ? await cogseedApi.invoke('eduseed.bot.status') : null;
+      const localRead = screen === 'local-onboarding' ? await cogseedApi.invoke('spaces.list') : null;
       await ipcRenderer.invoke('cogseed.packagedLaunchSmokeReady', {
         preloadLoaded: true,
         ping: ping && ping.pong,
         rendererReadyState: document.readyState,
         assistantDirectoryReady: screen === 'assistant-directory',
-        loginGateVerified: gate?.ok === false && gate.code === 'E_BOT_LOGIN_REQUIRED',
+        localOnboardingVerified: localRead?.ok === true && Array.isArray(localRead.spaces),
       });
     } catch (error) {
       console.error('[packaged-launch-smoke] preload/renderer readiness failed', error);

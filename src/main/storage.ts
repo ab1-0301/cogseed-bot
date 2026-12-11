@@ -60,10 +60,11 @@ export async function readJson<T = Record<string, any>>(filePath: string, option
 }
 
 /** Synchronous variant — used in startup paths before the event loop is hot. */
-export function readJsonSync<T = Record<string, any>>(filePath: string): T {
+export function readJsonSync<T = Record<string, any>>(filePath: string, options: { strict?: boolean } = {}): T {
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
-  } catch {
+  } catch (error) {
+    if (options.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return {} as T;
   }
 }

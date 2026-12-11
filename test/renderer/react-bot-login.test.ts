@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 
 const requireCjs = createRequire(import.meta.url);
 
-it.runIf(process.env.COGSEED_VERIFY_REACT_CANDIDATE === '1')('locks the workbench until the original Hub callback and again after logout', () => {
+it.runIf(process.env.COGSEED_VERIFY_REACT_CANDIDATE === '1')('opens locally after consent and keeps Hub login optional', () => {
   const entry = resolve(__dirname, '../../src/renderer-next/dist/index.html');
   expect(existsSync(entry)).toBe(true);
   const env = { ...process.env };

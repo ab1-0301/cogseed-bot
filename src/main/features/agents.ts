@@ -2431,6 +2431,7 @@ export interface CreatePersonalAssistantOptions {
 export async function createPersonalAssistantForUser(
   userId: string,
   { name, description, icon, color, instructions }: CreatePersonalAssistantOptions,
+  reservedId?: string,
 ): Promise<Agent | null> {
   if (instructions !== undefined && (typeof instructions !== 'string' || instructions.length > 8000)) {
     throw Object.assign(new Error('invalid personal assistant instructions'), {
@@ -2444,31 +2445,35 @@ export async function createPersonalAssistantForUser(
     category: DEFAULT_MARKETPLACE_CATEGORY_CODE,
     ...(avatars.isKnownIcon(icon) ? { icon } : {}),
     ...(avatars.isKnownColor(color) ? { color } : {}),
-  }, normalizePersonalAssistantName);
+  }, normalizePersonalAssistantName, reservedId);
 }
 
 async function createAgentForUser(
-  userId: string, options: CreateAgentOptions, normalizeName: (name: string) => string,
+  userId: string, options: CreateAgentOptions, normalizeName: (name: string) => string, reservedId?: string,
 ): Promise<Agent | null> {
   if (!safeId(userId)) throw new Error('invalid user id');
   return fileEditLock(userAgentsDir(userId)).runExclusive(() =>
-    createAgentUnderCatalogLock(userId, options, normalizeName));
+    createAgentUnderCatalogLock(userId, options, normalizeName, reservedId));
 }
 
 async function createAgentUnderCatalogLock(
   userId: string,
   { name = '', description = '', description_zh, description_en, workflow = '', icon, color, interactive, profile, knowhow, standards, inputs, skill_list, runtime, category, output_format, default_model, creator_binding }: CreateAgentOptions,
   normalizeName: (name: string) => string,
+  reservedId?: string,
 ): Promise<Agent | null> {
   if (!safeId(userId)) throw new Error('invalid user id');
   const displayName = normalizeName(name);
   await assertExternalCliUniqueForUser(userId, runtime);
   await assertAgentNameUniqueForUser(userId, displayName);
   fs.mkdirSync(userAgentsDir(userId), { recursive: true });
-  let agentId: string;
-  do { agentId = genAgentId(); }
-  while (fs.existsSync(path.join(userMarketplaceAgentDir(userId, agentId), 'agent.json'))
-      || fs.existsSync(customAgentFileForUser(userId, agentId)));
+  const occupied = (id: string) => fs.existsSync(path.join(userMarketplaceAgentDir(userId, id), 'agent.json'))
+    || fs.existsSync(customAgentFileForUser(userId, id));
+  if (reservedId !== undefined && (!isValidAgentId(reservedId) || occupied(reservedId))) {
+    throw new Error('reserved assistant id is unavailable');
+  }
+  let agentId = reservedId ?? genAgentId();
+  while (occupied(agentId)) agentId = genAgentId();
   // mkdir <aid>/ first so writeJson on agent.json has a parent.
   fs.mkdirSync(agentDir(userId, agentId), { recursive: true });
   const desc = resolveBilingualDescription(description, description_zh, description_en);

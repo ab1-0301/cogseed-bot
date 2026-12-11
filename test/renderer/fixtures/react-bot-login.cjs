@@ -63,8 +63,8 @@ app.whenReady().then(async () => {
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] },
     (_details, callback) => callback({ cancel: true }));
   load('features/users.ts').activateUser(uid);
-  load('ipc/index.ts').register({ requireBotLogin: true });
-  ipcMain.handle('cogseed.env', () => ({ ok: true, requiresHubAccount: true }));
+  load('ipc/index.ts').register();
+  ipcMain.handle('cogseed.env', () => ({ ok: true, platform: process.platform, isDev: true }));
   ipcMain.on('cogseed:bootI18n', event => { event.returnValue = { ok: true, lang: 'zh', tables }; });
   window = new BrowserWindow({ show: false, width: 960, height: 720,
     webPreferences: { sandbox: true, contextIsolation: true, preload: path.join(root, 'src/main/preload.js') },
@@ -80,26 +80,53 @@ app.whenReady().then(async () => {
   }
   const screen = state => run(`document.querySelector('[data-bot-login]')?.dataset.botLogin === ${JSON.stringify(state)}`);
   const click = id => run(`document.querySelector('[data-bot-login-action="${id}"]').click()`);
-  const privateRead = () => run("window.cogseed.invoke('spaces.list', {})");
+  const localRead = () => run("window.cogseed.invoke('spaces.list', {})");
+  const hubRead = () => run("window.cogseed.invoke('hub-account.me', {})");
+  const workbench = () => run("Boolean(document.querySelector('#bot-account-menu-trigger'))");
   await window.loadFile(entry);
-  await check('signed-out screen visible', () => screen('signed_out'));
-  await check('main IPC rejects private reads before login', async () => (await privateRead()).code === 'E_BOT_LOGIN_REQUIRED');
+  await check('first-run screen visible', () => screen('welcome'));
+  await check('desktop shows the illustration beside the form', () => run(`
+    document.querySelector('.bot-login-art').getBoundingClientRect().right
+      <= document.querySelector('.bot-login-body').getBoundingClientRect().left
+    && document.querySelector('.bot-login-art img').naturalWidth > 0
+  `));
+  window.setContentSize(360, 640);
+  await check('narrow windows give priority to the sign-in form', () => run(
+    "getComputedStyle(document.querySelector('.bot-login-art')).display === 'none'"));
+  await check('starting requires acknowledgement', () => run(
+    "document.querySelector('[data-bot-login-action=continue]').disabled && !document.querySelector('#bot-legal-consent').checked"));
+  await check('legal links fit a narrow window', () => run(`
+    [...document.querySelectorAll('.bot-legal-links button')].every(button =>
+      button.getBoundingClientRect().right < document.documentElement.clientWidth
+      && getComputedStyle(button).textDecorationLine === 'underline')
+  `));
   await click('terms');
-  await check('terms opened with the approved fixed destination', () => opened.some(url => new URL(url).hash === '#view=terms'));
+  await check('terms opened directly', () => opened.includes('https://cogseed-open.bonc.com.cn/terms/'));
   await click('privacy');
-  await check('privacy opened with the approved fixed destination', () => opened.some(url => new URL(url).hash === '#view=privacy'));
+  await check('privacy opened directly', () => opened.includes('https://cogseed-open.bonc.com.cn/privacy/'));
+  await run("document.querySelector('#bot-legal-consent').focus()");
+  window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Space' });
+  window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' });
+  await check('keyboard acknowledgement enables local use and retains focus', () => run(
+    "!document.querySelector('[data-bot-login-action=continue]').disabled && document.activeElement.id === 'bot-legal-consent'"));
+  await check('optional sign-in is available', () => run("Boolean(document.querySelector('[data-bot-login-action=login]:not(:disabled)'))"));
   await click('login');
   await check('uses original login API and hands off to a browser', () => opened.includes(`${process.env.COGSEED_HUB_API_BASE}/sign-in`));
-  await check('starting sign-in alone does not unlock the workbench', () => screen('signed_out'));
+  await click('continue');
+  await check('local workbench opens without waiting for an account', workbench);
+  await check('local IPC is available without login', async () => (await localRead()).ok);
+  await check('Hub account data still requires a real session', async () => (await hubRead()).code === 'AUTH_REQUIRED');
+  await window.loadFile(entry);
+  await check('first-run completion persists on reload', workbench);
   const outcome = await load('features/hub_account/index.ts')
     .handleAccountCallbackUrl('cogseed://account/callback?code=isolated-code&state=isolated-state');
   if (!outcome.ok) throw new Error(`callback failed: ${outcome.error}`);
-  await check('successful callback opens the BOT workbench', () => run("Boolean(document.querySelector('#bot-account-menu-trigger'))"));
-  await check('authenticated main IPC admits reads', async () => (await privateRead()).ok);
+  await check('successful optional login reports an active session', async () =>
+    (await run("window.cogseed.invoke('hub-account.desktopAccess', {})")).state === 'ready');
   const logout = await run("window.cogseed.invoke('hub-account.logout', {})");
   if (!logout.signed_out) throw new Error('logout failed');
-  await check('main IPC denies post-logout reads and the UI relocks', async () =>
-    await screen('signed_out') && (await privateRead()).code === 'E_BOT_LOGIN_REQUIRED');
+  await check('logout returns to local mode without locking the workbench', async () =>
+    await workbench() && (await localRead()).ok && (await hubRead()).code === 'AUTH_REQUIRED');
   console.log(JSON.stringify({ login: 'passed', legalLinks: 2, authenticatedAccount: outcome.account_id }));
   app.exit(0);
 }).catch(error => {
