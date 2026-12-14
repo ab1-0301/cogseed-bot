@@ -328,8 +328,7 @@ describe('ontology-md: Markdown-first 本体内核', () => {
     expect(migrated!.parsed.sources.length).toBeGreaterThanOrEqual(2);
 
     expect(migrated!.parsed.meta.access).toBe('owner_only');
-    const standing = selectStandingOntologyRecords(uid);
-    expect(standing.items.map((i) => i.recordId)).toEqual(['rule-standing']);
+    expect(selectStandingOntologyRecords(uid).items).toEqual([]);
 
     // Idempotent second call does not overwrite user edits
     await mutateOntologyMd(uid, 'personal', {
@@ -341,5 +340,9 @@ describe('ontology-md: Markdown-first 本体内核', () => {
     const second = await ensureOntologyMdMigrated(uid);
     expect(second.skipped).toBe(true);
     expect(readOntologyMd(uid, 'personal')!.parsed.rules.map((r) => r.title)).toContain('用户手工新加的通用规则');
+
+    await mutateOntologyMd(uid, 'personal', { kind: 'updateMeta', access: 'task' });
+    const standing = selectStandingOntologyRecords(uid);
+    expect(standing.items.map(item => item.title).sort()).toEqual(['用户手工新加的通用规则', '输出保持白话简洁'].sort());
   });
 });

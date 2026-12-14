@@ -239,6 +239,7 @@ import * as reflectionOrchestrator from './features/reflection-orchestrator';
 import * as autoTasks from './features/auto_tasks';
 import * as systemSkills from './features/system_skills';
 import * as builtinMarketplaceStartup from './features/builtin_marketplace_startup';
+import { initProductAnalytics } from './features/product_analytics/boot';
 import * as builtinPackagesStartup from './features/builtin_packages_startup';
 import type { BuiltinMarketplaceSeedResult } from './features/builtin_marketplace';
 import * as chatAttachments from './features/chat_attachments';
@@ -1934,6 +1935,10 @@ if (!gotLock) {
       preferIdle: true,
       maxSliceMs: 20_000,
     });
+    // S6 产品统计：订阅运行终态并注册补发。采集在同意 scope 获批前不会生成事件，
+    // 所以这里装配空转是预期状态，不是缺陷。
+    if (!IS_PACKAGED_SMOKE) initProductAnalytics();
+
     // In-app update check. Silent by design: failures are logged and swallowed
     // inside the feature; a surfaced reminder is broadcast to the renderer.
     // Skipped in the packaged launch smoke so the smoke run never touches the

@@ -409,6 +409,14 @@ export async function revokeDevice(userId: string, deviceId: string): Promise<{ 
   return withAuthRetry(userId, (token, client) => client.revokeDevice(token, deviceId));
 }
 
+/** Use the same session fence and bounded token-refresh retry for a cross-service Hub request. */
+export function withAuthenticatedHubRequest<T>(
+  userId: string,
+  run: (accessToken: string) => Promise<T>,
+): Promise<T> {
+  return withAuthRetry(userId, run);
+}
+
 export async function listConsents(userId: string): Promise<import('./types').HubConsent[]> {
   return withAuthRetry(userId, (token, client) => client.listConsents(token));
 }

@@ -33,6 +33,8 @@ export interface CognitionEditHost {
   onCommitStarted?: () => void;
   /** Compatibility with the singular "this record" deictic target. */
   allowDeicticTarget?: boolean;
+  /** Optional host receipt callback so group chat / stream persists ONTOLOGY.md save cards. */
+  onCognitionSaveReceipt?: (receipt: import('../../model/client').CognitionSaveReceipt) => void | Promise<void>;
 }
 export interface CognitionEditInput {
   target: { ontologyRecordId: string };

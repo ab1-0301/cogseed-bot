@@ -115,7 +115,7 @@ function skillStatusLabel(t: T, status: string) {
 }
 
 export function CognitionSkills({ t, accountGeneration, openOntology, initialSkillId }: ViewProps & {
-  openOntology: (id: string) => void;
+  openOntology: (id: string, version?: number) => void;
   initialSkillId?: string;
 }) {
   const { state, reload, mounted } = useCognitionRead(accountGeneration, readCognitionSkills);
@@ -179,7 +179,7 @@ export function CognitionSkills({ t, accountGeneration, openOntology, initialSki
               <dt>{t('cognition.skill_home_pointer', '本体登记')}</dt>
               <dd>{reference ? <SharedButton role="ghost" className="text-button" label={skillReferenceLabel(t, reference)}
                 attrs={{ 'data-cognition-skill-ontology': reference.id, title: reference.id }}
-                onClick={() => openOntology(reference.id)} /> : skillReferenceLabel(t, reference)}</dd>
+                onClick={() => openOntology(reference.id, reference.versionPolicy === 'pinned' ? reference.targetVersion : undefined)} /> : skillReferenceLabel(t, reference)}</dd>
             </dl>
           </div>
           <button type="button" className="secondary-button" data-cognition-skill-detail={skill.id}
@@ -212,7 +212,7 @@ export function CognitionSkills({ t, accountGeneration, openOntology, initialSki
 }
 
 function SkillVersions({ t, accountGeneration, skill, openOntology, onClose }: ViewProps & {
-  skill: CognitionSkill; openOntology: (id: string) => void; onClose: () => void;
+  skill: CognitionSkill; openOntology: (id: string, version?: number) => void; onClose: () => void;
 }) {
   const reader = useCallback(() => readCognitionSkillVersions(skill.id), [skill.id]);
   const { state, reload } = useCognitionRead(accountGeneration, reader);
@@ -233,7 +233,7 @@ function SkillVersions({ t, accountGeneration, skill, openOntology, onClose }: V
       {source && <><dt>{t('cognition.skill_inclusion_source', '纳入方式')}</dt><dd>{source}</dd></>}
       <dt>{t('cognition.skill_home_pointer', '本体登记')}</dt>
       <dd>{reference ? <SharedButton role="ghost" label={skillReferenceLabel(t, reference)}
-        onClick={() => openOntology(reference.id)} /> : skillReferenceLabel(t, reference)}</dd>
+        onClick={() => openOntology(reference.id, reference.versionPolicy === 'pinned' ? reference.targetVersion : undefined)} /> : skillReferenceLabel(t, reference)}</dd>
     </dl>
     <h3>{t('cognition.skill_home_version', '当前版本')}</h3>
     <ReadNotice state={state} loading={t('common.loading', '加载中…')} />

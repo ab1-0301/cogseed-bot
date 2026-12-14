@@ -69,6 +69,7 @@ export interface PersonalBotThreadTaskItem {
   routineRun?: { routineId: string; runKey: string };
   spaceId: string | null;
   projectId?: string;
+  createdAt: string;
   updatedAt: string;
   waitingFor?: TaskWaitingFor;
   resultDeliveryState: TaskDeliveryState;
@@ -255,7 +256,7 @@ async function readPersonalBotThreadTaskSnapshot(
       ...(projectId ? { projectId } : {}), ...(runId ? { runId } : {}), ...(parentTaskId ? { parentTaskId } : {}),
       ...(task.executionKind ? { executionKind: task.executionKind } : {}),
       ...(routineRun ? { routineRun } : {}),
-      status, updatedAt: task.updatedAt,
+      status, createdAt: task.createdAt, updatedAt: task.updatedAt,
       presentedState: presentation ? presentation.presentedState : 'unknown',
       ...(presentation?.blockedBy ? { blockedBy: presentation.blockedBy } : {}),
       ...(waitingFor ? { waitingFor } : {}),
@@ -278,8 +279,15 @@ async function readPersonalBotThreadTaskSnapshot(
       || right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
   // The page counts cards. Child records supply the original form and receipt
   // controls, so keep them only alongside their admitted parent card.
-  const roots = new Set(items.filter(item => !item.parentTaskId).slice(0, limit).map(item => item.id));
-  return { items: items.filter(item => roots.has(item.parentTaskId ?? item.id)) };
+  const roots = items.filter(item => !item.parentTaskId);
+  // An inspector that includes ordinary runs must always receive the newest
+  // request, even when older evidence-bearing tasks fill the card budget.
+  const newest = request.includeConversationRuns ? roots.slice().sort((left, right) =>
+    (Date.parse(right.createdAt) || Date.parse(right.updatedAt) || 0) - (Date.parse(left.createdAt) || Date.parse(left.updatedAt) || 0)
+    || right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id))[0] : undefined;
+  const admittedRoots = newest ? [newest, ...roots.filter(item => item.id !== newest.id)] : roots;
+  const admittedIds = new Set(admittedRoots.slice(0, limit).map(item => item.id));
+  return { items: items.filter(item => admittedIds.has(item.parentTaskId ?? item.id)) };
 }
 
 async function readTaskWorkflowHints(

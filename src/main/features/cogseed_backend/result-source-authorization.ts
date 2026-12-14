@@ -221,7 +221,10 @@ async function authorizeHistoryReceipt(userId: string, request: RuntimeKernelReq
       if (derived.childTask || await isA2AReceptionRequest(userId, request.requestId, request.runtimeSessionId)) return false;
       if (name !== 'ontology_task_query' || row.tool!.result.isError) return true;
       const parsed = JSON.parse(row.tool!.result.content);
-      if (parsed.source !== 'ontology-md') return true;
+      if (parsed.source !== 'ontology-md') {
+        const { shouldPreferOntologyMdForStanding } = await import('../cognition/ontology-md/standing');
+        return !shouldPreferOntologyMdForStanding(userId);
+      }
       const { readReceipt: _receipt, ...recorded } = parsed;
       return isDeepStrictEqual(recorded, await currentRuntimeOntologyMdResult(input, derived));
     }

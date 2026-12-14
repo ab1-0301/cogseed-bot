@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { userRoot } from '../../../../src/main/paths';
 
-let root: string;
-let previousRoot: string | undefined;
-const userId = 'cognition-query-host-user';
+let userId: string;
 
 const baseTask = {
   taskId: 'cogseed-task-query1',
@@ -16,7 +14,6 @@ const baseTask = {
   task: 'Use the cognition query host tools',
 };
 const baseSession = {
-  ownerId: userId,
   lifecycleState: 'active',
   runtimeSessionId: 'mruntime-query1',
   activeTaskId: 'cogseed-task-query1',
@@ -52,6 +49,7 @@ vi.mock('../../../../src/main/features/cogseed_backend/runtime-tool-policy', asy
   isA2AReceptionRequest: reception,
 }));
 
+import { localCalendarDay } from '../../../../src/main/features/cognition/ontology/calendar-day';
 import { boundCognitionQueryResult, runCognitionQueryHostTool } from '../../../../src/main/features/cogseed_backend/cognition-query-host-adapter';
 import { createCogSeedHostToolRouter } from '../../../../src/main/features/cogseed_backend/host-tool-router';
 import { authorizeRuntimeResultRecord } from '../../../../src/main/features/cogseed_backend/result-source-authorization';
@@ -63,25 +61,19 @@ import { filterRuntimeToolCatalogByCapabilities, getRuntimeToolCatalog } from '.
 import type { OntologyTaskQueryResult } from '../../../../src/main/features/cognition/ontology/task-query';
 import type { CogSeedHostToolScope } from '../../../../src/main/features/cogseed_backend/office-adapter';
 
-const scope: CogSeedHostToolScope = {
-  userId, requestId: 'req-query1', runtimeSessionId: 'mruntime-query1',
-  readOnlyRoots: [], writableRoots: [],
-};
+let scope: CogSeedHostToolScope;
 
 beforeEach(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'cogseed-cognition-query-'));
-  previousRoot = process.env.COGSEED_WORKSPACE_ROOT;
-  process.env.COGSEED_WORKSPACE_ROOT = root;
+  userId = `cognition-query-host-${randomUUID()}`;
+  scope = { userId, requestId: 'req-query1', runtimeSessionId: 'mruntime-query1', readOnlyRoots: [], writableRoots: [] };
   readTask.mockReset().mockResolvedValue({ ...baseTask, conversationId: 'conv-query1' });
-  readSession.mockReset().mockResolvedValue({ ...baseSession });
+  readSession.mockReset().mockResolvedValue({ ...baseSession, ownerId: userId });
   getConversation.mockReset().mockResolvedValue({ ...baseConversation });
   reception.mockReset().mockResolvedValue(false);
 });
 
 afterEach(() => {
-  if (previousRoot === undefined) delete process.env.COGSEED_WORKSPACE_ROOT;
-  else process.env.COGSEED_WORKSPACE_ROOT = previousRoot;
-  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(userRoot(userId), { recursive: true, force: true });
 });
 
 async function seedOntology() {
@@ -107,6 +99,25 @@ async function seedOntology() {
       action('private-fact', { kind: 'assertion', moduleId: 'project-module', subjectId: 'person-a', definitionId: 'salary-def', object: { kind: 'literal', valueType: 'text', value: 'private-salary-marker' }, validity: { from: '2026-09-01', until: null, precision: 'day', timezone: 'Asia/Shanghai' }, access: 'owner_only' }),
     ],
   });
+}
+
+async function seedProjectOntologies() {
+  const { createOntologyMd, mutateOntologyMd } = await import('../../../../src/main/features/cognition/ontology-md/store');
+  const seeds = [
+    { id: 'project-module', scopeId: 'project-a', access: 'task', owner: '王工' },
+    { id: 'other-module', scopeId: 'project-b', access: 'task', owner: '另一位同事' },
+    { id: 'private-module', scopeId: 'project-a', access: 'owner_only', owner: 'private-salary-marker' },
+  ] as const;
+  for (const seed of seeds) {
+    await createOntologyMd(userId, {
+      id: seed.id, title: '研发项目', scope: 'project', scopeId: seed.scopeId, access: seed.access,
+      markdown: '# 研发项目\n',
+    });
+    await mutateOntologyMd(userId, seed.id, {
+      kind: 'upsertEntity', name: 'CogSeed', entityType: '项目',
+      facts: [{ key: '负责人', value: seed.owner, status: '当前', sources: [] }],
+    });
+  }
 }
 
 describe('native ability search host dispatch', () => {
@@ -202,11 +213,14 @@ describe('cognition query host adapter — host-side scope re-derivation', () =>
     const spaceId = 'cognition-review-space';
     const task = { ...baseTask, taskId: 'cogseed-task-markdown-review', conversationId: 'conv-query1', spaceId, agentId: 'personal-bot' };
     readTask.mockResolvedValue(task);
-    readSession.mockResolvedValue({ ...baseSession, activeTaskId: task.taskId });
+    readSession.mockResolvedValue({ ...baseSession, ownerId: userId, activeTaskId: task.taskId });
     getConversation.mockResolvedValue({ ...baseConversation, space_id: spaceId });
     const { createOntologyMd, mutateOntologyMd } = await import('../../../../src/main/features/cognition/ontology-md/store');
     const { listOntologyQueryReadReceipts } = await import('../../../../src/main/features/cognition/ontology/query-receipt');
-    await createOntologyMd(userId, { id: 'runtime-read', title: 'Runtime ownership', scope: 'workspace', scopeId: spaceId });
+    await createOntologyMd(userId, {
+      id: 'runtime-read', title: 'Runtime ownership', scope: 'workspace', scopeId: spaceId,
+      markdown: '# Runtime ownership\n',
+    });
     await mutateOntologyMd(userId, 'runtime-read', { kind: 'upsertRule', title: 'Runtime ownership', body: 'Check original owner scope.' });
     const input = { query: 'Runtime ownership', module_id: 'md:runtime-read' };
     const result = await runCognitionQueryHostTool('ontology_task_query', input, scope);
@@ -243,6 +257,19 @@ describe('cognition query host adapter — host-side scope re-derivation', () =>
     expect(await authorizeHistory()).toBeNull();
   });
 
+  it('queries Markdown for plain and filtered reads after cutover even when no task-visible document matches', async () => {
+    await seedOntology();
+    const { createOntologyMd } = await import('../../../../src/main/features/cognition/ontology-md/store');
+    await createOntologyMd(userId, { id: 'private-md', title: 'Private ontology', access: 'owner_only' });
+
+    const plain = await runCognitionQueryHostTool('ontology_task_query', { query: 'CogSeed' }, scope);
+    expect(JSON.parse(plain.content)).toMatchObject({ source: 'ontology-md', emptyResult: true, readReceipt: 'no_refs' });
+    const filtered = await runCognitionQueryHostTool('ontology_task_query',
+      { query: 'CogSeed', at: '2026-11-02', queries: ['private-salary-marker'] }, scope);
+    expect(JSON.parse(filtered.content)).toMatchObject({ source: 'ontology-md', facts: [], readReceipt: 'no_refs' });
+    expect(plain.content + filtered.content).not.toContain('owner-fact');
+  });
+
   it('rejects when the persisted task is missing', async () => {
     readTask.mockResolvedValue(undefined);
     const result = await runCognitionQueryHostTool('ontology_task_query', { query: 'CogSeed' }, scope);
@@ -261,8 +288,8 @@ describe('cognition query host adapter — host-side scope re-derivation', () =>
     const variants = [
       undefined,
       { ...baseSession, ownerId: 'someone-else' },
-      { ...baseSession, lifecycleState: 'ended' },
-      { ...baseSession, activeTaskId: 'cogseed-task-other' },
+      { ...baseSession, ownerId: userId, lifecycleState: 'ended' },
+      { ...baseSession, ownerId: userId, activeTaskId: 'cogseed-task-other' },
     ];
     for (const session of variants) {
       readSession.mockResolvedValue(session);
@@ -290,36 +317,41 @@ describe('cognition query host adapter — host-side scope re-derivation', () =>
     expect(receptionResult).toEqual({ content: expect.stringMatching(/^\[E_COGNITION_QUERY_FORBIDDEN\]/), isError: true });
   });
 
-  it('scopes the ontology query to the conversation project (cross-project invisible)', async () => {
-    await seedOntology();
-    const result = await runCognitionQueryHostTool('ontology_task_query',
-      { query: 'CogSeed', at: '2026-11-02' }, scope);
+  it('scopes the Markdown ontology query to the current conversation project', async () => {
+    await seedProjectOntologies();
+    const input = { query: 'CogSeed', at: localCalendarDay() };
+    const result = await runCognitionQueryHostTool('ontology_task_query', input, scope);
     expect(result.isError).toBeFalsy();
-    const payload = JSON.parse(result.content);
-    expect(payload.facts.some((fact: { citation: string }) => fact.citation === '[[ontology:project-module/owner-fact@1]]')).toBe(true);
+    expect(JSON.parse(result.content)).toMatchObject({
+      source: 'ontology-md',
+      facts: [{
+        statement: 'CogSeed · 负责人 · 王工',
+        citation: '[[ontology:project-module/md-entity:project-module:CogSeed@2]]',
+      }],
+    });
     expect(result.content).not.toContain('other-module');
     expect(result.content).not.toContain('private-salary-marker');
 
-    // Same query under the other project: project-a facts stay invisible.
     getConversation.mockResolvedValue({ ...baseConversation, project_id: 'project-b' });
-    const other = await runCognitionQueryHostTool('ontology_task_query',
-      { query: 'CogSeed', at: '2026-11-02' }, scope);
-    expect(other.content).not.toContain('owner-fact');
+    const other = await runCognitionQueryHostTool('ontology_task_query', input, scope);
+    expect(JSON.parse(other.content)).toMatchObject({ facts: [{ statement: 'CogSeed · 负责人 · 另一位同事' }] });
+    expect(other.content).not.toContain('project-module');
     expect(other.content).not.toContain('private-salary-marker');
   });
 
-  it('records an ontology query read receipt bound to the persisted task', async () => {
-    await seedOntology();
+  it('records a Markdown ontology query read receipt bound to the persisted task and execution', async () => {
+    await seedProjectOntologies();
     const result = await runCognitionQueryHostTool('ontology_task_query',
-      { query: 'CogSeed', at: '2026-11-02' }, scope);
-    expect(result.isError).toBeFalsy();
+      { query: 'CogSeed', at: localCalendarDay() }, scope);
+    expect(JSON.parse(result.content)).toMatchObject({ readReceipt: 'recorded' });
     const { listOntologyQueryReadReceipts } = await import('../../../../src/main/features/cognition/ontology/query-receipt');
     const receipts = await listOntologyQueryReadReceipts(userId, baseTask.taskId);
-    expect(receipts.length).toBeGreaterThan(0);
-    expect(receipts[0].recordRefs).toContainEqual(expect.objectContaining({
-      moduleId: 'project-module', recordId: 'owner-fact', recordVersion: 1, kind: 'assertion',
-    }));
-    expect(receipts[0].executionId).toBe('cogseed-exec-query1');
+    expect(receipts).toEqual([expect.objectContaining({
+      executionId: baseTask.executionId,
+      recordRefs: [expect.objectContaining({
+        moduleId: 'project-module', recordId: 'md-entity:project-module:CogSeed', recordVersion: 2, kind: 'entity',
+      })],
+    })]);
   });
 });
 

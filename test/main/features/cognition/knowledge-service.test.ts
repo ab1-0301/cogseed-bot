@@ -191,4 +191,43 @@ describe('knowledge service legacy identities', () => {
     await expect(readKnowledgeRecord(uid, 'rule-private')).resolves.toMatchObject({ access: 'owner_only' });
     await expect(readKnowledgeRecord(uid, 'aa-private')).resolves.toMatchObject({ access: 'owner_only' });
   });
+
+  it('lists and reads ONTOLOGY.md records and version chains natively when active', async () => {
+    const { createOntologyMd, mutateOntologyMd } = await import('../../../../src/main/features/cognition/ontology-md/store');
+    await createOntologyMd(uid, { id: 'personal', title: '个人本体', scope: 'personal', access: 'task' });
+    await mutateOntologyMd(uid, 'personal', {
+      kind: 'upsertRule',
+      title: '简洁输出',
+      condition: '回答问题时',
+      body: '优先直接给结论。',
+    });
+    await mutateOntologyMd(uid, 'personal', {
+      kind: 'upsertRule',
+      title: '简洁输出',
+      condition: '回答问题时',
+      body: '优先直接给结论并附关键依据。',
+    });
+
+    const { listKnowledgeRecords, readKnowledgeRecord, listKnowledgeVersions } = await import('../../../../src/main/features/cognition/knowledge-service');
+    const rows = await listKnowledgeRecords(uid, { includeSkills: false });
+    const ruleRow = rows.find((r) => r.id === 'md-rule:personal:简洁输出');
+    expect(ruleRow).toMatchObject({
+      home: 'ontology',
+      type: 'rule',
+      title: '简洁输出',
+      statement: '优先直接给结论并附关键依据。',
+    });
+
+    const single = await readKnowledgeRecord(uid, 'md-rule:personal:简洁输出');
+    expect(single).toMatchObject({
+      id: 'md-rule:personal:简洁输出',
+      title: '简洁输出',
+      applicableWhen: ['回答问题时'],
+    });
+
+    const versions = await listKnowledgeVersions(uid, 'md-rule:personal:简洁输出');
+    expect(versions.length).toBeGreaterThanOrEqual(2);
+    expect(versions.some((v) => v.snapshot.statement.includes('优先直接给结论。'))).toBe(true);
+    expect(versions.some((v) => v.snapshot.statement.includes('优先直接给结论并附关键依据。'))).toBe(true);
+  });
 });

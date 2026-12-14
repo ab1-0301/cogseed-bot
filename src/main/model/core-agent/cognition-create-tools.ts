@@ -26,7 +26,7 @@ export function createCognitionCreateTools(host: CognitionEditHost): AgentTool[]
           description: 'ontology：新建本体（陈述性知识：事实/规则/偏好/概念）。skill：新建技能包（程序性知识：流程/模板/范例），正文落技能目录，本体只留描述与指针。' },
         ontologyMd: ontologyMdToolSchema(true),
         cognition: { type: 'object', additionalProperties: false,
-          description: 'cognition/joint 必填。完整新内容，不是补丁；保留用户的全部条件、例外和范围。',
+          description: '(deprecated legacy fallback; do not use for ONTOLOGY.md) legacy cognition payload.',
           properties: {
             title: { type: 'string', description: '独立可读的短标题。' },
             statement: { type: 'string', description: '完整认知正文，不能省略末尾条件、否定或例外。' },
@@ -40,7 +40,7 @@ export function createCognitionCreateTools(host: CognitionEditHost): AgentTool[]
           }, required: ['title', 'statement', 'value', 'scope'],
         },
         explanation: { type: 'object', additionalProperties: false,
-          description: 'ontology 必填：仅说明本次本体创建的完整变化、用途及范围，不创建认知资产；不得为独立本体伪造 cognition。',
+          description: '(deprecated legacy fallback; do not use for ONTOLOGY.md) legacy ontology explanation.',
           properties: {
             title: { type: 'string', description: '本次本体创建的短标题。' },
             description: { type: 'string', description: '完整变更说明；保存预览同时展示每条本体的全部字段。' },
@@ -50,7 +50,7 @@ export function createCognitionCreateTools(host: CognitionEditHost): AgentTool[]
           }, required: ['title', 'description', 'value', 'scope'],
         },
         ontologyChanges: { type: 'object', additionalProperties: false,
-          description: 'ontology/joint 必填。只创建新记录；先查询已有结构与真实基线，不在此接口更新已有记录。',
+          description: '(deprecated legacy fallback; do not use for ONTOLOGY.md) legacy 6-table ontology changes.',
           properties: {
             actions: { type: 'array', minItems: 1, items: { type: 'object', additionalProperties: false,
               properties: {
@@ -108,7 +108,7 @@ export function createCognitionCreateTools(host: CognitionEditHost): AgentTool[]
             reason: { type: 'string' },
           }, required: ['actions', 'reason'],
         },
-        expectedOntologyRevision: { type: 'integer', minimum: 0, description: '管理查询返回的实际本体基线；不要猜版本。' },
+        expectedOntologyRevision: { type: 'integer', minimum: 0, description: '(deprecated legacy fallback; do not use for ONTOLOGY.md)' },
         mode: { type: 'string', enum: ['apply_if_authorized', 'propose'],
           description: '普通创建使用 apply_if_authorized 或省略，Markdown 本体由宿主发起确认。明确只预览时用 propose。' },
         reason: { type: 'string', description: '本次创建原因，不能替代真实用户来源或确认。' },

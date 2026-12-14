@@ -7,6 +7,7 @@
 import { createLogger } from '../../logger';
 import { captureSessionAccountGuard } from '../../model/core-agent/session-store';
 import { readOntologyMd, readOntologyMdVersion, rollbackOntologyMd } from '../cognition/ontology-md/store';
+import { mdRecordFingerprintInRaw, parseMdRecordRef } from '../cognition/ontology-md/ref-id';
 import { listOntologyUsageReceipts } from '../cognition/ontology/usage-receipt';
 import { revertOntologyCommand } from '../cognition/ontology/service';
 import { listEvolutionCards, replaceEvolutionCard, type KstarEvolutionCardRecord, type KstarEvolutionOntologyObservation } from './evolution-card';
@@ -57,6 +58,27 @@ async function revertObservation(userId: string, card: KstarEvolutionCardRecord,
   }
 }
 
+function mdFingerprintAt(
+  userId: string,
+  recordId: string,
+  version: number,
+  cache: Map<string, string | undefined>,
+): string | undefined {
+  const ref = parseMdRecordRef(recordId);
+  if (!ref) return undefined;
+  const key = JSON.stringify([version, recordId]);
+  if (cache.has(key)) return cache.get(key);
+  let fingerprint: string | undefined;
+  try {
+    const raw = readOntologyMdVersion(userId, ref.docId, version);
+    if (raw !== null) fingerprint = mdRecordFingerprintInRaw(raw, ref.docId, recordId);
+  } catch {
+    // With no version snapshot the receipt cannot verify unchanged content.
+  }
+  cache.set(key, fingerprint);
+  return fingerprint;
+}
+
 export async function sweepOntologyObservations(
   userId: string,
   now = Date.now(),
@@ -71,6 +93,7 @@ export async function sweepOntologyObservations(
   }
   const receipts = await listOntologyUsageReceipts(userId);
   const reviewCache = new Map<string, KstarReviewRecord | null>();
+  const fingerprintCache = new Map<string, string | undefined>();
   let rolledBack = 0;
   let healthy = 0;
   let blocked = 0;
@@ -87,7 +110,12 @@ export async function sweepOntologyObservations(
       for (const receipt of receipts) {
         if (!observation.recordIds.includes(receipt.recordId)) continue;
         const version = observation.recordVersions[receipt.recordId];
-        if (version !== undefined && receipt.recordVersion !== version) continue;
+        if (version !== undefined && receipt.recordVersion !== version) {
+          // A document edit can advance the version without changing this record.
+          const pinned = observation.recordFingerprints?.[receipt.recordId];
+          if (!pinned || receipt.recordVersion < version
+            || mdFingerprintAt(userId, receipt.recordId, receipt.recordVersion, fingerprintCache) !== pinned) continue;
+        }
         if (seenRuns.has(receipt.taskRunId)) continue;
         const episode = episodeByRunId.get(receipt.taskRunId);
         if (!episode) continue;

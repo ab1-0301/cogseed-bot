@@ -3212,6 +3212,8 @@ export interface EnqueueParams extends TaskLearningMetadata {
   /** Internal persistence already holds the conversation write queue and will
    * stamp activity itself. Avoid a nested acquisition of the same queue. */
   skipConversationActivityBump?: boolean;
+  /** Host-classified source for the root-run analytics entry. */
+  entryKind?: 'conversation' | 'agent' | 'skill';
   /** Structured source for a user-visible failure. This controls analytics
    * taxonomy only; the rendered text still controls failure actions/UI. */
   failure_kind?: GroupMessageFailureKind;
@@ -3726,6 +3728,17 @@ async function enqueueHostMessage(
       ...(provenance?.forecastId ? { forecastId: provenance.forecastId } : {}),
       ...(provenance?.wakeRequestId ? { wakeRequestId: provenance.wakeRequestId } : {}),
     };
+    if (fromActorId === USER_ID && params.externalInbound !== true) {
+      const opened = state.taskRun;
+      void import('../product_analytics/tracker')
+        .then(({ ensureRunStarted }) => ensureRunStarted({
+          userId: uid,
+          rootRunId: opened.runId,
+          entryKind: params.entryKind ?? 'conversation',
+          occurredAtMs: opened.startedAtMs,
+        }))
+        .catch(() => undefined);
+    }
   }
   // Mark in-flight enqueue. `isQuiescent` returns false while >0 so
   // callers waiting for "everything done" don't hit the gap between
@@ -5096,6 +5109,16 @@ export async function recoverPersistedUserDispatch(
         ...(reuseTurnIds !== undefined ? { reuseTurnIds } : {}),
         ...kstarProvenance,
       };
+      const recovered = state.taskRun;
+      void import('../product_analytics/tracker')
+        .then(({ ensureRunStarted }) => ensureRunStarted({
+          userId: input.uid,
+          rootRunId: recovered.runId,
+          entryKind: 'conversation',
+          occurredAtMs: recovered.startedAtMs,
+          resumed: true,
+        }))
+        .catch(() => undefined);
       if (recoveredRun?.input_snapshot.personal_bot_owner_id && recoveredRun.status === 'running' && ledgerRunId) {
         const observed = await observedTaskBridge().startRun({ userId: input.uid, conversationId: input.cid,
           runId: ledgerRunId, sourceMessageId: msg.id, resumeWaiting: true,
@@ -7344,7 +7367,7 @@ async function runActorTurnBody(
       // 判断 7 的普通回合补充：只给本轮适用规则的指针，正文与读取回执仍由
       // cognition_ontology_query 产生；自动投影被 joint-v1 跳过时同样可用。
       let rulePointerBlock = '', semanticRulePointerBlock = '', rulePointerStatus = '';
-      let markdownStandingBlock = '', markdownPointerBlock = '';
+      let markdownStandingBlock = '', markdownPointerBlock = '', linkedSkillBlock = '';
       let updateRulePointerContext = () => {};
       if (item.fromActorId === USER_ID && !item.nested && !item.internalControl) {
         const pointerFence = () => { rulePointerAccountFence(); rootCognitionFence?.(); };
@@ -7363,7 +7386,8 @@ async function runActorTurnBody(
           rulePointerBlock = ''; semanticRulePointerBlock = '';
           rulePointerStatus = 'Stored rule pointer coverage is unavailable. Do not infer that no rules exist or claim a complete rule check.';
         };
-        try {
+        const { shouldPreferOntologyMdForStanding } = await import('../cognition/ontology-md/standing');
+        if (!shouldPreferOntologyMdForStanding(uid)) try {
           const [pointers, sources, ontology, kernel, controls, inputProof, layout] = await Promise.all([
             import('../cognition/ontology/rule-pointers'), import('../cognition/ontology/source-admission'),
             import('../cognition/ontology/service'), import('../cognition_kernel/store'),
@@ -7483,13 +7507,22 @@ async function runActorTurnBody(
         }
         const refreshStructuredPointers = refreshRulePointerPrompt;
         refreshRulePointerPrompt = async () => {
-          await refreshStructuredPointers?.();
+          const markdownAuthority = shouldPreferOntologyMdForStanding(uid);
+          if (markdownAuthority) {
+            rulePointerBlock = '';
+            semanticRulePointerBlock = '';
+            rulePointerStatus = '';
+            assertRulePointerDelivery = pointerFence;
+          } else {
+            await refreshStructuredPointers?.();
+          }
           pointerFence();
           const previousDelivery = assertRulePointerDelivery;
           markdownTaskScope = undefined;
           markdownStandingItems = [];
           markdownStandingBlock = '';
           markdownPointerBlock = '';
+          linkedSkillBlock = '';
           try {
             const scope = await resolvePointerScope();
             if (!scope) throw new Error('ontology workspace unavailable');
@@ -7499,14 +7532,36 @@ async function runActorTurnBody(
               turnText: scope.taskText, taskGoal: recallTaskGoal,
               projectId: scope.projectId, workspaceId: scope.workspaceId,
               agentId: scope.agentId, resolvedWorkspaceId: scope.resolvedWorkspaceId,
+              ...(skillList !== undefined ? { allowedSkillIds: new Set(skillList) } : {}),
+              disabledSkillIds: readDisabledSets(uid).skills,
             });
             if (!isDeepStrictEqual(scope, await resolvePointerScope())) throw new Error('ontology workspace changed');
+            beforeTurn.assertCurrent();
+            if (beforeTurn.standingItems.length) {
+              const { ontologyMdReadRef } = await import('../cognition/ontology-md/task-read');
+              const { recordOntologyMdReadReceipt } = await import('../cognition/harness/cognition-harness');
+              pointerFence();
+              beforeTurn.assertCurrent();
+              const refs = beforeTurn.standingItems.flatMap(item => {
+                const ref = ontologyMdReadRef(item.moduleId, item.recordId, item.version, item.kind);
+                return ref ? [ref] : [];
+              });
+              const receipt = await recordOntologyMdReadReceipt(uid, item.turnId, refs);
+              if (receipt.status === 'recorded') _recordTaskRunReuseTurn(state, item.turnId);
+            }
+            pointerFence();
             beforeTurn.assertCurrent();
             markdownTaskScope = { agentId: scope.agentId, resolvedWorkspaceId: scope.resolvedWorkspaceId };
             markdownStandingItems = beforeTurn.standingItems;
             markdownStandingBlock = beforeTurn.standingBlock;
             markdownPointerBlock = beforeTurn.rulePointerBlock;
-            assertRulePointerDelivery = () => { pointerFence(); previousDelivery?.(); beforeTurn.assertCurrent(); };
+            linkedSkillBlock = beforeTurn.linkedSkillBlock;
+            assertRulePointerDelivery = () => {
+              pointerFence();
+              previousDelivery?.();
+              beforeTurn.assertCurrent();
+              if (markdownAuthority !== shouldPreferOntologyMdForStanding(uid)) throw new Error('ontology authority changed');
+            };
           } catch (error) {
             pointerFence();
             log.warn('Markdown ontology context unavailable', { cid: maskId(cid), error: logErrorRef(error) });
@@ -7524,6 +7579,7 @@ async function runActorTurnBody(
       const pointerParts = () => ({
         ...((rulePointerBlock || markdownPointerBlock) ? { rulePointers: [rulePointerBlock, markdownPointerBlock].filter(Boolean).join('\n') } : {}),
         ...(markdownStandingBlock ? { standingOntology: markdownStandingBlock } : {}),
+        ...(linkedSkillBlock ? { linkedSkills: linkedSkillBlock } : {}),
         ...(semanticRulePointerBlock ? { semanticRulePointers: semanticRulePointerBlock } : {}),
         ...(rulePointerStatus ? { rulePointerStatus } : {}),
       });
@@ -7546,7 +7602,7 @@ async function runActorTurnBody(
         if (recallProfileBlock) systemPrompt = `${systemPrompt}\n\n${recallProfileBlock}`;
         if (knowledgePointers) systemPrompt = `${systemPrompt}\n\n${knowledgePointers}`;
         updateRulePointerContext = () => {
-          const next = [markdownStandingBlock, rulePointerBlock, markdownPointerBlock,
+          const next = [markdownStandingBlock, rulePointerBlock, markdownPointerBlock, linkedSkillBlock,
             semanticRulePointerBlock ? `Stored rule candidates (applicability unknown/unconfirmed):\n${semanticRulePointerBlock}` : '',
             rulePointerStatus].filter(Boolean).join('\n');
           if (installedContext) systemPrompt = systemPrompt.replace(installedContext, () => next);
@@ -7681,6 +7737,7 @@ async function runActorTurnBody(
   // downstream signals JOIN cleanly with text/tool_failure/retry on the
   // same turn. Silent turns (no persisted message) drop the buffer.
   const skillBuffer = createSkillTurnBuffer();
+  const invokedSkillIds = new Set<string>();
   // Per-turn list — feeds the deliverable footer in the assistant bubble. The
   // conversation-scoped `state.producedPaths` is what uniquify consults
   // for ownership; we keep this Set per turn purely for UI surfacing.
@@ -8649,8 +8706,10 @@ async function runActorTurnBody(
         onArtifactCreated,
         executionLifecycle,
         onSkillAdvertised: (id, sys) => skillBuffer.recordAdvertised(id, sys),
-        onSkillInvoked: (id, sys, trig, evidence) =>
-          skillBuffer.recordInvoked(id, sys, trig, evidence),
+        onSkillInvoked: (id, sys, trig, evidence) => {
+          if (id) invokedSkillIds.add(id);
+          skillBuffer.recordInvoked(id, sys, trig, evidence);
+        },
         cacheRetention: "short",
         abortSignal: w.abortController.signal,
         ...turnExecutionPolicy,
@@ -9734,11 +9793,13 @@ async function runActorTurnBody(
           projectId: turnProjectId, workspaceId: turnSpaceId,
           agentId: markdownTaskScope?.agentId, resolvedWorkspaceId: markdownTaskScope?.resolvedWorkspaceId,
           standingItems: markdownStandingItems,
+          invokedSkillIds: [...invokedSkillIds],
           existingCitationIds: persistedRecallCitations.map(citation => citation.record_id ?? citation.asset_id),
         });
         rulePointerAccountFence();
         rootCognitionFence?.();
         persistedRecallCitations.push(...receipt.addedCitations);
+        if (receipt.l2ReadRecordIds.length) _recordTaskRunReuseTurn(state, item.turnId);
       } catch (error) {
         log.warn('Markdown ontology receipt reconciliation unavailable', { cid: maskId(cid), error: logErrorRef(error) });
       }

@@ -1,8 +1,9 @@
 /**
  * Unified Cognition Harness lifecycle layer (`beforeTurn` / `inLoop` / `afterTurn`).
  *
- * Centralizes knowledge assembly (L1 standing `ONTOLOGY.md` rules + L1.5 on-demand
- * rule pointers + knowledge pointers), L2 tool read receipts, and after-turn honest
+ * Centralizes knowledge assembly across BOTH homes (L1 standing `ONTOLOGY.md` rules,
+ * conditional rule catalog, L1.5 on-demand rule pointers, cross-home `[[skill:]]`
+ * pointers, and knowledge pointers), L2 tool read receipts, and after-turn honest
  * citation reconciliation so `bus.ts`, subagents, and background loops share one
  * deterministic, Markdown-first contract.
  */
@@ -29,10 +30,16 @@ import {
 import { readOntologyDocument } from '../ontology/service';
 import { listOntologiesMd, ontologyMdFile, readOntologyMd } from '../ontology-md/store';
 import { selectOntologyMdRulePointers } from '../ontology-md/rule-pointers';
-import { ontologyMdVisibleToTask, selectStandingOntologyMd } from '../ontology-md/standing';
+import { ontologyMdVisibleToTask, selectStandingOntologyMd, shouldPreferOntologyMdForStanding } from '../ontology-md/standing';
 import { readOntologyMdRecord } from '../ontology-md/query';
-import { composeAssetContextBlock, type RecallPromptCitation } from '../../recall/prompt-injection';
+import { composeAssetContextBlock, formatKnowledgePointerLines, type RecallPromptCitation } from '../../recall/prompt-injection';
 import type { RecallMessageCitation } from '../../group_chat/visibility';
+import {
+  collectLinkedSkillPointers,
+  renderLinkedSkillPointerBlock,
+  resolveInstalledSkillMeta,
+  type HarnessSkillPointer,
+} from './skill-bridge';
 
 const log = createLogger('cognition.harness');
 
@@ -50,6 +57,17 @@ export interface CognitionBeforeTurnInput {
   recallCitations?: readonly RecallPromptCitation[];
   recallProfileBlock?: string;
   markdownOnly?: boolean;
+  disabledSkillIds?: ReadonlySet<string>;
+  allowedSkillIds?: ReadonlySet<string>;
+  /** Turn/task run id under which L1 standing exposure is receipted so cited markers become usage receipts. */
+  receiptRunId?: string;
+}
+
+export interface CognitionBeforeTurnBudget {
+  standingChars: number;
+  pointerChars: number;
+  linkedSkillChars: number;
+  totalChars: number;
 }
 
 export interface CognitionBeforeTurnResult {
@@ -62,12 +80,16 @@ export interface CognitionBeforeTurnResult {
   pointerCount: number;
   semanticPointerCount: number;
   assertCurrent(): void;
+  catalogCount: number;
+  linkedSkillPointers: HarnessSkillPointer[];
+  linkedSkillBlock: string;
+  budget: CognitionBeforeTurnBudget;
 }
 
 /**
- * Before-Turn Harness hook: assembles L1 standing ontology rules (from `ONTOLOGY.md`),
- * L1.5 on-demand rule pointers (deduplicated against L1), and knowledge pointers without
- * blocking first-token generation.
+ * Before-Turn Harness hook: assembles L1 standing ontology rules and conditional rule catalog
+ * (from `ONTOLOGY.md`), L1.5 on-demand rule pointers (deduplicated against L1), cross-home
+ * `[[skill:]]` pointers, and knowledge pointers without blocking first-token generation.
  */
 export async function prepareCognitionBeforeTurn(
   input: CognitionBeforeTurnInput,
@@ -80,6 +102,10 @@ export async function prepareCognitionBeforeTurn(
   let pointerCount = 0;
   let semanticPointerCount = 0;
   const proof = createReadInputProof();
+  const markdownOnly = input.markdownOnly || shouldPreferOntologyMdForStanding(input.userId);
+  let catalogCount = 0;
+  let linkedSkillPointers: HarnessSkillPointer[] = [];
+  let linkedSkillBlock = '';
 
   const scope = {
     agentId: input.agentId, resolvedWorkspaceId: input.resolvedWorkspaceId,
@@ -88,16 +114,20 @@ export async function prepareCognitionBeforeTurn(
   };
 
   if (input.fromUser) {
-    if (input.markdownOnly) {
+    if (markdownOnly) {
       proof.directory(userOntologyDir(input.userId));
       for (const doc of listOntologiesMd(input.userId)) {
         if (ontologyMdVisibleToTask(doc, scope)) proof.file(ontologyMdFile(input.userId, doc.id));
       }
     }
     try {
-      const standing = input.markdownOnly ? selectStandingOntologyMd(input.userId, scope) : selectStandingOntologyRecords(input.userId, scope);
+      const standing = markdownOnly ? selectStandingOntologyMd(input.userId, scope) : selectStandingOntologyRecords(input.userId, scope);
       standingItems = standing.items;
-      standingBlock = renderStandingOntologyPromptBlock(standing.items);
+      // Preserve conditional catalog emitted by `selectStandingOntologyMd` instead of re-rendering `items` alone.
+      standingBlock = standing.promptBlock || renderStandingOntologyPromptBlock(standing.items);
+      if ('catalog' in standing && Array.isArray((standing as { catalog?: unknown[] }).catalog)) {
+        catalogCount = (standing as { catalog: unknown[] }).catalog.length;
+      }
     } catch (error) {
       log.warn('harness standing ontology injection failed', {
         cid: maskId(input.cid),
@@ -106,14 +136,37 @@ export async function prepareCognitionBeforeTurn(
     }
 
     const standingRecordIds = new Set(standingItems.map((entry) => entry.recordId));
-    try {
-      const rawTurn = String(input.turnText || '').trim();
-      const extraParts = [input.taskGoal || '', input.ledgerResumeText || '']
-        .map((part) => String(part).trim())
-        .filter((part) => Boolean(part) && !rawTurn.includes(part));
-      const combinedTurnText = [rawTurn, ...extraParts].filter(Boolean).join('\n');
+    // L1 exposure receipt: injected general rules carry citation markers; receipting the exact
+    // versions lets a later citation in the persisted answer become an honest usage receipt.
+    if (input.receiptRunId && standingItems.length) {
+      const refs: OntologyQueryReadRef[] = standingItems
+        .filter((item) => /^md(?:-(?:rule|entity|concept))?:/.test(item.recordId))
+        .slice(0, 150)
+        .map((item) => ({
+          moduleId: item.moduleId,
+          recordId: item.recordId,
+          recordVersion: Math.max(1, Math.trunc(item.version || 1)),
+          kind: item.kind === 'assertion' ? 'assertion' : 'rule',
+          sourceKind: 'user',
+        }));
+      if (refs.length) {
+        await recordOntologyQueryReadReceipt(input.userId, input.receiptRunId, refs).catch((error) => {
+          log.warn('harness standing exposure receipt failed', {
+            cid: maskId(input.cid),
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+    }
+    const rawTurn = String(input.turnText || '').trim();
+    const extraParts = [input.taskGoal || '', input.ledgerResumeText || '']
+      .map((part) => String(part).trim())
+      .filter((part) => Boolean(part) && !rawTurn.includes(part));
+    const combinedTurnText = [rawTurn, ...extraParts].filter(Boolean).join('\n');
+    const matchedRuleIds: string[] = [];
 
-      const selection = input.markdownOnly
+    try {
+      const selection = markdownOnly
         ? { ...selectOntologyMdRulePointers(input.userId, combinedTurnText, scope), semanticPointers: [] }
         : await selectSourceAdmittedRulePointers(input.userId, combinedTurnText, scope);
       const filteredPointers = selection.pointers.filter((p) => !standingRecordIds.has(p.recordId));
@@ -121,6 +174,8 @@ export async function prepareCognitionBeforeTurn(
       pointerCount = filteredPointers.length;
       rulePointers = filteredPointers;
       semanticPointerCount = filteredSemantic.length;
+      for (const p of filteredPointers) matchedRuleIds.push(p.recordId);
+      for (const p of filteredSemantic) matchedRuleIds.push(p.recordId);
       rulePointerBlock = renderRulePointerLines({ pointers: filteredPointers });
       semanticRulePointerBlock = filteredSemantic.length
         ? renderRulePointerLines({ pointers: filteredSemantic })
@@ -131,17 +186,33 @@ export async function prepareCognitionBeforeTurn(
         error: error instanceof Error ? error.message : String(error),
       });
     }
+
+    try {
+      linkedSkillPointers = collectLinkedSkillPointers(input.userId, {
+        turnText: combinedTurnText,
+        scope,
+        matchedRuleIds,
+        disabledSkillIds: input.disabledSkillIds,
+        allowedSkillIds: input.allowedSkillIds,
+      });
+      linkedSkillBlock = renderLinkedSkillPointerBlock(linkedSkillPointers);
+    } catch (error) {
+      log.warn('harness linked skill pointer resolution failed', {
+        cid: maskId(input.cid),
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   let promptAppend = '';
   try {
-    const knowledgePointers = input.recallCitations?.slice(0, 12)
-      .map(citation => `- ${citation.title} (${citation.assetId} v${citation.version})`).join('\n');
+    const knowledgePointers = input.recallCitations?.length ? formatKnowledgePointerLines(input.recallCitations) : '';
     promptAppend = composeAssetContextBlock({
       ...(standingBlock ? { standingOntology: standingBlock } : {}),
       ...(knowledgePointers ? { pointers: knowledgePointers } : {}),
       ...(rulePointerBlock ? { rulePointers: rulePointerBlock } : {}),
       ...(semanticRulePointerBlock ? { semanticRulePointers: semanticRulePointerBlock } : {}),
+      ...(linkedSkillBlock ? { linkedSkills: linkedSkillBlock } : {}),
       ...(input.recallProfileBlock ? { profile: input.recallProfileBlock } : {}),
     });
   } catch (error) {
@@ -149,10 +220,17 @@ export async function prepareCognitionBeforeTurn(
       cid: maskId(input.cid),
       error: error instanceof Error ? error.message : String(error),
     });
-    promptAppend = [standingBlock, input.recallProfileBlock || '', rulePointerBlock, semanticRulePointerBlock]
+    promptAppend = [standingBlock, input.recallProfileBlock || '', rulePointerBlock, semanticRulePointerBlock, linkedSkillBlock]
       .filter(Boolean)
       .join('\n\n');
   }
+
+  const budget: CognitionBeforeTurnBudget = {
+    standingChars: standingBlock.length,
+    pointerChars: rulePointerBlock.length + semanticRulePointerBlock.length,
+    linkedSkillChars: linkedSkillBlock.length,
+    totalChars: promptAppend.length,
+  };
 
   proof.assertCurrent();
   return {
@@ -165,6 +243,10 @@ export async function prepareCognitionBeforeTurn(
     pointerCount,
     semanticPointerCount,
     assertCurrent: proof.assertCurrent,
+    catalogCount,
+    linkedSkillPointers,
+    linkedSkillBlock,
+    budget,
   };
 }
 
@@ -202,6 +284,7 @@ export interface CognitionAfterTurnInput {
   activeKstarTaskId?: string;
   turnSuccess: boolean;
   isCommander: boolean;
+  includeSubagentCitations?: boolean;
   standingItems: readonly Pick<StandingOntologyItem, 'recordId' | 'moduleId' | 'kind' | 'title' | 'version'>[];
   existingCitationIds: readonly string[];
   markdownOnly?: boolean;
@@ -209,11 +292,13 @@ export interface CognitionAfterTurnInput {
   agentId?: string;
   resolvedWorkspaceId?: string | null;
   projectId?: string;
+  invokedSkillIds?: readonly string[];
 }
 
 export interface CognitionAfterTurnResult {
   addedCitations: PersistedHarnessCitation[];
   l2ReadRecordIds: string[];
+  invokedSkillCitationIds: string[];
 }
 
 function resolveMdCitationRef(
@@ -243,19 +328,22 @@ function resolveMdCitationRef(
 }
 
 /**
- * After-Turn Harness hook: reconciles honest L1 standing citations and L2
- * `cognition_ontology_query` read citations across BOTH `ONTOLOGY.md` and legacy records.
+ * After-Turn Harness hook: reconciles honest L1 standing citations, L2 `cognition_ontology_query`
+ * read citations across BOTH `ONTOLOGY.md` and legacy records, AND genuinely invoked skills.
  */
 export async function finalizeCognitionAfterTurn(
   input: CognitionAfterTurnInput,
 ): Promise<CognitionAfterTurnResult> {
   const addedCitations: PersistedHarnessCitation[] = [];
   const l2ReadRecordIds: string[] = [];
-  if (!input.turnSuccess || !input.isCommander) {
-    return { addedCitations, l2ReadRecordIds };
+  const invokedSkillCitationIds: string[] = [];
+  if (!input.turnSuccess || (!input.isCommander && !input.includeSubagentCitations)) {
+    return { addedCitations, l2ReadRecordIds, invokedSkillCitationIds };
   }
 
   const seenKeys = new Set(input.existingCitationIds.filter(Boolean));
+  const standingIdSet = new Set(input.standingItems.map((item) => item.recordId));
+  const markdownOnly = input.markdownOnly || shouldPreferOntologyMdForStanding(input.userId);
   const turnTag = input.turnId.replace(/[^A-Za-z0-9_-]/g, '').slice(-24) || 'turn';
 
   for (const standing of input.standingItems) {
@@ -278,6 +366,33 @@ export async function finalizeCognitionAfterTurn(
     });
   }
 
+  for (const rawSkillId of input.invokedSkillIds || []) {
+    const skillId = String(rawSkillId || '').trim();
+    if (!skillId || !safeId(skillId)) continue;
+    const assetKey = `skill-${skillId}`;
+    if (seenKeys.has(skillId) || seenKeys.has(assetKey)) continue;
+    seenKeys.add(skillId);
+    seenKeys.add(assetKey);
+    const meta = resolveInstalledSkillMeta(input.userId, skillId, { agentId: input.agentId });
+    const title = meta?.title || skillId;
+    addedCitations.push({
+      asset_id: assetKey,
+      record_id: assetKey,
+      title,
+      type: 'skill_method',
+      version: meta?.version || '1',
+      scope: 'skill_invoked',
+      projection_id: `skill-invoked-${turnTag}`,
+      match_method: 'skill_invoked',
+      home: 'skill',
+      home_label: '认知技能',
+      home_kind: 'bundle',
+      home_id: skillId,
+      home_title: title,
+    });
+    invokedSkillCitationIds.push(skillId);
+  }
+
   try {
     const queryKeys = [
       input.turnId,
@@ -291,14 +406,15 @@ export async function finalizeCognitionAfterTurn(
       let legacyDoc: ReturnType<typeof readOntologyDocument> | null | undefined;
       for (const rec of readReceipts) {
         for (const ref of rec.recordRefs) {
-          if (ref.kind !== 'rule' && ref.kind !== 'assertion' && ref.kind !== 'entity' && ref.kind !== 'module') continue;
-
+          if (ref.kind === 'reference') continue;
+          // Exposure through L1 is not an on-demand L2 read.
+          if (standingIdSet.has(ref.recordId)) continue;
 
           // 1. Prefer native ONTOLOGY.md resolution for md-* references.
-          const mdRecord = input.markdownOnly ? readOntologyMdRecord(input.userId, ref.recordId, {
+          const mdRecord = markdownOnly ? readOntologyMdRecord(input.userId, ref.recordId, {
             context: { agentId: input.agentId, resolvedWorkspaceId: input.resolvedWorkspaceId, workspaceId: input.workspaceId, projectId: input.projectId },
           }) : undefined;
-          const mdHit = input.markdownOnly && (!mdRecord || mdRecord.accessible === false) ? null : resolveMdCitationRef(input.userId, ref.recordId);
+          const mdHit = markdownOnly && (!mdRecord || mdRecord.accessible === false) ? null : resolveMdCitationRef(input.userId, ref.recordId);
           if (mdHit) {
             if (!l2ReadRecordIds.includes(ref.recordId)) l2ReadRecordIds.push(ref.recordId);
             if (seenKeys.has(ref.recordId)) continue;
@@ -322,7 +438,7 @@ export async function finalizeCognitionAfterTurn(
           }
 
           // 2. Fallback to legacy JSON store resolution for historical records.
-          if (input.markdownOnly || ref.kind !== 'rule' && ref.kind !== 'assertion') continue;
+          if (markdownOnly || ref.kind !== 'rule' && ref.kind !== 'assertion') continue;
           if (legacyDoc === undefined) {
             try { legacyDoc = readOntologyDocument(input.userId); } catch { legacyDoc = null; }
           }
@@ -366,7 +482,7 @@ export async function finalizeCognitionAfterTurn(
     });
   }
 
-  return { addedCitations, l2ReadRecordIds };
+  return { addedCitations, l2ReadRecordIds, invokedSkillCitationIds };
 }
 
 export function resolveOntologyMdDeepLink(
@@ -379,4 +495,20 @@ export function resolveOntologyMdDeepLink(
   const doc = readOntologyMd(userId, ontId);
   if (!doc) return null;
   return { home: 'ontology', id: rawId, moduleId: doc.id, recordId: rawId };
+}
+
+export function resolveCognitionHarnessDeepLink(
+  userId: string,
+  rawId: string,
+): { home: 'ontology'; id: string; moduleId: string; recordId: string } | { home: 'skill'; id: string; skillId: string; recordId: string } | null {
+  const mdLink = resolveOntologyMdDeepLink(userId, rawId);
+  if (mdLink) return mdLink;
+  if (rawId.startsWith('skill-') || rawId.startsWith('skill:')) {
+    const skillId = rawId.slice(6).trim();
+    if (!skillId || !safeId(skillId)) return null;
+    const meta = resolveInstalledSkillMeta(userId, skillId);
+    if (!meta) return null;
+    return { home: 'skill', id: rawId, skillId: meta.skillId, recordId: rawId };
+  }
+  return null;
 }

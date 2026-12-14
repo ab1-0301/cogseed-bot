@@ -17,6 +17,7 @@
 
 import { isDeepStrictEqual } from 'node:util';
 import { createLogger } from '../../logger';
+import { readDisabledSets } from '../component_enabled';
 import type { OntologySourceContext } from '../cognition/ontology/source-admission';
 import type { RuntimeContextItem } from '../cogseed_runtime/protocol';
 import {
@@ -53,8 +54,10 @@ export interface RuntimeOntologyContextInput {
   agentId?: string;
   projectId?: string;
   workspaceId?: string;
+  resolvedWorkspaceId?: string | null;
   conversationKind?: string;
   fileKinds?: string[];
+  allowedSkillIds?: readonly string[];
   injectedAssetIds?: string[];
 }
 
@@ -253,6 +256,28 @@ export async function buildRuntimeOntologyContext(
   input: RuntimeOntologyContextInput,
 ): Promise<RuntimeContextItem[]> {
   try {
+    const { shouldPreferOntologyMdForStanding } = await import('../cognition/ontology-md/standing');
+    if (shouldPreferOntologyMdForStanding(userId)) {
+      const { prepareCognitionBeforeTurn, recordOntologyMdReadReceipt } = await import('../cognition/harness/cognition-harness');
+      const { ontologyMdReadRef, ontologyMdTaskContext } = await import('../cognition/ontology-md/task-read');
+      const turnText = [input.taskText, input.topicQuery, input.purpose, input.taskKind].filter(Boolean).join('\n');
+      const harness = await prepareCognitionBeforeTurn({
+        userId, cid: taskId, fromUser: true, turnText, markdownOnly: true,
+        ...ontologyMdTaskContext(input),
+        allowedSkillIds: new Set(input.allowedSkillIds),
+        disabledSkillIds: readDisabledSets(userId).skills,
+      });
+      harness.assertCurrent();
+      if (!harness.promptAppend) return [];
+      const refs = harness.standingItems.flatMap(item => {
+        const ref = ontologyMdReadRef(item.moduleId, item.recordId, item.version, item.kind);
+        return ref ? [ref] : [];
+      });
+      await recordOntologyMdReadReceipt(userId, taskId, refs, input.executionId);
+      harness.assertCurrent();
+      return [{ type: 'text', label: 'Task ontology', content: harness.promptAppend }];
+    }
+
     const { buildTaskOntologyContext } = await import('../cognition/ontology/task-context');
     const result = await buildTaskOntologyContext({
       userId,
@@ -299,17 +324,18 @@ export async function buildRuntimeRulePointerContext(
   conversationId: string,
   taskText: string,
   scope: OntologySourceContext,
+  allowedSkillIds: readonly string[] = [],
 ): Promise<{ refresh: () => Promise<RuntimeContextItem[]> }> {
   const pointers = await import('../cognition/ontology/rule-pointers');
-  const sources = await import('../cognition/ontology/source-admission');
-  const { readOntologyDocument } = await import('../cognition/ontology/service');
-  const doc = readOntologyDocument(userId);
-  const selection = await pointers.selectSourceAdmittedRulePointers(userId, taskText, scope);
+  const { shouldPreferOntologyMdForStanding } = await import('../cognition/ontology-md/standing');
+  const markdownAuthority = shouldPreferOntologyMdForStanding(userId);
   const { prepareCognitionBeforeTurn } = await import('../cognition/harness/cognition-harness');
   const { ontologyMdReadRef, ontologyMdTaskContext } = await import('../cognition/ontology-md/task-read');
   const markdown = await prepareCognitionBeforeTurn({
     userId, cid: conversationId, fromUser: true, turnText: taskText, markdownOnly: true,
     ...ontologyMdTaskContext(scope),
+    allowedSkillIds: new Set(allowedSkillIds),
+    disabledSkillIds: readDisabledSets(userId).skills,
   }).catch(error => {
     log.warn('markdown rule pointer context unavailable', { error: (error as Error).name });
     return undefined;
@@ -323,6 +349,27 @@ export async function buildRuntimeRulePointerContext(
     })),
   ].filter(pointer => ontologyMdReadRef(pointer.moduleId, pointer.recordId, 1, 'rule'))
     .map(pointer => ({ ...pointer, moduleId: `md:${pointer.moduleId}` }));
+  const renderMarkdown = (): RuntimeContextItem[] => {
+    if (!markdown || !markdownPointers.length && !markdown.linkedSkillBlock) return [];
+    try { markdown.assertCurrent(); }
+    catch {
+      return [{ type: 'text', label: 'Markdown rule pointers',
+        content: 'Markdown rule pointer coverage changed. Refresh with ontology_task_query before using these rules.' }];
+    }
+    const lines = pointers.renderRulePointerLines({ pointers: markdownPointers }, { maxChars: 1_650, maxLineChars: 550 });
+    return [{ type: 'text', label: 'Markdown rule pointers', content: [
+      ...(lines ? ['### Stored Markdown rules',
+        lines,
+        'Read the exact rule with ontology_task_query using query=recordId and module_id=module. Check any conditions and exceptions before use.'] : []),
+      ...(markdown.linkedSkillBlock ? ['### Related Skills', markdown.linkedSkillBlock] : []),
+    ].join('\n') }];
+  };
+  if (markdownAuthority) return { refresh: async () => renderMarkdown() };
+
+  const sources = await import('../cognition/ontology/source-admission');
+  const { readOntologyDocument } = await import('../cognition/ontology/service');
+  const doc = readOntologyDocument(userId);
+  const selection = await pointers.selectSourceAdmittedRulePointers(userId, taskText, scope);
   const render = (value: typeof selection): RuntimeContextItem[] => {
     const lines: string[] = [];
     if (value.pointers.length) lines.push('### Applicable stored rules (not read yet)',
@@ -337,22 +384,9 @@ export async function buildRuntimeRulePointerContext(
     lines.push('Full text is not included. Read with ontology_task_query using query=recordId and module_id=module before relying on a rule. A pointer does not prove reading, adoption, execution or effectiveness.');
     return [{ type: 'text', label: 'Stored rule pointers', content: lines.join('\n') }];
   };
-  const renderMarkdown = (): RuntimeContextItem[] => {
-    if (!markdown || !markdownPointers.length) return [];
-    try { markdown.assertCurrent(); }
-    catch {
-      return [{ type: 'text', label: 'Markdown rule pointers',
-        content: 'Markdown rule pointer coverage changed. Refresh with ontology_task_query before using these rules.' }];
-    }
-    const lines = pointers.renderRulePointerLines({ pointers: markdownPointers }, { maxChars: 1_650, maxLineChars: 550 });
-    if (!lines) return [];
-    return [{ type: 'text', label: 'Markdown rule pointers', content: [
-      '### Stored Markdown rules',
-      lines,
-      'Read the exact rule with ontology_task_query using query=recordId and module_id=module. Check any conditions and exceptions before use.',
-    ].join('\n') }];
-  };
   return { refresh: async () => {
+    if (shouldPreferOntologyMdForStanding(userId)) return [{ type: 'text',
+      label: 'Stored rule pointers', content: 'Ontology changed. Use ontology_task_query to check the current store.' }];
     const current = readOntologyDocument(userId);
     // A changed ontology must be ranked in a later task, not silently mixed
     // with this selection or replaced with the old synchronous selector.
@@ -360,6 +394,7 @@ export async function buildRuntimeRulePointerContext(
       ...render({ ...selection, pointers: [], semanticPointers: [], complete: false }), ...renderMarkdown(),
     ];
     const statuses = await sources.assessOntologySources(userId, current, scope);
+    if (shouldPreferOntologyMdForStanding(userId)) return [];
     const admitted = (pointer: typeof selection.pointers[number]) => statuses.get(pointer.recordId) === 'allowed'
       && statuses.get(pointer.moduleId) === 'allowed'
       && isDeepStrictEqual(current.records[pointer.recordId], doc.records[pointer.recordId]);

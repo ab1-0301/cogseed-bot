@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { confirmKstarReview, listKstarEpisodes, readKstarEpisode, readKstarReviewState, readKstarTrace, type KstarEpisodeDetail, type KstarEpisodeReview, type KstarEpisodeRow, type KstarReviewState, type KstarTrace, type KstarVerdict } from '../api/kstar';
+import type { CognitionDestination } from '../api/cognitionOntology';
 import { ContactsDialog } from './ContactsDialog';
 import type { useI18n } from '../i18n';
 import { LegacyIcon } from './LegacyIcon';
@@ -58,23 +59,27 @@ const cognitionTabs = [
 ] as const;
 type CognitionTab = typeof cognitionTabs[number]['id'];
 
-export function RecallKstar({ t, accountGeneration }: ViewProps) {
-  const [tab, setTab] = useState<CognitionTab>('settings');
-  const [ontologyRecord, setOntologyRecord] = useState<string>();
-  const [skillRecord, setSkillRecord] = useState<string>();
+export function RecallKstar({ t, accountGeneration, destination }: ViewProps & { destination?: CognitionDestination }) {
+  const [tab, setTab] = useState<CognitionTab>(destination?.home ?? 'settings');
+  const [ontologyRecord, setOntologyRecord] = useState(destination?.home === 'ontology' ? destination.id : undefined);
+  const [ontologyVersion, setOntologyVersion] = useState(destination?.home === 'ontology' ? destination.version : undefined);
+  const [skillRecord, setSkillRecord] = useState(destination?.home === 'skill' ? destination.id : undefined);
   const [approvalRecord, setApprovalRecord] = useState<string>();
   const openTab = useCallback((next: CognitionTab) => {
+    setOntologyVersion(undefined);
     setOntologyRecord(undefined);
     setSkillRecord(undefined);
     setApprovalRecord(undefined);
     setTab(next);
   }, []);
-  const openOntology = (recordId: string) => {
+  const openOntology = (recordId: string, version?: number) => {
     setSkillRecord(undefined);
+    setOntologyVersion(recordId.startsWith('md') ? version : undefined);
     setOntologyRecord(recordId);
     setTab('ontology');
   };
   const openSkill = (skillId: string) => {
+    setOntologyVersion(undefined);
     setOntologyRecord(undefined);
     setSkillRecord(skillId);
     setTab('skill');
@@ -95,7 +100,7 @@ export function RecallKstar({ t, accountGeneration }: ViewProps) {
         {id === 'settings' && <CognitionNightly t={t} accountGeneration={accountGeneration}
           openApproval={openApproval} openSkill={openSkill} />}
         {id === 'activity' && <CognitionApproval t={t} accountGeneration={accountGeneration} initialCandidateId={approvalRecord} />}
-        {id === 'ontology' && <CognitionOntology t={t} accountGeneration={accountGeneration} initialRecordId={ontologyRecord}
+        {id === 'ontology' && <CognitionOntology t={t} accountGeneration={accountGeneration} initialRecordId={ontologyRecord} initialVersion={ontologyVersion}
           onBack={() => openTab('episodes')} onOpenSkill={openSkill} />}
         {id === 'skill' && <CognitionSkills t={t} accountGeneration={accountGeneration} openOntology={openOntology}
           initialSkillId={skillRecord} />}

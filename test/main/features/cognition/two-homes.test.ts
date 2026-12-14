@@ -115,4 +115,27 @@ describe('cognition/two-homes — 两家读 + 候选写', () => {
       candidate: { suggestedType: 'template' } as never,
     })).rejects.toThrow('template/skill_method');
   });
+
+  it('readTwoHomes reads ONTOLOGY.md rules, entities, and concepts when ONTOLOGY.md is active', async () => {
+    seed();
+    const { createOntologyMd, mutateOntologyMd } = await import('../../../../src/main/features/cognition/ontology-md/store');
+    await createOntologyMd(uid, { id: 'personal', title: '个人本体', scope: 'personal', access: 'task' });
+    await mutateOntologyMd(uid, 'personal', {
+      kind: 'upsertRule',
+      title: 'Markdown原生规则',
+      body: '统一通过 ONTOLOGY.md 维护规则。',
+    });
+    await mutateOntologyMd(uid, 'personal', {
+      kind: 'upsertEntity',
+      name: '核心架构师',
+      entityType: '人物',
+      summary: '负责本体重构',
+    });
+
+    const { readTwoHomes } = await import('../../../../src/main/features/cognition/two-homes');
+    const result = await readTwoHomes(uid);
+    expect(result.items.some((item) => item.id === 'md-rule:personal:Markdown原生规则' && item.home === 'ontology')).toBe(true);
+    expect(result.items.some((item) => item.id === 'md-entity:personal:核心架构师' && item.home === 'ontology')).toBe(true);
+    expect(result.counts.skill).toBe(1);
+  });
 });

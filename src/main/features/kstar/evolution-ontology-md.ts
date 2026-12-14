@@ -17,6 +17,7 @@ import {
   withKstarFormationSourceLocks, type KstarFormationProvenance,
 } from '../recall/kstar-formation-provenance';
 import { createOntologyMd, listOntologiesMd, mutateOntologyMd, readOntologyMd, readOntologyMdVersion, type OntologyMdMutation } from '../cognition/ontology-md/store';
+import { safeMdReadRefId } from '../cognition/ontology-md/ref-id';
 import { kstarOntologyMdId, isKstarOntologyMdId, type OntologyMdTaskScope } from '../cognition/ontology-md/task-scope';
 import { ontologyMdVisibleToTask } from '../cognition/ontology-md/standing';
 import { isKstarReviewEvolutionReady } from './review-service';
@@ -153,10 +154,10 @@ function validateMutation(raw: unknown): OntologyMdMutation | null {
 
 function recordIdForMutation(ontologyId: string, mutation: OntologyMdMutation): string {
   switch (mutation.kind) {
-    case 'upsertRule': return `md-rule:${ontologyId}:${mutation.title}`;
-    case 'deleteRule': return `md-rule:${ontologyId}:${mutation.ruleTitle}`;
-    case 'upsertEntity': return `md-entity:${ontologyId}:${mutation.name}`;
-    case 'upsertConcept': return `md-concept:${ontologyId}:${mutation.name}`;
+    case 'upsertRule': return safeMdReadRefId('rule', ontologyId, mutation.title);
+    case 'deleteRule': return safeMdReadRefId('rule', ontologyId, mutation.ruleTitle);
+    case 'upsertEntity': return safeMdReadRefId('entity', ontologyId, mutation.name);
+    case 'upsertConcept': return safeMdReadRefId('concept', ontologyId, mutation.name);
     default: return `md:${ontologyId}`;
   }
 }

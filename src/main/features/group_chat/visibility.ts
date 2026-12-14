@@ -45,7 +45,7 @@ export interface RecallMessageCitation {
   projection_id: string;
   forecast_id?: string;
   match_score?: number;
-  match_method: 'semantic' | 'ontology' | 'semantic_ontology' | 'recency_fallback' | 'manual' | 'standing_preference';
+  match_method: 'semantic' | 'ontology' | 'semantic_ontology' | 'recency_fallback' | 'manual' | 'standing_preference' | 'skill_invoked';
   /** 两家归属：实时写入与历史补全同一口径。 */
   home?: 'ontology' | 'skill';
   home_label?: string;
@@ -369,6 +369,7 @@ export interface GroupMessage extends TaskLearningMetadata {
     id: string;
     summary: string;
     outcome: 'created' | 'already-confirmed' | 'pending-review' | 'merged' | 'fused-update-pending' | 'taught-pending-review' | 'ontology-saved' | 'ontology-pending';
+    mdRollback?: { ontologyId: string; targetVersion: number; appliedVersion: number };
   }>;
   /** Commander-requested marketplace installs. The model can search the
    * official marketplace and request a user decision, but the install only

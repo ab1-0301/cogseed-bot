@@ -314,8 +314,8 @@ async function migrateOntologyMd(userId: string, markerPath: string, assertCurre
       description: mod.description || '',
       scope: mod.scope?.kind === 'project' || mod.scope?.kind === 'workspace' ? mod.scope.kind : 'personal',
       scopeId: mod.scope?.id,
-      // The Markdown format has document-level visibility. The legacy store
-      // continues to enforce per-record source and condition fences for tasks.
+      // Markdown controls access at the document level. Preserve the contents
+      // for owner review before they can be explicitly enabled for task reads.
       access: 'owner_only',
       status: mod.status === 'active' ? 'active' : 'archived',
       markdown,

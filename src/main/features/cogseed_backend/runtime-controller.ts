@@ -426,7 +426,10 @@ async function buildTaskExecutionContext(
       ...(task.agentId ? { agentId: task.agentId } : {}),
       ...(conversation?.project_id ? { projectId: conversation.project_id } : {}),
       ...(conversation?.space_id || task.spaceId ? { workspaceId: conversation?.space_id || task.spaceId } : {}),
+      ...(conversation && !conversation.deleted_at && (!task.spaceId || task.spaceId === conversation.space_id)
+        ? { resolvedWorkspaceId: conversation.space_id || null } : {}),
       ...(conversation?.kind ? { conversationKind: conversation.kind } : {}),
+      allowedSkillIds: task.allowedSkillIds,
       injectedAssetIds: [...injectedAssetIds],
     });
     if (ontologyItems.length) context.push(...ontologyItems);
@@ -458,7 +461,7 @@ async function buildTaskExecutionContext(
     const scope = await resolveScope();
     if (scope) {
       let selection: Awaited<ReturnType<typeof buildRuntimeRulePointerContext>> | undefined;
-      try { selection = await buildRuntimeRulePointerContext(userId, conversationId, input.task, scope); }
+      try { selection = await buildRuntimeRulePointerContext(userId, conversationId, input.task, scope, task.allowedSkillIds); }
       catch (error) { log.warn('native rule pointer context unavailable', { error: logErrorRef(error) }); }
       assertCurrent(); // account invalidation is dispatch failure, never omission
       const baseLength = context.length;

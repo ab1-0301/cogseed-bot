@@ -664,6 +664,18 @@ app.whenReady().then(async () => {
   const globalTaskSource = await seedConversation(second.assistantId, 'react-fixture-task', '默认空间任务消息', undefined, '默认空间任务');
   const scopedTaskId = await seedTask(scoped);
   const globalTaskId = await seedTask(globalTaskSource);
+  await load('features/cogseed_backend/task-store.ts').updateCogSeedTask(uid, scopedTaskId, task => ({
+    ...task, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-03T00:00:00.000Z',
+  }));
+  await load('features/cogseed_backend/task-store.ts').updateCogSeedTask(uid, globalTaskId, task => ({
+    ...task, createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z',
+  }));
+  const reply = { id: 'fixture-summary-reply', ts: '2026-12-01T00:00:04Z', from: second.assistantId,
+    to: ['user'], text: '已完成的真实回复', run_id: 'fixture-summary-run' };
+  const summary = { ...reply, id: 'fixture-summary-receipt', text: '',
+    run_summary: { run_id: reply.run_id, status: 'completed', contributed: [], missing: [] } };
+  fs.appendFileSync(load('util/project-layout.ts').conversationMessageFile(uid, globalTaskSource.cid),
+    `${JSON.stringify(reply)}\n${JSON.stringify(summary)}\n`);
   await seedExecutionAndRecall(scoped);
   const fixtureSkill = await seedConnectionLibrary();
   await load('features/search/indexer.ts').reconcileChatsIndex(uid);
@@ -762,6 +774,10 @@ app.whenReady().then(async () => {
   const scopedRow = query(messageRow(scoped.message));
   await waitFor('current persisted message', () => run(`Boolean(${query(row)}?.textContent.includes(${JSON.stringify(second.message.text)}))`));
   assert.ok(await run(`Boolean(${scopedRow})`));
+  assert.ok(await run(`${query(messageRow(reply))}?.textContent.includes(${JSON.stringify(reply.text)})`));
+  assert.equal(await run(`Boolean(${query(messageRow(summary))})`), false);
+  assert.ok(reads.some(read => read.response.items.some(item => item.origin.messageId === summary.id)),
+    'the original run summary stays readable from the host');
   assert.ok(reads.some(read => read.assistantId === second.assistantId && read.response.items.some(item =>
     item.origin.conversationId === second.cid && item.origin.messageId === second.message.id)));
 
@@ -959,7 +975,8 @@ app.whenReady().then(async () => {
   await waitFor('default-space task projection', () => run(`Boolean(${task(globalTaskId)}) && !${task(scopedTaskId)}`));
   await run(`${task(globalTaskId)}.querySelector('summary').click()`);
   assert.ok(await run(`${task(globalTaskId)}.querySelector('details').open
-    && ${task(globalTaskId)}.textContent.includes(${JSON.stringify(globalTaskSource.cid)})`));
+    && ${task(globalTaskId)}.querySelector('[data-thread-open-run]')
+    && !${task(globalTaskId)}.textContent.includes(${JSON.stringify(globalTaskSource.cid)})`));
 
   await showThreadPanel('search');
   await setSearch('fixturesearch');
@@ -982,6 +999,11 @@ app.whenReady().then(async () => {
 
   await select('all');
   await waitFor('all-space task projection', () => run(`Boolean(${task(globalTaskId)} && ${task(scopedTaskId)})`));
+  const taskHistory = query('[data-thread-task-history]');
+  assert.ok(await run(`!${taskHistory}.open && ${taskHistory}.contains(${task(scopedTaskId)})
+    && !${taskHistory}.contains(${task(globalTaskId)})`), 'a newer request stays primary even if an older task was updated later');
+  await run(`${taskHistory}.querySelector('summary').click()`);
+  assert.ok(await run(`${taskHistory}.open`));
   const held = holdResponse(channel => channel === 'personal_bot.thread_search');
   const priorSearches = searches.length;
   await setSearch('fixturesearch');
@@ -1036,6 +1058,8 @@ app.whenReady().then(async () => {
     await showThreadPanel('tasks');
     await select('all');
     await waitFor('old task appears with original continuation scope', () => run(`Boolean(${task(scopedTaskId)}?.querySelector('[data-task-continuation]'))`));
+    assert.equal(await run(`Boolean(${task(scopedTaskId)}.closest('[data-thread-task-history]'))`), false,
+      'recoverable older tasks stay visible next to the newest task');
     await run(`${task(scopedTaskId)}.querySelector('summary').click()`);
     const continueInput = query('[data-task-continuation-input]');
     const continueSubmit = query('[data-task-continuation-submit]');

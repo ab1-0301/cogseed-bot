@@ -125,6 +125,7 @@ export async function readOntologyMdVersion(id: string, version: number): Promis
     channel: 'cognition.ontologyMd.version',
     result: versionResult,
   }, { id, version });
+  if (result.id !== id || result.version !== version) throw new Error('ontology version mismatch');
   return result.markdown;
 }
 
@@ -175,4 +176,21 @@ export async function readOntologyMdRelationships(ontologyId: string) {
     label: edge.label,
     status: edge.status,
   }));
+}
+
+const destination = z.discriminatedUnion('home', [
+  z.object({ home: z.literal('ontology'), id: z.string(), recordId: z.string().optional() }),
+  z.object({ home: z.literal('skill'), id: z.string(), skillId: z.string().optional() }),
+]);
+
+export type CognitionDestination = { home: 'ontology' | 'skill'; id: string; version?: number };
+
+export async function readCognitionDestination(id: string, version?: number): Promise<CognitionDestination> {
+  const { target } = await invokeContract({
+    channel: 'cognition.knowledge.resolve',
+    result: z.object({ target: destination.nullable() }),
+  }, { id });
+  if (!target) throw new Error('cognition link unavailable');
+  if (target.home === 'skill') return { home: 'skill', id: target.skillId ?? target.id };
+  return { home: 'ontology', id: target.recordId ?? target.id, version };
 }

@@ -7,6 +7,8 @@ import { ontologyModuleVisibleToTask, queryOntologyFacts, queryOntologyRules, se
 import { matchesOntologySearch, ontologySearchScore } from './search-text';
 import { resolveOntologyRecordForModule } from './commands';
 import type { OntologyQueryReadRef } from './query-receipt';
+import { shouldPreferOntologyMdForStanding } from '../ontology-md/standing';
+import { runOntologyMdTaskQuery } from '../ontology-md/query';
 
 export interface OntologyTaskQueryLimits {
   maxModules: number;
@@ -75,6 +77,7 @@ export interface OntologyTaskQueryResult {
   query: string;
   at: string;
   modules: Array<{ id: string; name: string; scope: { kind: 'personal' | 'project' | 'workspace'; id?: string } }>;
+  availableModules?: OntologyTaskQueryResult['modules'];
   revision: number;
   records: OntologyRecord[];
   facts: OntologyQueryFactRow[];
@@ -190,6 +193,10 @@ export async function runOntologyTaskQuery(
   request: OntologyTaskQueryRequest,
   document?: OntologyDocument,
 ): Promise<OntologyTaskQueryResult> {
+  if (!document && shouldPreferOntologyMdForStanding(request.userId)) {
+    return runOntologyMdTaskQuery(request, { useBoundary: ONTOLOGY_TASK_USE_BOUNDARY });
+  }
+
   const limits = normalizedLimits(request.limits);
   const queries = [...new Set([request.query, ...(request.queries || [])].map(value => String(value || '').trim()).filter(Boolean))];
   if (!queries.length) throw new Error('ontology task query requires a query');

@@ -24,6 +24,8 @@ import { TaskForm, clearTaskFormPending } from './components/TaskForm';
 import { RunCenter } from './components/RunCenter';
 import { WorkspaceSpaces } from './components/WorkspaceSpaces';
 import { RecallKstar } from './components/RecallKstar';
+import { BotMessageCognition } from './components/BotMessageCognition';
+import type { CognitionDestination } from './api/cognitionOntology';
 import { BotAccountMenu } from './components/BotAccountMenu';
 import { BotSettings } from './components/BotSettings';
 import { BotWorkspaceDialog } from './components/BotWorkspaceDialog';
@@ -32,7 +34,7 @@ import { BotDetailAction } from './components/BotDetailArtifacts';
 import { BotLogin } from './components/BotLogin';
 import { BotCreator } from './components/BotCreator';
 import { AssistantDelete } from './components/AssistantDelete';
-import { useBotTimeline } from './components/useBotTimeline';
+import { threadMessageText, useBotTimeline } from './components/useBotTimeline';
 import { EduSeedBot } from './components/EduSeedBot';
 import { accountSettings, onboardingSettings } from './api/desktopSettings';
 import { useI18n } from './i18n';
@@ -53,11 +55,15 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function messageText(message: Record<string, unknown>): string {
-  for (const key of ['text', 'content', 'message']) {
-    if (typeof message[key] === 'string' && message[key].trim()) return message[key] as string;
-  }
-  return '';
+function taskRequestTime(task: ThreadTask): number {
+  const created = Date.parse(task.createdAt ?? '');
+  return Number.isFinite(created) ? created : Date.parse(task.updatedAt) || 0;
+}
+
+function taskNeedsAttention(task: TaskCard): boolean {
+  return Boolean(task.waitingFor || task.blockedBy || task.childForms?.some(child => child.waitingFor))
+    || ['running', 'waiting_user', 'recoverable'].includes(task.status)
+    || ['needs-verification', 'waiting-collaborator'].includes(task.presentedState);
 }
 
 function messageRole(message: Record<string, unknown>): 'user' | 'assistant' | 'system' {
@@ -80,6 +86,7 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
   onEducationSignIn: () => Promise<void>;
 }) {
   const [view, setView] = useState(resumeEducationPlugin ? 'connections' : 'task');
+  const [cognitionDestination, setCognitionDestination] = useState<CognitionDestination>();
   const [knowledgeBaseVisited, setKnowledgeBaseVisited] = useState(false);
   const [detailDestination, setDetailDestination] = useState<string | undefined>(resumeEducationPlugin ? EDUSEED_PACKAGE : undefined);
   const settingsReturnView = useRef('task');
@@ -249,10 +256,10 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
   ), [spaceValue]);
   const sourceId = historyRecord?.conversation_id;
 
-  const { history, view: timeline, rememberPosition, newMessages, loadEarlier, reset: resetTimeline,
+  const { history, view: timeline, messages, rememberPosition, newMessages, loadEarlier, reset: resetTimeline,
     refresh: refreshTimeline, jumpToLatest } = useBotTimeline(selectedId, filter, sourceId,
     view === 'task' && canReadScope, accountGeneration);
-  const items = useMemo(() => [...timeline.items].reverse(), [timeline.items]);
+  const items = useMemo(() => [...messages].reverse(), [messages]);
 
   const loadTasks = useCallback(async (assistantId: string, nextFilter: ThreadFilter) => {
     const request = ++tasksRequest.current;
@@ -278,7 +285,8 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
         childForms.set(task.parentTaskId, siblings);
       }
       setTasks([...byId.values()].map(task => ({ ...task, childForms: childForms.get(task.id) }))
-        .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)));
+        .sort((a, b) => taskRequestTime(b) - taskRequestTime(a)
+          || (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0) || a.id.localeCompare(b.id)));
       setTasksState('ready');
     } catch (error) {
       if (request !== tasksRequest.current) return;
@@ -536,6 +544,7 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
     if (module === 'kb') setKnowledgeBaseVisited(true);
     setView(module);
     setDetailDestination(detailId);
+    setCognitionDestination(undefined);
     setNarrowDirectory(module === 'task' && !selectedId);
     if (module !== 'task' && window.matchMedia('(max-width: 700px)').matches) {
       requestAnimationFrame(() => workspace.current?.focus());
@@ -623,6 +632,10 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
     return t('rendererNext.taskDefaultSpace', '默认空间');
   }, [spaces, t]);
 
+  const [currentTask, ...olderTasks] = tasks;
+  const importantTasks = olderTasks.filter(taskNeedsAttention);
+  const historicalTasks = olderTasks.filter(task => !taskNeedsAttention(task));
+
   const searchKindLabel = useCallback((kind: SearchResult['kind']) => {
     const key = `rendererNext.searchKind${kind[0].toUpperCase()}${kind.slice(1)}`;
     return t(key, kind);
@@ -631,6 +644,43 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
   const onSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229 || composing.current)) event.preventDefault();
   };
+
+  function renderTaskCard(task: TaskCard) {
+    if (!selectedBot) return null;
+    const status = taskStatusLabel(task);
+    return (
+      <article key={task.id} className="task-card" data-thread-task-id={task.id}>
+        <div className="task-card-head">
+          <h3>{task.title.trim() || t('personal_bot.current_task')}</h3>
+          <span className="task-status">{status}</span>
+        </div>
+        {spaceValue === 'all' && (task.spaceId || task.projectId) && <p className="task-source">{taskSourceLabel(task)}</p>}
+        <details className="task-details">
+          <summary>{t('rendererNext.taskDetails', '查看详情')}</summary>
+          <BotDetailAction label={t('rendererNext.detail.openRun')} attrs={{ 'data-thread-open-run': task.id }}
+            onClick={() => openModule('run-center', task.id)} />
+          {task.cid && <TaskCheckpoints key={task.cid} cid={task.cid} t={t} accountGeneration={accountGeneration}
+            onFork={branch => {
+              if (branch.assistantId !== selectedBot.agent_id) return;
+              openHistory({ conversation_id: branch.cid, title: branch.title, space_id: branch.spaceId,
+                updated_at: branch.updatedAt, checkpoint_branch: true });
+            }} />}
+          {Boolean(task.steps?.length) && (
+            <div className="task-steps">
+              <h4>{t('rendererNext.taskSteps', '步骤')}</h4>
+              <ol>{task.steps?.map(step => <li key={step.id}><span>{step.title}</span><span>{step.status}</span></li>)}</ol>
+            </div>
+          )}
+          <TaskContinuation task={task} assistantId={selectedBot.agent_id} statusLabel={status} sourceLabel={taskSourceLabel(task)}
+            t={t} accountGeneration={accountGeneration} onAccepted={refreshAfterComposer} />
+          <TaskForm key={`form-${task.id}`} task={task} assistantId={selectedBot.agent_id} t={t}
+            accountGeneration={accountGeneration} onAccepted={refreshAfterComposer} />
+          {task.childForms?.map(child => <TaskForm key={child.id} task={child} assistantId={selectedBot.agent_id}
+            t={t} accountGeneration={accountGeneration} onAccepted={refreshAfterComposer} />)}
+        </details>
+      </article>
+    );
+  }
 
   return (
     <div className={`app-shell app-shell--bot${isMac ? ' app-shell--macos' : ''}${view === 'task' ? ' app-shell--task' : ''}`}
@@ -755,7 +805,7 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
             setTeamRevision(value => value + 1);
           }} />
         ) : view === 'recall' ? (
-          <RecallKstar t={t} accountGeneration={accountGeneration} />
+          <RecallKstar t={t} accountGeneration={accountGeneration} destination={cognitionDestination} />
         ) : view === 'settings' ? (
           <BotSettings t={t} lang={lang} onNavigate={openModule} onBack={() => openModule(settingsReturnView.current)} />
         ) : view !== 'task' && view !== 'kb' ? (
@@ -925,50 +975,14 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
                   {tasksState === 'ready' && !tasks.length && (
                     <p className="section-empty">{t('rendererNext.taskNone', '没有相关任务')}</p>
                   )}
-                  {tasksState === 'ready' && tasks.map((task) => (
-                    <article key={task.id} className="task-card" data-thread-task-id={task.id}>
-                      <div className="task-card-head">
-                        <h3>{task.title || task.presentedState}</h3>
-                        <span className="task-status">{taskStatusLabel(task)}</span>
-                      </div>
-                      <p className="task-source">{t('rendererNext.taskSource', '来源')} · {task.conversationRun
-                        ? t('rendererNext.detail.assistantRun') : taskSourceLabel(task)}</p>
-                      <details className="task-details">
-                        <summary>{t('rendererNext.taskDetails', '查看详情')}</summary>
-                        <dl>
-                          <dt>{t('rendererNext.taskCid', '会话')}</dt><dd>{task.cid}</dd>
-                          {task.runId && <><dt>{t('rendererNext.taskRun', '运行')}</dt><dd>{task.runId}</dd></>}
-                          <dt>{t('rendererNext.taskUpdated', '更新')}</dt><dd>{task.updatedAt}</dd>
-                          <dt>{t('rendererNext.taskDelivery', '结果投递')}</dt><dd>{task.resultDeliveryState}</dd>
-                        </dl>
-                        <BotDetailAction label={t('rendererNext.detail.openRun')} attrs={{ 'data-thread-open-run': task.id }}
-                          onClick={() => openModule('run-center', task.id)} />
-                        {task.cid && <TaskCheckpoints key={task.cid} cid={task.cid} t={t} accountGeneration={accountGeneration}
-                          onFork={branch => {
-                            if (branch.assistantId !== selectedBot.agent_id) return;
-                            openHistory({ conversation_id: branch.cid, title: branch.title, space_id: branch.spaceId,
-                              updated_at: branch.updatedAt, checkpoint_branch: true });
-                          }} />}
-                        {Array.isArray(task.steps) && task.steps.length > 0 && (
-                          <div className="task-steps">
-                            <h4>{t('rendererNext.taskSteps', '步骤')}</h4>
-                            <ol>
-                              {task.steps.map((step) => (
-                                <li key={step.id}><span>{step.title}</span><span>{step.status}</span></li>
-                              ))}
-                            </ol>
-                          </div>
-                        )}
-                        <TaskContinuation key={task.id} task={task} assistantId={selectedBot.agent_id}
-                          statusLabel={taskStatusLabel(task)} sourceLabel={taskSourceLabel(task)} t={t}
-                          accountGeneration={accountGeneration} onAccepted={refreshAfterComposer} />
-                        <TaskForm key={`form-${task.id}`} task={task} assistantId={selectedBot.agent_id} t={t}
-                          accountGeneration={accountGeneration} onAccepted={refreshAfterComposer} />
-                        {task.childForms?.map(child => <TaskForm key={child.id} task={child} assistantId={selectedBot.agent_id}
-                          t={t} accountGeneration={accountGeneration} onAccepted={refreshAfterComposer} />)}
-                      </details>
-                    </article>
-                  ))}
+                  {tasksState === 'ready' && currentTask && <>
+                    {renderTaskCard(currentTask)}
+                    {importantTasks.map(renderTaskCard)}
+                    {historicalTasks.length > 0 && <details className="task-details" data-thread-task-history>
+                      <summary>{t('personal_bot.task_history')}</summary>
+                      {historicalTasks.map(renderTaskCard)}
+                    </details>}
+                  </>}
                 </section>
                 </BotConversationDetails>
                 </div>
@@ -1051,7 +1065,13 @@ function Workbench({ lang, t, accountGeneration, resumeEducationPlugin, onEducat
                       </div>
                       {unavailable
                         ? <p className="message-body">{t('rendererNext.originalUnavailable', '原始消息不可用。来源：')}<code>{origin.sourceId}</code></p>
-                        : <p className="message-body">{messageText(message) || t('rendererNext.emptyMessage', '（空消息）')}</p>}
+                        : role === 'assistant'
+                          ? <BotMessageCognition message={message} text={threadMessageText(message) || t('rendererNext.emptyMessage', '（空消息）')}
+                            t={t} account={accountGeneration} onOpen={destination => {
+                              openModule('recall');
+                              setCognitionDestination(destination);
+                            }} />
+                          : <p className="message-body">{threadMessageText(message) || t('rendererNext.emptyMessage', '（空消息）')}</p>}
                     </article>
                   );
                 })}

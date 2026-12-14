@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { readThreadPage, type ThreadFilter, type ThreadItem } from '../api/directory';
 
 const BOTTOM_MARGIN = 40;
@@ -49,6 +49,19 @@ function appendPage(items: ThreadItem[], older: ThreadItem[]) {
 
 function sourceKey({ origin }: ThreadItem) {
   return JSON.stringify([origin.projectId, origin.conversationId]);
+}
+
+export function threadMessageText(message: Record<string, unknown>): string {
+  for (const key of ['text', 'content', 'message']) {
+    if (typeof message[key] === 'string' && message[key].trim()) return message[key] as string;
+  }
+  return '';
+}
+
+function isVisibleMessage(item: ThreadItem): boolean {
+  // The group host writes a separate run summary after the answer. Keep its
+  // identity in the page merge, but show execution state in the task panel.
+  return item.kind !== 'message' || !item.message.run_summary || Boolean(threadMessageText(item.message));
 }
 
 /** The desktop service returns newest-first pages. Keep its signed cursors opaque. */
@@ -217,7 +230,8 @@ export function useBotTimeline(assistantId: string | null, filter: ThreadFilter,
         const prior = element?.clientHeight ? visiblePosition(element) : positions.current.get(scope ?? '') ?? 'bottom';
         nextPosition.current = session.follow ? 'bottom' : prior;
         session.follow = false;
-        const latestChanged = page.items.length > 0 && !priorIndexes.has(page.items[0].key);
+        const latestMessage = page.items.find(isVisibleMessage);
+        const latestChanged = latestMessage && !priorIndexes.has(latestMessage.key);
         if (latestChanged && nextPosition.current !== 'bottom') setNewMessages(true);
         publish(session, {
           items: appendPage(page.items, older),
@@ -230,5 +244,6 @@ export function useBotTimeline(assistantId: string | null, filter: ThreadFilter,
     });
   }, [isCurrent, publish, read, scope]);
 
-  return { history, view, newMessages, rememberPosition, loadEarlier, refresh, reset, jumpToLatest };
+  const messages = useMemo(() => view.items.filter(isVisibleMessage), [view.items]);
+  return { history, view, messages, newMessages, rememberPosition, loadEarlier, refresh, reset, jumpToLatest };
 }

@@ -94,6 +94,26 @@ ipcMain.handle('cogseed.invoke', async (event, { channel, payload = {} }) => {
     { agent_id: 'fixture-assistant', name: 'Ontology fixture assistant', description: 'Synthetic only.', enabled: true },
   ], hidden_agent_ids: [] };
   if (channel === 'spaces.list') return { ok: true, spaces: [] };
+  if (channel === 'personal_bot.workspaces_list') return { ok: true, spaces: [] };
+  if (channel === 'personal_bot.thread_tasks') return { ok: true, tasks: [] };
+  if (channel === 'personal_bot.thread_page') return { ok: true, nextCursor: null, items: [{
+    key: 'fixture-cognition-receipt', kind: 'message', timestamp: '2026-12-10T10:00:00.000Z',
+    origin: { conversationId: 'fixture-chat', assistantId: 'fixture-assistant', spaceId: null,
+      spaceScope: 'legacy-unscoped', sourceId: 'fixture-cognition-receipt' },
+    message: {
+      from: 'fixture-assistant', text: '依据 [[ontology:fixture-personal/md-rule:fixture-personal:先核对来源@2]]',
+      cognition_save_receipts: [{
+        target: 'ontology', id: 'md:fixture-undo', moduleId: 'fixture-undo', version: 2,
+        outcome: 'ontology-saved', summary: '已更新验收规则',
+        mdRollback: { ontologyId: 'fixture-undo', targetVersion: 1, appliedVersion: 2 },
+      }, {
+        target: 'ontology', id: 'md:fixture-stale', moduleId: 'fixture-stale', version: 2,
+        outcome: 'ontology-saved', summary: '较早的回执',
+        mdRollback: { ontologyId: 'fixture-stale', targetVersion: 1, appliedVersion: 2 },
+      }],
+    },
+  }] };
+
   if (channel === 'config.getUiLanguage') return { ok: true, uiLanguage: 'zh' };
   if (channel === 'prefs.getOnboarding') return { ok: true, completed: true };
   if (channel === 'log.record') return { ok: true };
@@ -102,7 +122,7 @@ ipcMain.handle('cogseed.invoke', async (event, { channel, payload = {} }) => {
     { id: 'fixture-skill', title: 'Fixture delivery skill', description: 'Synthetic skill for the ontology deep link.',
       version: '1', status: 'active', reference: { id: 'md-rule:fixture-personal:先核对来源' } },
   ] } };
-  if (channel.startsWith('cognition.ontologyMd.')) {
+  if (channel.startsWith('cognition.ontologyMd.') || channel === 'cognition.knowledge.resolve') {
     const handler = load('ipc/cognition.ts').invokeHandlers[channel];
     if (!handler) throw new Error(`unknown ontology handler: ${channel}`);
     try {
@@ -218,6 +238,46 @@ app.whenReady().then(async () => {
     await click('[data-cognition-skill-ontology]');
     await waitFor('markdown deep link', () => run(`Boolean(${query('#cognition-panel-ontology [data-ontology-md-paper] h3')})`));
     pass('skill ontology reference resolves the Markdown document and anchor', await run(`${query('#cognition-panel-ontology')}.textContent.includes('个人本体')`));
+
+    await store.createOntologyMd(uid, { id: 'fixture-undo', title: '对话撤销验收', scope: 'personal',
+      access: 'task', markdown: '# 对话撤销验收\n\n原规则。' });
+    await store.saveOntologyMd(uid, 'fixture-undo', '# 对话撤销验收\n\n会话新增规则。');
+    await store.createOntologyMd(uid, { id: 'fixture-stale', title: '较早回执验收', scope: 'personal',
+      access: 'task', markdown: '# 较早回执验收\n\n原规则。' });
+    await store.saveOntologyMd(uid, 'fixture-stale', '# 较早回执验收\n\n会话新增规则。');
+    await store.saveOntologyMd(uid, 'fixture-stale', '# 较早回执验收\n\n之后的人工修改。');
+    await openBotModule(run, 'task', 'fixture-assistant');
+    await waitFor('citations and save receipt rendered in assistant timeline', () => run(
+      `Boolean(${query('[data-thread-ontology-citation="md-rule:fixture-personal:先核对来源"]')}) &&
+      Boolean(${query('[data-thread-ontology-undo="fixture-undo"]')})`));
+    await waitFor('obsolete receipt is blocked', () => run(
+      `${query('[data-thread-ontology-undo="fixture-stale"]')}?.closest('[data-thread-ontology-receipt]')?.textContent.includes('后续改动')`));
+    pass('undo protects a later edit to the same document',
+      await run(`${query('[data-thread-ontology-undo="fixture-stale"]')}.disabled`)
+      && store.readOntologyMd(uid, 'fixture-stale').parsed.body.includes('之后的人工修改。'));
+    await click('[data-thread-ontology-citation="md-rule:fixture-personal:先核对来源"]');
+    await waitFor('citation opens exact snapshot', () => run(
+      `${query('[data-ontology-md-version="2"] .cognition-ontology-version-preview')}?.textContent.includes('先核对来源')`));
+    pass('chat citation reads the saved v2 even after later edits', true);
+    await openBotModule(run, 'task', 'fixture-assistant');
+    await waitFor('save receipt restored', () => run(`!${query('[data-thread-ontology-undo="fixture-undo"]')}?.disabled &&
+      Boolean(${query('[data-thread-ontology-undo="fixture-undo"]')})`));
+    await click('[data-thread-ontology-undo="fixture-undo"]');
+    await waitFor('undo writes the next version', () => store.readOntologyMd(uid, 'fixture-undo').parsed.meta.version === 3);
+    pass('chat undo restores the previous Markdown content through the real owner',
+      store.readOntologyMd(uid, 'fixture-undo').parsed.body.includes('原规则。'));
+    await openBotModule(run, 'recall');
+    await openBotModule(run, 'task', 'fixture-assistant');
+    await waitFor('undo receipt reconciled after reopen', () => run(`${query('[data-thread-ontology-undo="fixture-undo"]')}?.disabled === true`));
+    pass('undo stays disabled after reopening the conversation', true);
+    window.setContentSize(600, 700);
+    await waitFor('narrow viewport applied', () => run("matchMedia('(max-width: 700px)').matches"));
+    await run(`document.querySelector('[data-thread-panel-close]')?.click()`);
+    await waitFor('narrow conversation visible', () => run(`${query('[data-thread-ontology-receipt]')}?.getBoundingClientRect().width > 0`));
+    pass('chat receipt remains in the message column at narrow width', await run(`(() => {
+      const node = ${query('[data-thread-ontology-receipt]')};
+      return node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().width > 0;
+    })()`));
 
     process.stdout.write(JSON.stringify(report) + '\n');
     app.exit(report.failed.length ? 1 : 0);
