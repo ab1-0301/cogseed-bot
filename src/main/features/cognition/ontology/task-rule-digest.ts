@@ -11,6 +11,9 @@ import { recordOntologyQueryReadReceipt } from './query-receipt';
 import { ontologySearchTokens } from './search-text';
 import { readOntologyView } from './service';
 import { assessOntologySources, type OntologySourceContext } from './source-admission';
+import { ontologyMdVisibleToTask, shouldPreferOntologyMdForStanding } from '../ontology-md/standing';
+import { listOntologiesMd, readOntologyMd } from '../ontology-md/store';
+import { safeMdReadRefId } from '../ontology-md/query';
 
 export interface TaskRuleDigestRule {
   name: string;
@@ -38,11 +41,58 @@ export async function readTaskRuleDigest(userId: string, input: {
   const at = input.at || localCalendarDay();
   if (!isCalendarDate(at)) return { rules: [], complete: false, errorCode: 'invalid_time' };
   try {
-    const doc = await readOntologyView(userId);
-    const statuses = await assessOntologySources(userId, doc, input.context || {});
     const tokens = ontologySearchTokens(goal).filter((token) => token.length >= 2);
     const asciiTokens = tokens.filter((token) => /^[a-z0-9]+$/.test(token) && token.length >= 3);
     const cjkTokens = tokens.filter((token) => !/^[a-z0-9]+$/.test(token));
+    const maxRules = Math.max(1, Math.min(input.limit ?? 5, 10));
+
+    if (shouldPreferOntologyMdForStanding(userId)) {
+      const summaries = listOntologiesMd(userId, { includeArchived: false });
+      const scored: Array<{ score: number; row: TaskRuleDigestRule; ref: { moduleId: string; recordId: string; recordVersion: number; kind: 'rule'; sourceKind: 'user' } }> = [];
+      for (const summary of summaries) {
+        const doc = readOntologyMd(userId, summary.id);
+        if (!doc || !ontologyMdVisibleToTask(doc.parsed.meta, input.context)) continue;
+        const docVersion = Math.max(1, Math.trunc(doc.parsed.meta.version || 1));
+        for (const rule of doc.parsed.rules) {
+          const values = [rule.title, rule.condition, rule.body, rule.exception || '']
+            .map((value) => String(value).normalize('NFKC').toLowerCase());
+          const joined = values.join('\u0000');
+          const nameText = String(rule.title).normalize('NFKC').toLowerCase();
+          const asciiMatched = asciiTokens.some((token) => joined.includes(token));
+          const nameMatched = tokens.some((token) => nameText.includes(token));
+          const cjkMatched = cjkTokens.filter((token) => joined.includes(token)).length;
+          if (!asciiMatched && !nameMatched && cjkMatched < 2 && !(cjkTokens.length === 1 && joined.includes(cjkTokens[0]))) continue;
+          const recordId = safeMdReadRefId('rule', doc.id, rule.title);
+          const score = (nameMatched ? 5 : 0) + (asciiMatched ? 3 : 0) + cjkMatched + (rule.unconditional ? 1 : 0);
+          scored.push({
+            score,
+            row: {
+              name: rule.title,
+              requirement: rule.body,
+              strength: rule.unconditional ? 'required' : 'default',
+              citation: `[[ontology:${doc.id}/${recordId}@${docVersion}]]`,
+              module: { id: doc.id, name: doc.parsed.meta.title },
+            },
+            ref: {
+              moduleId: doc.id,
+              recordId,
+              recordVersion: docVersion,
+              kind: 'rule',
+              sourceKind: 'user',
+            },
+          });
+        }
+      }
+      scored.sort((a, b) => b.score - a.score || a.row.citation.localeCompare(b.row.citation));
+      const picked = scored.slice(0, maxRules);
+      if (picked.length) {
+        await recordOntologyQueryReadReceipt(userId, input.receiptRunId, picked.map((p) => p.ref)).catch(() => undefined);
+      }
+      return { rules: picked.map((p) => p.row), complete: true };
+    }
+
+    const doc = await readOntologyView(userId);
+    const statuses = await assessOntologySources(userId, doc, input.context || {});
     const candidates = Object.values(doc.records).flatMap((record): OntologyRule[] => {
       if (record.kind !== 'rule' || record.status !== 'active' || record.access !== 'task') return [];
       const rule = record;
@@ -82,9 +132,9 @@ export async function readTaskRuleDigest(userId: string, input: {
           module: { id: moduleId, name: module && module.kind === 'module' ? module.name : moduleId },
         });
         refs.push({ moduleId, recordId: rule.id, recordVersion: rule.version, kind: 'rule', sourceKind: rule.source.kind });
-        if (rows.length >= Math.max(1, Math.min(input.limit ?? 5, 10))) break;
+        if (rows.length >= maxRules) break;
       }
-      if (rows.length >= Math.max(1, Math.min(input.limit ?? 5, 10))) break;
+      if (rows.length >= maxRules) break;
     }
     if (refs.length) {
       await recordOntologyQueryReadReceipt(userId, input.receiptRunId, refs).catch(() => undefined);

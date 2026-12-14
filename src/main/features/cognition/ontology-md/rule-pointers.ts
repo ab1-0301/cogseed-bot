@@ -9,6 +9,7 @@ import { normalizeOntologySearchText, ontologySearchScore } from '../ontology/se
 import { ontologyMdVisibleToTask } from './standing';
 import type { OntologyMdTaskScope } from './task-scope';
 import { listOntologiesMd, readOntologyMd } from './store';
+import { safeMdReadRefId } from './ref-id';
 
 const DEFAULT_MAX_POINTERS = 3;
 const MAX_SCAN_RULES = 500;
@@ -121,7 +122,7 @@ export function selectOntologyMdRulePointers(
       if (score <= 0) continue;
 
       ranked.push({
-        recordId: `md-rule:${doc.id}:${rule.title}`,
+        recordId: safeMdReadRefId('rule', doc.id, rule.title),
         moduleId: doc.id,
         title: title || rule.title,
         strength: 'default',

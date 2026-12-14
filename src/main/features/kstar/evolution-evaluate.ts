@@ -54,27 +54,66 @@ export interface RunKstarEvolutionOptions {
 const ONTOLOGY_OBSERVATION_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+export async function resolveAppliedOntologyRecordPins(userId: string, recordIds: string[], appliedRevision?: number): Promise<{
+  recordVersions: Record<string, number>;
+  recordFingerprints: Record<string, string>;
+}> {
+  const recordVersions: Record<string, number> = {};
+  const recordFingerprints: Record<string, string> = {};
+  const markdownIds = new Map<string, string>();
+  const legacyIds: string[] = [];
+  for (const id of recordIds) {
+    const match = /^md(?:-(?:rule|entity|concept))?:([A-Za-z0-9_-]+)(?::|$)/.exec(id);
+    if (match) markdownIds.set(id, match[1]);
+    else legacyIds.push(id);
+  }
+  if (markdownIds.size) {
+    const [{ readOntologyMd, readOntologyMdVersion }, { mdRecordFingerprintInRaw }] = await Promise.all([
+      import('../cognition/ontology-md/store'), import('../cognition/ontology-md/ref-id'),
+    ]);
+    const snapshots = new Map<string, { version: number; raw: string | null } | undefined>();
+    for (const [id, docId] of markdownIds) {
+      if (!snapshots.has(docId)) {
+        try {
+          const version = appliedRevision ?? readOntologyMd(userId, docId)?.parsed.meta.version;
+          snapshots.set(docId, version && Number.isSafeInteger(version) && version >= 1
+            ? { version, raw: readOntologyMdVersion(userId, docId, version) }
+            : undefined);
+        } catch {
+          snapshots.set(docId, undefined);
+        }
+      }
+      const snapshot = snapshots.get(docId);
+      const version = snapshot?.version ?? appliedRevision;
+      if (typeof version === 'number' && Number.isSafeInteger(version) && version >= 1) recordVersions[id] = version;
+      const fingerprint = snapshot?.raw ? mdRecordFingerprintInRaw(snapshot.raw, docId, id) : undefined;
+      if (fingerprint) recordFingerprints[id] = fingerprint;
+    }
+  }
+  if (legacyIds.length) {
+    try {
+      const { readOntologyDocument } = await import('../cognition/ontology/service');
+      const doc = readOntologyDocument(userId);
+      for (const id of legacyIds) {
+        const version = doc.records[id]?.version;
+        if (typeof version === 'number') recordVersions[id] = version;
+      }
+    } catch {
+      // Historical records may be unavailable. Keep the Markdown pins.
+    }
+  }
+  return { recordVersions, recordFingerprints };
+}
+
 async function targetFromResult(userId: string, result: OntologyEvolutionResult): Promise<KstarEvolutionOntologyTarget> {
   const status: KstarEvolutionOntologyTarget['status'] = result.status === 'applied' ? 'applied'
     : result.status === 'awaiting_confirmation' ? 'awaiting_confirmation'
       : result.status === 'blocked' ? 'rejected'
         : 'failed';
   const recordIds = result.recordIds || [];
-  let recordVersions: Record<string, number> = {};
-  if (status === 'applied' && recordIds.length && result.commandId?.startsWith('md-evo:') && result.appliedRevision !== undefined) {
-    const version = result.appliedRevision;
-    recordVersions = Object.fromEntries(recordIds.map(id => [id, version]));
-  } else if (status === 'applied' && recordIds.length) {
-    try {
-      const { readOntologyDocument } = await import('../cognition/ontology/service');
-      const doc = readOntologyDocument(userId);
-      recordVersions = Object.fromEntries(recordIds
-        .map((id) => [id, doc.records[id]?.version] as const)
-        .filter((entry): entry is [string, number] => typeof entry[1] === 'number'));
-    } catch {
-      recordVersions = {};
-    }
-  }
+  const { recordVersions, recordFingerprints } = status === 'applied' && recordIds.length
+    ? await resolveAppliedOntologyRecordPins(userId, recordIds, result.appliedRevision)
+    : { recordVersions: {}, recordFingerprints: {} };
   const now = Date.now();
   return {
     kind: 'ontology',
@@ -96,6 +135,7 @@ async function targetFromResult(userId: string, result: OntologyEvolutionResult)
         commandId: result.commandId,
         recordIds: [...recordIds],
         recordVersions,
+        ...(Object.keys(recordFingerprints).length ? { recordFingerprints } : {}),
         baselineRevision: result.baselineRevision || 0,
         ...(result.appliedRevision !== undefined ? { appliedRevision: result.appliedRevision } : {}),
       },

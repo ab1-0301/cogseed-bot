@@ -90,11 +90,12 @@ export interface ChatAttachmentMetadata {
  * 渲染层不再有独立教学卡。 */
 export interface CognitionSaveReceipt {
   target: 'asset' | 'candidate' | 'ontology';
-    moduleId?: string;
-    version?: number;
+  moduleId?: string;
+  version?: number;
   id: string;
   summary: string;
   outcome: 'created' | 'already-confirmed' | 'pending-review' | 'merged' | 'fused-update-pending' | 'taught-pending-review' | 'ontology-saved' | 'ontology-pending';
+  mdRollback?: { ontologyId: string; targetVersion: number; appliedVersion: number };
 }
 
 export interface ChatResolvedRuntime {

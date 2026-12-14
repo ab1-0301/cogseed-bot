@@ -132,6 +132,7 @@ it('automatically publishes a reusable Markdown version for the exact source ass
   expect(store.readOntologyMd(UID, 'task-ontology')?.parsed.rules).toEqual([]);
   expect(await readKstarReview(UID, source.episode.id)).toMatchObject({ reviewStatus: 'confirmed', inferenceMethod: 'auto' });
   expect(target.observation?.recordVersions[target.recordIds[0]]).toBe(2);
+  expect(target.observation?.recordFingerprints?.[target.recordIds[0]]).toMatch(/^[0-9a-f]{24}$/);
 
   const { readOntologyMdRecord } = await import('../../../../src/main/features/cognition/ontology-md/query');
   const sameScope = { agentId: 'assistant-evolution', resolvedWorkspaceId: null };

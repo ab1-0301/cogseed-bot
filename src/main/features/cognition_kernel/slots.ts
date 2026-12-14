@@ -100,6 +100,136 @@ export async function resolveOntologySlots(
   const bound: OntologySlotBound[] = [];
   const missing: OntologySlotMissing[] = [];
   if (!slots.length) return { bound, missing };
+
+  const { shouldPreferOntologyMdForStanding, ontologyMdVisibleToTask } = await import('../cognition/ontology-md/standing');
+  if (shouldPreferOntologyMdForStanding(uid)) {
+    const { listOntologiesMd, readOntologyMd } = await import('../cognition/ontology-md/store');
+    const { safeMdReadRefId } = await import('../cognition/ontology-md/query');
+    const summaries = listOntologiesMd(uid, { includeArchived: false });
+    const allDocs = summaries
+      .map((s) => readOntologyMd(uid, s.id))
+      .filter((d): d is NonNullable<typeof d> => Boolean(d));
+    const visibleDocs = allDocs.filter((d) => ontologyMdVisibleToTask(d.parsed.meta, options.context));
+    const visibleSet = new Set(visibleDocs.map((d) => d.id));
+    const matchesModuleFilter = (docId: string, filterId?: string) => {
+      if (!filterId) return true;
+      const norm = filterId === 'mod-personal' ? 'personal' : filterId.replace(/^mod-/, '');
+      return docId === filterId || docId === norm;
+    };
+
+    for (const slot of slots) {
+      const required = slot.required !== false;
+      if (slot.kind === 'rule') {
+        const keyword = String(slot.ruleKeyword ?? slot.slot).trim();
+        for (const doc of visibleDocs) {
+          if (!matchesModuleFilter(doc.id, slot.moduleId)) continue;
+          const docVer = Math.max(1, Math.trunc(doc.parsed.meta.version || 1));
+          for (const rule of doc.parsed.rules) {
+            if (!rule.title.includes(keyword) && !rule.body.includes(keyword) && !rule.condition.includes(keyword)) continue;
+            bound.push({
+              slot: slot.slot,
+              kind: 'rule',
+              moduleId: doc.id,
+              recordId: safeMdReadRefId('rule', doc.id, rule.title),
+              version: docVer,
+              statement: clip(`${rule.title}：${rule.body}`),
+              truth: 'true',
+              match: rule.unconditional ? 'matched' : 'unknown',
+            });
+          }
+        }
+        continue;
+      }
+
+      const relationName = String(slot.relation ?? '').trim();
+      if (!relationName) {
+        missing.push({ slot: slot.slot, required, reason: 'no_value', note: '槽位声明缺少关系名' });
+        continue;
+      }
+      const subjectName = String(options.subjects?.[slot.slot] ?? '').trim();
+      if (slot.subjectRequired !== false && !subjectName) {
+        missing.push({ slot: slot.slot, required, reason: 'no_value', note: '需要先确定是哪个对象（主体）' });
+        continue;
+      }
+      const visibleScoped = visibleDocs.filter((d) => matchesModuleFilter(d.id, slot.moduleId));
+      const hiddenScoped = allDocs.filter((d) => !visibleSet.has(d.id) && matchesModuleFilter(d.id, slot.moduleId));
+      const matchedEntities = subjectName
+        ? visibleScoped.flatMap((doc) => doc.parsed.entities
+            .filter((ent) => ent.name.trim() === subjectName)
+            .map((ent) => ({ doc, ent })))
+        : [];
+      if (subjectName && matchedEntities.length > 1) {
+        missing.push({
+          slot: slot.slot,
+          required,
+          reason: 'no_value',
+          note: `同名对象有 ${matchedEntities.length} 个，未区分身份，不能自动合并`,
+        });
+        continue;
+      }
+      const hiddenHasSubject = Boolean(
+        subjectName && hiddenScoped.some((d) => d.parsed.entities.some((e) => e.name.trim() === subjectName)),
+      );
+      const hiddenHasRelation = hiddenScoped.some((d) => d.parsed.entities.some((e) => (
+        (!subjectName || e.name.trim() === subjectName)
+        && (e.relations.some((r) => r.predicate.trim() === relationName)
+          || e.facts.some((f) => f.key.trim() === relationName))
+      )));
+      if (subjectName && matchedEntities.length === 0) {
+        if (hiddenHasSubject) {
+          missing.push({ slot: slot.slot, required, reason: 'not_authorized', note: '对象不在当前任务可见范围内' });
+        } else {
+          missing.push({ slot: slot.slot, required, reason: 'no_value', note: `没有找到对象「${subjectName}」` });
+        }
+        continue;
+      }
+
+      const targets = matchedEntities.length
+        ? matchedEntities
+        : visibleScoped.flatMap((doc) => doc.parsed.entities.map((ent) => ({ doc, ent })));
+      const hits: OntologySlotBound[] = [];
+      for (const { doc, ent } of targets) {
+        const docVer = Math.max(1, Math.trunc(doc.parsed.meta.version || 1));
+        const recId = safeMdReadRefId('entity', doc.id, ent.name);
+        for (const rel of ent.relations) {
+          if (rel.predicate.trim() !== relationName) continue;
+          hits.push({
+            slot: slot.slot,
+            kind: 'fact',
+            moduleId: doc.id,
+            recordId: recId,
+            version: docVer,
+            statement: clip(`${ent.name} · ${rel.predicate} · ${rel.target}`),
+            truth: rel.status === '待核对' || rel.status === '推断' ? 'unknown' : 'true',
+          });
+        }
+        for (const fact of ent.facts) {
+          if (fact.key.trim() !== relationName) continue;
+          hits.push({
+            slot: slot.slot,
+            kind: 'fact',
+            moduleId: doc.id,
+            recordId: recId,
+            version: docVer,
+            statement: clip(`${ent.name} · ${fact.key} · ${fact.value}`),
+            truth: fact.status === '待核对' || fact.status === '推断' ? 'unknown' : 'true',
+          });
+        }
+      }
+      if (!hits.length) {
+        if (hiddenHasRelation) {
+          missing.push({ slot: slot.slot, required, reason: 'not_authorized', note: '关系定义不在当前任务可见范围内' });
+        } else {
+          missing.push({ slot: slot.slot, required, reason: 'no_value' });
+        }
+        continue;
+      }
+      hits.sort((a, b) => b.version - a.version);
+      bound.push(hits[0]);
+    }
+    return { bound, missing };
+  }
+
   const { readOntologyView } = await import('../cognition/ontology/service');
   const { ontologyModuleVisibleToTask, queryOntologyFacts, queryOntologyRules } = await import('../cognition/ontology/query');
   const doc = await readOntologyView(uid);

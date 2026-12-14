@@ -6,6 +6,8 @@
 import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as botActions from '../../../../src/shared/personal-bot-actions-contract';
+import { personalBotDraftImportContract, personalBotDraftPickContract } from '../../../../src/shared/personal-bot-thread-contract';
 
 const ROOT = path.resolve(__dirname, '../../../..');
 // Registered handlers may be moved to the cognition module without retiring channels.
@@ -13,7 +15,20 @@ const ipcSource = ['index.ts', 'cognition.ts'].map(file => fs.readFileSync(path.
 
 describe('IPC 通道登记一致性', () => {
   it('③ IPC 通道与 014 基线一致，且只允许已登记的后续迁移通道', () => {
-    const current = [...ipcSource.matchAll(/^  '([A-Za-z0-9_.-]+)':/gm)].map((m) => m[1]);
+    const computedContracts = {
+      actionApprovalRespondContract: botActions.actionApprovalRespondContract,
+      conversationsSendStreamContract: botActions.conversationsSendStreamContract,
+      groupChatAbortContract: botActions.groupChatAbortContract,
+      groupChatSendContract: botActions.groupChatSendContract,
+      personalBotDraftImportContract,
+      personalBotDraftPickContract,
+    };
+    const current = [
+      ...[...ipcSource.matchAll(/^  '([A-Za-z0-9_.-]+)':/gm)].map((m) => m[1]),
+      ...Object.entries(computedContracts)
+        .filter(([name]) => ipcSource.includes(`  [${name}.channel]:`))
+        .map(([, contract]) => contract.channel),
+    ];
     expect(current.length).toBeGreaterThan(300); // 解析护栏：抓不到通道说明正则失效
     const baseline = fs.readFileSync(path.join(__dirname, 'fixtures/ipc-channel-baseline-014.txt'), 'utf8')
       .split('\n').map((line) => line.trim()).filter(Boolean);
@@ -26,23 +41,23 @@ describe('IPC 通道登记一致性', () => {
       'transcript_glossary.visible',
       // 引用卡按对象 id 解析到本体记录或 SKILL。
       'cognition.knowledge.resolve',
-      // 本体时点快照导出、命令与历史入口。
-      'cognition.ontology.export',
+      // 本体命令与历史撤销兼容性入口（已移除退役的 export / access.* / document.edit / search / history.* / module.lifecycle / command.preview 通道）。
       // Versioned graph snapshots and explicit host-owned graph generation.
       'cognition.ontology.graph.snapshot',
       'cognition.ontology.graph.generate',
       'cognition.ontology.command.commit',
-      'cognition.ontology.command.preview',
-      // 本体权限批量放开（PR #216）：读取授权的预览与放开走独立通道，不并入 command.*。
-      'cognition.ontology.access.preview',
-      'cognition.ontology.access.promote',
-      // 本体字段编辑走主档命令、回执与回读。
-      'cognition.ontology.document.edit',
-      'cognition.ontology.history.get',
-      'cognition.ontology.history.archive',
-      'cognition.ontology.module.lifecycle',
-      'cognition.ontology.search',
       'cognition.ontology.snapshot',
+      // Markdown-first 本体（ONTOLOGY.md）通道（12.10 合入）。
+      'cognition.ontologyMd.create',
+      'cognition.ontologyMd.graph',
+      'cognition.ontologyMd.lifecycle',
+      'cognition.ontologyMd.list',
+      'cognition.ontologyMd.mutate',
+      'cognition.ontologyMd.read',
+      'cognition.ontologyMd.rollback',
+      'cognition.ontologyMd.save',
+      'cognition.ontologyMd.search',
+      'cognition.ontologyMd.version',
       // 两家（本体 / SKILL）统一呈现与一致性巡检结果读口。
       'cognition.twoHomes.read',
       'cognition.twoHomes.inspection',
@@ -181,6 +196,20 @@ describe('IPC 通道登记一致性', () => {
       'templates.catalog.detail',
       'templates.refs.resolve',
       'spaces.createFromTemplate',
+      // BOT 的正式 Runtime、助手和知识库入口。
+      'cogseed.task.steer',
+      'cogseed.task.steer.status',
+      'cogseed.task.conversation',
+      'cogseed.task.evidence',
+      'spaces.assistants.list',
+      'personal_bot.artifacts_list',
+      'personal_bot.artifact_action',
+      personalBotDraftImportContract.channel,
+      personalBotDraftPickContract.channel,
+      'templates.refs.installPackaged',
+      'agents.create_personal_assistant',
+      'kb.conflict.draftCandidate',
+      'kbqa.agentStream',
       // KSTAR 夜间子链控制台：状态/历史/设置/运行/停止。
       'kstar.nightly.status',
       'kstar.nightly.run.read',

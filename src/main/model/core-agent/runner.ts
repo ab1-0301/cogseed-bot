@@ -85,9 +85,8 @@ import { createCognitionEditTools } from './cognition-edit-tools';
 import { createCognitionSkillEditTools } from './cognition-skill-edit-tools';
 import { createCognitionSkillProposalTools } from './cognition-skill-proposal-tools';
 import { createCognitionCreateTools } from './cognition-create-tools';
-import { createPersonalOntologyTools } from './personal-ontology-tools';
-import { createMeetingOntologyTools } from './meeting-ontology-tools';
 import { createCognitionKernelTools } from './cognition-kernel-tools';
+import { wrapCognitionTools } from '../../features/cognition/harness/tool-wrapper';
 import { createChatHistoryTools } from './chat-history-tools';
 import { createMessagingTools } from './messaging-tools';
 import { createP3394Tools } from './p3394-tools';
@@ -1216,12 +1215,6 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     })
     : [];
 
-  // Legacy personal-ontology template field lookup. Task ontology reads use the
-  // scope-filtered cognition_ontology_query registered with cognition-kernel tools.
-  const personalOntologyTools = uid && !params.disableTools && !receptionMode ? createPersonalOntologyTools({
-    userId: uid,
-  }) : [];
-
   // 任务字段读取与缺口检查；对话答案仅用于当前任务。 A trusted reception turn
   // closes this whole kernel (personal_fields_check / transcript_corrections_query
   // / cognition_ontology_query read receiver-private ontology + transcripts).
@@ -1240,18 +1233,6 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
       tool.execute = async (input, context) => { rootCognitionFence!(); const result = await execute(input, context); rootCognitionFence!(); return result; };
     }
   }
-
-  // Meeting ontology tools (ontology_graph_read / ontology_projection_apply).
-  // Same names and behaviour as the Runtime host tools: an Agent's follow-up
-  // turns run here, so confirmation-time projection must not depend on which
-  // execution path the turn landed on.
-  const meetingOntologyTools = uid && !params.disableTools && !creatorExecution ? createMeetingOntologyTools({
-    userId: uid,
-    ...(params.projectId ? { projectId: params.projectId } : {}),
-    ...(params.cid ? { cid: params.cid } : {}),
-    ...(params.extraRoots?.length ? { extraRoots: params.extraRoots } : {}),
-    ...(params.readOnlyExtraRoots?.length ? { readOnlyExtraRoots: params.readOnlyExtraRoots } : {}),
-  }) : [];
 
   // Conversation-history tools (chat_search + chat_read). Commander-only:
   // agent workers receive the material they need through their visibility
@@ -1498,17 +1479,17 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     ...kbContextTools,
     ...transcriptGlossaryTools,
     ...(uid && !params.disableTools && !receptionMode ? createCognitionCreateTools({ userId: uid, cid: params.cid, turnId: params.turnId,
-      sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
+      sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage,
+      ...(params.onCognitionSaveReceipt ? { onCognitionSaveReceipt: params.onCognitionSaveReceipt } : {}) }) : []),
     ...(uid && !params.disableTools && !receptionMode ? createCognitionEditTools({ userId: uid, cid: params.cid, turnId: params.turnId,
-      sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
+      sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage,
+      ...(params.onCognitionSaveReceipt ? { onCognitionSaveReceipt: params.onCognitionSaveReceipt } : {}) }) : []),
     ...(uid && !params.disableTools && !receptionMode ? createCognitionSkillEditTools({ userId: uid, cid: params.cid, turnId: params.turnId,
       sourceMessageId: params.sourceMessageId, sourceMessageFromUser: params.sourceMessageFromUser, taskText: params.userMessage }) : []),
     ...(uid && !params.disableTools && !receptionMode ? createCognitionSkillProposalTools({ userId: uid, cid: params.cid, turnId:params.turnId,
       sourceMessageId:params.sourceMessageId,sourceMessageFromUser:params.sourceMessageFromUser,taskText:params.userMessage,
       ...(params.projectId ? { projectId: params.projectId } : {}) }) : []),
-    ...personalOntologyTools,
     ...cognitionKernelTools,
-    ...meetingOntologyTools,
     ...chatHistoryTools,
     ...messagingTools,
     ...p3394Tools,
@@ -1562,6 +1543,25 @@ export async function buildRunner(params: BuildRunnerParams): Promise<{
     localMarkdownAdapter: localTools.includes(tool),
     trustedImplementation: !params.extraTools?.includes(tool),
   }]));
+  if (uid && !params.disableTools) {
+    visibleTools = wrapCognitionTools(visibleTools as any, {
+      userId: uid,
+      ...(params.cid ? { cid: params.cid } : {}),
+      ...(params.turnId ? { turnId: params.turnId } : {}),
+      isCommander,
+      onObservation: (obs) => {
+        log.debug('harness cognition tool observation', {
+          ...(params.cid ? { cid: maskId(params.cid) } : {}),
+          tool: obs.toolName,
+          home: obs.home,
+          action: obs.action,
+          targetPresent: Boolean(obs.targetId),
+          ok: obs.ok,
+          durationMs: obs.durationMs,
+        });
+      },
+    }) as AgentTool[];
+  }
 
   // Turn-level failure breaker. core-agent counts `isError && !recoverable`
   // results into `permanentToolErrors` (agent/runner.ts:1500-1502), and client.ts

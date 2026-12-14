@@ -72,5 +72,21 @@ export async function executeOntologyMdTool(host: CognitionEditHost, input: Reco
     onCommitStarted: context?.beginAtomicCommit ?? host.onCommitStarted }, {
     ...payload, operation: payload.operation, reason: input.reason, mode: input.mode as OntologyMdLoopEditInput['mode'],
   }, create);
+  if (result.status === 'applied' && result.ontologyId && result.version && host.onCognitionSaveReceipt) {
+    const { ontologyId, version, rollbackHint } = result;
+    try {
+      await host.onCognitionSaveReceipt({
+        target: 'ontology',
+        id: `md:${ontologyId}`,
+        moduleId: ontologyId,
+        version,
+        outcome: 'ontology-saved',
+        summary: result.summary || input.reason,
+        ...(rollbackHint ? { mdRollback: { ...rollbackHint, appliedVersion: version } } : {}),
+      });
+    } catch {
+      // The commit succeeded even if the presentation callback fails.
+    }
+  }
   return { content: JSON.stringify(result), ...(result.status === 'blocked' ? { isError: true } : {}) };
 }

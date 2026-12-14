@@ -143,3 +143,74 @@ describe('checkTaskFields 三轴体检与回执', () => {
     expect(listed[0].bound).toEqual([]);
   });
 });
+
+describe('resolveOntologySlots ONTOLOGY.md 原生解析', () => {
+  it('resolves rule and fact slots from active ONTOLOGY.md and enforces project scope & duplicate disambiguation', async () => {
+    const { createOntologyMd, mutateOntologyMd } = await import('../../../../src/main/features/cognition/ontology-md/store');
+    await createOntologyMd(userId, {
+      id: 'proj-md',
+      title: '项目协作本体',
+      scope: 'project',
+      scopeId: 'project-a',
+      access: 'task',
+    });
+    await mutateOntologyMd(userId, 'proj-md', {
+      kind: 'upsertEntity',
+      name: '项目甲',
+      entityType: '项目',
+      relations: [{ predicate: '接收周报', target: '王芳', targetKind: 'entity', status: '当前', sources: [] }],
+      facts: [],
+    });
+    await mutateOntologyMd(userId, 'proj-md', {
+      kind: 'upsertRule',
+      title: '周报包含进展和风险',
+      body: '周报应包含本周进展及风险',
+    });
+    await createOntologyMd(userId, {
+      id: 'dup-md',
+      title: '重复命名测试',
+      scope: 'personal',
+      access: 'task',
+    });
+    await mutateOntologyMd(userId, 'dup-md', {
+      kind: 'upsertEntity',
+      name: '李明',
+      entityType: '人物',
+      summary: '研发部',
+    });
+    await mutateOntologyMd(userId, 'proj-md', {
+      kind: 'upsertEntity',
+      name: '李明',
+      entityType: '人物',
+      summary: '销售部',
+    });
+
+    const { resolveOntologySlots } = await import('../../../../src/main/features/cognition_kernel');
+    const ok = await resolveOntologySlots(userId, [
+      { slot: '周报-固定接收人', kind: 'fact', relation: '接收周报', subjectRequired: true },
+      { slot: '周报-适用要求', kind: 'rule', ruleKeyword: '周报', required: false },
+    ], { context: projectContext, subjects: { '周报-固定接收人': '项目甲' } });
+    expect(ok.missing).toEqual([]);
+    expect(ok.bound.find((b) => b.kind === 'fact')).toMatchObject({
+      moduleId: 'proj-md',
+      recordId: 'md-entity:proj-md:项目甲',
+      truth: 'true',
+    });
+    expect(ok.bound.find((b) => b.kind === 'rule')).toMatchObject({
+      moduleId: 'proj-md',
+      recordId: 'md-rule:proj-md:周报包含进展和风险',
+    });
+
+    const outOfScope = await resolveOntologySlots(userId, [
+      { slot: 's', kind: 'fact', relation: '接收周报', subjectRequired: true },
+    ], { context: { projectId: 'project-other' }, subjects: { s: '项目甲' } });
+    expect(outOfScope.bound).toEqual([]);
+    expect(outOfScope.missing[0]).toMatchObject({ reason: 'not_authorized' });
+
+    const ambiguous = await resolveOntologySlots(userId, [
+      { slot: 's', kind: 'fact', relation: '接收周报', subjectRequired: true },
+    ], { context: projectContext, subjects: { s: '李明' } });
+    expect(ambiguous.bound).toEqual([]);
+    expect(ambiguous.missing[0]?.note).toContain('同名对象有 2 个');
+  });
+});

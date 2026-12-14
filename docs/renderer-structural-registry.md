@@ -23,6 +23,8 @@ EduSeed 插件详情在授权后提供创建或打开教育 BOT，创建复用�
 - **Review trigger**: 第二个页面需要同样的 Markdown 正文工作台，或 `cognition.ontologyMd.*` 契约/迁移策略发生变化。
 - **Related PR/issue**: TBD
 
+2026-12-12 补充 `BOT-NEXT-PV-013` 和 `COG-PV-027`。React 助手消息复用共享按钮打开本体与认知技能引用。带版本的本体引用直接读取指定快照。主进程持久化的本体写入回执在原消息中显示，撤销沿用本体版本回退及并发校验。
+
 ### `BOT-NEXT-PV-011` — 运行中心任务详情内的运行中追加指令
 
 - **ID**: `BOT-NEXT-PV-011`
@@ -784,6 +786,10 @@ COG-PV-029/030/032 保持 **Proposed**，本地实施授权不晋升 reviewer �
 ### `COG-PV-029/030/032` 任务闭环接线纠正（2026-12-03）
 
 沿现有任务卡、页头状态、原表单与运行中心审批按钮，修正宿主呈现态/等待对象消费和账号、空间变化后的迟到响应隔离。等待入口仅定位原 message/form 或原 task/gate，审批仍由原 collaboration action 提交；运行中心等待当前账号的有效列表后才定位，不新增审批、任务调度或 overlay。复用共享按钮、状态与原详情结构，四语文案由原 locales 提供。定向真实 Renderer fixture 证据位于 `docs/superpowers/evidence/2026-12-02-personal-bot-next-stage/DS-03-CODEX-RENDERER-FIX/`。既有 Proposed 状态不晋升；页面夹具与真实客户端旅程分别记录。
+
+### `COG-PV-029/030/032` — React 助手任务摘要（2026-12-13）
+
+延续旧工作台的任务摘要。React 任务页优先展示最新发起的根任务和仍需处理的旧任务。历史复用任务卡的原生折叠样式和键盘行为。任务卡仅呈现标题、状态、跨空间来源及原详情入口。运行中心保留完整诊断，表单与恢复入口仍操作原任务。既有 Proposed 状态保持。
 
 ### `BOT-PV-002` — Native task shell output preview
 

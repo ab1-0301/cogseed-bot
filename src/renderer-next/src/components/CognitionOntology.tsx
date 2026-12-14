@@ -53,10 +53,10 @@ function formatDate(value: string): string {
 /** Resolve the document id in a Markdown-first deep link without asking the
  * host to guess. `md-rule:<ontology>:<label>` and `md:<ontology>` both target
  * the same document; `mod-` is the legacy module prefix. */
-function deepLink(raw: string | undefined): { id?: string; anchor?: string; markdown: boolean } {
+function deepLink(raw: string | undefined): { id?: string; anchor?: string; concept?: boolean; markdown: boolean } {
   if (!raw) return { markdown: false };
-  const typed = /^md-(?:rule|entity|concept):([^:]+):(.+)$/.exec(raw);
-  if (typed) return { id: typed[1], anchor: typed[2], markdown: true };
+  const typed = /^md-(rule|entity|concept):([^:]+):(.+)$/.exec(raw);
+  if (typed) return { id: typed[2], anchor: typed[3], concept: typed[1] === 'concept', markdown: true };
   if (raw.startsWith('md:')) return { id: raw.slice(3), markdown: true };
   if (raw === 'mod-personal') return { id: 'personal', markdown: false };
   if (raw.startsWith('mod-')) return { id: raw.slice(4), markdown: false };
@@ -107,10 +107,11 @@ function OntologyRelationships({ t, id }: { t: T; id: string }) {
   </details>;
 }
 
-export function CognitionOntology({ t, accountGeneration, initialRecordId, onBack, onOpenSkill }: {
+export function CognitionOntology({ t, accountGeneration, initialRecordId, initialVersion, onBack, onOpenSkill }: {
   t: T;
   accountGeneration: AccountGeneration;
   initialRecordId?: string;
+  initialVersion?: number;
   onBack?: () => void;
   onOpenSkill?: (skillId: string) => void;
 }) {
@@ -169,7 +170,7 @@ export function CognitionOntology({ t, accountGeneration, initialRecordId, onBac
     setFocusAnchor(anchor);
   }, []);
 
-  const openDoc = useCallback(async (id: string, rawTarget?: string) => {
+  const openDoc = useCallback(async (id: string, rawTarget?: string, citedVersion?: number) => {
     const token = ++docToken.current;
     const account = accountGeneration.current;
     const current = () => mounted.current && token === docToken.current && account === accountGeneration.current;
@@ -185,18 +186,28 @@ export function CognitionOntology({ t, accountGeneration, initialRecordId, onBac
     setError('');
     setVersionPreview(undefined);
     setVersionBusy(undefined);
-    setFocusAnchor(link.anchor);
+    const anchor = link.concept ? t('cognition.ontmd_sec_concepts', '概念与边界') : link.anchor;
+    setFocusAnchor(anchor);
     try {
       const next = await readOntologyMd(id);
       if (!current()) return;
-      applyDoc(next, link.anchor);
+      if (citedVersion !== undefined && citedVersion !== next.parsed.meta.version) {
+        const markdown = await readOntologyMdVersion(id, citedVersion);
+        if (!current()) return;
+        if (!next.versions.some(entry => entry.version === citedVersion)) throw new Error('ontology version unavailable');
+        applyDoc(next);
+        setView('versions');
+        setVersionPreview({ version: citedVersion, markdown });
+        return;
+      }
+      applyDoc(next, anchor);
     } catch (cause) {
       if (!current()) return;
       setDoc(undefined);
       setDocState('error');
       setDocError(errorText(cause));
     }
-  }, [accountGeneration, applyDoc]);
+  }, [accountGeneration, applyDoc, t]);
 
   const readLegacyPresence = async (): Promise<boolean> => {
     const [records, assets] = await Promise.allSettled([readOntologyRecords(), listKnowledgeAssets()]);
@@ -224,7 +235,7 @@ export function CognitionOntology({ t, accountGeneration, initialRecordId, onBac
       const hit = link.id ? next.find(item => item.id === link.id) : undefined;
       if (hit) {
         setFilter(hit.status === 'archived' ? 'archived' : 'all');
-        await openDoc(hit.id, wanted);
+        await openDoc(hit.id, wanted, wanted === initialRecordId ? initialVersion : undefined);
         return;
       }
       if (wanted && !link.markdown) {
@@ -262,7 +273,7 @@ export function CognitionOntology({ t, accountGeneration, initialRecordId, onBac
         setListState('error');
       }
     }
-  }, [accountGeneration, initialRecordId, openDoc, t]);
+  }, [accountGeneration, initialRecordId, initialVersion, openDoc, t]);
 
   useEffect(() => {
     void loadList(initialRecordId);
@@ -286,6 +297,11 @@ export function CognitionOntology({ t, accountGeneration, initialRecordId, onBac
     }, 80);
     return () => window.clearTimeout(timer);
   }, [doc, focusAnchor, view]);
+
+  useEffect(() => {
+    if (view !== 'versions' || versionPreview?.version === undefined || versionPreview.version !== initialVersion) return;
+    detailRef.current?.querySelector('.cognition-ontology-version-preview')?.scrollIntoView({ block: 'nearest' });
+  }, [initialVersion, versionPreview, view]);
 
   const refreshItems = useCallback(async () => {
     const account = accountGeneration.current;
@@ -623,7 +639,10 @@ export function CognitionOntology({ t, accountGeneration, initialRecordId, onBac
         {docState === 'error' && <div className="state-card plugin-error" role="alert" data-ontology-md-doc-status="error">
           <LegacyIcon name="x-circle" /><div><strong>{t('cognition.ontmd_read_failed', '本体文档暂时无法读取。')}</strong><p>{docError}</p></div>
           <SharedButton role="ghost" label={t('rendererNext.retry', '重试')} className="text-button"
-            onClick={() => void openDoc(selectedId)} />
+            onClick={() => {
+              const pinned = selectedId === deepLink(initialRecordId).id;
+              void openDoc(selectedId, pinned ? initialRecordId : undefined, pinned ? initialVersion : undefined);
+            }} />
         </div>}
         {docState === 'idle' && !selectedId && <p className="section-empty" data-ontology-md-select>
           {t('cognition.ontmd_select', '选择一个本体查看 Markdown 文档。')}

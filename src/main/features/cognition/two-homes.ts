@@ -20,6 +20,9 @@ import type { RecallCandidateStatus, SaveRecallCandidateInput } from '../recall/
 import { resolveCapabilityDomain } from './capability-router';
 import { submitCognitionCandidate } from './candidate-submission';
 import { readSkillReferences } from './skill-home';
+import { shouldPreferOntologyMdForStanding } from './ontology-md/standing';
+import { listOntologiesMd, readOntologyMd } from './ontology-md/store';
+import { safeMdReadRefId } from './ontology-md/query';
 
 export type KnowledgeHomeId = 'ontology' | 'skill';
 
@@ -132,33 +135,90 @@ export async function readTwoHomes(
   const items: TwoHomesReadItem[] = [];
 
   if (!query.home || query.home === 'ontology') {
-    for (const object of Object.values(doc.objects)) {
-      if (resolveHome(object.home) !== 'ontology') continue;
-      items.push({
-        id: object.id,
-        home: 'ontology',
-        kind: object.kind,
-        title: object.title,
-        description: object.statement,
-        version: String(object.version),
-        status: object.status,
-        pointer: { kind: 'ontology_record', id: object.id, version: String(object.version) },
-        updatedAt: object.updatedAt,
-      });
-    }
-    for (const record of Object.values(doc.ontology?.records ?? {})) {
-      if (record.kind === 'module' || record.kind === 'reference') continue;
-      items.push({
-        id: record.id,
-        home: 'ontology',
-        kind: record.kind,
-        title: ontologyRecordTitle(record),
-        description: ontologyRecordDescription(record),
-        version: String(record.version),
-        status: record.status,
-        pointer: { kind: 'ontology_record', id: record.id, version: String(record.version) },
-        updatedAt: record.updatedAt ?? record.createdAt ?? '',
-      });
+    if (shouldPreferOntologyMdForStanding(userId)) {
+      for (const summary of listOntologiesMd(userId, { includeArchived: true })) {
+        const mdDoc = readOntologyMd(userId, summary.id);
+        if (!mdDoc) continue;
+        const { meta, rules, entities, concepts } = mdDoc.parsed;
+        const ver = String(Math.max(1, meta.version || 1));
+        const updatedAt = meta.updatedAt || meta.createdAt || '';
+        for (const rule of rules) {
+          const rid = safeMdReadRefId('rule', mdDoc.id, rule.title);
+          items.push({
+            id: rid,
+            home: 'ontology',
+            kind: 'rule',
+            title: rule.title,
+            description: rule.body,
+            version: ver,
+            status: meta.status,
+            pointer: { kind: 'ontology_record', id: rid, version: ver },
+            updatedAt,
+          });
+        }
+        for (const ent of entities) {
+          const rid = safeMdReadRefId('entity', mdDoc.id, ent.name);
+          const descParts = [
+            ent.summary,
+            ...ent.relations.map((r) => `${r.predicate} → ${r.target}`),
+            ...ent.facts.map((f) => `${f.key}：${f.value}`),
+          ].filter(Boolean);
+          items.push({
+            id: rid,
+            home: 'ontology',
+            kind: 'entity',
+            title: ent.name,
+            description: descParts.join('；') || ent.entityType || ent.name,
+            version: ver,
+            status: meta.status,
+            pointer: { kind: 'ontology_record', id: rid, version: ver },
+            updatedAt,
+          });
+        }
+        for (const concept of concepts) {
+          const rid = safeMdReadRefId('concept', mdDoc.id, concept.name);
+          items.push({
+            id: rid,
+            home: 'ontology',
+            kind: 'definition',
+            title: concept.name,
+            description: concept.boundary ? `${concept.description}（${concept.boundary}）` : concept.description,
+            version: ver,
+            status: meta.status,
+            pointer: { kind: 'ontology_record', id: rid, version: ver },
+            updatedAt,
+          });
+        }
+      }
+    } else {
+      for (const object of Object.values(doc.objects)) {
+        if (resolveHome(object.home) !== 'ontology') continue;
+        items.push({
+          id: object.id,
+          home: 'ontology',
+          kind: object.kind,
+          title: object.title,
+          description: object.statement,
+          version: String(object.version),
+          status: object.status,
+          pointer: { kind: 'ontology_record', id: object.id, version: String(object.version) },
+          updatedAt: object.updatedAt,
+        });
+      }
+      for (const record of Object.values(doc.ontology?.records ?? {})) {
+        if (record.kind === 'module' || record.kind === 'reference') continue;
+        items.push({
+          id: record.id,
+          home: 'ontology',
+          kind: record.kind,
+          title: ontologyRecordTitle(record),
+          description: ontologyRecordDescription(record),
+          version: String(record.version),
+          status: record.status,
+          pointer: { kind: 'ontology_record', id: record.id, version: String(record.version) },
+          updatedAt: record.updatedAt ?? record.createdAt ?? '',
+        });
+      }
     }
   }
 

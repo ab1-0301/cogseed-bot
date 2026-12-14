@@ -164,10 +164,43 @@ const ASSET_CONTEXT_PREAMBLE_LINES = [
   TASK_GUIDANCE_CONTRACT,
 ];
 
+/** Format confirmed recall citations into tool-addressable pointer lines.
+ *  Ontology records use `recordId` (never retired `aa-*` assetId) so
+ *  `cognition_ontology_query` does not fail with `not_found`; skills use their
+ *  skill identifier; retired legacy `aa-*` items without an ontology recordId
+ *  are omitted. */
+export function formatKnowledgePointerLines(
+  citations: ReadonlyArray<
+    Pick<RecallPromptCitation, 'assetId' | 'recordId' | 'title' | 'type' | 'version' | 'home' | 'homeId'>
+  >,
+  limit = 12,
+): string {
+  const lines: string[] = [];
+  for (const citation of citations) {
+    if (lines.length >= limit) break;
+    if (citation.home === 'skill' || citation.type === 'skill_method') {
+      const skillRef = String(citation.homeId || citation.assetId || '').trim();
+      if (skillRef) lines.push(`- ${citation.title} (skill: ${skillRef}; v${citation.version})`);
+    } else {
+      const recordId = String(citation.recordId || '').trim();
+      if (recordId) lines.push(`- ${citation.title} (recordId: ${recordId}; v${citation.version})`);
+    }
+  }
+  return lines.join('\n');
+}
+
 /** 纯组合：把指针块、本体规则指针与画像块合成单一 <asset-context>（空子区省略，全空得空串）。
  *  判断 7：知识正文不预注入——指针只是宿主确认或按适用条件匹配的选择，正文由模型
  *  思考后用环内工具（cognition_ontology_query；技能走原有 SKILL.md）读取。 */
-export function composeAssetContextBlock(parts: { pointers?: string; rulePointers?: string; semanticRulePointers?: string; rulePointerStatus?: string; profile?: string; standingOntology?: string }): string {
+export function composeAssetContextBlock(parts: {
+  standingOntology?: string;
+  pointers?: string;
+  rulePointers?: string;
+  semanticRulePointers?: string;
+  linkedSkills?: string;
+  rulePointerStatus?: string;
+  profile?: string;
+}): string {
   const sections: string[] = [];
   if (parts.standingOntology) sections.push(parts.standingOntology);
   if (parts.pointers) {
@@ -192,6 +225,13 @@ export function composeAssetContextBlock(parts: { pointers?: string; rulePointer
     ].join('\n'));
   }
   if (parts.rulePointerStatus) sections.push(parts.rulePointerStatus);
+  if (parts.linkedSkills) {
+    sections.push([
+      '### Linked cognition skills (referenced by matched ontology)',
+      'When executing this task, read the linked skill\'s `SKILL.md` before improvising steps:',
+      parts.linkedSkills,
+    ].join('\n'));
+  }
   if (parts.profile) {
     sections.push([
       '### Durable profile',

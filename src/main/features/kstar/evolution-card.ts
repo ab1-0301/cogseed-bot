@@ -61,6 +61,9 @@ export interface KstarEvolutionOntologyObservation {
   commandId: string;
   recordIds: string[];
   recordVersions: Record<string, number>;
+  /** ONTOLOGY.md records: per-record content fingerprint at apply time. Document versions move on
+   *  unrelated edits, so later receipts still count when the record content is unchanged. */
+  recordFingerprints?: Record<string, string>;
   baselineRevision: number;
   appliedRevision?: number;
   checkedAt?: string;

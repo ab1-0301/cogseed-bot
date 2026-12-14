@@ -1,5 +1,5 @@
-import { validOntologyRecordRefId, type OntologyQueryReadRef } from '../ontology/query-receipt';
-import { ontologyUsageCitation } from '../ontology/usage-receipt';
+import type { OntologyQueryReadRef } from '../ontology/query-receipt';
+import { MD_RECORD_REF_RE } from './ref-id';
 import type { OntologySourceContext } from '../ontology/source-admission';
 import { queryOntologyMdByTopic, type OntologyMdTopicQueryResult } from './query';
 
@@ -23,15 +23,6 @@ export function readOntologyMdTaskTopic(userId: string, query: string, moduleId:
     ...result,
     modules: result.modules.map(row => ({ ...row, recordId: `md:${row.id}` })),
     availableModules: result.availableModules.map(row => ({ ...row, recordId: `md:${row.id}` })),
-    rules: result.rules.map(row => {
-      const recordId = `md-rule:${row.ontologyId}:${row.title}`;
-      return {
-        ...row, recordId,
-        ...(validOntologyRecordRefId(recordId) ? { citation: ontologyUsageCitation(row.ontologyId, recordId, row.version) } : {}),
-      };
-    }),
-    entities: result.entities.map(row => ({ ...row, recordId: `md-entity:${row.ontologyId}:${row.name}` })),
-    concepts: result.concepts.map(row => ({ ...row, recordId: `md-concept:${row.ontologyId}:${row.name}` })),
   };
 }
 
@@ -51,23 +42,16 @@ export function boundOntologyMdTaskTopic(result: ReturnType<typeof readOntologyM
 
 export function ontologyMdReadRef(moduleId: string, recordId: string, version: number,
   kind: OntologyQueryReadRef['kind']): OntologyQueryReadRef | undefined {
-  if (!/^md(?:-(?:rule|entity|concept))?:[A-Za-z0-9_-]{1,120}(?::[^\u0000-\u001f\u007f/\\]{1,160})?$/.test(recordId)) return undefined;
+  if (!MD_RECORD_REF_RE.test(recordId)) return undefined;
   return { moduleId, recordId, recordVersion: version, kind, sourceKind: 'user' };
 }
 
 /** Receipt references are derived from the exact rows prepared for delivery. */
 export function ontologyMdTopicRefs(result: OntologyMdTopicQueryResult): OntologyQueryReadRef[] {
-  const versions = new Map(result.modules.map(row => [row.id, row.version]));
   const refs = [
-    ...result.rules.map(row => ontologyMdReadRef(row.ontologyId, `md-rule:${row.ontologyId}:${row.title}`, row.version, 'rule')),
-    ...result.entities.map(row => {
-      const version = versions.get(row.ontologyId);
-      return version === undefined ? undefined : ontologyMdReadRef(row.ontologyId, `md-entity:${row.ontologyId}:${row.name}`, version, 'entity');
-    }),
-    ...result.concepts.map(row => {
-      const version = versions.get(row.ontologyId);
-      return version === undefined ? undefined : ontologyMdReadRef(row.ontologyId, `md-concept:${row.ontologyId}:${row.name}`, version, 'definition');
-    }),
+    ...result.rules.map(row => ontologyMdReadRef(row.ontologyId, row.recordId, row.version, 'rule')),
+    ...result.entities.map(row => ontologyMdReadRef(row.ontologyId, row.recordId, row.version, 'entity')),
+    ...result.concepts.map(row => ontologyMdReadRef(row.ontologyId, row.recordId, row.version, 'definition')),
   ];
   return refs.filter((row): row is OntologyQueryReadRef => Boolean(row));
 }

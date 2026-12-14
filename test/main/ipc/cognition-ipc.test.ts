@@ -8,7 +8,6 @@ type InvokeFn = (event: unknown, req: { channel: string; payload?: unknown }) =>
 let invokeHandler: InvokeFn | null = null;
 const TEST_UID = 'uCognitionIpc';
 const dialogMock = vi.hoisted(() => vi.fn(async () => ({ canceled: true, filePaths: [] as string[] })));
-const saveDialogMock = vi.hoisted(() => vi.fn(async () => ({ canceled: true, filePath: undefined as string | undefined })));
 
 vi.mock('electron', () => ({
   ipcMain: {
@@ -19,7 +18,7 @@ vi.mock('electron', () => ({
   },
   shell: { openExternal: vi.fn(async () => undefined), showItemInFolder: vi.fn() },
   BrowserWindow: { getFocusedWindow: vi.fn(() => null), getAllWindows: vi.fn(() => []) },
-  dialog: { showOpenDialog: dialogMock, showSaveDialog: saveDialogMock },
+  dialog: { showOpenDialog: dialogMock },
   app: { getPath: vi.fn(() => os.tmpdir()), isPackaged: false },
 }));
 
@@ -81,7 +80,6 @@ beforeEach(async () => {
   // Keep the isolated workspace assigned by test/setup-env.ts.
   invokeHandler = null;
   dialogMock.mockReset().mockResolvedValue({ canceled: true, filePaths: [] });
-  saveDialogMock.mockReset().mockResolvedValue({ canceled: true, filePath: undefined });
   vi.resetModules();
   vi.clearAllMocks();
   vi.doMock('../../../src/main/ipc/local_agents', () => ({ invokeHandlers: {} }));
@@ -134,23 +132,12 @@ describe('ipc cognition channels', () => {
   it('版本与采用记录走只读 cognition 通道', async () => {
     const versions = await call('cognition.assets.versions.list', { assetId: 'asset_1' });
     expect(versions).toMatchObject({ ok: true, versions: [], usage: [], audit: [] });
+    const mdVersions = await call('cognition.assets.versions.list', { assetId: 'md-rule:personal:规则' });
+    expect(mdVersions).toMatchObject({ ok: true, versions: [], usage: [], audit: [] });
     const usage = await call('cognition.assets.usage.list', { assetId: 'asset_1' });
     expect(usage).toMatchObject({ ok: true, items: [] });
     expect((await call('cognition.assets.versions.list', { assetId: '../bad' })).ok).toBe(false);
     expect((await call('cognition.assets.usage.list', { assetId: '../bad' })).ok).toBe(false);
-  });
-
-  it('本体历史归档接受零边界并拒绝负数、小数与超限', async () => {
-    expect(await call('cognition.ontology.history.archive', { keepHistory: 0, keepReceipts: 0 }))
-      .toMatchObject({ ok: true, archivedHistory: 0, archivedReceipts: 0 });
-    for (const payload of [
-      { keepHistory: -1 }, { keepHistory: 1.5 }, { keepHistory: 100001 },
-      { keepReceipts: -1 }, { keepReceipts: 1.5 }, { keepReceipts: 20001 },
-    ]) {
-      const result = await call('cognition.ontology.history.archive', payload);
-      expect(result.ok, JSON.stringify(payload)).toBe(false);
-      expect(result.code).toBe('invalid_input');
-    }
   });
 
   it('本体错误详情只转发固定计数与已知 remedy，不带路径或消息', async () => {
@@ -160,21 +147,20 @@ describe('ipc cognition channels', () => {
       remedy: 'archive_history', path: '/private/store.json', message: 'secret', recordIds: ['rec-1'],
     };
     expect(ontologyErrorDetails('recall.assets.list', { details })).toBeUndefined();
-    expect(ontologyErrorDetails('cognition.ontology.history.archive', { details })).toEqual({
+    expect(ontologyErrorDetails('cognition.ontology.command.commit', { details })).toEqual({
       limit: 100000, current: 3, receipts: 2, history: 4, entries: 1, submitted: 0, remedy: 'archive_history',
     });
-    expect(ontologyErrorDetails('cognition.ontology.history.archive', { details: {
+    expect(ontologyErrorDetails('cognition.ontologyMd.save', { details: {
       current: -1, limit: 1.5, remedy: 'delete_everything', path: '/x',
     } })).toBeUndefined();
   });
 
-  it('导出对话框标题走当前界面语言的本地化表', async () => {
-    const i18n = await import('../../../src/main/i18n');
-    const expected = i18n.getRendererTables()[i18n.getCurrentUiLang()]['ontologyWorkspace.exportDialogTitle'];
-    expect(typeof expected).toBe('string');
-    expect(await call('cognition.ontology.export', {})).toMatchObject({ ok: true, canceled: true });
-    expect(saveDialogMock).toHaveBeenCalledTimes(1);
-    expect(saveDialogMock.mock.calls[0][0]).toMatchObject({ title: expected });
+  it('retains only the supported legacy ontology compatibility channels', async () => {
+    for (const suffix of ['module.lifecycle', 'document.edit', 'search', 'history.get', 'history.archive',
+      'command.preview', 'access.preview', 'access.promote', 'export']) {
+      expect(await call(`cognition.ontology.${suffix}`, {})).toMatchObject({ ok: false });
+    }
+    expect((await call('cognition.ontology.snapshot', {})).ok).toBe(true);
   });
 
   it('旧版 CognitionAsset 写通道已全部下线', async () => {

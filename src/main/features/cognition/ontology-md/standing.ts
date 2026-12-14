@@ -9,8 +9,9 @@
 import * as fs from 'node:fs';
 import { userOntologyDir } from '../../../paths';
 import { ontologyMdTaskAssignmentMatches, type OntologyMdTaskScope } from './task-scope';
-import { listOntologiesMd, readOntologyMd } from './store';
+import { hasAnyOntologyMd, listOntologiesMd, readOntologyMd } from './store';
 import type { OntologyMdMeta } from './model';
+import { mdCitationMarker, safeMdReadRefId } from './ref-id';
 
 export const ONTOLOGY_MD_MAX_STANDING_RECORDS = 24;
 export const ONTOLOGY_MD_MAX_STANDING_ITEM_CHARS = 360;
@@ -61,10 +62,10 @@ function renderHarnessL1Block(
 ): string {
   const blocks: string[] = [];
   if (items.length) {
-    const lines = items.map((item) => `- ${item.title}: ${item.body}`);
+    const lines = items.map((item) => `- ${item.title}: ${item.body} ${mdCitationMarker(item.moduleId, item.recordId, item.version)}`);
     blocks.push([
       '### Ontology general rules (always applicable in this scope)',
-      'Follow these general rules directly unless the current user message explicitly overrides them:',
+      'Follow these general rules directly unless the current user message explicitly overrides them. When one of them materially shapes your answer, copy its [[ontology:…]] marker exactly into the answer:',
       ...lines,
     ].join('\n'));
   }
@@ -95,9 +96,13 @@ export function ontologyMdVisibleToTask(meta: Pick<OntologyMdMeta, 'id' | 'statu
   return false;
 }
 
-/** Only task-visible Markdown can contribute to the before-turn prompt. */
+/**
+ * One-way authority switch: once any `ONTOLOGY.md` exists for the user, Markdown is the only
+ * runtime source of truth. Legacy `cognition-store.json` is a read-only archive from then on;
+ * unrelated legacy writes (skill pointers, candidates, space cleanup) must never flip reads back.
+ */
 export function shouldPreferOntologyMdForStanding(userId: string): boolean {
-  return listOntologiesMd(userId).some(item => item.access === 'task');
+  return hasAnyOntologyMd(userId);
 }
 
 export function selectStandingOntologyMd(
@@ -120,7 +125,7 @@ export function selectStandingOntologyMd(
     for (const rule of parsed.rules) {
       const title = cleanText(rule.title, 80);
       if (!title) continue;
-      const recordId = `md-rule:${doc.id}:${rule.title}`;
+      const recordId = safeMdReadRefId('rule', doc.id, rule.title);
       if (!rule.unconditional) {
         catalogCandidates.push({
           recordId,
@@ -154,7 +159,7 @@ export function selectStandingOntologyMd(
   let usedChars = 0;
   for (const item of candidates) {
     if (items.length >= maxRecords) break;
-    const lineCost = item.title.length + item.body.length + 12;
+    const lineCost = item.title.length + item.body.length + item.recordId.length + item.moduleId.length + 32;
     if (items.length > 0 && usedChars + lineCost > maxTotalChars) break;
     items.push(item);
     usedChars += lineCost;

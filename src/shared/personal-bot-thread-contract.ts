@@ -129,6 +129,7 @@ const taskItem = z.object({
   routineRun: z.object({ routineId: z.string(), runKey: z.string() }).passthrough().optional(),
   spaceId: z.string().nullable(),
   projectId: z.string().optional(),
+  createdAt: z.string().optional(),
   updatedAt: z.string(),
   waitingFor: z.object({}).passthrough().optional(),
   resultDeliveryState: z.string(),

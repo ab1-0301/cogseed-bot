@@ -15,6 +15,16 @@ import type { RecallAbilityAssetRecord } from '../recall/candidate-service';
 import type { OntologyDocument, OntologyRecord } from './ontology/model';
 import { normalizeCognitionSourceRefs } from '../recall/source-service';
 import type { RecallAgentReadContext } from '../recall/prompt-injection';
+import {
+  parseOntologyMd,
+  type OntologyMdConcept,
+  type OntologyMdDocument,
+  type OntologyMdEntity,
+  type OntologyMdRule,
+} from './ontology-md/model';
+import { listOntologiesMd, readOntologyMd, readOntologyMdVersion } from './ontology-md/store';
+import { ontologyMdVisibleToTask, shouldPreferOntologyMdForStanding } from './ontology-md/standing';
+import { safeMdReadRefId } from './ontology-md/query';
 
 export interface KnowledgeListOptions {
   includeSkills?: boolean;
@@ -22,7 +32,7 @@ export interface KnowledgeListOptions {
   workspaceId?: string;
   statuses?: RecallAbilityAssetRecord['status'][];
   /** Host-derived scope for runtime reads. Applies both ontology and asset admission. */
-  taskScope?: RecallAgentReadContext & { allowedSkillIds: readonly string[] };
+  taskScope?: RecallAgentReadContext & { allowedSkillIds: readonly string[]; resolvedWorkspaceId?: string | null };
 }
 
 const PERSONAL_MODULE = 'mod-personal';
@@ -36,6 +46,132 @@ export interface KnowledgeVersionRecord {
 
 const SKILL_PREFIX = 'skill-';
 const LEGACY_SKILL_PREFIX = 'skill:';
+
+type ParsedMdKnowledgeId =
+  | { kind: 'document'; ontologyId: string }
+  | { kind: 'rule' | 'entity' | 'concept'; ontologyId: string; target: string };
+
+function parseMdKnowledgeId(rawId: string): ParsedMdKnowledgeId | null {
+  const id = String(rawId || '').trim();
+  const typed = /^md-(rule|entity|concept):([A-Za-z0-9_-]{1,120}):([^\u0000-\u001f\u007f/\\]{1,160})$/.exec(id);
+  if (typed) {
+    return {
+      kind: typed[1] as 'rule' | 'entity' | 'concept',
+      ontologyId: typed[2],
+      target: typed[3].trim(),
+    };
+  }
+  const docOnly = /^md:([A-Za-z0-9_-]{1,120})$/.exec(id);
+  if (docOnly) return { kind: 'document', ontologyId: docOnly[1] };
+  return null;
+}
+
+type MdKnowledgeTarget =
+  | { kind: 'document' }
+  | { kind: 'rule'; rule: OntologyMdRule }
+  | { kind: 'entity'; entity: OntologyMdEntity }
+  | { kind: 'concept'; concept: OntologyMdConcept };
+
+function formatMdEntityBody(entity: OntologyMdEntity): string {
+  const parts: string[] = [];
+  if (entity.summary) parts.push(entity.summary);
+  for (const rel of entity.relations) parts.push(`${rel.predicate} → ${rel.target}`);
+  for (const fact of entity.facts) parts.push(`${fact.key}：${fact.value}`);
+  return parts.join('；') || entity.name;
+}
+
+function mdItemToKnowledgeRecord(
+  userId: string,
+  doc: OntologyMdDocument,
+  target: MdKnowledgeTarget,
+  overrideId?: string,
+): RecallAbilityAssetRecord {
+  const { meta } = doc.parsed;
+  const ver = String(Math.max(1, meta.version || 1));
+  const createdAt = meta.createdAt || new Date(0).toISOString();
+  const updatedAt = meta.updatedAt || createdAt;
+  const scopePolicy = meta.scopeId
+    ? (meta.scope === 'workspace' ? { workspaceIds: [meta.scopeId] }
+      : meta.scope === 'project' ? { projectIds: [meta.scopeId] } : undefined)
+    : undefined;
+  const status: RecallAbilityAssetRecord['status'] = meta.status === 'archived' ? 'archived' : 'active';
+
+  let recordId = `md:${doc.id}`;
+  let type: RecallAbilityAssetRecord['type'] = 'cognition';
+  let contentCategory: RecallAbilityAssetRecord['contentCategory'];
+  let title = meta.title;
+  let statement = meta.description || doc.raw.slice(0, 1000);
+  let value: string | undefined;
+  let applicableWhen: string[] | undefined;
+
+  if (target.kind === 'rule') {
+    recordId = safeMdReadRefId('rule', doc.id, target.rule.title);
+    type = 'rule';
+    contentCategory = 'rule';
+    title = target.rule.title;
+    statement = target.rule.exception
+      ? `${target.rule.body}（例外：${target.rule.exception}）`
+      : target.rule.body;
+    value = target.rule.body;
+    if (target.rule.condition) applicableWhen = [target.rule.condition];
+  } else if (target.kind === 'entity') {
+    recordId = safeMdReadRefId('entity', doc.id, target.entity.name);
+    type = meta.scope === 'personal' ? 'personal' : 'fact';
+    title = target.entity.name;
+    statement = formatMdEntityBody(target.entity);
+  } else if (target.kind === 'concept') {
+    recordId = safeMdReadRefId('concept', doc.id, target.concept.name);
+    type = 'cognition';
+    title = target.concept.name;
+    statement = target.concept.boundary
+      ? `${target.concept.description}（边界：${target.concept.boundary}）`
+      : target.concept.description;
+  }
+
+  return {
+    schemaVersion: 2,
+    ownerId: userId,
+    id: overrideId || recordId,
+    candidateId: recordId,
+    reviewDecisionId: recordId,
+    type,
+    ...(contentCategory ? { contentCategory } : {}),
+    title,
+    statement,
+    ...(value !== undefined ? { value } : {}),
+    ...(applicableWhen ? { applicableWhen } : {}),
+    scope: 'general',
+    ...(scopePolicy ? { scopePolicy } : {}),
+    ...(meta.scope === 'workspace' && meta.scopeId ? { spaceId: meta.scopeId } : {}),
+    access: meta.access,
+    status,
+    lifecycleStatus: 'user_confirmed_unverified',
+    maturity: 'seed',
+    version: ver,
+    activeVersion: ver,
+    home: 'ontology',
+    homeKind: target.kind === 'rule' ? 'rule' : 'assertion',
+    sourceRefs: [],
+    evidenceRefs: [],
+    ontologyRefs: [{ groupId: doc.id, moduleId: doc.id, recordId, versionPolicy: 'current' }],
+    createdAt,
+    updatedAt,
+  };
+}
+
+function resolveMdTargetInDoc(doc: OntologyMdDocument, parsedId: ParsedMdKnowledgeId): MdKnowledgeTarget | null {
+  if (parsedId.kind === 'document') return { kind: 'document' };
+  if (parsedId.kind === 'rule') {
+    const rule = doc.parsed.rules.find((r) => r.title.trim() === parsedId.target);
+    return rule ? { kind: 'rule', rule } : null;
+  }
+  if (parsedId.kind === 'entity') {
+    const entity = doc.parsed.entities.find((e) => e.name.trim() === parsedId.target);
+    return entity ? { kind: 'entity', entity } : null;
+  }
+  const concept = doc.parsed.concepts.find((c) => c.name.trim() === parsedId.target);
+  return concept ? { kind: 'concept', concept } : null;
+}
 
 function legacyAssetFor(userId: string, id: string): RecallAbilityAssetRecord | undefined {
   const doc = loadCognitionStoreSync(userId);
@@ -263,26 +399,47 @@ export async function listKnowledgeRecords(
   options: KnowledgeListOptions = {},
 ): Promise<RecallAbilityAssetRecord[]> {
   const { taskScope } = options;
+  const preferMd = shouldPreferOntologyMdForStanding(userId);
   const doc = readOntologyDocument(userId);
   const store = loadCognitionStoreSync(userId);
-  const ontology = Object.values(doc.records)
-    .filter(record => record.kind === 'rule' || record.kind === 'assertion')
-    .filter(record => record.status === 'active' || record.status === 'paused' || record.status === 'archived')
-    .map(record => ontologyRecordToKnowledge(doc, record, legacyCompatibilityForRecord(userId, store, record.id)));
+  let ontology: RecallAbilityAssetRecord[];
+  if (preferMd) {
+    ontology = [];
+    for (const summary of listOntologiesMd(userId, { includeArchived: true })) {
+      const mdDoc = readOntologyMd(userId, summary.id);
+      if (!mdDoc || (taskScope && !ontologyMdVisibleToTask(mdDoc.parsed.meta, taskScope))) continue;
+      for (const rule of mdDoc.parsed.rules) {
+        ontology.push(mdItemToKnowledgeRecord(userId, mdDoc, { kind: 'rule', rule }));
+      }
+      for (const entity of mdDoc.parsed.entities) {
+        ontology.push(mdItemToKnowledgeRecord(userId, mdDoc, { kind: 'entity', entity }));
+      }
+      for (const concept of mdDoc.parsed.concepts) {
+        ontology.push(mdItemToKnowledgeRecord(userId, mdDoc, { kind: 'concept', concept }));
+      }
+    }
+  } else {
+    ontology = Object.values(doc.records)
+      .filter(record => record.kind === 'rule' || record.kind === 'assertion')
+      .filter(record => record.status === 'active' || record.status === 'paused' || record.status === 'archived')
+      .map(record => ontologyRecordToKnowledge(doc, record, legacyCompatibilityForRecord(userId, store, record.id)));
+  }
   const references = new Map(readSkillReferences(userId).map(row => [row.skillId, row]));
   const skills = options.includeSkills === false ? [] : (await listCognitionSkillsForUser(userId))
     .filter(skill => !taskScope || taskScope.allowedSkillIds.includes(skill.id));
   const skillRecords = await Promise.all(skills.map(async listing =>
     skillRecord(userId, listing, await readSkillBody(userId, listing), references.get(listing.id))));
   const known = new Set([...ontology, ...skillRecords].map(row => row.id));
-  const knownRecordIds = new Set(Object.keys(doc.records));
-  const legacy = [...await legacyJsonlAssetRecords(userId), ...legacyAssetRecords(userId)]
-    .filter((row, index, all) => all.findIndex(candidate => candidate.id === row.id) === index)
-    .filter(row => {
-      if (known.has(row.id)) return false;
-      const recordId = (row as { recordId?: unknown }).recordId;
-      return !(typeof recordId === 'string' && (known.has(recordId) || knownRecordIds.has(recordId)));
-    });
+  const knownRecordIds = preferMd ? new Set<string>() : new Set(Object.keys(doc.records));
+  const legacy = preferMd
+    ? []
+    : [...await legacyJsonlAssetRecords(userId), ...legacyAssetRecords(userId)]
+        .filter((row, index, all) => all.findIndex(candidate => candidate.id === row.id) === index)
+        .filter(row => {
+          if (known.has(row.id)) return false;
+          const recordId = (row as { recordId?: unknown }).recordId;
+          return !(typeof recordId === 'string' && (known.has(recordId) || knownRecordIds.has(recordId)));
+        });
   const rows = [...ontology, ...legacy, ...skillRecords]
     .filter(row => options.includeOwnerOnly === true || row.access !== 'owner_only')
     .filter(row => {
@@ -330,6 +487,14 @@ export async function readKnowledgeRecord(userId: string, id: string): Promise<R
     const reference = readSkillReferences(userId).find(row => row.skillId === skillId);
     return skillRecord(userId, listing, await readSkillBody(userId, listing), reference);
   }
+  const mdId = parseMdKnowledgeId(id);
+  if (mdId) {
+    const mdDoc = readOntologyMd(userId, mdId.ontologyId);
+    if (!mdDoc) throw new Error('knowledge record not found');
+    const target = resolveMdTargetInDoc(mdDoc, mdId);
+    if (!target) throw new Error('knowledge record not found');
+    return mdItemToKnowledgeRecord(userId, mdDoc, target, id);
+  }
   const doc = readOntologyDocument(userId);
   const store = loadCognitionStoreSync(userId);
   const alias = legacyAssetAliasFor(store, id);
@@ -375,6 +540,38 @@ export async function listKnowledgeVersions(userId: string, id: string): Promise
         version: activeVersion,
         at: new Date(0).toISOString(),
         snapshot: skillRecord(userId, { ...listing, version: activeVersion }, await readSkillBody(userId, listing)),
+      });
+    }
+    return sortVersionRows(rows);
+  }
+  const mdId = parseMdKnowledgeId(id);
+  if (mdId) {
+    const mdDoc = readOntologyMd(userId, mdId.ontologyId);
+    if (!mdDoc) return [];
+    const rows: KnowledgeVersionRecord[] = [];
+    const seen = new Set<string>();
+    for (const entry of mdDoc.versions) {
+      const ver = String(entry.version);
+      if (seen.has(ver)) continue;
+      const raw = readOntologyMdVersion(userId, mdDoc.id, entry.version);
+      if (raw === null) continue;
+      const parsed = parseOntologyMd(raw, mdDoc.id);
+      const versionDoc: OntologyMdDocument = { id: mdDoc.id, raw, parsed, versions: mdDoc.versions };
+      const resolved = resolveMdTargetInDoc(versionDoc, mdId) || { kind: 'document' as const };
+      seen.add(ver);
+      rows.push({
+        version: ver,
+        at: entry.at,
+        snapshot: mdItemToKnowledgeRecord(userId, versionDoc, resolved, id),
+      });
+    }
+    const activeVer = String(Math.max(1, mdDoc.parsed.meta.version || 1));
+    if (!seen.has(activeVer)) {
+      const resolved = resolveMdTargetInDoc(mdDoc, mdId) || { kind: 'document' as const };
+      rows.push({
+        version: activeVer,
+        at: mdDoc.parsed.meta.updatedAt || mdDoc.parsed.meta.createdAt || new Date(0).toISOString(),
+        snapshot: mdItemToKnowledgeRecord(userId, mdDoc, resolved, id),
       });
     }
     return sortVersionRows(rows);

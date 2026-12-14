@@ -8317,6 +8317,143 @@ describe("group_chat bus integration › task terminal boundary", () => {
     unsubscribe();
   }, BUS_TEST_TIMEOUT_MS);
 
+  it("projects a recovered dispatch as a started+terminal pair with one run id", async () => {
+    const cid = newCid();
+    const messageId = "msg-recovered-analytics-pair";
+    const actionRequestId = "request-recovered-analytics-pair";
+    const turnId = "recovered-analytics-turn";
+    const state =
+      await import("../../../../src/main/features/group_chat/state");
+    const bus = await import("../../../../src/main/features/group_chat/bus");
+    const layout = await import("../../../../src/main/util/project-layout");
+    const storage = await import("../../../../src/main/storage");
+    const consent = await import(
+      "../../../../src/main/features/product_analytics/consent"
+    );
+    const outbox = await import(
+      "../../../../src/main/features/product_analytics/outbox"
+    );
+    const analyticsBoot = await import(
+      "../../../../src/main/features/product_analytics/boot"
+    );
+    analyticsBoot.wireProductAnalyticsTerminals();
+    consent.setAnalyticsConsentReader(async () => "granted");
+
+    const terminals: any[] = [];
+    const unsubscribe = bus.subscribeTaskTerminals((event) =>
+      terminals.push(event),
+    );
+
+    const persistedMessageTs = new Date().toISOString();
+    const messageFile = layout.conversationMessageFile(TEST_UID, cid);
+    fs.mkdirSync(path.dirname(messageFile), { recursive: true });
+    await storage.appendJsonlAtomic(messageFile, {
+      id: messageId,
+      ts: persistedMessageTs,
+      from: "user",
+      to: [AGENT_ID],
+      text: "resume the persisted task",
+      action_request_id: actionRequestId,
+    });
+    expect(
+      await waitUntil(() => Date.now() > Date.parse(persistedMessageTs)),
+    ).toBe(true);
+    _setScript(state.buildGmemberSessionId(cid, AGENT_ID), [
+      { type: "final", text: "recovered task completed" },
+    ]);
+
+    await expect(bus.recoverPersistedUserDispatch({
+      uid: TEST_UID,
+      cid,
+      messageId,
+      actionRequestId,
+      recipientId: AGENT_ID,
+      turnId,
+    })).resolves.toMatchObject({ disposition: "redispatched" });
+    await waitForQuiescent(TEST_UID, cid);
+    expect(await waitUntil(() => terminals.length === 1)).toBe(true);
+
+    let events: any[] = [];
+    const projected = await (async () => {
+      const start = Date.now();
+      while (Date.now() - start < 5_000) {
+        events = (await outbox.listPending(TEST_UID)).map(
+          (row) => row.event as any,
+        );
+        if (events.some((event) => event.event_kind === "root_run_terminal")) {
+          return true;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      return false;
+    })();
+    expect(projected).toBe(true);
+
+    const started = events.filter(
+      (event) => event.event_kind === "root_run_started",
+    );
+    const ended = events.filter(
+      (event) => event.event_kind === "root_run_terminal",
+    );
+    expect(started).toHaveLength(1);
+    expect(ended).toHaveLength(1);
+    expect(started[0].root_run_id).toBe(terminals[0].run_id);
+    expect(ended[0].root_run_id).toBe(terminals[0].run_id);
+    // 补发的开始用持久化消息时间戳，与终态的 duration 口径一致。
+    expect(started[0].occurred_at).toBe(
+      new Date(terminals[0].started_at_ms).toISOString(),
+    );
+
+    consent.setAnalyticsConsentReader(null);
+    unsubscribe();
+  }, BUS_TEST_TIMEOUT_MS);
+
+  it("emits no analytics event for an external inbound run", async () => {
+    const cid = newCid();
+    const state = await import("../../../../src/main/features/group_chat/state");
+    const bus = await import("../../../../src/main/features/group_chat/bus");
+    const consent = await import(
+      "../../../../src/main/features/product_analytics/consent"
+    );
+    const outbox = await import(
+      "../../../../src/main/features/product_analytics/outbox"
+    );
+    const analyticsBoot = await import(
+      "../../../../src/main/features/product_analytics/boot"
+    );
+    analyticsBoot.wireProductAnalyticsTerminals();
+    // 授权视为已开：本用例要证明的是「外部通道不发」，不是「没授权所以不发」。
+    consent.setAnalyticsConsentReader(async () => "granted");
+
+    const terminals: any[] = [];
+    const unsubscribe = bus.subscribeTaskTerminals((event) =>
+      terminals.push(event),
+    );
+    _setScript(state.buildGconvSessionId(cid), [
+      { type: "final", text: "handled inbound message" },
+    ]);
+
+    await bus.enqueue({
+      uid: TEST_UID,
+      cid,
+      fromActorId: "a2a_cs_peer",
+      text: "inbound from another agent",
+      forceTo: ["commander"],
+      externalInbound: true,
+    });
+    await waitForQuiescent(TEST_UID, cid);
+    // 运行确实跑完了并产生终态，只是不产生任何 S6 事件。
+    expect(await waitUntil(() => terminals.length === 1)).toBe(true);
+
+    const events = (await outbox.listPending(TEST_UID)).map(
+      (row) => row.event as any,
+    );
+    expect(events).toHaveLength(0);
+
+    consent.setAnalyticsConsentReader(null);
+    unsubscribe();
+  }, BUS_TEST_TIMEOUT_MS);
+
   it("emits an authoritative empty reuse turn list when a recovered dispatch has no receipt", async () => {
     const cid = newCid();
     const messageId = "msg-recovered-dispatch-no-receipt";

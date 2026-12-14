@@ -197,6 +197,7 @@ import { invokeHandlers as meetingHandlers } from './meeting';
 import { invokeHandlers as updatesHandlers } from './updates';
 import { invokeHandlers as creatorHandlers } from './creator';
 import { genId12, readJsonl, safeId } from '../storage';
+import { isOntologyMdRefId } from '../features/cognition/ontology-md/ref-id';
 import { createLogger, logFromRenderer } from '../logger';
 import {
   markConfirmationVisible as markDeleteConfirmationVisible,
@@ -3183,13 +3184,13 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
 
   'cognition.assets.read': async ({ assetId } = {}, ctx) => {
-    if (!safeId(assetId)) throw new Error('invalid cognition asset id');
+    if (!safeId(assetId) && !isOntologyMdRefId(assetId)) throw new Error('invalid cognition asset id');
     const { readKnowledgeRecord } = await import('../features/cognition/knowledge-service');
     return { ok: true, asset: await readKnowledgeRecord(ctx.userId, assetId) };
   },
 
   'cognition.assets.versions.list': async ({ assetId } = {}, ctx) => {
-    if (!safeId(assetId)) throw new Error('invalid cognition asset id');
+    if (!safeId(assetId) && !isOntologyMdRefId(assetId)) throw new Error('invalid cognition asset id');
     const [{ listKnowledgeVersions }, { listAssetUsageReceipts }] = await Promise.all([
       import('../features/cognition/knowledge-service'),
       import('../features/recall/asset-usage-receipt'),
@@ -3219,7 +3220,7 @@ const invokeHandlers: Record<string, InvokeHandler> = {
   },
 
   'cognition.assets.usage.list': async ({ assetId, limit } = {}, ctx) => {
-    if (!safeId(assetId)) throw new Error('invalid cognition asset id');
+    if (!safeId(assetId) && !isOntologyMdRefId(assetId)) throw new Error('invalid cognition asset id');
     const { listAssetUsageReceiptViews } = await import('../features/recall/asset-usage-receipt');
     const bounded = Number(limit);
     return { ok: true, items: await listAssetUsageReceiptViews(ctx.userId, assetId,

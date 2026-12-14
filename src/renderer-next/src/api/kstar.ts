@@ -188,20 +188,16 @@ export async function prepareKnowledgeArchive(asset: KnowledgeAsset, sourceLabel
     expectedRevision: ontology.revision,
     actions: [{ intent: 'archive', recordId: record.id, expectedVersion: record.version, sourceLabel }],
   };
-  const preview = await invokeContract({
-    channel: 'cognition.ontology.command.preview',
-    result: z.object({ changes: z.array(ontologyRecord) }),
-  }, { command });
-  if (!preview.changes.some(row => row.id === asset.id && row.status === 'archived')) {
-    throw new Error('Archive preview did not include the selected record');
-  }
   return command;
 }
 
 export async function archiveKnowledgeAsset(command: ArchiveKnowledgeCommand) {
-  await invokeContract({
+  const { receipt } = await invokeContract({
     channel: 'cognition.ontology.command.commit', result: z.object({
       receipt: z.object({ commandId: z.literal(command.commandId), changedIds: z.array(z.string()) }),
     }),
   }, { command });
+  if (!receipt.changedIds.includes(command.actions[0].recordId)) {
+    throw new Error('Archive receipt did not include the selected record');
+  }
 }

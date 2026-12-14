@@ -15,7 +15,7 @@ import { createLogger } from '../../logger';
 import { esticogseedToolResultTokens } from '../../util/tool-result-cap';
 import type { CogSeedHostToolResult, CogSeedHostToolScope } from './office-adapter';
 import { localCalendarDay } from '../cognition/ontology/calendar-day';
-import { isCalendarDate } from '../cognition/ontology/model';
+import { isCalendarDate, validateOntologyId } from '../cognition/ontology/model';
 import { inferOntologyTaskKind } from '../cognition/ontology/task-kind';
 import { ontologySearchScore } from '../cognition/ontology/search-text';
 import type { OntologyTaskQueryLimits, OntologyTaskQueryResult } from '../cognition/ontology/task-query';
@@ -177,24 +177,46 @@ export function boundCognitionQueryResult(
 export async function currentRuntimeOntologyMdResult(input: Record<string, unknown>, derived: DerivedTaskScope) {
   const query = typeof input.query === 'string' ? input.query.trim() : '';
   const exactRule = MARKDOWN_RULE_ID.exec(query);
-  if (!query || (!exactRule && query.length > 200) || input.at || input.entity_id
-    || stringList(input.queries, 5).some(value => value.length <= 200)) return undefined;
+  if (!query || (!exactRule && query.length > 200)) return undefined;
   const requestedModule = typeof input.module_id === 'string' && input.module_id ? input.module_id : undefined;
-  const moduleId = exactRule ? `md:${exactRule[1]}` : requestedModule;
-  if (exactRule && requestedModule && requestedModule !== moduleId) return undefined;
-  const explicitlyMarkdown = moduleId?.startsWith('md:') === true;
+  const explicitMarkdown = Boolean(exactRule || requestedModule?.startsWith('md:'));
   const { shouldPreferOntologyMdForStanding } = await import('../cognition/ontology-md/standing');
-  if (!explicitlyMarkdown && (!shouldPreferOntologyMdForStanding(derived.userId) || moduleId)) return undefined;
-  const { boundOntologyMdTaskTopic, readOntologyMdTaskTopic } = await import('../cognition/ontology-md/task-read');
-  const context = {
+  if (!explicitMarkdown && !shouldPreferOntologyMdForStanding(derived.userId)) return undefined;
+  if (requestedModule) validateOntologyId(requestedModule.startsWith('md:') ? requestedModule.slice(3) : requestedModule);
+
+  const { boundOntologyMdTaskTopic, ontologyMdTaskContext, readOntologyMdTaskTopic } = await import('../cognition/ontology-md/task-read');
+  const { ONTOLOGY_TASK_USAGE_RECEIPT_POLICY } = await import('../cognition/ontology/task-query');
+  const context = ontologyMdTaskContext({
     agentId: derived.agentId,
     ...(derived.projectId && derived.resolvedWorkspaceId !== undefined ? { projectId: derived.projectId } : {}),
     workspaceId: derived.workspaceId,
     resolvedWorkspaceId: derived.resolvedWorkspaceId,
-  };
+  });
+  const queries = stringList(input.queries, 5).filter(value => value.length <= 200);
+  const hasFilters = Boolean(input.at || input.entity_id || queries.length);
+  if (exactRule && (hasFilters || requestedModule && requestedModule !== `md:${exactRule[1]}`)) return undefined;
+  if (hasFilters) {
+    const { runOntologyMdTaskQuery } = await import('../cognition/ontology-md/query');
+    const purpose = typeof input.purpose === 'string' && input.purpose ? input.purpose : undefined;
+    const result = runOntologyMdTaskQuery({
+      userId: derived.userId,
+      context: { ...context, taskText: derived.taskText, purpose: purpose ?? derived.taskText },
+      query,
+      ...(queries.length ? { queries } : {}),
+      at: typeof input.at === 'string' && input.at ? input.at : localCalendarDay(),
+      ...(requestedModule ? { moduleId: requestedModule } : {}),
+      ...(typeof input.entity_id === 'string' && input.entity_id ? { entityId: input.entity_id } : {}),
+      ...(purpose ? { purpose } : {}),
+      taskKind: typeof input.task_kind === 'string' && input.task_kind
+        ? input.task_kind
+        : inferOntologyTaskKind(purpose ?? derived.taskText),
+      limits: HOST_ONTOLOGY_QUERY_LIMITS,
+    });
+    return { ...boundCognitionQueryResult(result, HOST_ONTOLOGY_QUERY_MAX_CHARS - 500), source: 'ontology-md' as const,
+      usageReceiptPolicy: ONTOLOGY_TASK_USAGE_RECEIPT_POLICY };
+  }
+  const moduleId = exactRule ? `md:${exactRule[1]}` : requestedModule;
   const result = readOntologyMdTaskTopic(derived.userId, query, moduleId, context, exactRule?.[2]);
-  if (result.emptyResult && !explicitlyMarkdown) return undefined;
-  const { ONTOLOGY_TASK_USAGE_RECEIPT_POLICY } = await import('../cognition/ontology/task-query');
   return {
     ...boundOntologyMdTaskTopic(result, HOST_ONTOLOGY_QUERY_MAX_CHARS - 500),
     usageReceiptPolicy: ONTOLOGY_TASK_USAGE_RECEIPT_POLICY,
@@ -203,11 +225,10 @@ export async function currentRuntimeOntologyMdResult(input: Record<string, unkno
 
 async function runOntologyTaskQueryTool(
   input: Record<string, unknown>,
-  scope: CogSeedHostToolScope,
   derived: DerivedTaskScope,
 ): Promise<CogSeedHostToolResult> {
   const query = typeof input.query === 'string' ? input.query.trim() : '';
-  if (!query || (query.length > 200 && !MARKDOWN_RULE_ID.test(query)))
+  if (!query || ((query.length > 200 || query.startsWith('md-rule:')) && !MARKDOWN_RULE_ID.test(query)))
     return { content: '[E_COGNITION_QUERY_INVALID_INPUT] ontology_task_query requires a search of at most 200 characters or an exact Markdown rule reference', isError: true };
   const queries = stringList(input.queries, 5).filter(value => value.length <= 200);
   if (typeof input.at === 'string' && input.at && !isCalendarDate(input.at))
@@ -232,12 +253,13 @@ async function runOntologyTaskQueryTool(
   if (markdown) {
     const { ontologyMdTopicRefs } = await import('../cognition/ontology-md/task-read');
     const { recordOntologyMdReadReceipt } = await import('../cognition/harness/cognition-harness');
-    const receipt = await recordOntologyMdReadReceipt(derived.userId, derived.taskId, ontologyMdTopicRefs(markdown), derived.executionId);
+    const refs = 'readRefs' in markdown ? markdown.readRefs : ontologyMdTopicRefs(markdown);
+    const receipt = await recordOntologyMdReadReceipt(derived.userId, derived.taskId, refs, derived.executionId);
     return { content: JSON.stringify({
       ...markdown, readReceipt: receipt.status === 'recorded' || receipt.status === 'unavailable' ? receipt.status : 'no_refs',
     }) };
   }
-  if (query.startsWith('md-rule:') || (typeof input.module_id === 'string' && input.module_id.startsWith('md:'))) {
+  if (query.startsWith('md-rule:')) {
     return { content: '[E_COGNITION_QUERY_INVALID_INPUT] Markdown rules require their own module and do not accept entity, date, or additional topic filters', isError: true };
   }
   const { runOntologyTaskQuery } = await import('../cognition/ontology/task-query');
@@ -343,7 +365,7 @@ export async function runCognitionQueryHostTool(
     }
     return name === 'search_ability_assets'
       ? await runSearchAbilityAssetsTool(input, derived)
-      : await runOntologyTaskQueryTool(input, scope, derived);
+      : await runOntologyTaskQueryTool(input, derived);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     log.warn('cognition query host tool failed', { tool: name, error: message });

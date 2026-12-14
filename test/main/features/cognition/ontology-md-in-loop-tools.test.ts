@@ -111,9 +111,12 @@ describe('Harness Loop in-loop pointers, status, and direct ONTOLOGY.md editing'
     activateUser(uid);
     await createConversation(uid, { conversationId: cid, title: 'Synthetic Markdown tool conversation', kind: 'normal' });
     const messageFile = conversationMessageFile(uid, cid);
+    const receipts: Array<import('../../../../src/main/model/client').CognitionSaveReceipt> = [];
     const addInstruction = async (mid: string, taskText: string) => {
       await appendJsonlAtomic(messageFile, { id: mid, from: 'user', to: ['commander'], text: taskText, ts: new Date().toISOString() });
-      return { userId: uid, cid, turnId: `turn-${mid}`, sourceMessageId: mid, sourceMessageFromUser: true, taskText };
+      return { userId: uid, cid, turnId: `turn-${mid}`, sourceMessageId: mid, sourceMessageFromUser: true, taskText,
+        onCognitionSaveReceipt: (receipt: import('../../../../src/main/model/client').CognitionSaveReceipt) => { receipts.push(receipt); },
+      };
     };
     const detail: string[] = [];
     let decide = async () => 'allow';
@@ -135,6 +138,7 @@ describe('Harness Loop in-loop pointers, status, and direct ONTOLOGY.md editing'
       expect(JSON.parse((await createTool.execute({ ...createInput, mode: 'propose' })).content as string).status).toBe('preview');
       expect(document()).toBeNull();
       expect(detail).toEqual([]);
+      expect(receipts).toEqual([]);
       expect(JSON.parse((await createTool.execute(createInput)).content as string)).toMatchObject({
         status: 'applied', ontologyId: 'interface-guide', version: 1,
       });
@@ -154,6 +158,11 @@ describe('Harness Loop in-loop pointers, status, and direct ONTOLOGY.md editing'
       const editTool = createCognitionEditTools(await addInstruction('update-rule', '请修改接口规范，补充入参边界'))[0];
       expect(JSON.parse((await editTool.execute(edit)).content as string)).toMatchObject({ status: 'applied', version: 3 });
       expect(document()?.raw).toContain('标明入参边界');
+      expect(receipts).toHaveLength(3);
+      expect(receipts[2]).toMatchObject({
+        target: 'ontology', id: 'md:interface-guide', outcome: 'ontology-saved', version: 3,
+        mdRollback: { ontologyId: 'interface-guide', targetVersion: 2, appliedVersion: 3 },
+      });
       expect(detail[2]).toContain(edit.ontologyMd.find);
       expect(detail[2]).toContain(edit.ontologyMd.replace);
 
@@ -164,6 +173,7 @@ describe('Harness Loop in-loop pointers, status, and direct ONTOLOGY.md editing'
       decide = async () => 'deny';
       expect((await rollbackTool.execute(rollback)).isError).toBe(true);
       expect(document()?.parsed.meta.version).toBe(3);
+      expect(receipts).toHaveLength(3);
       decide = async () => 'allow';
       expect(JSON.parse((await rollbackTool.execute(rollback)).content as string)).toMatchObject({ status: 'applied', version: 4 });
       expect(document()?.raw).not.toContain('标明入参边界');
